@@ -4597,7 +4597,17 @@ impl AgentPanel {
     fn leave_chat(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         let has_words = match self.visible_surface() {
             VisibleSurface::Uninitialized => false,
-            VisibleSurface::AgentThread(chat) => chat.read(cx).has_words_of_the_reader(cx),
+            VisibleSurface::AgentThread(chat) => {
+                // With the keys in the panel itself, Esc missed the thread below it.
+                if let Some(view) = chat.read(cx).root_thread_view()
+                    && view.read(cx).thread.read(cx).status()
+                        == acp_thread::ThreadStatus::Generating
+                {
+                    view.update(cx, |view, cx| view.cancel_generation(cx));
+                    return;
+                }
+                chat.read(cx).has_words_of_the_reader(cx)
+            }
             VisibleSurface::Terminal(_) => {
                 cx.propagate();
                 return;
@@ -14795,6 +14805,73 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn esc_in_a_chat_that_stopped_knows_who_wrote_the_words(cx: &mut TestAppContext) {
+        let mut computer = FreshComputer::new(None, cx).await;
+        let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
+        have_a_note(&workspace, &mut computer.cx);
+        computer.press_a();
+        computer.answer(Some(&list_with_claude()));
+        computer.have_it_start();
+        for typed in [false, true] {
+            if typed {
+                computer.press_a();
+                computer.cx.simulate_input("Why?");
+            }
+            let thread = panel.read_with(&computer.cx, |panel, cx| {
+                panel.active_agent_thread(cx).expect("a chat is open")
+            });
+            thread.update(&mut computer.cx, |thread, cx| {
+                thread.handle_connection_lost(cx)
+            });
+            computer.cx.run_until_parked();
+            computer.cx.simulate_keystrokes("escape");
+            assert_eq!(
+                chat_and_note(&workspace, &panel, &mut computer.cx),
+                (typed, true)
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn two_windows_asking_for_a_chat_offline(cx: &mut TestAppContext) {
+        let mut first = FreshComputer::new(None, cx).await;
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/other", json!({ "Heat.md": "" })).await;
+        let project = Project::test(fs, [Path::new("/other")], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("second window");
+        let mut second = VisualTestContext::from_window(window.into(), cx);
+        let panel = workspace.update_in(&mut second, |workspace, window, cx| {
+            let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        have_a_note(&first.workspace, &mut first.cx);
+        have_a_note(&workspace, &mut second);
+        first.press_a();
+        second.update(|window, cx| {
+            crate::open_chat_about_note(Path::new(""), "The kiln".into(), window, cx)
+        });
+        second.run_until_parked();
+        assert_eq!(first.asked(), 2);
+        first.answer(None);
+        assert_eq!(first.asked(), 2, "one failed request serves both windows");
+        assert!(first.cx.debug_bounds("agent-not-fetched").is_some());
+        assert!(second.debug_bounds("agent-not-fetched").is_some());
+        first.cx.simulate_keystrokes("escape");
+        assert_eq!(
+            chat_and_note(&first.workspace, &first.panel, &mut first.cx),
+            (false, true)
+        );
+        assert_eq!(
+            chat_and_note(&workspace, &panel, &mut second),
+            (true, false)
+        );
+    }
+
+    #[gpui::test]
     async fn esc_leaves_a_chat_about_a_note(cx: &mut TestAppContext) {
         let mut computer = FreshComputer::new(None, cx).await;
         let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
@@ -14840,22 +14917,29 @@ mod tests {
             workspace.focus_panel::<AgentPanel>(window, cx);
         });
         let connection = StubAgentConnection::new();
-        open_generating_thread_with_loadable_connection(&panel, &connection, &mut cx);
         let status = |cx: &mut VisualTestContext| {
             panel.read_with(cx, |panel, cx| {
                 let thread = panel.active_agent_thread(cx).expect("a chat is open");
                 thread.read(cx).status()
             })
         };
-        panel.update_in(&mut cx, |panel, window, cx| {
-            panel.activation_focus_handle(cx).focus(window, cx);
-        });
-        assert_eq!(status(&mut cx), ThreadStatus::Generating);
-        cx.simulate_keystrokes("escape");
-        assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, false));
-        assert_eq!(status(&mut cx), ThreadStatus::Idle);
-        cx.simulate_keystrokes("escape");
-        assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, true));
+        for in_field in [true, false] {
+            open_generating_thread_with_loadable_connection(&panel, &connection, &mut cx);
+            panel.update_in(&mut cx, |panel, window, cx| {
+                // After the options menu, the panel itself can have the keys.
+                if in_field {
+                    panel.activation_focus_handle(cx).focus(window, cx);
+                } else {
+                    panel.focus_handle(cx).focus(window, cx);
+                }
+            });
+            assert_eq!(status(&mut cx), ThreadStatus::Generating);
+            cx.simulate_keystrokes("escape");
+            assert_eq!(status(&mut cx), ThreadStatus::Idle);
+            assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, false));
+            cx.simulate_keystrokes("escape");
+            assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, true));
+        }
     }
 
     #[gpui::test]

@@ -10,7 +10,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use editor::{
@@ -18,18 +18,18 @@ use editor::{
     display_map::DisplayRow,
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
-    KeyContext, KeyUpEvent, Pixels, SharedString, Subscription, Task, WeakEntity, Window, actions,
-    canvas, ease_out_quint, point, px,
+    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity,
+    Focusable as _, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString,
+    Subscription, Task, WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
     drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
-    lay_sheet_again, line_cut_at,
-    reading::{ToggleReadingMode, is_reading, read},
+    lay_sheet_again, line_cut_at, note_editors,
+    reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
 use text::Selection;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -39,7 +39,7 @@ use crate::{
         self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys, window_y_below,
     },
     questions::{self, ExamQuestion, all_but},
-    storage::{ExamUnderWay, ExamsDb},
+    storage::{Differed, ExamUnderWay, ExamsDb},
     time::{left_in_words, next_day, now, seconds},
 };
 
@@ -62,6 +62,9 @@ pub(crate) const LINE: &str = "suzuri-exam-line";
 /// The sign that what is asked goes on below the page.
 pub(crate) const MORE: &str = "suzuri-exam-more";
 
+/// The sign that the statement stands above the page.
+pub(crate) const ABOVE: &str = "suzuri-exam-above";
+
 /// Beside another line at the foot, which says how to go on already.
 const MORE_FOLLOWS: &str = "more ↓";
 /// A MacBook has no key of its own for a page down.
@@ -69,6 +72,12 @@ const REST: &str = if cfg!(target_os = "macos") {
     "**Fn+Down** shows the rest."
 } else {
     "**Page Down** shows the rest."
+};
+/// Where a question stands alone, since what is given for it does not fit above it.
+const STATEMENT: &str = if cfg!(target_os = "macos") {
+    "**Fn+Up** shows the statement."
+} else {
+    "**Page Up** shows the statement."
 };
 /// Where a line stands at the foot during an exam.
 pub(crate) const SLOT: &str = "suzuri-exam-slot";
@@ -78,15 +87,21 @@ const KEY_CONTEXT: &str = "markdown_exam";
 
 /// Pressed for longer than this, Space is held.
 pub(crate) const HOLD: Duration = Duration::from_millis(220);
+/// Whoever typed a letter less than this ago is still typing.
+const TYPING: Duration = Duration::from_millis(1200);
 /// The flame moves by about a pixel at a time.
 const STEPS_OF_THREAD: u32 = 600;
 const SHORTEST_STEP: Duration = Duration::from_secs(3);
 const LONGEST_STEP: Duration = Duration::from_secs(30);
 /// Over the last minute the flame sinks into the end of its thread.
 const FLAME_SINKS: f32 = 60.;
+/// For so long after its end an exam is there also when midnight has passed.
+const SECONDS_IT_STAYS: i64 = 4 * 60 * 60;
 const LINE_STAYS: Duration = Duration::from_secs(5);
 const AROUND_PAPER: Pixels = px(10.);
 const FRAMES_TO_SETTLE: usize = 4;
+/// The line that says where the statement is comes after the first of them, and takes room.
+const FRAMES_TO_BRING_QUESTION: usize = 6;
 /// What the thread and a line of words take there, one above the other.
 const ROOM_AT_FOOT: Pixels = px(140.);
 
@@ -98,14 +113,15 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    fn left(&self, cx: &App) -> Duration {
-        let gone = now(cx).duration_since(self.started_at).unwrap_or_default();
-        self.length.saturating_sub(gone)
+    /// By the clock alone, which can have been put back.
+    fn gone(&self, cx: &App) -> Duration {
+        now(cx).duration_since(self.started_at).unwrap_or_default()
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
+    #[default]
     Running,
     /// The thread has burned down, and the last question still shows.
     Over,
@@ -122,6 +138,8 @@ enum Line {
     HowToMark,
     ComesTomorrow,
     NoAnswer,
+    /// Something was typed, and there is no place for it.
+    OnPaper,
 }
 
 impl Line {
@@ -133,8 +151,19 @@ impl Line {
             Self::HowToMark => "**Tab** if yours was different. **Space** goes on.",
             Self::ComesTomorrow => "Tomorrow the note opens here.",
             Self::NoAnswer => "The note has no answer to this one.",
+            Self::OnPaper => "Answer on paper. **Space** goes on.",
         }
     }
+}
+
+/// How far an exam has come.
+#[derive(Default)]
+struct Reached {
+    current: usize,
+    stage: Stage,
+    compared: BTreeSet<usize>,
+    differed: BTreeSet<usize>,
+    is_held_back: bool,
 }
 
 /// Space, from when it goes down until it comes up.
@@ -157,8 +186,13 @@ struct Exam {
     is_lost: bool,
     current: usize,
     timing: Timing,
+    /// The most time that was seen to have gone, and when that was.
+    seen: (Duration, Instant),
     stage: Stage,
     line: Option<Line>,
+    /// The questions whose answers have been on the page.
+    compared: BTreeSet<usize>,
+    /// Those of them whose answer was not the reader's.
     differed: BTreeSet<usize>,
     /// After the exam: the question that showed is gone from the text, and the answer of the one
     /// that stands there now stays off the page until the reader asks for it.
@@ -166,15 +200,30 @@ struct Exam {
     /// The answer on the page was just covered or uncovered, which is seen to happen.
     paper_moves: bool,
     press: Option<Press>,
+    /// When a letter was typed last.
+    typed_at: Option<Instant>,
     /// Whether the note shows it. The window can turn to writing in the meantime.
     is_on_page: bool,
     place_before: Place,
+    /// Where the note is, which can have another column in another window.
+    window: AnyWindowHandle,
     _clock: Option<Task<()>>,
     /// Keeps the computer from falling asleep.
     _awake: Option<Task<()>>,
 }
 
 impl Exam {
+    /// Never less than was seen before, whatever becomes of the clock.
+    fn gone(&self, cx: &App) -> Duration {
+        let (seen, at) = self.seen;
+        let since = cx.background_executor().now().saturating_duration_since(at);
+        self.timing.gone(cx).max(seen + since)
+    }
+
+    fn left(&self, cx: &App) -> Duration {
+        self.timing.length.saturating_sub(self.gone(cx))
+    }
+
     fn question(&self) -> Option<&ExamQuestion> {
         self.questions.get(self.current)
     }
@@ -185,6 +234,20 @@ impl Exam {
 
     fn has_answer_on_page(&self) -> bool {
         self.shows_answer() && !self.is_held_back
+    }
+
+    /// What this question asks of its own, when what is given above that was on the page for the
+    /// question before as well.
+    fn own_part(&self) -> Option<Range<usize>> {
+        let question = self.question()?;
+        let before = self.questions.get(self.current.checked_sub(1)?)?;
+        let part = question
+            .shown
+            .iter()
+            .find(|part| part.end > question.named_at)?;
+        let start = part.start.max(question.named_at);
+        (before.starts_at() == question.starts_at() && start > question.starts_at())
+            .then(|| start..question.asked_until())
     }
 
     /// Takes the questions as the note has them after text from elsewhere. Which one is asked,
@@ -221,11 +284,9 @@ impl Exam {
                 self.paper_moves = false;
             }
         }
-        self.differed = self
-            .differed
-            .iter()
-            .filter_map(|index| found(*index))
-            .collect();
+        for questions in [&mut self.compared, &mut self.differed] {
+            *questions = questions.iter().filter_map(|index| found(*index)).collect();
+        }
     }
 }
 
@@ -406,18 +467,31 @@ pub(crate) fn begin(
     editor: &mut Editor,
     questions: Vec<ExamQuestion>,
     timing: Timing,
-    current: usize,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    take_up(editor, questions, timing, Reached::default(), window, cx);
+}
+
+fn take_up(
+    editor: &mut Editor,
+    questions: Vec<ExamQuestion>,
+    timing: Timing,
+    reached: Reached,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
-    let current = current.min(questions.len().saturating_sub(1));
-    let awake = cx.prevent_idle_sleep("A practice exam is under way");
-    let awake = cx.spawn(async move |_, _| {
-        if let Some(_guard) = awake.await.log_err() {
-            std::future::pending::<()>().await;
-        }
+    let seen = (timing.gone(cx), cx.background_executor().now());
+    let current = reached.current.min(questions.len().saturating_sub(1));
+    let awake = (reached.stage == Stage::Running).then(|| {
+        let awake = cx.prevent_idle_sleep("A practice exam is under way");
+        cx.spawn(async move |_, _| {
+            if let Some(_guard) = awake.await.log_err() {
+                std::future::pending::<()>().await;
+            }
+        })
     });
     let Some(exams) = editor.addon_mut::<Exams>() else {
         return;
@@ -429,16 +503,20 @@ pub(crate) fn begin(
         is_lost: false,
         current,
         timing,
-        stage: Stage::Running,
+        seen,
+        stage: reached.stage,
         line: None,
-        differed: BTreeSet::new(),
-        is_held_back: false,
+        compared: reached.compared,
+        differed: reached.differed,
+        is_held_back: reached.is_held_back,
         paper_moves: false,
         press: None,
+        typed_at: None,
         is_on_page: true,
         place_before,
+        window: window.window_handle(),
         _clock: None,
-        _awake: Some(awake),
+        _awake: awake,
     });
     if tick(editor, cx) {
         let clock = run_clock(timing, window, cx);
@@ -446,6 +524,8 @@ pub(crate) fn begin(
             exam._clock = Some(clock);
         }
     }
+    say_about_answer(editor);
+    note_compared(editor, cx);
     keep_under_way(editor, cx);
     show(editor, true, window, cx);
 }
@@ -455,9 +535,8 @@ fn run_clock(timing: Timing, window: &Window, cx: &mut Context<Editor>) -> Task<
     let step = (timing.length / STEPS_OF_THREAD).clamp(SHORTEST_STEP, LONGEST_STEP);
     cx.spawn_in(window, async move |editor, cx| {
         loop {
-            let Ok(left) = editor.read_with(cx, |_, cx| timing.left(cx)) else {
-                return;
-            };
+            let left = editor.read_with(cx, |editor, cx| Some(exam(editor)?.left(cx)));
+            let Ok(Some(left)) = left else { return };
             cx.background_executor()
                 .timer(left.clamp(Duration::from_millis(1), step))
                 .await;
@@ -470,14 +549,22 @@ fn run_clock(timing: Timing, window: &Window, cx: &mut Context<Editor>) -> Task<
 
 /// Returns whether there is time left.
 fn tick(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
-    let Some(exam) = exam_mut(editor).filter(|exam| exam.stage == Stage::Running) else {
+    let gone_now = exam(editor).map(|exam| (exam.gone(cx), exam.timing.gone(cx)));
+    let now = cx.background_executor().now();
+    let running = exam_mut(editor).filter(|exam| exam.stage == Stage::Running);
+    let Some((exam, (gone, by_clock))) = running.zip(gone_now) else {
         return false;
     };
-    let is_over = exam.timing.left(cx).is_zero();
+    exam.seen = (gone, now);
+    let is_over = gone >= exam.timing.length;
     if is_over {
         exam.stage = Stage::Over;
         exam.line = None;
         exam._awake = None;
+    }
+    if gone > by_clock + SHORTEST_STEP {
+        // For a restart, which has nothing but the clock.
+        keep_under_way(editor, cx);
     }
     cx.notify();
     !is_over
@@ -522,8 +609,65 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
         editor.set_scroll_position(point(0., 0.), window, cx);
         if shows_answer {
             bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
+        } else {
+            bring_question_over_frames(FRAMES_TO_BRING_QUESTION, cx.weak_entity(), window);
         }
     }
+}
+
+fn bring_question_over_frames(frames: usize, editor: WeakEntity<Editor>, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        let Some(note) = editor.upgrade() else {
+            return;
+        };
+        // Page Up leads away from there.
+        if frames > 0 && !is_page_on_its_way(note.read(cx)) {
+            bring_question(&note, window, cx);
+            bring_question_over_frames(frames - 1, editor, window);
+        }
+    });
+}
+
+/// Moves the page up when a question does not fit on it below its statement, which has been read
+/// for the question before. The end of the statement stays above it, from a whole line on.
+fn bring_question(note: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    let Some(part) = exam(note.read(cx))
+        .filter(|exam| exam.is_on_page && !exam.is_lost && !exam.has_answer_on_page())
+        .and_then(Exam::own_part)
+    else {
+        return;
+    };
+    let Some(bounds) = note.read(cx).last_bounds().copied() else {
+        return;
+    };
+    let is_moved = note.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
+    let cut = line_cut_at(note, bounds.top() + px(1.), cx).filter(|_| is_moved);
+    note.update(cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        let snapshot = map.buffer_snapshot();
+        let start = snapshot.anchor_after(MultiBufferOffset(part.start));
+        let end = snapshot.anchor_before(MultiBufferOffset(part.end));
+        let top = editor.window_y_of_text(start, &map, window, cx);
+        let bottom = window_y_below(editor, end, &map, window, cx);
+        let Some((top, bottom)) = top.zip(bottom) else {
+            return;
+        };
+        let foot = editor
+            .addon::<Exams>()
+            .map_or(px(0.), |exams| exams.foot_height.get());
+        let free = bounds.bottom() - foot - bottom;
+        // Room for the line that would be cut at the top.
+        let line = (top.end - top.start) * 1.2;
+        let by = match cut {
+            _ if free < px(0.) => free - line,
+            Some(cut) if cut <= free => cut,
+            _ => return,
+        };
+        let y = (top.start + by).max(bounds.top());
+        if (y - top.start).abs() > px(1.) {
+            editor.scroll_text_to_window_y(start, y, cx);
+        }
+    });
 }
 
 /// What stands above the answer has its height only once it is drawn, and some of it is drawn only
@@ -581,12 +725,33 @@ fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Con
     exam.current = question;
     exam.paper_moves = false;
     exam.is_held_back = false;
-    let has_answer = exam
-        .question()
-        .is_some_and(|question| !question.answer.is_empty());
-    exam.line = (exam.shows_answer() && !has_answer).then_some(Line::NoAnswer);
+    say_about_answer(editor);
+    note_compared(editor, cx);
     keep_under_way(editor, cx);
     show(editor, true, window, cx);
+}
+
+/// Says that a question has no answer, or how to mark one before the first is marked.
+fn say_about_answer(editor: &mut Editor) {
+    let Some(exam) = exam_mut(editor) else { return };
+    let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+    let is_first = exam.compared.is_empty();
+    exam.line = match exam.stage {
+        Stage::Answers if !has_answer => Some(Line::NoAnswer),
+        Stage::Answers if is_first => Some(Line::HowToMark),
+        _ => None,
+    };
+}
+
+/// What is kept from another exam about the question on the page is over once its answer shows.
+fn note_compared(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.has_answer_on_page()) else {
+        return;
+    };
+    let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+    if has_answer && exam.compared.insert(exam.current) {
+        keep_differed(editor, cx);
+    }
 }
 
 fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Context<Editor>) {
@@ -610,6 +775,8 @@ fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
     if exam.is_held_back && has_answer {
         exam.is_held_back = false;
+        note_compared(editor, cx);
+        keep_under_way(editor, cx);
         show(editor, false, window, cx);
         bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
         cx.notify();
@@ -632,13 +799,7 @@ fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     exam.stage = Stage::Answers;
     exam._clock = None;
     exam._awake = None;
-    forget_under_way(editor, cx);
-    // What differed the last time has been asked again now.
-    keep_differed(editor, cx);
     go_to(editor, 0, window, cx);
-    if let Some(exam) = exam_mut(editor) {
-        exam.line.get_or_insert(Line::HowToMark);
-    }
 }
 
 fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -658,38 +819,70 @@ fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
     cx.notify();
 }
 
-/// Gives the page back as it was.
+/// Ends the exam, in the other columns that have the note too.
 fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    give_page_back(editor, window, cx);
+    forget_under_way(editor, cx);
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return;
+    };
+    // Once this one is no longer in an update.
+    cx.defer(move |cx| {
+        for other in note_editors(cx) {
+            let note = other.read(cx);
+            let is_same = note.buffer().read(cx).as_singleton().as_ref() == Some(&buffer);
+            let Some(exam) = exam(note).filter(|_| is_same) else {
+                continue;
+            };
+            exam.window
+                .update(cx, |_, window, cx| {
+                    other.update(cx, |other, cx| give_page_back(other, window, cx))
+                })
+                .log_err();
+        }
+    });
+}
+
+/// Puts the page back as it was before the exam.
+fn give_page_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(exam) = editor
         .addon_mut::<Exams>()
         .and_then(|exams| exams.exam.take())
     else {
         return;
     };
-    forget_under_way(editor, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);
     // After the cursor is back, which would otherwise be under the sheet.
     lay_sheet_again(editor, window, cx);
+    follow_window(editor, window, cx);
 }
 
 // --- What is kept ---
 
 fn keep_under_way(editor: &Editor, cx: &App) {
-    let Some(exam) = exam(editor).filter(|exam| !exam.shows_answer()) else {
-        return;
-    };
+    let Some(exam) = exam(editor) else { return };
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
-    let started_at = seconds(exam.timing.started_at);
-    let length = exam.timing.length.as_secs() as i64;
-    let question = exam.current as i64;
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let row = exam.question().map(|it| row_named_at(it, &snapshot));
+    let answers = match exam.stage {
+        Stage::Running | Stage::Over => 0,
+        Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
+    };
+    let gone = exam.gone(cx).as_secs() as i64;
+    let under_way = ExamUnderWay {
+        // As if it had begun by the clock as it is now.
+        started_at: seconds(exam.timing.started_at).min(seconds(now(cx)) - gone),
+        seconds: exam.timing.length.as_secs() as i64,
+        question: exam.current as i64,
+        asked: row.and_then(|row| LineMark::at(&snapshot.text(), row)),
+        answers,
+    };
     db::write_and_log(cx, move || async move {
-        database
-            .save_under_way(path, started_at, length, question)
-            .await
+        database.save_under_way(path, under_way).await
     });
 }
 
@@ -699,6 +892,11 @@ fn forget_under_way(editor: &Editor, cx: &App) {
     }
 }
 
+fn row_named_at(question: &ExamQuestion, snapshot: &MultiBufferSnapshot) -> u32 {
+    let named_at = MultiBufferOffset(question.named_at);
+    named_at.to_point(snapshot).row
+}
+
 fn keep_differed(editor: &Editor, cx: &App) {
     let Some(exam) = exam(editor) else { return };
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
@@ -706,17 +904,20 @@ fn keep_differed(editor: &Editor, cx: &App) {
     };
     let text = editor.text(cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let differed = exam
-        .differed
-        .iter()
-        .filter_map(|index| {
-            let named_at = MultiBufferOffset(exam.questions.get(*index)?.named_at);
-            LineMark::at(&text, named_at.to_point(&snapshot).row)
-        })
+    let row = |index: &usize| {
+        let question = exam.questions.get(*index)?;
+        Some(row_named_at(question, &snapshot))
+    };
+    let compared = exam.compared.iter().filter_map(row).collect();
+    let differed = exam.differed.iter().filter_map(row);
+    let differed = differed
+        .filter_map(|row| LineMark::at(&text, row))
         .collect();
     let due_at = next_day(seconds(now(cx)));
     db::write_and_log(cx, move || async move {
-        database.replace_differed(path, differed, due_at).await
+        database
+            .replace_differed(path, text, compared, differed, due_at)
+            .await
     });
 }
 
@@ -743,7 +944,7 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
                 return;
             }
             if let Some(under_way) = under_way
-                && resume(editor, under_way, window, cx)
+                && resume(editor, under_way, &differed, window, cx)
             {
                 return;
             }
@@ -757,6 +958,7 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
 fn resume(
     editor: &mut Editor,
     under_way: ExamUnderWay,
+    kept: &[Differed],
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
@@ -765,21 +967,59 @@ fn resume(
             + Duration::from_secs(under_way.started_at.max(0) as u64),
         length: Duration::from_secs(under_way.seconds.max(0) as u64),
     };
-    let is_of_today = seconds(now(cx)) < next_day(under_way.started_at);
-    let questions = questions::find(&editor.text(cx));
-    if questions.is_empty() || (timing.left(cx).is_zero() && !is_of_today) {
+    // An exam can begin on one day and end on the next.
+    let ends_at = under_way.started_at + under_way.seconds;
+    let is_of_today = seconds(now(cx)) < next_day(ends_at).max(ends_at + SECONDS_IT_STAYS);
+    let shows_answers = under_way.answers > 0;
+    let is_asked = !shows_answers && timing.gone(cx) < timing.length;
+    let text = editor.text(cx);
+    let questions = questions::find(&text);
+    if questions.is_empty() || (!is_asked && !is_of_today) {
         forget_under_way(editor, cx);
         return false;
     }
     read(editor, window, cx);
-    let current = under_way.question.max(0) as usize;
-    begin(editor, questions, timing, current, window, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    // The number of a question changes with the note.
+    let index_of = |asked: &LineMark| {
+        let row = asked.find(&text)?;
+        let mut questions = questions.iter();
+        questions.position(|question| row_named_at(question, &snapshot) == row)
+    };
+    let number = under_way.question.max(0) as usize;
+    let found = under_way.asked.as_ref().map(index_of);
+    let mut reached = Reached {
+        current: found.flatten().unwrap_or(number).min(questions.len() - 1),
+        ..Reached::default()
+    };
+    if shows_answers {
+        let answers = (under_way.answers as usize + reached.current).saturating_sub(number);
+        reached.stage = Stage::Answers;
+        reached.compared = (0..answers.min(questions.len()))
+            .filter(|index| {
+                questions
+                    .get(*index)
+                    .is_some_and(|it| !it.answer.is_empty())
+            })
+            .collect();
+        // Where another question stands now, nobody has asked for its answer yet.
+        let is_new = found == Some(None) || !reached.compared.contains(&reached.current);
+        reached.is_held_back = is_new;
+        // What was marked in this exam. What is kept from another is about answers to come.
+        reached.differed = kept
+            .iter()
+            .filter(|differed| differed.due_at > under_way.started_at)
+            .filter_map(|differed| index_of(&differed.asked))
+            .filter(|index| reached.compared.contains(index))
+            .collect();
+    }
+    take_up(editor, questions, timing, reached, window, cx);
     true
 }
 
 fn ask_again(
     editor: &mut Editor,
-    differed: Vec<crate::storage::Differed>,
+    differed: Vec<Differed>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -792,9 +1032,9 @@ fn ask_again(
         .filter(|differed| differed.due_at <= now)
         .filter_map(|differed| {
             let row = differed.asked.find(&text)?;
-            let question = questions.iter().find(|question| {
-                MultiBufferOffset(question.named_at).to_point(&snapshot).row == row
-            })?;
+            let question = questions
+                .iter()
+                .find(|question| row_named_at(question, &snapshot) == row)?;
             Some((question, differed))
         })
         .min_by_key(|(question, _)| question.named_at);
@@ -950,6 +1190,14 @@ pub(crate) fn register(
                     }
                 }
             });
+            window.on_key_event({
+                let weak_editor = weak_editor.clone();
+                move |event: &KeyDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && types_a_sign(&event.keystroke) {
+                        weak_editor.update(cx, say_where_to_answer).log_err();
+                    }
+                }
+            });
             let weak_editor = weak_editor.clone();
             window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
@@ -962,11 +1210,39 @@ pub(crate) fn register(
     ]
 }
 
+/// Whether it would write something other than a space.
+fn types_a_sign(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    let is_command = modifiers.control || modifiers.platform || modifiers.function;
+    let types = |text: &String| text.chars().any(|c| !c.is_whitespace() && !c.is_control());
+    !is_command && keystroke.key_char.as_ref().is_some_and(types)
+}
+
+/// For who begins to type an answer.
+fn say_where_to_answer(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
+    let Some(exam) = exam_mut(editor) else { return };
+    exam.typed_at = Some(now);
+    if exam.stage == Stage::Running && exam.line != Some(Line::OnPaper) {
+        exam.line = Some(Line::OnPaper);
+        cx.notify();
+    }
+}
+
 /// A key that is held down comes again and again, and counts once.
 fn press(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
     let Some(exam) = exam_mut(editor).filter(|exam| exam.press.is_none()) else {
         return;
     };
+    // The space between two words that somebody types.
+    if exam
+        .typed_at
+        .is_some_and(|typed_at| now.saturating_duration_since(typed_at) < TYPING)
+    {
+        exam.press = Some(Press::Spent);
+        return;
+    }
     let hold = (exam.stage == Stage::Running).then(|| {
         cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(HOLD).await;
@@ -1087,6 +1363,7 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
         exam.follow_text(&asked, &questions, &asks);
     } else {
         exam.current = exam.current.min(questions.len() - 1);
+        exam.compared.retain(|index| *index < questions.len());
         exam.differed.retain(|index| *index < questions.len());
     }
     exam.asked = asks;
@@ -1121,6 +1398,10 @@ impl PageLayer for ExamLayer {
         true
     }
 
+    fn keeps_reading(&self) -> bool {
+        true
+    }
+
     fn draw(
         &self,
         page: &TextOverlayContext,
@@ -1145,7 +1426,7 @@ impl PageLayer for ExamLayer {
             };
         };
 
-        let left = exam.timing.left(cx);
+        let left = exam.left(cx);
         let burned = 1. - left.as_secs_f32() / exam.timing.length.as_secs_f32().max(1.);
         let thread = Thread::new(
             &exam.questions,
@@ -1182,6 +1463,9 @@ impl PageLayer for ExamLayer {
 
         let (foot_height, line_height) = (exams.foot_height.clone(), exams.line_height.clone());
         let part_asked = part_asked(editor.read(cx));
+        let is_below_statement = !exam.has_answer_on_page()
+            && exam.own_part().is_some()
+            && editor.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
         // Nothing but the thread is there without a line.
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
         let top_without = top_of_line + line_height.get();
@@ -1208,9 +1492,13 @@ impl PageLayer for ExamLayer {
                 });
                 Some(h_flex().gap_6().child(said.min_w_0()).children(more))
             }
-            None => is_more.then(|| {
+            None if is_more => {
                 let rest = line_of_keys(REST, cx).debug_selector(|| MORE.into());
-                h_flex().child(rest)
+                Some(h_flex().child(rest))
+            }
+            None => is_below_statement.then(|| {
+                let above = line_of_keys(STATEMENT, cx).debug_selector(|| ABOVE.into());
+                h_flex().child(above)
             }),
         };
         let has_foot = line.is_some() || lying.is_some();

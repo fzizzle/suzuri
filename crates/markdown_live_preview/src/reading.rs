@@ -22,6 +22,7 @@ mod screens;
 mod search;
 mod settling;
 pub(crate) mod table;
+mod writing_pages;
 
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
@@ -34,7 +35,10 @@ use gpui::{
 };
 use multi_buffer::Anchor;
 
-use crate::{LivePreviewAddon, MarkdownLivePreviewSettings, column, recompute, set_callout_parent};
+use crate::{
+    LivePreviewAddon, MarkdownLivePreviewSettings, column, page_layer, recompute,
+    set_callout_parent,
+};
 use settings::Settings as _;
 use workspace::Workspace;
 
@@ -45,7 +49,8 @@ pub(crate) use behaviour::{
 };
 pub use callout::{CalloutLook, callout_look};
 pub use chosen_row::{
-    MeantBy, RowMeant, choose_row, chosen_row, let_go_of_row, row_meant, was_pressed_when_chosen,
+    MeantBy, RowMeant, choose_row, chosen_row, default_study_row, let_go_of_row, row_for_study,
+    row_meant, was_pressed_when_chosen,
 };
 pub(crate) use chosen_row::{follow_sheet, register as register_row};
 pub(crate) use edge::{covered, draw as draw_edge, forget_screens, register as register_edge};
@@ -177,6 +182,7 @@ pub(crate) struct NoteReading {
     page: page::PageState,
     pub(crate) book: book::Book,
     edge: edge::Edge,
+    turned_pages: writing_pages::TurnedPages,
     pub(crate) chosen_row: chosen_row::ChosenRow,
 }
 
@@ -255,6 +261,14 @@ pub fn on_active_window_changed(cx: &mut App, changed: impl Fn(&mut App) + 'stat
         .detach();
     })
     .detach();
+}
+
+/// The keys that turn the page of a note that is written.
+pub(crate) fn register_page_keys(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+) -> [Subscription; 2] {
+    writing_pages::register(editor, cx)
 }
 
 /// Makes a note follow its window.
@@ -346,6 +360,14 @@ pub fn read(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
     }
 }
 
+/// Draws a note the way its window has it now, if a layer kept it from that until here. See
+/// [`crate::PageLayer::keeps_reading`].
+pub fn follow_window(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if is_behind(editor, cx) {
+        follow(editor, window, cx);
+    }
+}
+
 /// Switches the window of a note between reading and writing.
 fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(addon) = editor
@@ -416,7 +438,9 @@ fn should_read(addon: &LivePreviewAddon, cx: &App) -> bool {
     if let Some(parent) = &addon.callout {
         return parent.reading;
     }
-    is_note(addon) && addon.reading.opened_to_write != Some(true) && follows_reading(addon, cx)
+    is_note(addon)
+        && (page_layer::keeps_reading(addon)
+            || addon.reading.opened_to_write != Some(true) && follows_reading(addon, cx))
 }
 
 fn is_behind(editor: &Editor, cx: &App) -> bool {

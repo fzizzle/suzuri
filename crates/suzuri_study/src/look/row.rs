@@ -3,7 +3,8 @@
 //! height on the page decide.
 
 use markdown_live_preview::{
-    MeantBy, RowMeant, Thing, ThingKind, bounds_of, choose_row, chosen_row, row_meant,
+    MeantBy, RowMeant, Thing, ThingKind, book_step, bounds_of, choose_row, chosen_row, row_meant,
+    thing_containing,
 };
 
 use super::{
@@ -73,7 +74,40 @@ fn is_noted(study: &Study, row: &Thing, bytes: &Range<usize>) -> bool {
 
 impl NoteStudy {
     pub(super) fn row_meant(&self, window: &Window, cx: &App) -> Option<RowMeant> {
-        row_meant(&self.editor.upgrade()?, window, cx)
+        let editor = self.editor.upgrade()?;
+        let meant = row_meant(&editor, window, cx)?;
+        let formula = self.formula_of_words(&meant, &editor, window, cx);
+        Some(match formula {
+            Some(row) => RowMeant { row, ..meant },
+            None => meant,
+        })
+    }
+
+    /// Set like a book, the words of a step and its formula are one step: where nothing is noted
+    /// about the words themselves, they mean the formula.
+    fn formula_of_words(
+        &self,
+        meant: &RowMeant,
+        editor: &Entity<Editor>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Thing> {
+        if meant.row.kind != ThingKind::Text {
+            return None;
+        }
+        let formula = book_step(editor, &meant.row, cx)?.formula;
+        let bytes = bytes_of(&meant.row, editor, cx);
+        let mut study = self.study.iter();
+        let source = self.from_elsewhere.source.as_ref();
+        let has_own = study.any(|study| is_noted(study, &meant.row, &bytes))
+            || source.is_some_and(|source| {
+                let line = self.line_elsewhere_in(meant, source.as_ref(), window, cx);
+                line.is_some()
+            });
+        if has_own {
+            return None;
+        }
+        thing_containing(editor, formula..formula, cx)
     }
 
     /// Where the row that is chosen begins.

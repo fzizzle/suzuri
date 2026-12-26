@@ -238,12 +238,21 @@ impl<'a> Desk<'a> {
         opened.expect("it was opened").partner.is_only_handle()
     }
 
+    /// Nothing before a session is open, which the first question does.
     fn asked(&self) -> Vec<(TurnId, String)> {
-        let asked = self.session().partner.asked();
+        let opened = self.outside.borrow().opened.last().cloned();
+        let asked = opened.map_or(Vec::new(), |opened| opened.partner.asked());
         asked
             .into_iter()
             .map(|(turn, message)| (turn, text_of(&message)))
             .collect()
+    }
+
+    /// How many questions were asked in all the sessions there were.
+    fn questions(&self) -> usize {
+        let outside = self.outside.borrow();
+        let opened = outside.opened.iter();
+        opened.map(|opened| opened.partner.asked().len()).sum()
     }
 
     fn event(&mut self, event: PartnerEvent) {
@@ -819,12 +828,14 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
                 heard: None,
             },
         },
-        Output::StopPartner,
+        // Only a session that has received a question knows the line numbers.
         Output::MoveLine(At {
             note: None,
             line: "5".parse().expect("the label of a line"),
             area: None,
         }),
+        Output::StopPartner,
+        Output::Open,
         Output::Show(Show::Question("Why?".into())),
         Output::Show(Show::Sentence(sentence.clone())),
         Output::Show(Show::Cut(sentence.clone())),
@@ -856,8 +867,9 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
             Output::Listen(_) | Output::GoesOn | Output::Say { .. } | Output::StopSound => {}
             Output::Microphone(_) => assert_eq!(look(&mut desk), None, "{story}"),
             Output::Open => {
-                assert_eq!(sessions, 2, "{story}");
-                assert!(desk.is_dropped(0), "{story}");
+                // The next one gets the note with its first question.
+                assert_eq!(sessions, desk.questions(), "{story}");
+                assert!((0..sessions).all(|session| desk.is_dropped(session)));
             }
             Output::Ask { turn, question } => {
                 let (asked, text) = desk.asked().pop().expect("it was asked");
@@ -1314,7 +1326,7 @@ fn ask_about_what_is_kept(desk: &mut Desk, kept: &str) -> String {
 }
 
 #[gpui::test]
-async fn test_what_an_exam_keeps_is_covered_for_the_partner(cx: &mut TestAppContext) {
+async fn test_an_exam_keeps_the_question_from_the_partner(cx: &mut TestAppContext) {
     let mut desk = talk_about_the_beam(cx).await;
     desk.cx.dispatch_action(suzuri_clock::AnExam);
     draw(desk.cx);
@@ -1344,8 +1356,10 @@ async fn test_what_an_exam_keeps_is_covered_for_the_partner(cx: &mut TestAppCont
         !is_kept(*on_screen.start()) && !is_kept(*on_screen.end()),
         "{on_screen:?}"
     );
-    let message = ask_about_what_is_kept(&mut desk, "namely-1");
-    assert!(message.contains("Covered: "), "{message}");
+    desk.ask_for(UserRequest::End);
+    desk.write("And now?");
+    assert_eq!(desk.sessions(), 1);
+    assert_eq!(desk.questions(), 1);
 }
 
 #[gpui::test]
@@ -1366,4 +1380,34 @@ async fn test_what_the_covers_of_a_sheet_keep_is_covered_for_the_partner(cx: &mu
     );
     let message = ask_about_what_is_kept(&mut desk, "namely-2");
     assert!(message.contains("Covered: line"), "{message}");
+}
+
+#[gpui::test]
+async fn an_exam_blocks_an_existing_talk(cx: &mut TestAppContext) {
+    let mut desk = talk_about_the_beam(cx).await;
+    desk.cx.dispatch_action(suzuri_clock::AnExam);
+    draw(desk.cx);
+    desk.cx.simulate_keystrokes("enter");
+    draw(desk.cx);
+    assert!(
+        desk.note
+            .read_with(desk.cx, |note, _| suzuri_clock::is_under_way(note))
+    );
+    desk.write("What is the answer?");
+    assert_eq!(desk.questions(), 1);
+    assert_eq!(desk.sessions(), 1);
+}
+
+#[gpui::test]
+async fn a_voice_edit_is_filtered_before_the_next_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.change("slowly", "quickly %%secret%% /srv/secret/a");
+    desk.write("And now?");
+    let (_, question) = desk.asked().pop().expect("another question");
+    assert!(
+        question.contains("quickly") && !question.contains("secret"),
+        "{question}"
+    );
 }

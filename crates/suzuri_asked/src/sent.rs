@@ -6,7 +6,11 @@
 
 use std::{collections::VecDeque, ops::Range};
 
-use suzuri_study::one_line;
+use suzuri_study::{
+    one_line,
+    outgoing::{self, Change, fragment, written},
+    parts::plain,
+};
 
 use crate::{
     agent::{About, AgentQuestion},
@@ -29,10 +33,12 @@ pub(crate) fn question(
     at: usize,
     covered: &[Range<usize>],
 ) -> AgentQuestion {
-    let changes = changes(reading, covered);
+    let changes = outgoing::changes(&reading.text, &reading.study.formulas, covered);
     AgentQuestion {
         about: match sign {
-            Some(tex) => About::Sign { tex },
+            Some(tex) => About::Sign {
+                tex: cut(&outgoing::sign(&tex), MOST_ROW).to_string(),
+            },
             None => About::Row,
         },
         row: row(reading, &changes, at),
@@ -40,18 +46,13 @@ pub(crate) fn question(
     }
 }
 
-/// A piece of the note, and what is sent in its place.
-type Change = (Range<usize>, String);
-
 /// The row of a formula in dollars, or the line of text.
 fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
     let text = &reading.text;
-    if let Some(row) = reading.row_at(at)
-        && reading.study.formulas[row.formula].display
-    {
-        return format!("$${}$$", one_line(&text[row.range.clone()]));
-    }
-    let line = line_around(text, at);
+    let formula = reading
+        .row_at(at)
+        .filter(|row| reading.study.formulas[row.formula].display);
+    let line = formula.map_or_else(|| line_around(text, at), |row| row.range.clone());
     let around = if line.len() <= MOST_ROW {
         line
     } else {
@@ -60,7 +61,13 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
         let end = text.floor_char_boundary(at + MOST_ROW / 2);
         start.max(line.start)..end.min(line.end)
     };
-    one_line(&written(text, changes, around))
+    let words = one_line(&written(text, changes, around));
+    let words = cut(&words, MOST_ROW);
+    if formula.is_some() {
+        format!("$${words}$$")
+    } else {
+        words.to_string()
+    }
 }
 
 fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
@@ -70,11 +77,31 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
     let own = own.saturating_sub(1);
 
     let mut top = String::new();
-    let headings = reading.titles_above(at).join(" > ");
+    let headings = reading.headings_above(at).into_iter();
+    let headings = headings
+        .map(|heading| plain(one_line(&written(text, changes, heading)).trim_end_matches('#')))
+        .map(|heading| heading.trim().to_string())
+        .filter(|heading| !heading.is_empty())
+        .collect::<Vec<_>>()
+        .join(" > ");
     if !headings.is_empty() {
         top += &format!("Under: {}\n\n", cut(&headings, MOST_HEADINGS));
     }
-    let names = reading.names_list();
+    // Omissions can overlap. At each start remember the furthest end so a
+    // short link under a long sheet cannot make the rest of the sheet visible.
+    let mut end = 0;
+    let hidden = changes
+        .iter()
+        .map(|(range, _)| {
+            end = end.max(range.end);
+            range.start..end
+        })
+        .collect::<Vec<_>>();
+    let names = reading.names_list(|sign| {
+        let before = hidden.partition_point(|range| range.start < sign.end);
+        before == 0 || hidden[before - 1].end <= sign.start
+    });
+    let names = fragment(&names);
     if !names.is_empty() {
         top += &format!("Names:\n{}\n\n", cut(&names, MOST_NAMES));
     }
@@ -170,165 +197,4 @@ fn around(above: &str, below: &str, most: usize) -> String {
         }
     }
     Vec::from(lines).join("\n")
-}
-
-/// A part of the note as it is sent.
-fn written(text: &str, changes: &[Change], range: Range<usize>) -> String {
-    let mut sent = String::new();
-    let mut at = range.start;
-    for (piece, instead) in changes {
-        if piece.end <= at {
-            continue;
-        }
-        if piece.start >= range.end {
-            break;
-        }
-        if piece.start >= at {
-            sent += &text[at..piece.start];
-            sent += instead;
-        }
-        at = piece.end;
-    }
-    if at < range.end {
-        sent += &text[at..range.end];
-    }
-    let mut lines: Vec<&str> = Vec::new();
-    for line in sent.lines().map(str::trim_end) {
-        if !line.is_empty() || lines.last().is_some_and(|last| !last.is_empty()) {
-            lines.push(line);
-        }
-    }
-    while lines.last().is_some_and(|last| last.is_empty()) {
-        lines.pop();
-    }
-    lines.join("\n")
-}
-
-/// All that is not sent as it stands, in the order of the note.
-fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
-    let text = &reading.text;
-    let covered = covered.iter().map(|range| (range.clone(), String::new()));
-    let mut changes = covered.collect::<Vec<Change>>();
-    let mut formulas = reading.study.formulas.iter().peekable();
-    let mut at = 0;
-    if let Some(end) = end_of_properties(text) {
-        changes.push((0..end, String::new()));
-        at = end;
-    }
-    while let Some(character) = text[at..].chars().next() {
-        while formulas
-            .next_if(|formula| formula.range.start <= at)
-            .is_some()
-        {}
-        if let Some(formula) = formulas.peek() {
-            let dollars = if formula.display { 2 } else { 1 };
-            if formula.range.start == at + dollars {
-                at = formula.range.end + dollars;
-                continue;
-            }
-        }
-        let rest = &text[at..];
-        let starts_line = at == 0 || text.as_bytes()[at - 1] == b'\n';
-        if let Some(length) = length_of_code(rest).filter(|_| starts_line) {
-            changes.push((at..at + length, String::new()));
-            at += length;
-            continue;
-        }
-        let (length, instead) = match character {
-            // What is escaped begins nothing.
-            '\\' => {
-                let next = rest[1..].chars().next();
-                at += 1 + next.map_or(0, char::len_utf8);
-                continue;
-            }
-            '`' => {
-                let run = rest.len() - rest.trim_start_matches('`').len();
-                let end = rest[run..].find(&rest[..run]).map_or(0, |end| run + end);
-                at += run + end;
-                continue;
-            }
-            '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
-            '<' if rest.starts_with("<!--") => (length_to(rest, 4, "-->"), String::new()),
-            '<' if rest.starts_with("<img") => (length_to(rest, 4, ">"), String::new()),
-            '!' | '[' => match link(rest) {
-                Some(link) => link,
-                None => {
-                    at += 1;
-                    continue;
-                }
-            },
-            _ => {
-                at += character.len_utf8();
-                continue;
-            }
-        };
-        changes.push((at..at + length, instead));
-        at += length;
-    }
-    changes.sort_by_key(|(range, _)| range.start);
-    changes
-}
-
-/// Up to the end of what closes it. What nothing closes goes to the end of the note.
-fn length_to(rest: &str, from: usize, close: &str) -> usize {
-    rest[from..]
-        .find(close)
-        .map_or(rest.len(), |end| from + end + close.len())
-}
-
-fn end_of_properties(text: &str) -> Option<usize> {
-    let body = text.strip_prefix("---\n")?;
-    let mut at = text.len() - body.len();
-    for line in body.split_inclusive('\n') {
-        at += line.len();
-        if line.trim_end() == "---" {
-            return Some(at);
-        }
-    }
-    None
-}
-
-/// A block of code that begins with this line, up to the line that closes it.
-fn length_of_code(rest: &str) -> Option<usize> {
-    let written = |line: &str| line.trim_start_matches([' ', '\t', '>']).to_string();
-    let mut lines = rest.split_inclusive('\n');
-    let first = lines.next()?;
-    let opened = written(first);
-    let fence = ["```", "~~~"].into_iter().find(|f| opened.starts_with(f))?;
-    let mut length = first.len();
-    for line in lines {
-        length += line.len();
-        if written(line).starts_with(fence) {
-            break;
-        }
-    }
-    Some(length)
-}
-
-/// How long a link or a picture is, and the words it is read as.
-fn link(rest: &str) -> Option<(usize, String)> {
-    let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-    let is_picture = line.starts_with('!');
-    let inside = line.strip_prefix('!').unwrap_or(line);
-    let marks = line.len() - inside.len();
-    if let Some(inside) = inside.strip_prefix("[[") {
-        let end = inside.find("]]")?;
-        let target = &inside[..end];
-        let words = match target.rsplit_once('|') {
-            Some((_, words)) => words.to_string(),
-            // Not the folders before the name.
-            None => {
-                let name = target.rsplit('/').next().unwrap_or(target);
-                name.trim_start_matches('#').replace('#', ", ")
-            }
-        };
-        let words = if is_picture { String::new() } else { words };
-        return Some((marks + 2 + end + 2, words));
-    }
-    let inside = inside.strip_prefix('[')?;
-    let end = inside.find(']')?;
-    let address = inside[end + 1..].strip_prefix('(')?;
-    let length = marks + 1 + end + 2 + address.find(')')? + 1;
-    let words = if is_picture { "" } else { &inside[..end] };
-    Some((length, words.to_string()))
 }

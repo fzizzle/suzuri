@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use chrono::{DateTime, Local, Timelike as _};
+use chrono::{DateTime, Local, TimeDelta, Timelike as _};
 use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     App, BoxShadow, ContentMask, Context, Corners, DispatchPhase, Entity, Focusable as _,
@@ -27,6 +27,8 @@ const ARRIVE: Duration = Duration::from_millis(550);
 const HOLD: Duration = Duration::from_secs(2);
 const FADE: Duration = Duration::from_millis(700);
 const DISMISS: Duration = Duration::from_millis(120);
+/// The hour until which it is still the night of the day before.
+const NIGHT_ENDS: u32 = 4;
 
 pub(super) fn init(cx: &mut App) {
     cx.observe_new(|note: &mut Editor, window, cx: &mut Context<Editor>| {
@@ -289,7 +291,7 @@ impl PageLayer for Morning {
         let boxes = tinted_boxes(note, cx);
         let mut place = placement(page, line, step, note, &boxes, &font, size, window, cx);
         let shown = has_words.then(|| {
-            place.set_words(false, |place| {
+            place.set_words(|place| {
                 let words = Words::shape(
                     self.words.clone(),
                     place,
@@ -312,7 +314,7 @@ impl PageLayer for Morning {
                 ((words, date), height)
             })
         });
-        let (words, date) = shown.flatten().unwrap_or_default();
+        let (words, date) = shown.unwrap_or_default();
         if !matches!(state, State::Showing(_)) {
             room::give_back_soon(note, window, cx);
         } else if has_words
@@ -324,8 +326,7 @@ impl PageLayer for Morning {
                 life.upgrade()
                     .is_some_and(|life| matches!(life.state.get(), State::Showing(_)))
             };
-            let height = place.field.size.height;
-            room::make(note, line, place.step, height, is_wanted, window, cx);
+            room::make(note, line, place, is_wanted, window, cx);
         }
         let state = self.life.clone();
 
@@ -415,18 +416,49 @@ fn paint_light(
 fn date_label(when: SystemTime, now: SystemTime) -> String {
     let when = DateTime::<Local>::from(when);
     let now = DateTime::<Local>::from(now);
-    let days = now
-        .date_naive()
-        .signed_duration_since(when.date_naive())
-        .num_days();
-    let late = when.hour() >= 20 || when.hour() < 4;
-    match days {
-        0 if when.hour() < 4 && now.hour() >= 4 => "last night".into(),
+    let late = when.hour() >= 20 || when.hour() < NIGHT_ENDS;
+    // What is done after midnight belongs to the day before.
+    let day_of = |time: DateTime<Local>| {
+        let is_night = time.hour() < NIGHT_ENDS;
+        time.date_naive() - TimeDelta::days(is_night.into())
+    };
+    let day = day_of(when);
+    match (day_of(now) - day).num_days() {
         0 => "today".into(),
         1 if late => "last night".into(),
         1 => "yesterday".into(),
-        2..=6 if late => when.format("%A, late").to_string(),
-        2..=6 => when.format("%A").to_string(),
-        _ => when.format("%-d %B").to_string(),
+        2..=6 if late => day.format("%A, late").to_string(),
+        2..=6 => day.format("%A").to_string(),
+        _ => day.format("%-d %B").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    #[test]
+    fn work_after_midnight_belongs_to_the_night_before() {
+        // The 25th of January 2030 is a Friday.
+        let at = |day: u32, hour: u32| {
+            let time = Local.with_ymd_and_hms(2030, 1, day, hour, 0, 0).earliest();
+            SystemTime::from(time.expect("a time of that day"))
+        };
+        let said = [
+            date_label(at(25, 1), at(25, 9)),
+            date_label(at(24, 23), at(26, 9)),
+            date_label(at(25, 1), at(26, 9)),
+            date_label(at(25, 1), at(28, 9)),
+        ];
+        assert_eq!(
+            said,
+            [
+                "last night",
+                "Thursday, late",
+                "Thursday, late",
+                "Thursday, late"
+            ]
+        );
     }
 }

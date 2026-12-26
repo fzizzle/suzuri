@@ -3,7 +3,9 @@
 
 use std::ops::Range;
 
-use crate::read::{line_around, quote_length};
+use suzuri_study::parts::quote_length;
+
+use crate::read::line_around;
 
 const NAME: &str = "sz-ask-";
 

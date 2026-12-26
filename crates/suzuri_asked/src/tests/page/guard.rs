@@ -8,7 +8,7 @@ use super::{
     row::{NOTHING, second_file},
     *,
 };
-use crate::asked::AGENT_AFTER;
+use suzuri_study::BEFORE_YES;
 
 /// Covers a step, or keeps the answers from view as an exam does.
 fn keep_from_view(
@@ -64,7 +64,6 @@ async fn nothing_is_asked_before_the_page_is_drawn(is_exam: bool, cx: &mut TestA
     let claude = StandIn::new(&mut desk);
     // What the agent said before would be there at once.
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     claude.reply(says("swing", "How fast it swings."));
     desk.draw();
     desk.keys("escape");
@@ -76,7 +75,8 @@ async fn nothing_is_asked_before_the_page_is_drawn(is_exam: bool, cx: &mut TestA
         } else {
             desk.write(typed);
             desk.keys("enter");
-            assert_eq!(desk.stage(), Some(Stage::Silent), "Enter would ask");
+            assert_eq!(desk.stage(), Some(Stage::Offered), "Enter would ask");
+            desk.wait(BEFORE_YES);
         }
         let (asked, note) = (desk.asked(), desk.note.clone());
         let is_open = desk.cx.update(|window, cx| {
@@ -87,7 +87,7 @@ async fn nothing_is_asked_before_the_page_is_drawn(is_exam: bool, cx: &mut TestA
             asked.read(cx).question.is_some()
         });
         assert!(!is_open, "it closes at once: {typed}");
-        desk.wait(AGENT_AFTER * 2);
+        desk.wait(BEFORE_YES * 2);
         assert_eq!(claude.count(), 1, "{typed}");
         assert!(!desk.is_shown("asked-answer") && !desk.is_asking());
 
@@ -101,7 +101,7 @@ async fn nothing_is_asked_before_the_page_is_drawn(is_exam: bool, cx: &mut TestA
             desk.cx
                 .update(|window, cx| crate::asked::ask_about_row(&note, row, window, cx));
         }
-        desk.wait(AGENT_AFTER * 2);
+        desk.wait(BEFORE_YES * 2);
         assert_eq!((desk.is_asking(), claude.count()), (false, 1));
 
         // All is there again.
@@ -128,7 +128,7 @@ async fn nothing_is_sent_of_an_exam_that_begins_meanwhile(cx: &mut TestAppContex
 }
 
 /// The note may be open twice. What covers it in the other place does not draw this page again, so
-/// that the question is still open when its time to be sent comes right after.
+/// that the question is still open when Enter comes right after.
 async fn nothing_is_sent_once_it_is_covered_elsewhere(is_exam: bool, cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
@@ -138,11 +138,9 @@ async fn nothing_is_sent_once_it_is_covered_elsewhere(is_exam: bool, cx: &mut Te
         let buffer = buffer.expect("one note");
         gpui::AppContext::new(cx, |cx| Editor::for_buffer(buffer, None, window, cx))
     });
-    desk.ask_the_unsaid();
-    let moment = Duration::from_millis(5);
-    desk.cx.executor().advance_clock(AGENT_AFTER - moment);
-    desk.cx.run_until_parked();
-    assert_eq!((desk.stage(), claude.count()), (Some(Stage::Waiting), 0));
+    desk.ask_the_note();
+    desk.wait(BEFORE_YES);
+    assert_eq!(desk.stage(), Some(Stage::Offered));
     desk.cx
         .update(|window, cx| keep_from_view(is_exam, &other, window, cx));
     let asked = desk.asked();
@@ -152,9 +150,10 @@ async fn nothing_is_sent_once_it_is_covered_elsewhere(is_exam: bool, cx: &mut Te
     });
     assert!(
         is_kept && is_open,
-        "it waits to be sent: {is_kept} {is_open}"
+        "it is still offered: {is_kept} {is_open}"
     );
-    desk.cx.executor().advance_clock(moment);
+    desk.cx
+        .update(|window, cx| asked.update(cx, |asked, cx| asked.enter(window, cx)));
     desk.cx.run_until_parked();
     assert_eq!(claude.count(), 0);
     desk.draw();
@@ -186,8 +185,8 @@ async fn an_answer_in_a_note_of_plain_words_is_not_lost(cx: &mut TestAppContext)
     desk.keys("?");
     desk.write("Q");
     desk.keys("enter");
-    assert_eq!(desk.stage(), Some(Stage::Silent));
-    desk.keys("enter");
+    assert_eq!(desk.stage(), Some(Stage::Offered));
+    desk.say_yes();
     let (question, reply) = claude.waiting();
     assert_eq!(question.row, "A gate swings on its hinge.");
     let text = "It is not in this note.";
@@ -219,4 +218,47 @@ async fn an_answer_in_a_note_of_plain_words_is_not_lost(cx: &mut TestAppContext)
         (desk.kept_answer(), claude.count()),
         (Some((None, false)), 1)
     );
+}
+
+#[gpui::test]
+async fn the_sheet_in_another_view_covers_what_would_be_sent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let note = desk.note.clone();
+    let other = desk.cx.update(|window, cx| {
+        let buffer = note
+            .read(cx)
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("a note");
+        gpui::AppContext::new(cx, |cx| Editor::for_buffer(buffer, None, window, cx))
+    });
+    desk.ask_the_note();
+    desk.wait(BEFORE_YES);
+    desk.cx.update(|window, cx| {
+        other.update(cx, |other, cx| {
+            let text = other.buffer().read(cx).snapshot(cx);
+            let at = text.text().find("J \\").expect("the row");
+            let anchor = text.anchor_before(multi_buffer::MultiBufferOffset(at));
+            markdown_live_preview::lay_sheet(other, anchor, window, cx);
+            assert!(covered_from(other, cx).is_some());
+        });
+    });
+    desk.keys("enter");
+    let (asked, _) = claude.waiting();
+    assert!(!asked.context.contains("stay."), "{asked:?}");
+}
+
+#[gpui::test]
+async fn a_sign_itself_cannot_be_taken_from_under_a_sheet(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let _claude = StandIn::new(&mut desk);
+    desk.ask_the_note();
+    let asked = desk.asked();
+    desk.cx.read(|cx| {
+        let question = asked.read(cx).question.as_ref().expect("offered");
+        let range = question.asked.as_ref().expect("a sign").range.clone();
+        assert!(question.question_for_agent(&[range]).is_none());
+    });
 }

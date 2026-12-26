@@ -3,12 +3,13 @@
 //! out. What could be about another sign, or could be meant in another way,
 //! counts as not said.
 
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::{collections::HashMap, ops::Range};
 
-use suzuri_study::{KeptReason, RowAt, Study, one_line, which_of};
+use suzuri_study::{
+    KeptReason, RowAt, Study, one_line,
+    parts::{self, Line, Parts, callout_title, heading_hashes, states_problem},
+    rows_with, which_of,
+};
 
 use crate::{
     keep::{self, Entry},
@@ -26,8 +27,8 @@ pub(crate) struct Reading {
     pub file: Option<String>,
     pub study: Study,
     pub rows: Vec<Row>,
-    /// What the agent said and was kept, by the keys of the signs, while its row is in the note.
-    kept: HashMap<String, Entry>,
+    /// What the agent said and was kept, while its row is in the note.
+    kept: Vec<KeptSign>,
     /// The signs of the list, by their keys. `None` for one that the list has
     /// with two meanings.
     named: HashMap<String, Option<usize>>,
@@ -36,7 +37,15 @@ pub(crate) struct Reading {
     /// Where a sign may get another meaning in words that are not plain enough
     /// to be quoted.
     hinted: Vec<Said>,
-    parts: Vec<Part>,
+    parts: Parts,
+}
+
+#[derive(Debug)]
+struct KeptSign {
+    key: String,
+    entry: Entry,
+    /// The places of the formulas that have its row.
+    formulas: Vec<usize>,
 }
 
 /// A row of a formula, or a formula in the text.
@@ -89,16 +98,6 @@ struct Said {
     words: String,
 }
 
-/// What stands under a heading, or from a line that begins an exercise.
-#[derive(Debug)]
-struct Part {
-    start: usize,
-    level: usize,
-    title: String,
-    /// It is one of several exercises.
-    is_exercise: bool,
-}
-
 /// What can be answered.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Reply {
@@ -146,7 +145,8 @@ impl Reading {
                 })
                 .or_insert(Some(entry));
         }
-        let (paragraphs, parts) = split(&text, &study);
+        let paragraphs = split(&text, &study);
+        let parts = Parts::new(&text);
         let said = paragraphs
             .iter()
             .flat_map(|paragraph| paragraph.said(&text))
@@ -161,13 +161,23 @@ impl Reading {
             .cloned()
             .collect::<Vec<_>>();
         let rows = rows(&text, &study, &known);
-        let written = rows.iter().map(|row| one_line(&text[row.range.clone()]));
-        let written = written.collect::<HashSet<_>>();
-        let kept = file.map(keep::entries).unwrap_or_default();
+        let mut kept = file.map(keep::entries).unwrap_or_default();
+        kept.retain(|entry| entry.sign.is_some());
+        let places = rows_with(
+            &study,
+            &text,
+            kept.iter().map(|entry| (entry.row.as_str(), entry.nth)),
+        );
         let kept = kept
             .into_iter()
-            .filter(|entry| written.contains(&one_line(&entry.row)))
-            .filter_map(|entry| Some((signs::key(entry.sign.as_ref()?), entry)))
+            .zip(places)
+            .filter_map(|(entry, places)| {
+                Some(KeptSign {
+                    key: signs::key(entry.sign.as_ref()?),
+                    entry,
+                    formulas: places.into_iter().map(|row| row.formula).collect(),
+                })
+            })
             .collect();
         Self {
             text,
@@ -215,7 +225,7 @@ impl Reading {
     pub fn answer(&self, sign: &Sign, at: usize) -> Reply {
         let reply = self.says(sign, at);
         if !matches!(reply, Reply::Says(_))
-            && let Some(entry) = self.kept(&sign.key)
+            && let Some(entry) = self.kept(&sign.key, at)
         {
             return Reply::Kept(entry.clone());
         }
@@ -227,8 +237,47 @@ impl Reading {
         }
     }
 
-    pub fn kept(&self, key: &str) -> Option<&Entry> {
-        self.kept.get(key)
+    /// What was kept of a sign for a place of the note. Another exercise can have the same letter
+    /// for something else.
+    pub fn kept(&self, key: &str, at: usize) -> Option<&Entry> {
+        let asked = self.row_at(at).map(|row| row.formula);
+        let kept = self.kept.iter().filter(|kept| kept.key == key);
+        kept.filter_map(|kept| {
+            let start = |formula: usize| self.study.formulas[formula].range.start;
+            let nearness = kept.formulas.iter().filter_map(|&formula| {
+                if Some(formula) == asked {
+                    return Some(usize::MAX);
+                }
+                self.parts.nearness(start(formula), at)
+            });
+            Some((nearness.max()?, &kept.entry))
+        })
+        // Of two that are as near it is the one kept last.
+        .max_by_key(|(nearness, _)| *nearness)
+        .map(|(_, entry)| entry)
+    }
+
+    /// The row to keep an answer with that was asked for at a place without a formula.
+    pub fn row_with(&self, sign: &Sign, at: usize) -> Option<&Row> {
+        let has_sign = |row: &&Row| row.signs.iter().any(|other| other.key == sign.key);
+        let rows = self.rows.iter().filter(has_sign);
+        rows.filter(|row| self.parts.is_about(row.range.start, at))
+            .min_by_key(|row| row.range.start.abs_diff(at))
+    }
+
+    /// Which row this is, if one that reads the same stands where the letters can mean something
+    /// else.
+    pub fn which_for_signs(&self, row: &Row) -> Option<[usize; 2]> {
+        let words = |row: &Row| one_line(&self.text[row.range.clone()]);
+        let own = words(row);
+        let is_elsewhere = |other: &Row| {
+            words(other) == own && !self.parts.is_about(row.range.start, other.range.start)
+        };
+        self.rows
+            .iter()
+            .any(is_elsewhere)
+            .then(|| self.which_of(row))
+            .flatten()
     }
 
     /// Why the row at a place follows, if the agent said it and it was kept.
@@ -280,7 +329,7 @@ impl Reading {
         }
         let of_sign = self.said.iter().filter(|said| said.key == sign.key);
         let (here, elsewhere): (Vec<_>, Vec<_>) =
-            of_sign.partition(|said| self.is_about(said.range.start, at));
+            of_sign.partition(|said| self.parts.is_about(said.range.start, at));
         let agree = |said: &[&Said]| {
             said.windows(2)
                 .all(|two| two[0].words.eq_ignore_ascii_case(&two[1].words))
@@ -313,7 +362,7 @@ impl Reading {
         let meaning = meaning(&said.words);
         self.hinted
             .iter()
-            .filter(|hint| hint.key == said.key && self.is_about(hint.range.start, at))
+            .filter(|hint| hint.key == said.key && self.parts.is_about(hint.range.start, at))
             .any(|hint| {
                 let other = self::meaning(&hint.words);
                 !meaning.starts_with(&other) && !other.starts_with(&meaning)
@@ -348,30 +397,54 @@ impl Reading {
 
     /// Places in [`Self::sections`], of those that `at` stands in, the innermost first.
     pub fn sections_around(&self, at: usize) -> Vec<usize> {
-        let path = self.path(at).into_iter().rev();
+        let path = self.parts.path(at).into_iter().rev();
         path.map(|part| part + 1).collect()
     }
 
     /// Whether a section states the problem that is solved at a place.
     pub fn states_problem_for(&self, section: usize, at: usize) -> bool {
         let part = section.checked_sub(1).and_then(|part| self.parts.get(part));
-        part.is_some_and(|part| states_problem(&part.title) && self.is_about(part.start, at))
+        part.is_some_and(|part| states_problem(&part.title) && self.parts.is_about(part.start, at))
     }
 
-    /// The headings over a place, the outermost first.
-    pub fn titles_above(&self, at: usize) -> Vec<&str> {
-        let path = self.path(at).into_iter();
-        path.map(|part| self.parts[part].title.as_str())
-            .filter(|title| !title.is_empty())
+    /// Where the headings over a place stand in the note, the outermost first and without their
+    /// hashes.
+    pub fn headings_above(&self, at: usize) -> Vec<Range<usize>> {
+        let path = self
+            .parts
+            .path(at)
+            .into_iter()
+            .map(|part| &self.parts[part]);
+        path.filter(|part| !part.title.is_empty())
+            .map(|part| {
+                let line = line_around(&self.text, part.start);
+                let written = &self.text[line.clone()];
+                let hashes = written.find('#').unwrap_or(0);
+                let title = written[hashes..].trim_start_matches('#');
+                line.end - title.len()..line.end
+            })
             .collect()
     }
 
-    /// The names that are kept with the note, a line for each.
-    pub fn names_list(&self) -> String {
+    /// Only definitions of signs visible on the page belong in the question.
+    pub fn names_list(&self, visible: impl Fn(&Range<usize>) -> bool) -> String {
+        if self.study.names.is_empty() {
+            return String::new();
+        }
+        let keys = self
+            .rows
+            .iter()
+            .flat_map(|row| row.signs.iter())
+            .filter(|sign| visible(&sign.range))
+            .map(|sign| sign.key.as_str())
+            .collect::<std::collections::HashSet<_>>();
         let names = self.study.names.iter();
         names
             .filter(|name| {
-                !name.written.starts_with('@') && !name.means.is_empty() && !name.is_agents
+                !name.written.starts_with('@')
+                    && !name.means.is_empty()
+                    && !name.is_agents
+                    && keys.contains(signs::key(&name.written).as_str())
             })
             .map(|name| format!("${}$: {}", name.written, name.means))
             .collect::<Vec<_>>()
@@ -397,8 +470,8 @@ impl Reading {
         } else {
             "further down"
         };
-        let there = self.path(place.start).last().copied();
-        match there.filter(|there| Some(there) != self.path(at).last()) {
+        let there = self.parts.path(place.start).last().copied();
+        match there.filter(|there| Some(there) != self.parts.path(at).last()) {
             Some(part) if !self.parts[part].title.is_empty() => {
                 format!("{}, {direction}", self.parts[part].title)
             }
@@ -443,89 +516,6 @@ impl Reading {
         let only = found.next()?;
         found.next().is_none().then_some(only)
     }
-
-    /// The parts a place is in, the outermost first.
-    fn path(&self, at: usize) -> Vec<usize> {
-        let mut path: Vec<usize> = Vec::new();
-        let before = self.parts.iter().take_while(|part| part.start <= at);
-        for (index, part) in before.enumerate() {
-            while path
-                .last()
-                .is_some_and(|last| self.parts[*last].level >= part.level)
-            {
-                path.pop();
-            }
-            path.push(index);
-        }
-        path
-    }
-
-    /// Whether what is said at one place is said for the other: it is in the same
-    /// part of the note, in one around it, or where the problem is stated.
-    fn is_about(&self, said: usize, at: usize) -> bool {
-        let (said, at) = (self.path(said), self.path(at));
-        if at.starts_with(&said) {
-            return true;
-        }
-        let between = said.last().copied().unwrap_or(0)..at.last().map_or(0, |last| last + 1);
-        said.split_last().is_some_and(|(last, around)| {
-            at.starts_with(around)
-                && states_problem(&self.parts[*last].title)
-                && self
-                    .parts
-                    .get(between)
-                    .is_some_and(|parts| !parts.iter().any(|part| part.is_exercise))
-        })
-    }
-}
-
-/// Headings whose text is meant for all that comes with them. With a number it is
-/// one of several.
-fn states_problem(title: &str) -> bool {
-    const TITLES: &[&str] = &[
-        "question",
-        "problem",
-        "the problem",
-        "problem statement",
-        "statement",
-        "given",
-        "data",
-        "notation",
-        "notations",
-        "symbols",
-        "assumptions",
-        "énoncé",
-        "enoncé",
-        "problème",
-        "données",
-        "symboles",
-        "hypothèses",
-    ];
-    let title = title
-        .trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ')' | ' '))
-        .trim_end_matches([':', '.', ' '])
-        .to_lowercase();
-    TITLES.contains(&title.as_str())
-}
-
-/// Whether a line begins one of several exercises, also where it is no heading.
-fn begins_exercise(line: &str) -> bool {
-    const WORDS: &[&str] = &[
-        "exercise",
-        "exercice",
-        "problem",
-        "problème",
-        "question",
-        "example",
-        "exemple",
-        "case",
-        "cas",
-    ];
-    let line = line.trim_start_matches(['*', '_', ' ']).to_lowercase();
-    WORDS.iter().any(|word| {
-        line.strip_prefix(word)
-            .is_some_and(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-    })
 }
 
 fn rows(text: &str, study: &Study, known: &[String]) -> Vec<Row> {
@@ -615,30 +605,10 @@ pub(crate) fn line_around(text: &str, at: usize) -> Range<usize> {
     start..end
 }
 
-/// Takes the marks of quotes and callouts off a line, and says how long they are.
-pub(crate) fn quote_length(line: &str) -> usize {
-    let rest = line.trim_start_matches([' ', '\t', '>']);
-    if line[..line.len() - rest.len()].contains('>') {
-        line.len() - rest.len()
-    } else {
-        0
-    }
-}
-
 /// The paragraphs of a note, and what it is divided into.
-fn split(text: &str, study: &Study) -> (Vec<Paragraph>, Vec<Part>) {
-    enum In<'a> {
-        Text,
-        Properties,
-        Fence(&'a str),
-        /// Until this closes it.
-        Hidden(&'static str),
-    }
+fn split(text: &str, study: &Study) -> Vec<Paragraph> {
     let mut paragraphs = Vec::new();
-    let mut parts = Vec::new();
     let mut open: Vec<Range<usize>> = Vec::new();
-    let mut state = In::Text;
-    let mut exercise_level = None;
     // What is said under a heading or in a callout about mistakes is one.
     let mut is_mistaken = false;
     let mut is_warned = false;
@@ -653,87 +623,28 @@ fn split(text: &str, study: &Study) -> (Vec<Paragraph>, Vec<Part>) {
             paragraphs.push(Paragraph::new(text, study, &std::mem::take(open)));
         }
     };
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let at = start;
-        start += line.len();
-        let line = line.trim_end_matches(['\n', '\r']);
-        let quoted = quote_length(line);
-        let written = line[quoted..].trim_start();
-        match state {
-            In::Properties => {
-                if line.trim_end() == "---" {
-                    state = In::Text;
-                }
-                continue;
-            }
-            In::Fence(fence) => {
-                if written.starts_with(fence)
-                    && written.trim_start_matches(&fence[..1]).trim().is_empty()
-                {
-                    state = In::Text;
-                }
-                continue;
-            }
-            In::Hidden(end) => {
-                if written.contains(end) {
-                    state = In::Text;
-                }
-                continue;
-            }
-            In::Text => {}
-        }
-        if at == 0 && line.trim_end() == "---" {
-            state = In::Properties;
-            continue;
-        }
-        if let Some(fence) = ["```", "~~~"].into_iter().find(|f| written.starts_with(f)) {
+    for line in parts::lines(text) {
+        let Line::Text {
+            start: at,
+            line,
+            quoted,
+            written,
+            is_hidden,
+        } = line
+        else {
             close(&mut open);
-            state = In::Fence(fence);
             continue;
-        }
-        for (begins, ends) in [("%%", "%%"), ("<!--", "-->")] {
-            if let Some(rest) = written.strip_prefix(begins)
-                && !rest.contains(ends)
-            {
-                state = In::Hidden(ends);
-            }
-        }
-        let is_hidden = written.starts_with("%%") || written.starts_with("<!--");
+        };
         let is_drawn = displays
             .iter()
             .any(|display| display.start < at + line.len() && at < display.end);
-        let hashes = written.len() - written.trim_start_matches('#').len();
-        let is_heading = (1..=6).contains(&hashes) && written[hashes..].starts_with([' ', '\t']);
-        let title = if is_heading {
-            written[hashes..].trim()
-        } else {
-            callout_title(written).unwrap_or(written)
-        };
-        if is_heading {
-            is_mistaken = is_about_mistakes(title);
+        let hashes = heading_hashes(written);
+        if let Some(hashes) = hashes {
+            is_mistaken = is_about_mistakes(written[hashes..].trim());
         }
         is_warned = quoted > 0 && (is_warned || is_warning(written));
-        let is_exercise = begins_exercise(title);
-        if is_heading || is_exercise {
-            // Exercises that are no headings are all on one level, half a step
-            // under the heading before the first of them.
-            let level = if is_heading {
-                hashes * 2
-            } else {
-                *exercise_level
-                    .get_or_insert_with(|| parts.last().map_or(1, |part: &Part| part.level + 1))
-            };
-            let title = if is_heading { title } else { "" };
-            parts.push(Part {
-                start: at,
-                level,
-                title: plain(title.trim_end_matches('#').trim_end()),
-                is_exercise,
-            });
-        }
         let ends_paragraph = written.is_empty()
-            || is_heading
+            || hashes.is_some()
             || is_hidden
             || is_drawn
             || is_mistaken
@@ -754,7 +665,7 @@ fn split(text: &str, study: &Study) -> (Vec<Paragraph>, Vec<Part>) {
         open.push(first..at + line.len());
     }
     close(&mut open);
-    (paragraphs, parts)
+    paragraphs
 }
 
 fn is_warning(line: &str) -> bool {
@@ -792,11 +703,6 @@ fn is_about_mistakes(title: &str) -> bool {
         .any(|word| WORDS.contains(&word))
 }
 
-fn callout_title(line: &str) -> Option<&str> {
-    let (_, title) = line.strip_prefix("[!")?.split_once(']')?;
-    Some(title.trim_start_matches(['+', '-']).trim())
-}
-
 fn without_list_mark(line: &str) -> &str {
     if let Some(rest) = ["- ", "* ", "+ "].iter().find_map(|m| line.strip_prefix(m)) {
         return rest.trim_start();
@@ -808,18 +714,6 @@ fn without_list_mark(line: &str) -> &str {
         return rest.trim_start();
     }
     line
-}
-
-/// A title as it is read: emphasis goes, formulas stay in their dollars.
-fn plain(title: &str) -> String {
-    title
-        .split('$')
-        .enumerate()
-        .map(|(index, piece)| match index % 2 {
-            0 => piece.replace(['*', '_', '`'], ""),
-            _ => format!("${piece}$"),
-        })
-        .collect()
 }
 
 impl Paragraph {

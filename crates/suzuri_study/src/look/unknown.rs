@@ -9,7 +9,10 @@ use project::DisableAiSettings;
 use super::*;
 
 const NOTHING: &str = "Nothing is noted about this row.";
-const ENTER_ASKS: &str = "Enter: ask the agent.";
+const ENTER_ASKS: &str = "Enter asks Claude.";
+/// How long the offer to ask Claude has to stand before Enter says yes to it. One that comes sooner
+/// was pressed for something else.
+pub const BEFORE_YES: Duration = Duration::from_millis(400);
 const ABOVE_IS_OFF: &str = "The row above is off the page.";
 
 /// As a question about a sign stands, which comes in the same place.
@@ -30,7 +33,7 @@ pub fn on_ask_row(cx: &mut App, ask: AskRow) {
     cx.set_global(AsksRow(ask));
 }
 
-fn asks_row(editor: &Editor, cx: &App) -> Option<AskRow> {
+pub(super) fn asks_row(editor: &Editor, cx: &App) -> Option<AskRow> {
     let ask = cx.try_global::<AsksRow>()?.0.clone();
     let buffer = editor.buffer().read(cx).as_singleton();
     let is_off = DisableAiSettings::is_ai_disabled_for_buffer(buffer.as_ref(), cx);
@@ -51,6 +54,9 @@ pub(super) struct Nothing {
     words: &'static str,
     /// Enter asks the agent.
     can_ask: bool,
+    /// Since when it stands, or an Enter was too soon to mean it.
+    since: Instant,
+    is_enter_down: bool,
     presence: Presence,
     /// Until it has faded.
     going: Option<Task<()>>,
@@ -68,7 +74,7 @@ impl NoteStudy {
         let editor = self.editor.upgrade();
         let can_ask = matches!(row.kind, ThingKind::Formula | ThingKind::FormulaRow { .. })
             && editor.is_some_and(|editor| asks_row(editor.read(cx), cx).is_some());
-        self.say_nothing(row, NOTHING, can_ask, cx);
+        self.say_nothing(row, if can_ask { ENTER_ASKS } else { NOTHING }, can_ask, cx);
     }
 
     /// Space has been held on a row whose step cannot be shown now.
@@ -83,13 +89,16 @@ impl NoteStudy {
         can_ask: bool,
         cx: &mut Context<Self>,
     ) {
+        let now = cx.background_executor().now();
         self.nothing = Some(Nothing {
             row: row.clone(),
             words,
             can_ask,
+            since: now,
+            is_enter_down: false,
             presence: Presence {
                 from: 0.,
-                since: cx.background_executor().now(),
+                since: now,
                 is_rising: true,
             },
             going: None,
@@ -105,7 +114,7 @@ impl NoteStudy {
                 .nothing
                 .as_ref()
                 .is_some_and(|nothing| nothing.can_ask && nothing.is_open());
-        if !is_offered || self.is_kept_from_view(cx) {
+        if !window.is_window_active() || !is_offered || self.is_kept_from_view(cx) {
             return false;
         }
         let Some(editor) = self.editor.upgrade() else {
@@ -114,6 +123,19 @@ impl NoteStudy {
         let Some(ask) = asks_row(editor.read(cx), cx) else {
             return false;
         };
+        let now = cx.background_executor().now();
+        if let Some(nothing) = &mut self.nothing {
+            let is_repeat = std::mem::replace(&mut nothing.is_enter_down, true);
+            if window.is_key_repeat()
+                || is_repeat
+                || now.saturating_duration_since(nothing.since) < BEFORE_YES
+            {
+                nothing.since = now;
+                nothing.words = "Enter again.";
+                self.redraw(cx);
+                return true;
+            }
+        }
         let Some(nothing) = self.nothing.take() else {
             return false;
         };
@@ -124,6 +146,12 @@ impl NoteStudy {
         self.redraw(cx);
         window.defer(cx, move |window, cx| ask(&editor, nothing.row, window, cx));
         true
+    }
+
+    pub(super) fn let_go_of_enter(&mut self) {
+        if let Some(nothing) = &mut self.nothing {
+            nothing.is_enter_down = false;
+        }
     }
 
     /// The line fades away. Returns false when there is none.
@@ -181,13 +209,9 @@ impl NoteStudy {
                 .line_height(size * 1.36)
                 .text_color(ink)
                 .debug_selector(|| "study-nothing".into())
-                .child(words)
+                .when(!can_ask, |line| line.child(words))
                 .when(can_ask, |line| {
-                    line.child(
-                        div()
-                            .debug_selector(|| "study-ask".into())
-                            .child(ENTER_ASKS),
-                    )
+                    line.child(div().debug_selector(|| "study-ask".into()).child(words))
                 })
         };
         let beside = column.left + column.width + BESIDE;

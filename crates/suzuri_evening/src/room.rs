@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
 use gpui::{App, Entity, EntityId, Global, Pixels, Window, px};
-use markdown_live_preview::{BookStep, Thing, ThingKind};
+use markdown_live_preview::{Thing, ThingKind};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 
 /// Between the words and what comes after them.
@@ -20,6 +20,7 @@ struct Room {
     ours: (Anchor, f32),
     /// Of `ours`, as it was asked for.
     height: Pixels,
+    page_height: Pixels,
     /// What was open in the page before, as under a paragraph in two versions.
     before: Option<(Anchor, f32)>,
 }
@@ -29,22 +30,26 @@ pub(super) fn is_made(note: &Entity<Editor>, cx: &App) -> bool {
         .is_some_and(|rooms| rooms.0.contains_key(&note.entity_id()))
 }
 
-/// Opens the page for words `height` high under `line`, or under all of its `step` on a page set
+/// Opens the page for the words under `line`, or under all of its step on a page set
 /// like a book. It does so on the next frame, as the page is being drawn now; `is_wanted` says then
 /// whether the words are still there.
 pub(super) fn make(
     note: &Entity<Editor>,
     line: &Thing,
-    step: Option<BookStep>,
-    height: Pixels,
+    place: super::paper::Placement,
     is_wanted: impl FnOnce() -> bool + 'static,
     window: &Window,
     cx: &App,
 ) {
-    let text = note.read(cx).buffer().read(cx).snapshot(cx);
+    let step = place.step;
     let below = step.map_or_else(
         || {
-            // In the last row of the line: its end can be the start of the next one.
+            // The light follows the start even when a narrower page wraps the end onto another row.
+            if line.kind == ThingKind::Text {
+                return line.range.start;
+            }
+            // Stay inside a block, even where it ends at the start of the next line.
+            let text = note.read(cx).buffer().read(cx).snapshot(cx);
             let start = line.range.start.to_offset(&text).0;
             let end = line.range.end.to_offset(&text).0;
             let width = text
@@ -55,11 +60,17 @@ pub(super) fn make(
         },
         |step| step.formula,
     );
-    let height = height + super::paper::GAP + AFTER;
+    let height = place.field.size.height + super::paper::GAP + AFTER;
+    let page_height = place.page.size.height;
+    let overflow = (place.field.bottom() + AFTER - place.page.bottom())
+        .min(place.lit.top() - place.page.top());
     let editor = note.read(cx);
     let is_open = cx.try_global::<Rooms>().is_some_and(|rooms| {
         rooms.0.get(&note.entity_id()).is_some_and(|room| {
-            room.height == height && room.ours.0 == below && editor.opening(cx) == Some(room.ours)
+            room.height == height
+                && room.page_height == page_height
+                && room.ours.0 == below
+                && editor.opening(cx) == Some(room.ours)
         })
     });
     // Under a widget that has the line inside it, the room would be for nothing.
@@ -90,11 +101,20 @@ pub(super) fn make(
             let room = rooms.0.entry(id).or_insert(Room {
                 ours,
                 height,
+                page_height,
                 before,
             });
             room.ours = ours;
             room.height = height;
+            room.page_height = page_height;
             note.set_opening(Some(ours), cx);
+            // At the foot of the page, bring the new space into sight too.
+            if overflow > px(0.) {
+                let mut scroll = note.scroll_position(cx);
+                let map = note.display_snapshot(cx);
+                scroll.y = map.row_after_visual_offset(scroll.y, f64::from(overflow / row));
+                note.set_scroll_position(scroll, window, cx);
+            }
         });
     });
 }

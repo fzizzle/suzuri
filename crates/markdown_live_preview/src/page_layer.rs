@@ -91,6 +91,12 @@ pub trait PageLayer: 'static {
         false
     }
 
+    /// Whether the note stays a page to read while this layer is on it, also when its window goes
+    /// to writing from another note. Call [`crate::reading::follow_window`] once it is gone.
+    fn keeps_reading(&self) -> bool {
+        false
+    }
+
     /// The parts of the note that it covers now, besides what it keeps off the page with
     /// [`hide_on_page`]. See [`ranges_kept_from_view`].
     fn covered_ranges(&self, _editor: &Editor) -> Vec<Range<Anchor>> {
@@ -174,6 +180,12 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
                 .lowest_first()
                 .any(|layer| layer.keeps_from_view(editor))
     })
+}
+
+/// See [`PageLayer::keeps_reading`].
+pub(crate) fn keeps_reading(addon: &LivePreviewAddon) -> bool {
+    let mut layers = addon.page_layer.lowest_first();
+    layers.any(|layer| layer.keeps_reading())
 }
 
 /// See [`PageLayer::ends_the_page`].
@@ -670,6 +682,47 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
     })
 }
 
+fn sheet_hint(
+    editor: &Editor,
+    page: &TextOverlayContext,
+    window: &Window,
+    cx: &App,
+) -> Option<AnyElement> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    addon.sheet_hint.as_ref()?;
+    addon.sheet.as_ref()?;
+    let drawn = editor.drawn_text()?;
+    let map = drawn.snapshot();
+    let end = f64::from(map.max_point().row().0) + 1.;
+    let top = map.visual_viewport_y(end, page.top_row, page.line_height);
+    let key = |action: &dyn gpui::Action, default: &str| {
+        window
+            .highest_precedence_binding_for_action_in(action, &editor.focus_handle(cx))
+            .map(|binding| ui::text_for_keybinding_keystrokes(binding.keystrokes(), cx))
+            .unwrap_or_else(|| ui::text_for_keystroke(&Default::default(), default, cx))
+    };
+    let down = key(&zed_actions::editor::MoveDown, "down");
+    let lift = key(&ToggleSheet, "f7");
+    let words = format!("{down} shows the next piece. {lift} takes the sheet away.");
+    Some(
+        div()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top(top)
+                    .left(page.margin)
+                    .right_0()
+                    .debug_selector(|| "sheet-hint".into())
+                    .text_sm()
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(words),
+            )
+            .into_any_element(),
+    )
+}
+
 /// The overlay of a note: the question strip, with the layers if there are any.
 pub(crate) fn draw(
     editor: &Entity<Editor>,
@@ -679,6 +732,8 @@ pub(crate) fn draw(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let mut over_page = Vec::new();
+    over_page.extend(crate::ask_again::kept(editor.read(cx), cx));
+    over_page.extend(sheet_hint(editor.read(cx), page, window, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
     let mut feet = Vec::new();
     let layers = layers(editor.read(cx));

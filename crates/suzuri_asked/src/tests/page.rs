@@ -28,6 +28,7 @@ use crate::{
 
 mod agent;
 mod chat;
+mod enter;
 mod guard;
 mod keep;
 mod margin;
@@ -137,8 +138,15 @@ impl<'a> Desk<'a> {
         self.draw();
     }
 
+    /// Enter is let go of before the next one. Of the others it does not matter.
     fn keys(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(keys);
+        for key in keys.split(' ') {
+            self.cx.simulate_keystrokes(key);
+            if key == "enter" {
+                let keystroke = Keystroke::parse("enter").expect("a key");
+                self.cx.simulate_event(KeyUpEvent { keystroke });
+            }
+        }
         self.draw();
     }
 
@@ -175,6 +183,25 @@ impl<'a> Desk<'a> {
             .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
         self.cx
             .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        self.draw();
+    }
+
+    /// Both within the time of a double click, which the system counts.
+    fn double_click(&mut self, at: Point<Pixels>) {
+        self.click(at);
+        self.cx.simulate_event(MouseDownEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        self.cx.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
         self.draw();
     }
 
@@ -1127,4 +1154,17 @@ async fn the_whole_derivative_is_lit_with_its_letters(cx: &mut TestAppContext) {
         "{whole:?}"
     );
     assert_eq!(letter.iter().filter(|is_lit| **is_lit).count(), 1);
+}
+
+#[gpui::test]
+async fn the_side_arrows_turn_between_signs(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? right right enter");
+    assert_eq!(desk.answer(), answered("c", "is the drag of the hinge"));
+    desk.keys("left shift-tab enter");
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+    desk.keys("escape");
+    assert!(desk.has_keys());
 }

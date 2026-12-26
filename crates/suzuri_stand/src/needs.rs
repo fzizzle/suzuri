@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use suzuri_study::{Place, Row, Shown, Study, read};
+use suzuri_study::{Place, Row, Shown, Study, entries_of, read};
 
 use crate::steps::{Block, Exercise, PieceKind, Step, blocks, exercises};
 
@@ -62,12 +62,6 @@ pub enum NeedContent {
     Picture(PathBuf),
 }
 
-#[derive(Default, Deserialize)]
-struct File {
-    #[serde(default)]
-    beside: Vec<Beside>,
-}
-
 /// What the second file lays beside a place of the note.
 #[derive(Deserialize)]
 struct Beside {
@@ -77,12 +71,18 @@ struct Beside {
     formula: Option<String>,
 }
 
+fn read_beside(file: &str) -> Vec<Beside> {
+    let mut file = serde_json::from_str(file).unwrap_or_default();
+    entries_of(&mut file, "beside")
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// The places in a formula book that the second file names.
 pub fn book_links(file: &str) -> Vec<String> {
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
-    let file = serde_json::from_str::<File>(file).unwrap_or_default();
-    let mut links = file
-        .beside
+    let mut links = read_beside(file)
         .into_iter()
         .filter_map(|beside| beside.book)
         .collect::<Vec<_>>();
@@ -103,7 +103,7 @@ pub fn needs(
     // What a row says the value of is the same with a box around it.
     let out_of_boxes = read(&unboxed(note), &rows_unboxed(file));
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
-    let file = serde_json::from_str::<File>(file).unwrap_or_default();
+    let beside = read_beside(file);
     let blocks = blocks(note);
     let all_steps = exercises(note)
         .into_iter()
@@ -127,12 +127,7 @@ pub fn needs(
                 _ => false,
             };
             let mut others = rows_before(exercise, step, &study);
-            others.extend(from_book(
-                &exercise.steps[step],
-                &file.beside,
-                &blocks,
-                pictures,
-            ));
+            others.extend(from_book(&exercise.steps[step], &beside, &blocks, pictures));
             others.extend(signs_before(exercise, step, &signs));
             others.extend(given(step, &signs, &study));
             others.retain(|need| !has_part(need));

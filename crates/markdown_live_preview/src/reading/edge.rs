@@ -16,12 +16,12 @@ use theme::ActiveTheme as _;
 
 use super::{
     behaviour::scrolled,
-    is_note,
+    is_note, is_reading,
     journey::{self, Covered, Pace, Purpose, Spot, Travel, bound_for},
     light::{self, Light},
     names::Names,
     place::line_height,
-    screens::{NEAR, Screens, screens, y_of},
+    screens::{BeginsWith, NEAR, Screens, screens, y_of},
     settling::{CHAPTER_REACH, Catch, Movement, SCREEN_REACH, caught, comes_in_whole},
 };
 use crate::{LivePreviewAddon, page_layer, page_layer::text_column};
@@ -78,6 +78,7 @@ const LEAST_SCREENS: f64 = 1.5;
 #[derive(Default)]
 pub(super) struct Edge {
     pub(super) screens: Option<Screens>,
+    pub(super) begin_with: Vec<BeginsWith>,
     pub(super) travel: Travel,
     /// What of the page belonged to other screens when it was drawn last.
     covered: Option<Covered>,
@@ -294,6 +295,7 @@ pub(super) fn changed(editor: &mut Editor, cx: &mut Context<Editor>) {
 pub(crate) fn forget_screens(editor: &mut Editor) {
     if let Some(edge) = state(editor) {
         edge.screens = None;
+        edge.begin_with.clear();
         edge.travel = Travel::default();
         edge.covered = None;
         edge.stands_on = None;
@@ -735,6 +737,7 @@ fn follow_size(editor: &mut Editor, size: [Pixels; 3], window: &Window, cx: &mut
     }
     // What was covered belongs to the page as it was.
     edge.travel = Travel::default();
+    edge.begin_with.clear();
     let Some((_, task)) = &mut edge.stands_again else {
         return;
     };
@@ -1034,10 +1037,7 @@ fn listen(
 pub(crate) fn listen_to_scrolling(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
     let weak_editor = cx.weak_entity();
     editor.register_action_renderer(move |editor, window, _| {
-        if !editor
-            .addon::<LivePreviewAddon>()
-            .is_some_and(|addon| addon.reading.on && is_note(addon))
-        {
+        if !editor.addon::<LivePreviewAddon>().is_some_and(is_note) {
             return;
         }
         let weak_editor = weak_editor.clone();
@@ -1050,8 +1050,14 @@ pub(crate) fn listen_to_scrolling(editor: &mut Editor, cx: &mut Context<Editor>)
                     let is_here = editor
                         .last_bounds()
                         .is_some_and(|bounds| bounds.contains(&event.position));
-                    if is_here {
+                    if is_here && is_reading(editor) {
                         scrolls(editor, event, window, cx);
+                    } else if is_here
+                        && event.delta.pixel_delta(px(1.)).y != px(0.)
+                        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+                    {
+                        // What a key has begun is over: the page is in the reader's hand.
+                        addon.reading.movements += 1;
                     }
                 })
                 .ok();

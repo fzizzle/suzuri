@@ -64,7 +64,7 @@ use column::TextRoom;
 use formula_ink::FormulaInk;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
-    formula_sizes, set_layer_formulas,
+    formula_in_text, formula_sizes, set_layer_formulas,
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
@@ -727,6 +727,7 @@ fn attach_live_preview(
         subscriptions.extend(sheet::register(editor, window, cx));
         subscriptions.extend(frames_page::register(editor, cx));
         subscriptions.extend(reading::register(editor, window, cx));
+        subscriptions.extend(reading::register_page_keys(editor, cx));
         subscriptions.extend(reading::register_row(editor, cx));
     }
 
@@ -958,6 +959,7 @@ fn attach_live_preview(
         hidden_by_layer: Vec::new(),
         other_views: Default::default(),
         sheet: None,
+        sheet_hint: None,
         sheet_aside: None,
         sheet_text: None,
         restoring_sheet: None,
@@ -1175,6 +1177,7 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
+    sheet_hint: Option<Subscription>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
     /// The text that the boundary of the sheet, laid or aside, was last found in.

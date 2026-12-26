@@ -22,6 +22,7 @@ markdown_live_preview.workspace = true
 math_render.workspace = true
 multi_buffer.workspace = true
 project.workspace = true
+pulldown-cmark.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 suzuri_ink.workspace = true

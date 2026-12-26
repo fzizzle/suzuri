@@ -543,9 +543,9 @@ impl Desk<'_> {
     /// Asks a question aloud.
     #[track_caller]
     pub(super) fn ask_aloud(&mut self) {
-        let asked = self.asked().len();
+        let asked = self.questions();
         self.speak_a_sentence();
-        self.be_quiet_until("the question is asked", |desk| desk.asked().len() > asked);
+        self.be_quiet_until("the question is asked", |desk| desk.questions() > asked);
     }
 
     #[track_caller]
@@ -1045,9 +1045,10 @@ async fn test_a_first_use_from_nothing_to_listening(cx: &mut TestAppContext) {
     server.send_all();
     desk.until("it listens", |desk| desk.devices().are_open());
     assert_eq!(look(&mut desk), Some(LineLook::Listening));
-    assert_eq!(desk.sessions(), 1);
+    assert_eq!(desk.sessions(), 0);
     assert_ne!(desk.notice().as_deref(), Some(FETCHING));
     desk.ask_aloud();
+    assert_eq!(desk.sessions(), 1);
 }
 
 #[gpui::test]
@@ -1220,7 +1221,7 @@ async fn test_a_download_that_ends_elsewhere_opens_nothing(cx: &mut TestAppConte
     assert_eq!(desk.notice().as_deref(), Some(FILES_ARE_HERE));
     assert!(desk.cx.debug_bounds(NOTICE).is_some());
     desk.start_aloud();
-    assert_eq!((desk.programs(), desk.sessions()), (1, 1));
+    assert_eq!((desk.programs(), desk.sessions()), (1, 0));
 }
 
 #[gpui::test]
@@ -1348,7 +1349,11 @@ async fn test_what_is_still_said_keeps_its_place_when_the_model_stops(cx: &mut T
     assert_eq!(desk.beside(), "The heat leaves through both faces.");
     desk.listen_until_shown("The air takes it.");
     assert_eq!(desk.beside(), "The air is still.");
-    desk.be_quiet_until("another session is open", |desk| desk.sessions() == 2);
+    desk.be_quiet_until("the turn is over", |desk| {
+        look(desk) == Some(LineLook::Listening)
+    });
+    desk.ask_aloud();
+    assert_eq!(desk.sessions(), 2);
 }
 
 #[gpui::test]
@@ -1569,6 +1574,35 @@ async fn test_nothing_heard_before_a_pause_counts_after_it(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn test_a_talk_sends_nothing_of_the_note_before_a_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    for ends_without in [true, false] {
+        desk.start_aloud();
+        desk.wait(30);
+        assert_eq!(look(&mut desk), Some(LineLook::Listening));
+        assert_eq!(desk.sessions(), 0, "nobody has asked anything");
+        if ends_without {
+            desk.ask_for(UserRequest::End);
+            desk.everything_ends();
+            assert_eq!(desk.sessions(), 0);
+        }
+    }
+
+    // What was changed meanwhile goes with the first question.
+    desk.change("slowly", "fast");
+    desk.ask_aloud();
+    assert_eq!((desk.sessions(), desk.questions()), (1, 1));
+    let opening = text_of(&desk.session().opening.message);
+    let (_, question) = desk.asked().pop().expect("it was asked");
+    assert!(opening.contains("The plate cools"), "{opening}");
+    let newest = format!("{opening}{question}");
+    assert!(newest.contains("The plate cools fast."), "{newest}");
+    desk.answer("It leaves there.\n");
+    desk.listen_until_shown("It leaves there.");
+    assert_eq!((desk.sessions(), desk.questions()), (1, 1));
+}
+
+#[gpui::test]
 async fn test_ending_closes_everything(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     for ending in 0..4 {
@@ -1624,4 +1658,19 @@ async fn test_the_page_is_drawn_only_while_something_on_it_moves(cx: &mut TestAp
     });
     desk.drawings_in(8.);
     assert_eq!(desk.drawings_in(60.), 0, "it listens again");
+}
+
+#[gpui::test]
+async fn the_opening_is_current_when_the_student_speaks(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.wait(3);
+    desk.change("slowly", "quickly");
+    desk.ask_aloud();
+    let opening = text_of(&desk.session().opening.message);
+    assert!(
+        !opening.contains("slowly") && opening.contains("quickly"),
+        "{opening}"
+    );
+    assert_eq!(desk.questions(), 1);
 }

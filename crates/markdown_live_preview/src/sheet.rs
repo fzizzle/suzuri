@@ -290,6 +290,24 @@ pub(crate) fn toggle(
         }
         let cursor = editor.selections.newest_anchor().head();
         lay_sheet(editor, cursor, window, cx);
+        if reading::is_reading(editor) && is_laid(editor) {
+            let note = cx.weak_entity();
+            let here = window.window_handle();
+            let hint = cx.intercept_keystrokes(move |_, window, cx| {
+                if window.window_handle() == here {
+                    note.update(cx, |editor, cx| {
+                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                            addon.sheet_hint = None;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            });
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.sheet_hint = Some(hint);
+            }
+        }
     }
 }
 
@@ -560,6 +578,7 @@ fn set_sheet(
     };
     let is_laid = sheet.is_some();
     addon.sheet = sheet;
+    addon.sheet_hint = None;
     addon.restoring_sheet = None;
     // Whoever lays or lifts one has the last word over what waits to come back.
     addon.sheet_aside = None;

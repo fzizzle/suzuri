@@ -90,8 +90,10 @@ Is it upright?
 fn sheet_of(text: &str, at: &str, is_covered: &[bool], second_file: &str) -> Sheet {
     let exercise = exercise_at(text, text.find(at).expect("a place in the note"));
     assert_eq!(exercise.steps.len(), is_covered.len());
-    let answers = answers_in(second_file).expect("a second file");
-    sheet(text, &exercise, is_covered, &answers)
+    let (answers, is_read) = answers_in(second_file).expect("a second file");
+    let mut sheet = sheet(text, &exercise, is_covered, &answers);
+    sheet.may_show_a_result |= !is_read;
+    sheet
 }
 
 /// The numbers of lines that are left for the pen, for each covered step.
@@ -163,6 +165,10 @@ fn test_answers_further_down_are_empty_as_the_second_file_says() {
     assert!(told.markdown.contains("with 3.0 MPa it holds"));
     let wrong = r#"{"answers": [{"text": "the lamp hums loudly", "step": "Step 5"}]}"#;
     assert!(sheet_of(SHELF, "Bending", &all, wrong).may_show_a_result);
+    // One that cannot be read harms no other, but what it hides can still show.
+    let with_bad_one = SHELF_ANSWERS.replacen('[', r#"[{"step": "Step 5"}, "#, 1);
+    let told = sheet_of(SHELF, "Bending", &all, &with_bad_one);
+    assert!(!told.markdown.contains("3.0") && told.may_show_a_result);
 }
 
 #[test]
@@ -1000,4 +1006,126 @@ async fn test_text_from_elsewhere_leaves_the_covers(cx: &mut TestAppContext) {
         assert!(cx.debug_bounds(COVER).is_some(), "{to}");
         assert_eq!(desk.covered(cx), [true; 4], "{to}");
     }
+}
+
+/// Two exercises, whose headings read the same.
+const TWO_ALIKE: &str = "\
+# Two bars
+
+## Exercise
+
+How long is the first?
+
+**Step 1, look at it.** It is namely-1 short.
+
+## Exercise
+
+How long is the second?
+
+**Step 1, look at it.** It is namely-2 long.
+
+**Step 2, measure it.** It is namely-3 two metres.
+";
+
+/// The words of the note that a cover keeps from view.
+fn kept_from_view(desk: &Desk, cx: &mut VisualTestContext) -> String {
+    desk.note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let kept = markdown_live_preview::ranges_kept_from_view(note);
+        let words = kept
+            .into_iter()
+            .map(|range| snapshot.text_for_range(range).collect::<String>());
+        words.collect::<Vec<_>>().join("|")
+    })
+}
+
+fn go_to(desk: &Desk, words: &str, cx: &mut VisualTestContext) {
+    desk.note.update_in(cx, |note, window, cx| {
+        let at = note.text(cx).rfind(words).expect("it is in the note");
+        let at = multi_buffer::MultiBufferOffset(at);
+        note.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([at..at]);
+        });
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+async fn test_a_cover_stays_when_another_exercise_is_covered(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the first", cx);
+    cx.dispatch_action(CoverThisStep);
+    draw(cx);
+    assert!(kept_from_view(&desk, cx).contains("namely-1"));
+    go_to(&desk, "measure it", cx);
+    cx.dispatch_action(CoverThisStep);
+    draw(cx);
+    let kept = kept_from_view(&desk, cx);
+    assert!(kept.contains("namely-3"), "{kept}");
+    assert!(kept.contains("namely-1"), "{kept}");
+}
+
+#[gpui::test]
+async fn test_covers_of_two_exercises_are_uncovered_in_turn(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the first", cx);
+    cx.dispatch_action(CoverThisStep);
+    draw(cx);
+    go_to(&desk, "How long is the second", cx);
+    desk.lay(&[true; 2], cx);
+    let mended = |from: &str, to: &str, cx: &mut VisualTestContext| {
+        desk.note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+            buffer.update(cx, |buffer, cx| {
+                let at = buffer.text().rfind(from).expect("it is in the note");
+                buffer.edit([(at..at + from.len(), to)], None, cx);
+                buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+            });
+        });
+        draw(cx);
+    };
+    let kept = |cx: &mut VisualTestContext| {
+        let kept = kept_from_view(&desk, cx);
+        let steps = ["namely-1", "namely-2", "namely-3"];
+        steps.map(|step| kept.contains(step))
+    };
+    assert_eq!(kept(cx), [true; 3]);
+    mended("# Two bars", "# Both bars", cx);
+    assert_eq!(kept(cx), [true; 3]);
+    // The heading of the second reads otherwise now, and that of the first does not.
+    mended("## Exercise", "## Exercise B", cx);
+    assert_eq!(kept(cx), [true; 3]);
+    // The one that is being checked comes first.
+    tap("space", cx);
+    assert_eq!(kept(cx), [true, false, true]);
+    tap("space", cx);
+    assert_eq!(kept(cx), [true, false, false]);
+    tap("space", cx);
+    assert_eq!(kept(cx), [false; 3]);
+}
+
+#[gpui::test]
+async fn test_text_from_elsewhere_leaves_the_covers_on_their_exercise(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the second", cx);
+    desk.lay(&[true; 2], cx);
+    let kept = kept_from_view(&desk, cx);
+    assert!(
+        kept.contains("namely-2") && kept.contains("namely-3"),
+        "{kept}"
+    );
+    // A word is mended far from what is covered.
+    desk.note.update(cx, |note, cx| {
+        let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(2..5, "Both")], None, cx);
+            buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+        });
+    });
+    draw(cx);
+    let kept = kept_from_view(&desk, cx);
+    assert!(
+        kept.contains("namely-2") && kept.contains("namely-3"),
+        "{kept}"
+    );
 }

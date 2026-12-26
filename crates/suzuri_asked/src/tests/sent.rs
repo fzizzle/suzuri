@@ -243,3 +243,155 @@ fn each_trouble_has_its_line() {
         About::Sign { .. }
     ));
 }
+
+#[test]
+fn a_heading_is_sent_without_its_paths_and_comments() {
+    let note = "# Bar, see [the table](/srv/me/table.pdf) %%mine%%\n\n\
+                ## Rows as in [[Folder/Other bar|the other bar]] <!-- later -->\n\n\
+                $$\nk u_2 = F\n$$\n";
+    let context = asked(note, "u_2", &[]).context;
+    let sent = ["/srv/me", "mine", "Folder", "later"];
+    let sent = sent.into_iter().filter(|private| context.contains(private));
+    assert_eq!(sent.collect::<Vec<_>>(), Vec::<&str>::new(), "{context}");
+}
+
+#[test]
+fn code_in_a_line_and_every_path_stay_here() {
+    let note = "# Bar\n\nRun `/srv/code/run.py` first. From [the table][1].\n\n\
+                <iframe src=\"/srv/frame/bar.html\"></iframe>\n\n\
+                <a href=\"/srv/anchor/bar.html\">the page</a>\n\n\
+                $$\nk u_2 = F\n$$\n\n[1]: /srv/reference/table.pdf\n";
+    let context = asked(note, "u_2", &[]).context;
+    let sent = ["/srv/code", "/srv/frame", "/srv/anchor", "/srv/reference"];
+    let sent = sent.into_iter().filter(|private| context.contains(private));
+    assert_eq!(sent.collect::<Vec<_>>(), Vec::<&str>::new(), "{context}");
+}
+
+#[test]
+fn what_only_looks_like_a_path_or_code_is_sent() {
+    let note = "# Bar\n\nIt moves at 3 km/h and/or stops, for x <y or y> 2, `not closed.\n\n\
+                It is <b>firm</b>.[^1] The slope is /4 or a/b. See [the\ntable](/srv/a_(1).pdf)!\n\n\
+                From https://example.org/private?key=1, ~/bars/a.md and /srv/bars/b.md.\n\n\
+                <script>\n\nlet path = 1;\n\n</script>\n\n<https://example.org/two>\n\n\
+                [Load]: The load is known.\n\n[^1]: Firm as a wall.\n\n$$\nk u_2 = F\n$$\n";
+    let context = asked(note, "u_2", &[]).context;
+    for wanted in [
+        "3 km/h and/or stops",
+        "`not closed.",
+        "It is firm.",
+        "The slope is /4 or a/b. See the\ntable!",
+        "From ,  and .",
+        "[Load]: The load is known.",
+        "[^1]: Firm as a wall.",
+        "k u_2 = F",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    for private in ["srv", "example", "bars", "path", "key"] {
+        assert!(!context.contains(private), "{private} is in {context}");
+    }
+}
+
+#[test]
+fn outgoing_formula_uses_only_the_visible_part() {
+    let note = "$$\nx = 2 + secret\n$$";
+    let at = note.find("secret").expect("answer");
+    let sent = asked(note, "x =", &[at..at + 6]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
+
+#[test]
+fn outgoing_links_cannot_restore_hidden_words() {
+    let note =
+        "[first secret-a](foo) and [second %%secret-b%%](foo), [[else|<!-- secret-c -->]]\n\n$x$";
+    let at = note.find("secret-a").expect("answer");
+    let sent = asked(note, "x$", &[at..at + 8]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
+
+#[test]
+fn outgoing_study_names_keep_private_words_here() {
+    let note = "$$\nx = k + p\n$$";
+    let list = json!({"study":1,"list":["k  stiffness %%secret-one%%","p  pressure /srv/secret-two/z","x  distance"]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let sent = question(&reading, None, 3, &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+    assert!(sent.context.contains("distance"));
+    assert!(sent.context.contains("stiffness") && sent.context.contains("pressure"));
+}
+
+#[test]
+fn outgoing_text_keeps_private_paths_here() {
+    let note = "---\r\nkey: secret-one\r\n---\r\n\nSee ../secret-two/x.md, folder/secret-three.md and [[book/secret-four.md]].\n\n````text\n```\nsecret-five\n````\n\n$x$";
+    let sent = asked(note, "x$", &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
+
+#[test]
+fn outgoing_tex_leaves_out_comments_and_paths() {
+    let note =
+        "A $z % secret-one\n$.\n\n$$\nx = 2 % secret-two\n+ \\text{/srv/secret-three/x}\n$$\n";
+    let sent = asked(note, "x =", &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
+
+#[test]
+fn outgoing_sign_does_not_repeat_a_private_fragment() {
+    let reading = Reading::new("$x$".into(), None);
+    let sent = question(
+        &reading,
+        Some(r"x \text{/srv/secret/a} % secret".into()),
+        1,
+        &[],
+    );
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
+
+#[test]
+fn outgoing_row_and_sign_have_a_limit_too() {
+    let long = "x".repeat(MOST * 2);
+    let reading = Reading::new(format!("$$\n{long}\n$$"), None);
+    let sent = question(&reading, Some(long), 3, &[]);
+    assert!(sent.row.len() <= 604 && message(&sent).len() < MOST * 2);
+}
+
+#[test]
+fn outgoing_comments_which_cross_markup_stay_here() {
+    for line in [
+        "[first %%secret](x) secret%%",
+        "[<!-- secret](x) secret -->",
+    ] {
+        let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
+        assert!(!message(&sent).contains("secret"), "{sent:?}");
+    }
+}
+
+#[test]
+fn outgoing_attributes_with_angle_brackets_stay_here() {
+    let line = "See <a title=\"a > secret\" href=\"private\">table</a>.";
+    let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
+
+#[test]
+fn outgoing_link_targets_with_brackets_stay_here() {
+    for line in [
+        "A [figure](path\\)secret).",
+        "A [figure](<a b> \"secret)secret\").",
+    ] {
+        let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
+        assert!(!message(&sent).contains("secret"), "{sent:?}");
+    }
+}
+
+#[test]
+fn outgoing_names_belong_to_visible_signs() {
+    let note = "$$\nx = 2\n$$\n\n$$\ny = 3\n$$";
+    let at = note.find("y =").expect("the second row");
+    let list =
+        json!({"study":1,"list":["x  distance","y  secret answer","z  secret unused entry"]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let sent = question(&reading, None, 3, &[at..note.len()]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+    assert!(sent.context.contains("distance"));
+}
