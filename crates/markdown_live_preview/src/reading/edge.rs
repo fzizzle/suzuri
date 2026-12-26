@@ -289,6 +289,18 @@ pub(super) fn changed(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+/// Other lines of the note are on the page from here on, so what was covered of it and where it was
+/// going say nothing any more.
+pub(crate) fn forget_screens(editor: &mut Editor) {
+    if let Some(edge) = state(editor) {
+        edge.screens = None;
+        edge.travel = Travel::default();
+        edge.covered = None;
+        edge.stands_on = None;
+        edge.stands_again = None;
+    }
+}
+
 /// A key moves the page from here on, and what a hand has begun is over.
 pub(super) fn end_movement(editor: &mut Editor, cx: &mut Context<Editor>) {
     light::turn_off(editor, cx);
@@ -779,10 +791,14 @@ pub(crate) fn draw(
         let y = scrolled(editor, cx);
         let height = f64::from(bounds.size.height / line_height);
         let end = map.visual_y_for_row(f64::from(map.max_point().row().0 + 1));
+        let ends_itself = page_layer::ends_the_page(editor);
         let edge = state(editor)?;
-        let covered = edge
+        let mut covered = edge
             .travel
             .covered(y, bounds.size.height, line_height, &map);
+        if ends_itself && let Some(covered) = &mut covered {
+            covered.below = px(0.);
+        }
         edge.covered = covered;
         let is_long = end > height * LEAST_SCREENS;
         let share = if is_long { edge.shown.value(now) } else { 0. };

@@ -1497,9 +1497,9 @@ fn from_cursor(note: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
     })
 }
 
-async fn covered_exchanger<'a>(
-    cx: &'a mut TestAppContext,
-) -> (Desk, Entity<Editor>, &'a mut VisualTestContext) {
+async fn covered_exchanger(
+    cx: &mut TestAppContext,
+) -> (Desk, Entity<Editor>, &mut VisualTestContext) {
     let (desk, cx) = Desk::new(cx).await;
     let file_system = &desk.file_system;
     file_system

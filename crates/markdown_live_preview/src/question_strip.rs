@@ -32,6 +32,9 @@ actions!(
 /// formula in one of them.
 const STRIP_ROWS: f32 = 3.;
 const STRIP_BORDER: Pixels = px(1.);
+/// From the top of the page, in rows. A heading that begins no further down than this is where the
+/// reader is: a jump to it leaves so much above it, for a strip that has not been drawn yet.
+const ROWS_TO_NEXT: f64 = 4.;
 
 /// More than the rows of a wide window hold.
 const MAX_WORDS: usize = 240;
@@ -510,8 +513,9 @@ fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Opti
         |question: &&Question| top.row > clipped(question.source.end, buffer).to_point(buffer).row;
     let question = question_at(&strip.questions, top.to_offset(buffer).0).filter(has_gone)?;
     // The strip lies over the first row of the page, so the heading of what comes next has reached
-    // the top once it is right under that row.
-    let question = match written_under_strip(&snapshot, top_row) {
+    // the top once it is right under that row. A little below that, the page is about it already.
+    let under_strip = written_under_strip(&snapshot, top_row);
+    let question = match under_strip.max(near_the_top(&snapshot, top_row)) {
         Some(offset) => question_at(&strip.questions, offset).filter(has_gone)?,
         None => question,
     };
@@ -528,6 +532,21 @@ fn written_under_strip(snapshot: &DisplaySnapshot, top_row: f64) -> Option<usize
     (from.row..=buffer.max_point().row)
         .find(|row| !buffer.is_line_blank(MultiBufferRow(*row)))
         .map(|row| buffer.point_to_offset(Point::new(row, 0)).0)
+}
+
+/// Where the last line starts that begins in the first rows of the page, of which `top_row` is the
+/// first. What is above it there is at most the end of something.
+fn near_the_top(snapshot: &DisplaySnapshot, top_row: f64) -> Option<usize> {
+    let lowest = snapshot.visual_y_for_row(top_row) + ROWS_TO_NEXT + ROW_TOLERANCE;
+    let row = (snapshot.row_for_visual_y(lowest) as u32).min(snapshot.max_point().row().0);
+    let row = (top_row as u32..=row).rev().map(DisplayRow).find(|&row| {
+        // The space above a heading is a part of its row.
+        snapshot.visual_y_for_row(f64::from(row.0)) + f64::from(snapshot.row_space(row).above)
+            <= lowest
+    })?;
+    let line = snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Left);
+    let buffer = snapshot.buffer_snapshot();
+    Some(buffer.point_to_offset(Point::new(line.row, 0)).0)
 }
 
 /// An offset from the last pass over the note, which an edit may have made

@@ -695,14 +695,21 @@ async fn test_escape_gives_the_page_back(cx: &mut TestAppContext) {
     assert_eq!(view(&note, cx), before);
 }
 
+/// Has the window write, from another note than the one with the exam, and comes back to that.
+async fn write_from_another_note(desk: &Desk, cx: &mut VisualTestContext) {
+    desk.open("other.md", cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    desk.open("note.md", cx).await;
+}
+
 #[gpui::test]
 async fn test_the_note_can_be_written_during_an_exam(cx: &mut TestAppContext) {
-    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let (desk, cx) = Desk::new(&[("note.md", LIST), ("other.md", ORDINARY)], cx).await;
     let note = desk.read("note.md", cx).await;
     begin(cx);
     tap("space", cx);
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
+    write_from_another_note(&desk, cx).await;
     assert!(!is_drawn(THREAD, cx) && page(&note, cx).contains("namely"));
     cx.dispatch_action(editor::actions::MoveToEnd);
     cx.simulate_input("x");
@@ -715,6 +722,120 @@ async fn test_the_note_can_be_written_during_an_exam(cx: &mut TestAppContext) {
     draw(cx);
     assert!(is_drawn(THREAD, cx) && page(&note, cx).contains("how far"));
     assert!(!page(&note, cx).contains("namely"));
+}
+
+/// Only Escape ends an exam, and says so before it does. No other key brings the answers.
+#[gpui::test]
+async fn test_no_other_key_leads_out_of_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST), ("other.md", ORDINARY)], cx).await;
+    desk.open("other.md", cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    let shown = page(&note, cx);
+    let write = if cfg!(target_os = "macos") {
+        "cmd-e"
+    } else {
+        "ctrl-e"
+    };
+    for _ in 0..2 {
+        cx.simulate_keystrokes(write);
+        draw(cx);
+        assert!(takes_exam(&note, cx) && is_drawn(THREAD, cx) && is_drawn(LINE, cx));
+        assert!(note.read_with(cx, |note, _| is_reading(note)));
+        assert_eq!(page(&note, cx), shown);
+    }
+    tap("up", cx);
+    tap("down", cx);
+    assert!(!is_drawn(LINE, cx));
+
+    let back = if cfg!(target_os = "macos") {
+        "ctrl--"
+    } else {
+        "alt-left"
+    };
+    for key in ["f9", back] {
+        cx.simulate_keystrokes(key);
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert!(takes_exam(&note, cx), "{key}");
+        assert!(cx.debug_bounds("stand").is_none(), "{key}");
+        // Another note may be in front now.
+        desk.open("note.md", cx).await;
+        assert_eq!(page(&note, cx), shown, "{key}");
+        assert!(is_drawn(THREAD, cx), "{key}");
+        assert_eq!(
+            note.update(cx, |note, cx| note.scroll_position(cx)).y,
+            0.,
+            "{key}"
+        );
+    }
+
+    // With the answers on the page it is over by one press, and that is what the line says.
+    tap("down", cx);
+    tap("space", cx);
+    tap("space", cx);
+    assert!(page(&note, cx).contains("namely"));
+    cx.simulate_keystrokes(write);
+    draw(cx);
+    assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    cx.simulate_keystrokes(write);
+    draw(cx);
+    assert!(!note.read_with(cx, |note, _| is_reading(note)));
+}
+
+/// A page that was turned covers what belongs to its other screens. That is not a cover for the
+/// next question.
+#[gpui::test]
+async fn test_a_question_is_there_after_the_page_was_turned(cx: &mut TestAppContext) {
+    let given = "The bench is long, and so is what is given for it.\n\n".repeat(9);
+    let asked = (1..=4)
+        .map(|index| {
+            let formula = "$$\n\\frac{a}{b}\n$$\n\n".repeat(3);
+            format!("## Question {index}\n\n{given}How high is number {index}?\n\n{formula}**Answer.** It is namely {index}.\n\n")
+        })
+        .collect::<String>();
+    let (desk, cx) = Desk::new(&[("note.md", &format!("# A bench\n\n{asked}"))], cx).await;
+    cx.simulate_resize(size(px(1000.), px(600.)));
+    let note = desk.read("note.md", cx).await;
+    let is_seen = |index: usize, cx: &mut VisualTestContext| {
+        let y = note.update_in(cx, |note, window, cx| {
+            let offset = note
+                .text(cx)
+                .find(&format!("number {index}"))
+                .expect("asked");
+            let map = note.display_snapshot(cx);
+            let place = map
+                .buffer_snapshot()
+                .anchor_after(multi_buffer::MultiBufferOffset(offset));
+            note.window_y_of_text(place, &map, window, cx)
+        });
+        let seen = cx.update(|_, cx| markdown_live_preview::page_in_sight(&note, cx));
+        let seen = seen.expect("the page is drawn");
+        y.is_some_and(|y| y.start >= seen.top() && y.end <= seen.bottom())
+    };
+    begin(cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(is_seen(1, cx), "there is room for it");
+    for index in 2..=4 {
+        cx.dispatch_action(editor::actions::MovePageDown::default());
+        wait(Duration::from_secs(1), cx);
+        wait(Duration::from_secs(1), cx);
+        cx.dispatch_action(editor::actions::MovePageUp::default());
+        wait(Duration::from_secs(1), cx);
+        wait(Duration::from_secs(1), cx);
+        assert!(is_seen(index - 1, cx), "{index}: back at the top");
+        tap("down", cx);
+        for _ in 0..4 {
+            draw(cx);
+        }
+        assert!(is_seen(index, cx), "{index}");
+    }
 }
 
 #[gpui::test]
@@ -861,9 +982,16 @@ async fn test_a_wrapped_question_hangs_under_its_words(cx: &mut TestAppContext) 
     under_words(rows(cx));
 }
 
+/// Where the page ends above the foot and the rest of a line that is cut there.
+fn end_of_page(cx: &mut VisualTestContext) -> gpui::Pixels {
+    let foot = cx.debug_bounds(FOOT).expect("there is a foot").top();
+    let rest = cx.debug_bounds("suzuri-rest-of-line");
+    rest.map_or(foot, |rest| rest.top().min(foot))
+}
+
 /// Fails where the strip at the foot cuts a row of the text.
 fn foot_cuts_no_row(note: &Entity<Editor>, cx: &mut VisualTestContext) {
-    let foot = cx.debug_bounds(FOOT).expect("there is a foot").top();
+    let foot = end_of_page(cx);
     note.update_in(cx, |note, window, cx| {
         let map = note.display_snapshot(cx);
         for row in 0..=map.max_point().row().0 {
@@ -896,12 +1024,14 @@ async fn test_the_foot_cuts_no_row_and_tells_of_more(cx: &mut TestAppContext) {
         }
         assert!(is_drawn(MORE, cx), "the question goes on below");
         foot_cuts_no_row(&note, cx);
+        let end = end_of_page(cx);
         tap("escape", cx);
         for _ in 0..3 {
             draw(cx);
         }
         assert!(is_drawn(LINE, cx) && is_drawn(MORE, cx), "{height}");
         foot_cuts_no_row(&note, cx);
+        assert_eq!(end_of_page(cx), end, "another line takes no more room");
         tap("escape", cx);
         assert!(!takes_exam(&note, cx));
     }
@@ -920,6 +1050,89 @@ async fn test_the_foot_cuts_no_row_and_tells_of_more(cx: &mut TestAppContext) {
         draw(cx);
     }
     assert!(!is_drawn(MORE, cx), "a short question");
+}
+
+/// Whatever is said at the foot, the last formula of a question is on the page or something says
+/// that more follows, and never both.
+#[gpui::test]
+async fn test_the_foot_tells_of_a_formula_that_it_hides(cx: &mut TestAppContext) {
+    let given = "The spring is long, and so is what is given for it.\n\n".repeat(6);
+    let text = format!(
+        "# A spring\n\n## Question 1\n\n{given}Find the force from this law:\n\n\
+         $$\nF = \\frac{{a + b}}{{c}}\n$$\n\n**Answer.** It is namely low.\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let mut seen = [0; 2];
+    for width in [700., 1280.] {
+        for step in 0..24 {
+            let height = 330. + 10. * step as f32;
+            cx.simulate_resize(size(px(width), px(height)));
+            begin(cx);
+            for line in [None, Some(LINE)] {
+                if line.is_some() {
+                    tap("escape", cx);
+                }
+                for _ in 0..4 {
+                    draw(cx);
+                }
+                assert_eq!(is_drawn(LINE, cx), line.is_some());
+                let end = cx
+                    .debug_bounds(FOOT)
+                    .map_or(px(height), |_| end_of_page(cx));
+                let formulas =
+                    cx.update(|_, cx| markdown_live_preview::formulas_on_page(&note, cx));
+                let is_whole = formulas
+                    .first()
+                    .is_some_and(|formula| formula.picture.bottom() <= end + px(1.));
+                assert_eq!(
+                    is_drawn(MORE, cx),
+                    !is_whole,
+                    "{width} {height} {line:?}: {:?} {end:?}",
+                    formulas.first().map(|formula| formula.picture)
+                );
+                seen[usize::from(is_whole)] += 1;
+            }
+            tap("escape", cx);
+            assert!(!takes_exam(&note, cx));
+        }
+    }
+    assert!(seen.iter().all(|&count| count > 10), "{seen:?}");
+}
+
+/// A callout or a table is not left out as a whole for the line at the foot.
+#[gpui::test]
+async fn test_the_foot_hides_no_more_than_a_line(cx: &mut TestAppContext) {
+    let words = "The bench is long, and so is what is said of it here. ".repeat(12);
+    let row = "| Leg | 2 |\n".repeat(20);
+    let callout = format!(
+        "# A bench\n\n> [!question] Question 1\n> {words}\n>\n> > [!answer]-\n> > It is namely low.\n"
+    );
+    let table = format!(
+        "# A bench\n\n## Question 1\n\nHow high is it?\n\n| Part | Size |\n| --- | --- |\n{row}\n**Answer.** It is namely low.\n"
+    );
+    let (desk, cx) = Desk::new(&[("callout.md", &callout), ("table.md", &table)], cx).await;
+    for name in ["callout.md", "table.md"] {
+        let note = desk.read(name, cx).await;
+        for height in [300., 309., 318., 327.] {
+            cx.simulate_resize(size(px(500.), px(height)));
+            begin(cx);
+            tap("escape", cx);
+            for _ in 0..4 {
+                draw(cx);
+            }
+            assert!(is_drawn(LINE, cx), "{name} {height}");
+            assert!(is_drawn(MORE, cx), "{name} {height}");
+            let end = end_of_page(cx);
+            assert!(px(height) - end < px(200.), "{name} {height}: {end:?}");
+            assert_eq!(
+                cx.update(|_, cx| markdown_live_preview::line_cut_at(&note, end, cx)),
+                None,
+                "{name} {height}"
+            );
+            tap("escape", cx);
+        }
+    }
 }
 
 /// How well words of one colour are read on another, from 1 to 21.
@@ -1014,7 +1227,7 @@ async fn test_the_question_of_length_has_room_and_is_read(cx: &mut TestAppContex
 
 #[gpui::test]
 async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
-    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS), ("other.md", ORDINARY)], cx).await;
     let note = desk.read("note.md", cx).await;
     let open_stand = |cx: &mut VisualTestContext| {
         cx.dispatch_action(suzuri_stand::TheStand);
@@ -1033,8 +1246,7 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("stand").is_none(), "it does not open");
 
     // Nor while the note is written, when the exam has left the page and the note looks whole.
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
+    write_from_another_note(&desk, cx).await;
     assert!(!note.read_with(cx, |note, _| is_reading(note)));
     assert!(note.read_with(cx, |note, _| is_under_way(note)));
     let is_offered =
