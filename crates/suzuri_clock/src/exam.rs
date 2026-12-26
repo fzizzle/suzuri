@@ -1684,6 +1684,58 @@ fn cover_all(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
 
 struct ExamLayer(WeakEntity<Editor>);
 
+impl ExamLayer {
+    fn action(
+        &self,
+        act: fn(&mut Editor, &mut Window, &mut Context<Editor>),
+    ) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
+        let note = self.0.clone();
+        move |window, cx| {
+            note.update(cx, |editor, cx| {
+                if exam(editor).is_some_and(|exam| exam.is_on_page && exam.press.is_none()) {
+                    act(editor, window, cx);
+                }
+            })
+            .ok();
+        }
+    }
+
+    fn mouse(&self, page: gpui::Div, height: Pixels, exam: &Exam) -> AnyElement {
+        let on = self.action(go_on);
+        let back = self.action(|editor, window, cx| walk(editor, false, window, cx));
+        let close = self.action(|editor, window, cx| {
+            dismiss(editor, window, cx);
+        });
+        let can_go_on = !exam.is_lost;
+        let can_go_back = can_go_on && exam.current > 0;
+        let leave = match (exam.stage, exam.line) {
+            (Stage::Running, Some(Line::AsksToEnd)) => "End the exam",
+            (Stage::Running, _) => "End the exam…",
+            _ => "Close",
+        };
+        let menu = ui::right_click_menu("exam-menu").menu(move |window, cx| {
+            ui::ContextMenu::build(window, cx, |menu, _, _| {
+                menu.when(can_go_on, |menu| menu.entry("On", None, on.clone()))
+                    .when(can_go_back, |menu| menu.entry("Back", None, back.clone()))
+                    .entry(leave, None, close.clone())
+            })
+        });
+        let turn = self.action(go_on);
+        let page = page
+            .id("exam-page")
+            .h(height)
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                turn(window, cx);
+            });
+        div()
+            .size_full()
+            .block_mouse_except_scroll()
+            .child(menu.trigger(move |_, _, _| page))
+            .into_any_element()
+    }
+}
+
 /// Where the paper lies, from the top of the page.
 struct Paper {
     rows: Range<Pixels>,
@@ -1762,6 +1814,7 @@ impl PageLayer for ExamLayer {
             Some(thread.lying(page.text_bounds.size.width, margin, cx))
         };
 
+        let over_page = self.mouse(over_page, page.text_bounds.size.height, exam);
         let (foot_height, line_height) = (exams.foot_height.clone(), exams.line_height.clone());
         let part_asked = part_asked(editor.read(cx));
         let is_below_statement = !exam.has_answer_on_page()
@@ -1828,7 +1881,7 @@ impl PageLayer for ExamLayer {
             foot_below_line(foot.into_any_element(), foot_height, room, cx)
         });
         LayerElements {
-            over_page: Some(over_page.into_any_element()),
+            over_page: Some(over_page),
             foot,
         }
     }

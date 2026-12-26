@@ -3420,3 +3420,35 @@ async fn the_mouse_can_begin_an_exam_or_give_the_page_back(cx: &mut TestAppConte
     assert!(page(&note, cx).contains("flies"));
     assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
 }
+
+fn right_click(at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    draw(cx);
+}
+
+#[gpui::test]
+async fn the_mouse_turns_the_exam_page_and_its_menu_asks_before_ending(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let at = note.read_with(cx, |note, _| note.last_bounds().expect("page").center());
+    cx.simulate_click(at, gpui::Modifiers::none());
+    draw(cx);
+    assert!(page(&note, cx).contains("comes"));
+    right_click(at, cx);
+    click_words("MENU_ITEM-Back", cx);
+    assert!(page(&note, cx).contains("flies"));
+    right_click(at, cx);
+    assert!(!is_drawn("MENU_ITEM-Back", cx));
+    click_words("MENU_ITEM-On", cx);
+    assert!(page(&note, cx).contains("comes"));
+    right_click(at, cx);
+    click_words("MENU_ITEM-End the exam…", cx);
+    assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+    assert!(!page(&note, cx).contains("namely"));
+    right_click(at, cx);
+    click_words("MENU_ITEM-End the exam", cx);
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+}
