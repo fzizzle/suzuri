@@ -1,5 +1,6 @@
 //! The line with what is around it: columns, the chat, covered notes and notes that go.
 
+use fs::RemoveOptions;
 use markdown_live_preview::note_editors;
 
 use super::*;
@@ -177,6 +178,63 @@ async fn test_an_unsaved_note_is_found_in_this_column(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_forward_goes_to_what_was_found_again(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, GAUGES, &long_note(), cx).await;
+    let gauges = open_at(&desk, GAUGES, cx).await;
+    put_cursor(&gauges, 4, cx);
+    let kiln = desk.open_note(cx).await;
+    put_cursor(&kiln, 20, cx);
+    for place in ["marmalade", "gauges:40"] {
+        ask(&desk, place, cx);
+        press("enter", cx);
+        wait(2000, cx);
+        assert_eq!(active(&desk, cx), gauges);
+        let there = cursor(&gauges, cx);
+        assert!(there > 100);
+        go_back(cx);
+        assert_eq!(
+            (active(&desk, cx), cursor(&kiln, cx)),
+            (kiln.clone(), 20),
+            "{place}"
+        );
+        cx.dispatch_action(workspace::GoForward);
+        wait(1500, cx);
+        assert_eq!(
+            (active(&desk, cx), cursor(&gauges, cx)),
+            (gauges.clone(), there),
+            "{place}"
+        );
+        go_back(cx);
+        assert_eq!(
+            (active(&desk, cx), cursor(&kiln, cx)),
+            (kiln.clone(), 20),
+            "{place}"
+        );
+    }
+    // Within one note, and a heading from the list of contents.
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    let vessels = open_at(&desk, VESSELS, cx).await;
+    put_cursor(&vessels, 3, cx);
+    ask(&desk, "contents", cx);
+    press("down down enter", cx);
+    wait(2000, cx);
+    let there = cursor(&vessels, cx);
+    assert!(there > 10);
+    go_back(cx);
+    assert_eq!(
+        (active(&desk, cx), cursor(&vessels, cx)),
+        (vessels.clone(), 3)
+    );
+    cx.dispatch_action(workspace::GoForward);
+    wait(1500, cx);
+    assert_eq!(
+        (active(&desk, cx), cursor(&vessels, cx)),
+        (vessels.clone(), there)
+    );
+}
+
+#[gpui::test]
 async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let note = desk.open_note(cx).await;
@@ -190,6 +248,29 @@ async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
     assert!(desk.line(cx).is_none());
     assert!(!focused_is(&note, cx));
     cx.update(|window, cx| assert!(chat.focus_handle(cx).contains_focused(window, cx)));
+}
+
+#[gpui::test]
+async fn test_a_deleted_note_is_gone_from_the_lists(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    open_at(&desk, VESSELS, cx).await;
+    let kiln = desk.open_note(cx).await;
+    wait(1000, cx);
+    // It goes while it is shown.
+    assert_eq!(ask(&desk, "recent", cx), ["Vessels"]);
+    desk.file_system
+        .remove_file(Path::new(VESSELS), RemoveOptions::default())
+        .await
+        .expect("it is deleted");
+    wait(1500, cx);
+    assert_eq!(desk.found(cx), [""; 0]);
+    assert_eq!(desk.foot(cx), "No other notes were open lately.");
+    press("enter", cx);
+    wait(500, cx);
+    assert_eq!(active(&desk, cx), kiln);
+    close(cx);
+    assert!(!ask(&desk, "hoop", cx).contains(&"Vessels".to_string()));
 }
 
 /// A pane at the side has no notes, so nothing is said of them in it.
@@ -305,6 +386,46 @@ async fn test_the_same_in_french(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_very_many_recent_notes_are_gone_through_by_the_page(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let path = |number: usize| format!("{}/Leaf {number:02}.md", path!("/course"));
+    for number in 0..40 {
+        let file = desk
+            .file_system
+            .insert_file(path(number), b"A leaf.\n".to_vec());
+        file.await;
+    }
+    wait(3000, cx);
+    for number in 0..40 {
+        open_at(&desk, &path(number), cx).await;
+    }
+    desk.open_note(cx).await;
+    let found = ask(&desk, "recent", cx);
+    assert_eq!(found.len(), 23, "{found:?}");
+    assert_eq!(
+        (found[0].as_str(), found[22].as_str()),
+        ("Leaf 39", "Leaf 17")
+    );
+    for _ in 0..8 {
+        press("pagedown", cx);
+        wait(300, cx);
+        let line = desk.line(cx).expect("the line");
+        let chosen = line.read_with(cx, |line, _| line.chosen);
+        let row = cx.debug_bounds(Box::leak(format!("{ROW}-{chosen}").into_boxed_str()));
+        let window = cx.update(|window, _| window.viewport_size());
+        assert!(
+            row.is_some_and(|row| row.bottom() <= window.height),
+            "{chosen}"
+        );
+    }
+    press("enter", cx);
+    wait(1500, cx);
+    let last = active(&desk, cx);
+    let shown = cx.update(|_, cx| path_of(&last, cx));
+    assert_eq!(shown.as_deref(), Some(Path::new(&path(17))));
+}
+
+#[gpui::test]
 async fn test_a_cover_in_one_column_counts_in_the_other(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.open_note(cx).await;
@@ -340,4 +461,28 @@ async fn test_a_cover_in_one_column_counts_in_the_other(cx: &mut TestAppContext)
         cx.dispatch_action(workspace::JoinAll);
         wait(500, cx);
     }
+}
+
+#[gpui::test]
+async fn test_back_goes_past_a_deleted_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    let kiln = desk.open_note(cx).await;
+    open_at(&desk, VESSELS, cx).await;
+    ask(&desk, "tanks", cx);
+    press("enter", cx);
+    wait(2000, cx);
+    assert_ne!(active(&desk, cx), kiln);
+    desk.workspace.update(cx, |workspace, cx| {
+        let project = workspace.project().clone();
+        let path = project
+            .read(cx)
+            .find_project_path(VESSELS, cx)
+            .expect("a path");
+        let deleted = project.update(cx, |project, cx| project.delete_file(path, cx));
+        deleted.expect("it can be").detach();
+    });
+    wait(3000, cx);
+    go_back(cx);
+    assert_eq!(active(&desk, cx), kiln);
 }
