@@ -539,6 +539,10 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
             true
         }
         PieceKind::Text(text) => !tells(text, later),
+        PieceKind::Formula(latex) if is_question => {
+            crate::results::hide_formula(latex, later, true);
+            true
+        }
         PieceKind::Formula(latex) => !formula_tells(latex, later),
         PieceKind::Table(rows) => !table_tells(rows, later),
         _ => true,

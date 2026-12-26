@@ -1929,3 +1929,53 @@ async fn holding_space_does_not_show_a_linked_drawing_under_the_sheet(cx: &mut T
         assert_eq!(editor.buffer().read(cx).snapshot(cx).text(), text)
     });
 }
+
+pub(crate) const TWO_PARTS: &str = indoc! {r"
+    ## Question
+
+    | Sign | Value |
+    | --- | --- |
+    | $L$ | 13 mm |
+    | $B$ | 7 mm |
+
+    a) Find the perimeter.
+
+    b) Find twice the perimeter.
+
+    ## a) Perimeter
+
+    ### Step 1: Add
+
+    $$
+    P = 2(L+B) = 40
+    $$
+
+    ## b) Double
+
+    ### Step 1: Multiply
+
+    $$
+    T = 2P = 80
+    $$
+"};
+
+#[gpui::test]
+async fn both_parts_open_with_what_they_need(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Sheet.md", TWO_PARTS, cx).await;
+    let note = desk.read("Sheet.md", cx).await;
+    resize(700., 900., cx);
+    for row in ["P = 2(L+B)", "T = 2P"] {
+        choose_text(&note, row, cx);
+        open_stand(cx);
+        let need = cx.debug_bounds("stand-need-1").expect("what the part uses");
+        assert!(
+            need.left() >= px(0.) && need.right() <= px(700.) && need.bottom() <= px(900.),
+            "{need:?}"
+        );
+        tap(cx);
+        tap(cx);
+        assert!(!is_open(cx));
+    }
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), TWO_PARTS);
+}

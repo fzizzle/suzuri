@@ -461,3 +461,24 @@ fn test_nothing_says_what_is_found_later() {
         }
     }
 }
+
+#[test]
+fn the_two_parts_use_the_table_then_the_first_result() {
+    let note = crate::tests::TWO_PARTS;
+    let all = exercises(note);
+    let tasks = all
+        .iter()
+        .flat_map(|part| part.steps.iter().map(|step| step.ask.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tasks,
+        ["a) Find the perimeter.", "b) Find twice the perimeter."]
+    );
+    assert_eq!(
+        beside(note),
+        [
+            ["given: $L$ = 13 mm | $B$ = 7 mm"],
+            ["from Step 1 of Perimeter: P = 2(L+B) = 40"]
+        ]
+    );
+}

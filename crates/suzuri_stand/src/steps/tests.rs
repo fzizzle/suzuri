@@ -696,3 +696,77 @@ fn the_early_lines_do_not_repeat_a_later_result() {
     assert!(!texts(&step.say).join(" ").contains("19"), "{step:?}");
     assert!(!texts(&step.worked).join(" ").contains("19"), "{step:?}");
 }
+
+#[test]
+fn masking_keeps_the_other_statements_and_units() {
+    for (written, expected) in [
+        (r"S = 5,\ D = 385", r"S = 5,\ D = ?"),
+        (r"D = 385,\ S = 5", r"D = ?,\ S = 5"),
+        (r"D = 385\ \text{mm} \pm 2", r"D = ?\ \text{mm} \pm 2"),
+        (
+            r"S = 5;\quad D = 385\,\mathrm{mm}",
+            r"S = 5;\quad D = ?\,\mathrm{mm}",
+        ),
+        (
+            r"\begin{aligned} S &= 5 \\ D &= 385 \\ H &= 12 \end{aligned}",
+            r"\begin{aligned} S &= 5 \\ D &= ? \\ H &= 12 \end{aligned}",
+        ),
+    ] {
+        let note =
+            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        let all = exercises(&note);
+        let exercise = &all[0];
+        let expected = format!("Show that ${expected}$.");
+        assert_eq!(exercise.steps[0].ask, expected, "{written}");
+        assert_eq!(texts(&exercise.question), [expected.as_str()]);
+    }
+}
+
+#[test]
+fn masking_keeps_the_other_rows_of_a_display() {
+    let note = "## Question\n\nShow that\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$\n\n### Step 1: Work\n\n$$\nD=385\n$$";
+    let all = exercises(note);
+    let shown = texts(&all[0].question).join("\n");
+    assert!(
+        shown.contains("S &= 5")
+            && shown.contains(r"D &= ?\,\mathrm{mm}")
+            && !shown.contains("385"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn masking_keeps_spacing_around_the_answer() {
+    for (written, expected) in [
+        (r"D=\,385\,\mathrm{mm}", r"D=\,?\,\mathrm{mm}"),
+        (r"D=\boxed{385}\,\mathrm{mm}", r"D=\boxed{?}\,\mathrm{mm}"),
+        (r"D=385\,\mathrm{mm},\ S = 5", r"D=?\,\mathrm{mm},\ S = 5"),
+    ] {
+        let note =
+            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        assert_eq!(
+            exercises(&note)[0].steps[0].ask,
+            format!("Show that ${expected}$."),
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn masking_keeps_boxes_closed_and_hides_a_repeated_answer() {
+    for (written, expected) in [
+        (
+            r"S=5,\ D=5\cdot77=\boxed{385}\,\mathrm{mm}",
+            r"S=5,\ D=5\cdot77=\boxed{?}\,\mathrm{mm}",
+        ),
+        (r"D=385\,\mathrm{mm}=385,\ S=5", r"D=?\,\mathrm{mm}=?,\ S=5"),
+    ] {
+        let note =
+            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        assert_eq!(
+            exercises(&note)[0].steps[0].ask,
+            format!("Show that ${expected}$."),
+            "{written}"
+        );
+    }
+}
