@@ -247,3 +247,28 @@ async fn quitting_says_what_would_be_lost(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
 }
+
+#[gpui::test]
+async fn last_look_an_older_draft_can_have_all_the_paragraphs_in_a_different_order(
+    cx: &mut TestAppContext,
+) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    let disk = NOTE
+        .replace("Fourth.", "Mine.")
+        .replace("First.", "Fourth.");
+    let (_workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |fs: &FakeFs, cx: &VisualTestContext| {
+            in_rows("UPDATE editors SET base_digest = NULL", cx).await;
+            write_with_the_same_time(fs, &disk, cx).await;
+        },
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), NOTE.replace("First.", "Mine."));
+    assert!(is_kept(fs.as_ref(), &disk, &cx).await);
+}

@@ -232,11 +232,17 @@ impl Keeper {
             let page = page.ok().flatten();
             let is_on_page = cx.background_spawn({
                 let path = kept.path.clone();
+                let whole_file = matches!(kept.why(), Some(Why::WhileClosed | Why::LeftBehind));
                 async move {
                     let page = page?.text();
                     // One that cannot be read is told of all the same.
                     let kept = fs.load(&path).await.ok()?;
-                    Some(join::gives_way(&kept, &page).is_empty())
+                    // A recovered file can have every paragraph in another order.
+                    Some(if whole_file {
+                        kept == page
+                    } else {
+                        join::gives_way(&kept, &page).is_empty()
+                    })
                 }
             });
             let is_on_page = is_on_page.await == Some(true);
@@ -747,10 +753,7 @@ fn message(why: Why, name: &str) -> String {
         Why::Replaced => {
             format!("There was one more version of {name} that is not on the page. It is kept.")
         }
-        Why::WhileClosed => format!(
-            "{name} was changed while it was closed, and something is no longer in it. The version \
-             before is kept."
-        ),
+        Why::WhileClosed => format!("The other version of {name} is kept. You can compare both."),
         Why::NotOpened => {
             format!("{name} could not be opened again. What was not saved is kept.")
         }
