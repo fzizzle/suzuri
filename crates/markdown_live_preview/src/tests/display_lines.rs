@@ -83,6 +83,7 @@ async fn dollars_in_other_places_open_nothing(cx: &mut TestAppContext) {
     }
 }
 
+/// Types a formula into a note, sign by sign: what was drawn stays drawn, and nothing else is.
 #[gpui::test]
 async fn a_formula_being_written_changes_nothing_around_it(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

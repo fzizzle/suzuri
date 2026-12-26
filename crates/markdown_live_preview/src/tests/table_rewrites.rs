@@ -111,6 +111,7 @@ fn change_table(cx: &mut EditorTestContext, change: TableStructuralChange) {
     cx.executor().run_until_parked();
 }
 
+/// Changes tables of made-up cells, and lists of cells in the same way.
 #[gpui::test(iterations = 3)]
 async fn a_change_moves_whole_cells_and_leaves_the_rest(
     cx: &mut TestAppContext,

@@ -749,3 +749,32 @@ fn the_mark_of_a_transpose_has_no_name() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn a_formula_just_begun_leaves_the_others_as_they_are() {
+    for (note, expected) in [
+        // The page draws no formula across an empty line.
+        ("$$\n\nWords.\n\n$$\nx = 1\n$$\n", &["\nx = 1\n"][..]),
+        (
+            "> $$\n>\n> Words.\n>\n> $$\n> x = 1\n> $$\n",
+            &["\nx = 1\n"],
+        ),
+        (
+            "Words.\n$$\nMore words.\n$$\nx\n+ y\n$$\nWords.\n$$\nz\n$$\n",
+            &["\nx\n+ y\n", "\nz\n"],
+        ),
+        ("$$\nx\n$$\n$$\n", &["\nx\n"]),
+        (
+            "$$ a = b\n+ c$$\nWords.\n$$\nz\n$$",
+            &[" a = b\n+ c", "\nz\n"],
+        ),
+        (
+            "- $$\n  a\n  + b\n  $$\n- $$c$$",
+            &["\n  a\n  + b\n  ", "c"],
+        ),
+        ("$$\na\n```\n$$\n```\n$$\nb\n$$", &["\nb\n"]),
+        ("Text $$\na\n$$", &["\na\n"]),
+    ] {
+        assert_eq!(sources(&read(note, &file(&[], &[]))), expected, "{note}");
+    }
+}

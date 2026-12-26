@@ -4,6 +4,8 @@
 
 use std::ops::Range;
 
+use markdown_live_preview::unclosed_dollars;
+
 pub(super) struct Found {
     /// Between the dollars.
     pub start: usize,
@@ -70,6 +72,9 @@ pub(super) fn formulas(note: &str) -> (Vec<Found>, Vec<Range<usize>>) {
     let mut last: Option<usize> = None;
     let mut wall = 0;
     let mut spent = Spent::default();
+    // Where the lines end that were searched for a `$$` that nobody closed, and where it is.
+    let mut searched = 0;
+    let mut unclosed = Vec::new();
     let mut at = properties_length(note).unwrap_or(0);
     if at > 0 {
         no_text.push(0..at);
@@ -105,6 +110,18 @@ pub(super) fn formulas(note: &str) -> (Vec<Found>, Vec<Range<usize>>) {
         };
         if let Some(length) = skip {
             at += length;
+            continue;
+        }
+        if at >= searched && rest.starts_with("$$") {
+            let lines = lines_together(rest);
+            unclosed = unclosed_dollars(lines)
+                .into_iter()
+                .map(|place| at + place)
+                .collect();
+            searched = at + lines.len();
+        }
+        if unclosed.binary_search(&at).is_ok() {
+            at += 2;
             continue;
         }
         let formula = if character != '$' {
@@ -341,7 +358,25 @@ fn pair_length(rest: &str, open: &str, close: &str, spent: &mut bool) -> Option<
     }
 }
 
-/// `$$…$$` with something in it.
+/// The lines from here to an empty one or a block of code.
+fn lines_together(rest: &str) -> &str {
+    let mut end = 0;
+    for line in rest.split_inclusive('\n') {
+        let written = after_quote(line);
+        if end > 0
+            && (written.trim().is_empty()
+                || ["```", "~~~"]
+                    .iter()
+                    .any(|fence| written.starts_with(fence)))
+        {
+            break;
+        }
+        end += line.len();
+    }
+    &rest[..end]
+}
+
+/// `$$…$$` with something in it and no empty line, as the page draws it.
 fn display_length(rest: &str, spent: &mut bool) -> Option<usize> {
     if *spent || !rest.starts_with("$$") {
         return None;
@@ -350,6 +385,9 @@ fn display_length(rest: &str, spent: &mut bool) -> Option<usize> {
     while let Some(character) = rest[at..].chars().next() {
         if at > 2 && rest[at..].starts_with("$$") {
             return Some(at + 2);
+        }
+        if character == '\n' && after_quote(&rest[at + 1..]).starts_with(['\n', '\r']) {
+            return None;
         }
         if character == '\\' {
             let Some(next) = rest[at + 1..].chars().next() else {
