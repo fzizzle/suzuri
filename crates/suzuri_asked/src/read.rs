@@ -3,7 +3,10 @@
 //! out. What could be about another sign, or could be meant in another way,
 //! counts as not said.
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use suzuri_study::{
     KeptReason, RowAt, Study, one_line,
@@ -431,20 +434,27 @@ impl Reading {
         if self.study.names.is_empty() {
             return String::new();
         }
-        let keys = self
-            .rows
-            .iter()
-            .flat_map(|row| row.signs.iter())
-            .filter(|sign| visible(&sign.range))
-            .map(|sign| sign.key.as_str())
-            .collect::<std::collections::HashSet<_>>();
+        let signs = self.rows.iter().flat_map(|row| row.signs.iter());
+        let (keys, hidden): (Vec<_>, Vec<_>) = signs.partition(|sign| visible(&sign.range));
+        let keys_of = |signs: Vec<&Sign>| {
+            let keys = signs.into_iter().map(|sign| sign.key.clone());
+            keys.collect::<HashSet<_>>()
+        };
+        let (keys, hidden) = (keys_of(keys), keys_of(hidden));
+        // The list may have a sign without the index it has on the page.
+        let is_begun_by = |key: &str| {
+            keys.iter()
+                .filter_map(|longer| longer.strip_prefix(key))
+                .any(|index| index.starts_with(['_', '^']))
+        };
         let names = self.study.names.iter();
         names
             .filter(|name| {
+                let key = signs::key(&name.written);
                 !name.written.starts_with('@')
                     && !name.means.is_empty()
                     && !name.is_agents
-                    && keys.contains(signs::key(&name.written).as_str())
+                    && (keys.contains(&key) || (!hidden.contains(&key) && is_begun_by(&key)))
             })
             .map(|name| format!("${}$: {}", name.written, name.means))
             .collect::<Vec<_>>()

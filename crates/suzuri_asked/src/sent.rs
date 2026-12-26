@@ -104,7 +104,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
         let before = hidden.partition_point(|range| range.start < sign.end);
         before == 0 || hidden[before - 1].end <= sign.start
     });
-    let names = fragment(&names);
+    let names = fragment(&names, true);
     if !names.is_empty() {
         top += &format!("Names:\n{}\n\n", cut(&names, MOST_NAMES));
     }
@@ -239,10 +239,12 @@ fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
     omissions(&reading.text, &reading.study.formulas, covered, true)
 }
 
-/// Captions may contain comments, code or paths of their own. Never expand
-/// another link inside a caption.
-fn fragment(text: &str) -> String {
-    written(text, &omissions(text, &[], &[], false), 0..text.len())
+/// Captions and names may contain comments, code or paths of their own. Never
+/// expand another link inside a caption.
+fn fragment(text: &str, keep_captions: bool) -> String {
+    let formulas = suzuri_study::read(text, "{}").formulas;
+    let changes = omissions(text, &formulas, &[], keep_captions);
+    written(text, &changes, 0..text.len())
 }
 
 fn omissions(
@@ -351,7 +353,7 @@ fn omissions(
                         .iter()
                         .any(|range| range.start < at + length && range.end > at);
                     let words = if keep_captions && !overlaps {
-                        fragment(&caption).trim().to_string()
+                        fragment(&caption, false).trim().to_string()
                     } else {
                         String::new()
                     };

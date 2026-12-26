@@ -458,3 +458,36 @@ fn a_percent_sign_of_a_number_or_of_words_is_sent() {
         assert!(!context.contains("secret"), "{context}");
     }
 }
+
+#[test]
+fn what_a_name_means_is_sent_whole() {
+    let note = "$$\nf = x + \\rho + \\sigma_x + A\n$$\n\n$$\ny_1 = y\n$$";
+    let list = json!({"study": 1, "list": [
+        r"f  a map $f:\R\to\R$ with $a<b$",
+        "x  place, see [the table](/srv/secret/t.pdf)",
+        r"\rho  density, see [[secret/Air|the note on air]]",
+        r"\sigma  stress",
+        "A  area",
+        "y  secret answer",
+    ]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let covered = note.find("$$\n\n").expect("the first ends") + 3;
+    let context = question(&reading, None, 3, &[covered..note.len()]).context;
+    for wanted in [
+        r"$f$: a map $f:\R\to\R$ with $a<b$",
+        "$x$: place, see the table",
+        r"$\rho$: density, see the note on air",
+        // The list has it without its index.
+        r"$\sigma$: stress",
+        "$A$: area",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    assert!(!context.contains("secret"), "{context}");
+    // One that shows only with an index, and by itself under the cover.
+    let note = "$$\ny_1 = 2\n$$\n\n$$\ny = 3\n$$";
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let covered = note.find("y = 3").expect("the second row");
+    let context = question(&reading, None, 3, &[covered..note.len()]).context;
+    assert!(!context.contains("secret"), "{context}");
+}
