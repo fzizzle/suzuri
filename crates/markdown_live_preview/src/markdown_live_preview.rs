@@ -945,6 +945,7 @@ fn attach_live_preview(
     if callout.is_none() {
         page_layer::remember_note_editor(cx.weak_entity(), cx);
     }
+    let is_whole_note = callout.is_none();
     editor.register_addon(LivePreviewAddon {
         embed_keys: HashSet::default(),
         enabled_override: if callout.is_some() {
@@ -955,6 +956,7 @@ fn attach_live_preview(
         },
         note_font_family: None,
         hidden_by_layer: Vec::new(),
+        other_views: Default::default(),
         sheet: None,
         sheet_aside: None,
         sheet_text: None,
@@ -1030,6 +1032,9 @@ fn attach_live_preview(
     });
 
     if editor.mode().is_full() {
+        if is_whole_note {
+            other_views::take_covers(editor, window, cx);
+        }
         sheet::restore(editor, window, cx);
     }
 
@@ -1158,6 +1163,8 @@ struct LivePreviewAddon {
     layer_formulas: HashSet<(LayerOwner, MathKey)>,
     /// What one of them keeps off the page. See [`hide_on_page`].
     hidden_by_layer: Vec<Range<Anchor>>,
+    /// What is off the page because another view of the note covers it.
+    other_views: other_views::OtherViews,
     /// Where the formulas in the text begin that a layer has lit.
     lit_formulas: Vec<Anchor>,
     /// Set on an editor that draws a callout's body: where its text really
@@ -4571,6 +4578,13 @@ fn clear_decorations(
     {
         let text = editor.buffer().read(cx).snapshot(cx);
         sheet.cover(&mut cover, &mut Vec::new(), &text);
+    }
+    if let Some(addon) = editor.addon::<LivePreviewAddon>() {
+        cover.extend(addon.other_views.hidden().iter().map(|range| Concealment {
+            range: range.clone(),
+            placeholder: hidden_placeholder(),
+            content_key: 0,
+        }));
     }
     editor.set_concealments(TypeId::of::<LivePreviewFoldTag>(), cover, cx);
     editor.clear_highlights(HighlightKey::MarkdownLivePreview(QUOTE_PARAGRAPH_GAP), cx);
@@ -15455,6 +15469,7 @@ mod note_files;
 mod note_menu;
 mod number_check;
 mod open_row;
+mod other_views;
 mod page;
 mod page_layer;
 mod pdf_page;

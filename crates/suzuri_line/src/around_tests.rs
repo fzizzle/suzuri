@@ -5,6 +5,9 @@ use markdown_live_preview::note_editors;
 
 use super::*;
 
+#[path = "views_tests.rs"]
+mod views;
+
 fn focused_is(note: &Entity<Editor>, cx: &mut VisualTestContext) -> bool {
     cx.update(|window, cx| note.focus_handle(cx).is_focused(window))
 }

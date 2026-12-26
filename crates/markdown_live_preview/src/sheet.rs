@@ -545,7 +545,7 @@ fn sheet(editor: &Editor) -> Option<Sheet> {
     editor.addon::<LivePreviewAddon>()?.sheet.clone()
 }
 
-fn markers(editor: &Editor) -> Option<Arc<MarkerSet>> {
+pub(crate) fn markers(editor: &Editor) -> Option<Arc<MarkerSet>> {
     editor.addon::<LivePreviewAddon>()?.markers.clone()
 }
 
@@ -679,7 +679,7 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
 
 /// Where the sheet that began at `from` of `old` begins in `new`, and how many rows show of the
 /// formula above it. Nothing that was covered is left above.
-fn boundary_in(
+pub(crate) fn boundary_in(
     old: &str,
     from: usize,
     shown_rows: Option<usize>,
@@ -760,15 +760,8 @@ fn remember(editor: &mut Editor, sheet: Option<&Sheet>, window: &Window, cx: &mu
     }
     let saved = sheet.map(|sheet| {
         let text = editor.buffer().read(cx).snapshot(cx);
-        let before_formula = sheet.shown_rows.and_then(|_| {
-            let from = sheet.from.to_offset(&text).0;
-            let markers = markers(editor)?;
-            let formula = markers.blocks.iter().find(|marker| {
-                matches!(marker.kind, BlockRenderKind::Math { .. })
-                    && marker.range.end.to_offset(&text).0 == from
-            })?;
-            Some(Spot::new(formula.range.start.to_point(&text), &text))
-        });
+        let before_formula = formula_shown_in_part(sheet, markers(editor).as_deref(), &text)
+            .map(|formula| Spot::new(formula.to_point(&text), &text));
         SavedSheet {
             from: Spot::new(sheet.from.to_point(&text), &text),
             shown_rows: sheet.shown_rows,
@@ -823,30 +816,143 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
     }) else {
         return;
     };
+    bring_back(
+        editor,
+        conservative_sheet(from, &text),
+        partial,
+        &text,
+        window,
+        cx,
+    );
+}
+
+/// Lays `provisional` until it is known that `partial`, which shows the first rows of the formula
+/// it comes with, can be drawn.
+fn bring_back(
+    editor: &mut Editor,
+    provisional: Sheet,
+    partial: Option<(Anchor, Sheet)>,
+    text: &MultiBufferSnapshot,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     // What a layer keeps off the page is covered already, and the keys are the
     // layer's. The sheet waits for it to end.
     if page_layer::is_partly_off_page(editor) {
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             let sheet = partial.map(|(_, sheet)| sheet);
-            addon.sheet_aside = sheet.or_else(|| Some(conservative_sheet(from, &text)));
+            addon.sheet_aside = sheet.or(Some(provisional));
         }
         see_text(editor, cx);
         return;
     }
+    let from = provisional.first_covered(text);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.sheet = Some(conservative_sheet(from, &text));
+        addon.sheet = Some(provisional);
         addon.restoring_sheet = partial;
     }
     finish_restore(editor, cx);
     see_text(editor, cx);
     apply_decorations(editor, cx);
-    let through = sheet(editor).map_or(from, |sheet| sheet.first_covered(&text));
+    let through = sheet(editor).map_or(from, |sheet| sheet.first_covered(text));
     if editor
         .addon::<LivePreviewAddon>()
         .is_some_and(|addon| addon.restoring_sheet.is_none())
     {
         keep_selections_before(editor, through, window, cx);
     }
+}
+
+/// Lays a sheet on a view that was only just made where the most covering one lies in `views`, or
+/// is aside in them. Returns whether there is one.
+pub(crate) fn lay_like_in(
+    editor: &mut Editor,
+    views: &[Entity<Editor>],
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let text = editor.buffer().read(cx).snapshot(cx);
+    let sheets = views.iter().filter_map(|view| {
+        let view = view.read(cx);
+        let addon = view.addon::<LivePreviewAddon>()?;
+        let theirs = view.buffer().read(cx).snapshot(cx);
+        let (formula, sheet) = match &addon.restoring_sheet {
+            Some((formula, sheet)) => (Some(*formula), sheet),
+            None => {
+                let sheet = addon.sheet.as_ref().or(addon.sheet_aside.as_ref())?;
+                (
+                    formula_shown_in_part(sheet, addon.markers.as_deref(), &theirs),
+                    sheet,
+                )
+            }
+        };
+        let laid = sheet.first_covered(&theirs);
+        let (old, new) = (theirs.text(), text.text());
+        let (from, shown_rows) = if old == new {
+            (laid, sheet.shown_rows)
+        } else {
+            boundary_in(&old, laid, sheet.shown_rows, &new)
+        };
+        // The same formula, which ends where the sheet begins.
+        let formula = formula
+            .filter(|_| shown_rows.is_some())
+            .map(|formula| from.saturating_sub(laid - formula.to_offset(&theirs).0));
+        let is_formula_lost = shown_rows.is_some() && formula.is_none();
+        let from = match is_formula_lost {
+            true => first_piece_end(&new).unwrap_or(from),
+            false => from,
+        };
+        let sheet = Sheet {
+            from: text.anchor_after(MultiBufferOffset(from)),
+            shown_rows: shown_rows.filter(|_| !is_formula_lost),
+            ..sheet.clone()
+        };
+        Some((formula.unwrap_or(from), formula, sheet))
+    });
+    let Some((_, formula, sheet)) = sheets.min_by_key(|(from, ..)| *from) else {
+        return false;
+    };
+    let Some(formula) = formula else {
+        bring_back(editor, sheet, None, &text, window, cx);
+        return true;
+    };
+    // As in `restore`, the first character shows of a formula at the very top.
+    let from = match formula {
+        0 => text
+            .chars_at(MultiBufferOffset(0))
+            .next()
+            .map_or(0, char::len_utf8),
+        from => from,
+    };
+    let provisional = Sheet {
+        is_lent: sheet.is_lent,
+        ..conservative_sheet(from, &text)
+    };
+    let formula = text.anchor_before(MultiBufferOffset(formula));
+    bring_back(
+        editor,
+        provisional,
+        Some((formula, sheet)),
+        &text,
+        window,
+        cx,
+    );
+    true
+}
+
+/// Where the formula begins of which `sheet` shows only the first rows.
+fn formula_shown_in_part(
+    sheet: &Sheet,
+    markers: Option<&MarkerSet>,
+    text: &MultiBufferSnapshot,
+) -> Option<Anchor> {
+    sheet.shown_rows?;
+    let from = sheet.first_covered(text);
+    let formula = markers?.blocks.iter().find(|marker| {
+        matches!(marker.kind, BlockRenderKind::Math { .. })
+            && marker.range.end.to_offset(text).0 == from
+    })?;
+    Some(formula.range.start)
 }
 
 fn conservative_sheet(from: usize, text: &MultiBufferSnapshot) -> Sheet {
