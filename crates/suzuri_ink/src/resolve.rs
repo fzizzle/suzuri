@@ -1265,4 +1265,21 @@ path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"
         assert_eq!(resolve(&deep, &dark_page()), None);
         assert!(cascade_for_fit(&deep, &dark_page()).is_none());
     }
+
+    #[test]
+    #[ignore = "shows a fault: a transform in a style is dropped, so a flipped curve is upside down"]
+    fn a_transform_in_a_style_stays() {
+        for svg in [
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<g style="transform:scale(1,-1);stroke:var(--ink,#123456)"><path d="M0 0L10 10"/></g>
+</svg>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>.curve{transform:scale(1,-1);stroke:#123456}</style>
+<g class="curve"><path d="M0 0L10 10"/></g>
+</svg>"##,
+        ] {
+            let out = resolve(svg, &light_page()).expect("should resolve");
+            assert!(out.contains("scale(1,-1)"), "{out}");
+        }
+    }
 }
