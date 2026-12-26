@@ -326,7 +326,17 @@ function sign_app_binaries() {
         ln -s /Applications ${dmg_source_directory}
 
         echo "Creating final DMG at ${dmg_file_path} using ${dmg_source_directory}"
-        hdiutil create -volname Suzuri -srcfolder "${dmg_source_directory}" -ov -format UDZO "${dmg_file_path}"
+        # macOS now and then answers "Resource busy" while something else still
+        # looks at the new files, so the step is tried again before giving up.
+        dmg_attempt=1
+        until hdiutil create -volname Suzuri -srcfolder "${dmg_source_directory}" -ov -format UDZO "${dmg_file_path}"; do
+            if (( dmg_attempt >= 5 )); then
+                echo "The disk image could not be made after ${dmg_attempt} tries" >&2
+                exit 1
+            fi
+            dmg_attempt=$((dmg_attempt + 1))
+            sleep 15
+        done
 
         # If someone runs this bundle script locally, a symlink will be placed in `dmg_source_directory`.
         # This symlink causes CPU issues with Zed if the Zed codebase is the project being worked on, so we simply remove it for now.
