@@ -2457,9 +2457,494 @@ async fn closing_a_column_releases_its_exam_even_if_history_keeps_the_editor(
     for _ in 0..4 {
         draw(cx);
     }
-    assert!(page(&second, cx).contains("namely"));
-    assert!(
-        !takes_exam(&second, cx),
-        "the old view can no longer receive Escape"
+    tap("escape", cx);
+    tap("escape", cx);
+    let ends = [takes_exam(&first, cx), takes_exam(&second, cx)];
+    assert_eq!(
+        ends,
+        [false, false],
+        "the closed column has no exam of its own"
     );
+}
+
+// --- What the exercise needs, and what answers it ---
+
+fn table(rows: &[&str]) -> String {
+    let columns = rows[0].matches('|').count() - 1;
+    let mut lines: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+    lines.insert(1, format!("|{}", " --- |".repeat(columns)));
+    lines.join("\n")
+}
+
+/// The table must show with the question, and the sentence after it must not.
+#[test]
+fn a_table_of_what_is_given_shows() {
+    let mut covered = Vec::new();
+    for (question, rows) in [
+        (
+            "Determine the stress in each layer.",
+            &[
+                "| Layer | Thickness | Force |",
+                "| 1 | 2 mm | 3 kN |",
+                "| 2 | 4 mm | 5 kN |",
+            ][..],
+        ),
+        (
+            "Calculer la contrainte dans chaque barre.",
+            &[
+                "| Barre | Effort | Section |",
+                "| 1 | 35 kN | 20 mm² |",
+                "| 2 | 60 kN | 30 mm² |",
+            ],
+        ),
+        (
+            "Compute the thermal resistance of the steel wall.",
+            &[
+                "| Material | Conductivity |",
+                "| Steel | 45 |",
+                "| Brick | 0.8 |",
+            ],
+        ),
+        (
+            "Find the pressure at point 2.",
+            &[
+                "| Point | Pressure | Temperature |",
+                "| 1 | 3 bar | 20 |",
+                "| 2 | ? | 80 |",
+            ],
+        ),
+        (
+            "Find the maximum stress in the beam.",
+            &[
+                "| Quantity | Value |",
+                "| Maximum load | 5 kN |",
+                "| Length | 2 m |",
+            ],
+        ),
+        (
+            "Find the total mass of the assembly.",
+            &["| Part | Mass |", "| Frame | 3 kg |", "| Cover | 5 kg |"],
+        ),
+        (
+            "Find the average speed of the car.",
+            &["| Time (s) | Speed (m/s) |", "| 1 | 3 |", "| 2 | 5 |"],
+        ),
+        (
+            "Show that the steel bar holds.",
+            &[
+                "| Quantity | Value |",
+                "| Force | 16 kN |",
+                "| Steel strength | 235 MPa |",
+            ],
+        ),
+        (
+            "Find the temperature change of the block.",
+            &[
+                "| Quantity | Value |",
+                "| Temperature | 20 °C |",
+                "| Heat | 500 J |",
+            ],
+        ),
+        (
+            "Find the enthalpy at 6 bar by interpolation.",
+            &[
+                "| Pressure (bar) | Enthalpy |",
+                "| 5 | 2748 |",
+                "| 8 | 2763 |",
+            ],
+        ),
+        (
+            "Calculer la masse d’une poutre en acier.",
+            &["| Matériau | Masse volumique |", "| acier | 7800 |"],
+        ),
+    ] {
+        let table = table(rows);
+        let note = format!("## Question 1\n\n{question}\n\n{table}\n\nThe sum is namely 7.\n");
+        let shown = &asked(&note)[0].shown;
+        assert!(!shown.contains("namely"), "{shown}");
+        if !shown.contains(&table) {
+            covered.push(question);
+        }
+    }
+    assert!(covered.is_empty(), "the data is covered: {covered:#?}");
+}
+
+#[test]
+fn a_list_of_what_is_given_shows() {
+    for (question, list) in [
+        (
+            "Find the pressure drop along the pipe.",
+            "- pressure at the inlet: 3 bar\n- length: 40 m",
+        ),
+        (
+            "Deduce the heat $c$ for one kilogram.",
+            "- mass: $m = 2$ kg\n- heat: $Q = 500$ J",
+        ),
+        (
+            "Find the temperature after the compression.",
+            "- temperature before: 300 K\n- ratio: 8",
+        ),
+    ] {
+        let note = format!("## Question 1\n\n{question}\n\n{list}\n\nIt is namely 7.\n");
+        let shown = &asked(&note)[0].shown;
+        assert!(shown.contains(list) && !shown.contains("namely"), "{shown}");
+    }
+}
+
+#[test]
+fn a_table_or_a_list_that_answers_is_covered() {
+    let shows = |question: &str, answer: &str| {
+        let note = format!("## Question 1\n\n{question}\n\n{answer}\n");
+        asked(&note)[0].shown.contains("namely")
+    };
+    let mut told = Vec::new();
+    for (question, rows) in [
+        (
+            "Find $\\sigma$ in each bar.",
+            &[
+                "| Bar | $\\sigma$ (MPa) |",
+                "| 1 | 35 namely |",
+                "| 2 | 60 namely |",
+            ][..],
+        ),
+        (
+            "Find the forces in the bars.",
+            &[
+                "| Bar | Force |",
+                "| AB | 35 namely |",
+                "| BC | 60 namely |",
+            ],
+        ),
+        (
+            "Calculer les contraintes dans les barres.",
+            &["| Barre | Contrainte (MPa) |", "| AB | 35 namely |"],
+        ),
+        (
+            "For each bar, find the force.",
+            &[
+                "| Bar | Force (kN) |",
+                "| 1 | 35 namely |",
+                "| 2 | 36 namely |",
+            ],
+        ),
+        (
+            "What is the pressure at the inlet? Justify your answer.",
+            &["| Place | Pressure |", "| inlet | 35 namely |"],
+        ),
+        (
+            "What is the pressure at the inlet and at the outlet?",
+            &[
+                "| Place | Value |",
+                "| inlet | 3 namely |",
+                "| outlet | 2 namely |",
+            ],
+        ),
+        (
+            "Find the force.",
+            &["| Force | 35 namely |", "| Area | 2 m² |"],
+        ),
+        (
+            "Find $F$ for each $x$.",
+            &["| $x$ | 1 | 2 |", "| $F$ | 3 | 4 namely |"],
+        ),
+        (
+            "Find the stresses in the shaft.",
+            &[
+                "| Quantity | Value |",
+                "| Shear stress | 3 namely |",
+                "| Normal stress | 2 namely |",
+            ],
+        ),
+    ] {
+        if shows(question, &table(rows)) {
+            told.push(question);
+        }
+    }
+    let list = "- shear stress: 35 namely\n- normal stress: 36 namely";
+    if shows("Find the stresses in the shaft.", list) {
+        told.push("a list");
+    }
+    assert!(told.is_empty(), "the answer shows: {told:#?}");
+}
+
+#[test]
+fn a_step_of_the_work_is_not_a_new_request() {
+    for work in [
+        "The speed is namely 3 m/s.\n\nCompute the area of the front: namely 2 m².",
+        "We write the balance, namely.\n\nFind the constant from the end, namely zero.",
+        "It is namely 3 N.\n\nCalculate the area: $A = 2$ namely.",
+    ] {
+        let note = format!("## Question 1\n\nCompute the drag of the car.\n\n{work}\n");
+        let shown = &asked(&note)[0].shown;
+        assert!(!shown.contains("namely"), "{shown}");
+    }
+}
+
+#[test]
+fn what_stands_under_a_heading_for_data_shows() {
+    for (heading, given, solution) in [
+        ("Data", "- $E = 210$ GPa\n- $L = 2$ m", "### Solution"),
+        (
+            "Data",
+            "| Load | Section |\n| --- | --- |\n| 3 kN | 20 mm² |",
+            "### Working",
+        ),
+        (
+            "Given values",
+            "The bar is 2 m long.\n\nIt weighs nothing.",
+            "### Solution",
+        ),
+        ("Figure", "![[bar.png]]", "### Solution"),
+        ("Données", "$E = 210$ GPa et $L = 2$ m.", "### Correction"),
+        ("Data", "- length: 2 m", ""),
+    ] {
+        let note = format!(
+            "## Exercise 3\n\nFind the elongation of the bar.\n\n### {heading}\n\n{given}\n\n\
+             {solution}\n\nThe sum is namely 7.\n"
+        );
+        let questions = asked(&note);
+        let shown = &questions[0].shown;
+        assert!(
+            shown.contains(given) && !shown.contains("namely"),
+            "{shown}"
+        );
+        assert!(questions[0].answer.contains("namely"));
+    }
+    let note = "## Exercise 3\n\nState the assumptions.\n\n### Assumptions\n\n\
+                It is namely rigid.\n\n### Solution\n\nIt is namely 7.\n";
+    assert!(!asked(note)[0].shown.contains("namely"));
+    let note = "## Exercise 3\n\nFind the elongation.\n\n### Data analysis\n\nIt is namely 7.\n";
+    assert!(!asked(note)[0].shown.contains("namely"));
+}
+
+#[test]
+fn a_drawing_that_was_asked_for_is_covered() {
+    for (question, is_given) in [
+        ("Sketch the bending moment diagram.", false),
+        (
+            "Sketch the bending moment along the beam. Justify it.",
+            false,
+        ),
+        ("Draw the forces on the figure below.", true),
+    ] {
+        let note = format!("## Question 1\n\n{question}\n\n![[beam.svg]]\n");
+        let shown = &asked(&note)[0].shown;
+        assert_eq!(shown.contains("beam.svg"), is_given, "{shown}");
+    }
+}
+
+// --- An exam over time ---
+
+#[gpui::test]
+async fn escape_in_a_column_that_was_there_before_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let second = desk.workspace.read_with(cx, |workspace, cx| {
+        let mut views = workspace.items_of_type::<Editor>(cx);
+        views.find(|view| *view != first).expect("second view")
+    });
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    draw(cx);
+    begin(cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(takes_exam(&first, cx) && !page(&second, cx).contains("namely"));
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&second, true, true, window, cx);
+    });
+    draw(cx);
+    assert!(takes_exam(&second, cx), "no second exam begins here");
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(
+        !takes_exam(&first, cx),
+        "Escape ends what covers this column"
+    );
+    // Another one, begun in this column.
+    begin(cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(!page(&first, cx).contains("namely"));
+    assert!(takes_exam(&first, cx) && takes_exam(&second, cx));
+}
+
+#[gpui::test]
+async fn the_exam_goes_on_in_the_column_that_is_left(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    draw(cx);
+    desk.close(first, cx);
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let shown = page(&second, cx);
+    assert!(takes_exam(&second, cx), "{shown}");
+    assert!(
+        shown.contains("Compute the diffusivity") && !shown.contains("namely"),
+        "{shown}"
+    );
+}
+
+#[gpui::test]
+async fn escape_still_ends_the_exam_after_its_tab_was_moved(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+        let from = workspace.active_pane().clone();
+        let to = workspace.split_pane(from.clone(), workspace::SplitDirection::Down, window, cx);
+        workspace::move_item(&from, &to, first.entity_id(), 0, true, window, cx);
+    });
+    for _ in 0..6 {
+        draw(cx);
+    }
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&second, true, true, window, cx);
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(takes_exam(&first, cx) && !page(&second, cx).contains("namely"));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx), "Escape reaches the exam");
+}
+
+fn files(desk: &Desk, cx: &mut VisualTestContext) -> Arc<dyn fs::Fs> {
+    desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    })
+}
+
+#[gpui::test]
+async fn a_note_that_is_renamed_keeps_its_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let files = files(&desk, cx);
+    let (from, to) = (path!("/notes/note.md"), path!("/notes/other.md"));
+    files
+        .rename(from.as_ref(), to.as_ref(), Default::default())
+        .await
+        .expect("rename the note");
+    for _ in 0..3 {
+        draw(cx);
+    }
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    tap("tab", cx);
+    assert!(page(&note, cx).contains("second zero") && is_drawn(PAPER, cx));
+    desk.close(note, cx);
+    let note = desk.open("other.md", cx).await;
+    assert!(takes_exam(&note, cx), "the exam goes on under the new name");
+    assert!(page(&note, cx).contains("second zero"));
+    assert!(is_drawn(PAPER, cx), "what was marked is marked still");
+    tap("escape", cx);
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("other.md", cx).await;
+    let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
+    assert!(
+        !takes_exam(&note, cx) && is_covered,
+        "it comes back the next day"
+    );
+}
+
+#[gpui::test]
+async fn marks_of_an_exam_are_kept_when_another_began_elsewhere(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files(&desk, cx), &mut app).await;
+    let note = second.read("note.md", other).await;
+    begin(cx);
+    begin(other);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    tap("tab", cx);
+    assert!(
+        is_drawn(LINE, cx),
+        "it says that the note opens here tomorrow"
+    );
+    tap("escape", cx);
+    tap("escape", other);
+    tap("escape", other);
+    second.close(note, other);
+    desk.close(first, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
+    assert!(is_covered, "the marked question is asked again");
+}
+
+#[gpui::test]
+async fn an_exam_is_the_same_after_two_restarts_in_every_stage(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    // Presses of Space, and whether the last answer is marked. Each is closed for some time.
+    for (stage, presses, is_marked) in [
+        ("first", 0, false),
+        ("second", 1, false),
+        ("last", 2, false),
+        ("last, said", 3, false),
+        ("first answer", 4, false),
+        ("first answer, marked", 4, true),
+        ("last answer, marked", 6, true),
+    ] {
+        let note = desk.read("note.md", cx).await;
+        begin(cx);
+        for _ in 0..presses {
+            tap("space", cx);
+        }
+        if is_marked {
+            tap("tab", cx);
+        }
+        let before = (page(&note, cx), is_drawn(PAPER, cx));
+        desk.close(note, cx);
+        for restart in 1..=2 {
+            let note = desk.open("note.md", cx).await;
+            assert!(takes_exam(&note, cx), "{stage}, restart {restart}");
+            let after = (page(&note, cx), is_drawn(PAPER, cx));
+            assert_eq!(before, after, "{stage}, restart {restart}");
+            desk.close(note, cx);
+        }
+        desk.open("note.md", cx).await;
+        tap("escape", cx);
+        tap("escape", cx);
+        cx.dispatch_action(workspace::CloseActiveItem::default());
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+async fn an_exam_whose_time_ran_out_is_over_after_every_restart(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    desk.close(note, cx);
+    // Three questions make 45 minutes.
+    set_clock(50 * MINUTE, cx);
+    for _ in 0..2 {
+        let note = desk.open("note.md", cx).await;
+        assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+        let shown = page(&note, cx);
+        assert!(
+            shown.contains("how far") && !shown.contains("namely"),
+            "{shown}"
+        );
+        desk.close(note, cx);
+        // The clock is put back.
+        set_clock(10 * MINUTE, cx);
+    }
 }

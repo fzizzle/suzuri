@@ -12,7 +12,7 @@ use markdown_live_preview::question_text::{
     self, asks, fence_marker, heading, is_question_heading, names_solution, part_name, unquoted,
 };
 
-use crate::sentences::{Below, Reader, opens_answer, sentences};
+use crate::sentences::{Below, Reader, heads_givens, opens_answer, sentences};
 
 /// Headings under which a numbered list is a list of questions.
 const LIST_TITLES: &[&str] = &[
@@ -561,7 +561,7 @@ impl Note<'_> {
         let body = found.named_until..found.range.end;
         let first_heading = self
             .headings_in(&body)
-            .find(|(line, _, _)| line.start > found.range.start)
+            .find(|(line, _, title)| line.start > found.range.start && !heads_givens(title))
             .map_or(body.end, |(line, _, _)| line.start);
         let question =
             |named_at, shown: Vec<Range<usize>>, answer: Vec<Range<usize>>, part| ExamQuestion {
@@ -844,6 +844,8 @@ pub(crate) struct Block {
     pub kind: BlockKind,
     pub range: Range<usize>,
     pub is_item: bool,
+    /// A heading over what is given.
+    pub is_heading: bool,
     /// How far it is moved in.
     pub indent: usize,
     /// Whether a letter names the item, and how far that is moved in.
@@ -871,8 +873,18 @@ fn blocks(lines: &[Line]) -> Vec<Block> {
             is_open = false;
             continue;
         }
-        if line.heading().is_some() {
+        if let Some((_, title)) = line.heading() {
             is_open = false;
+            if heads_givens(title) {
+                blocks.push(Block {
+                    kind: BlockKind::Text,
+                    range: line.start..line.end,
+                    is_item: false,
+                    is_heading: true,
+                    indent: 0,
+                    label: None,
+                });
+            }
             continue;
         }
         let text = line.content.trim();
@@ -902,6 +914,7 @@ fn blocks(lines: &[Line]) -> Vec<Block> {
                 kind,
                 range: line.start..line.end,
                 is_item,
+                is_heading: false,
                 indent: line.indent(),
                 label: line.label().filter(|_| is_item).map(|label| {
                     let is_letter = label.starts_with(|first: char| first.is_alphabetic());

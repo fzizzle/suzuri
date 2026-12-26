@@ -192,29 +192,35 @@ impl ExamsDb {
         exam_id: Option<Uuid>,
     ) -> Result<()> {
         self.write(move |connection| {
-            // The exam may have been replaced or ended while this window was open.
+            // Another window can have begun an exam since. That one has its own marks, and says
+            // which questions are compared, but these were made and are kept beside them.
             let owns_note = connection.select_row_bound::<(String, Option<Uuid>), i64>(
                 "SELECT 1 FROM suzuri_exam_under_way WHERE abs_path = ? AND exam_id IS ?",
             )?((abs_path.clone(), exam_id))?;
-            if owns_note.is_none() {
-                return Ok(());
-            }
-            let kept = connection.select_bound::<String, (i64, String, String, String, u32)>(
-                "SELECT id, line, previous_line, heading, row
+            let owns_note = owns_note.is_some();
+            type Kept = (i64, String, String, String, u32, Option<Uuid>);
+            let kept = connection.select_bound::<String, Kept>(
+                "SELECT id, line, previous_line, heading, row, exam_id
                 FROM suzuri_exam_differed
                 WHERE abs_path = ?",
             )?(abs_path.clone())?;
             let mut forget =
                 connection.exec_bound::<i64>("DELETE FROM suzuri_exam_differed WHERE id = ?")?;
-            for (id, line, before, heading, row) in kept {
+            let mut marked_by_others = HashSet::default();
+            for (id, line, before, heading, row, marked_by) in kept {
                 let asked = LineMark {
                     line,
                     before,
                     heading,
                     row,
                 };
-                if asked.find(&text).is_some_and(|row| compared.contains(&row)) {
-                    forget(id)?;
+                let row = asked.find(&text).filter(|row| compared.contains(row));
+                match row {
+                    Some(_) if owns_note || marked_by == exam_id => forget(id)?,
+                    Some(row) => {
+                        marked_by_others.insert(row);
+                    }
+                    None => {}
                 }
             }
             let mut insert = connection
@@ -223,7 +229,12 @@ impl ExamsDb {
                     abs_path, line, previous_line, heading, row, due_at, exam_id
                 ) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 )?;
-            for asked in differed {
+            let is_new = |asked: &LineMark| {
+                asked
+                    .find(&text)
+                    .is_none_or(|row| !marked_by_others.contains(&row))
+            };
+            for asked in differed.into_iter().filter(is_new) {
                 let abs_path = abs_path.clone();
                 insert((
                     abs_path,
@@ -233,6 +244,26 @@ impl ExamsDb {
                     asked.row,
                     due_at,
                     exam_id,
+                ))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// The exam and what was marked in it, once its note is at another path.
+    pub(crate) async fn move_exam(&self, from: String, to: String, id: Option<Uuid>) -> Result<()> {
+        self.write(move |connection| {
+            for statement in [
+                "UPDATE OR REPLACE suzuri_exam_under_way SET abs_path = ?
+                WHERE abs_path = ? AND exam_id IS ?",
+                "UPDATE suzuri_exam_differed SET abs_path = ?
+                WHERE abs_path = ? AND exam_id IS ?",
+            ] {
+                connection.exec_bound::<(String, String, Option<Uuid>)>(statement)?((
+                    to.clone(),
+                    from.clone(),
+                    id,
                 ))?;
             }
             Ok(())
@@ -331,6 +362,7 @@ async fn both_orders_of_the_exam_columns_open_again(_cx: &mut gpui::TestAppConte
             connection.migrate(ExamsDb::NAME, &old, &mut |_, _, _| false)?;
             if !old.is_empty() {
                 connection.exec("INSERT INTO suzuri_exam_under_way (abs_path,started_at,seconds,question) VALUES ('heat.md',120,1800,1)")?()?;
+                connection.exec("INSERT INTO suzuri_exam_differed (abs_path,line,previous_line,heading,row,due_at) VALUES ('heat.md','How warm?','','# Heat',2,500)")?()?;
             }
             ExamsDb::migrate(connection)?;
             ExamsDb::migrate(connection)?;
@@ -340,6 +372,8 @@ async fn both_orders_of_the_exam_columns_open_again(_cx: &mut gpui::TestAppConte
         if name != "new-note" {
             let saved = saved.expect(name);
             assert_eq!((saved.id, saved.question, saved.answers), (None, 1, 0));
+            let differed = database.differed("heat.md".into()).expect(name);
+            assert_eq!((differed[0].due_at, differed[0].exam_id), (500, None));
         }
     }
 }
