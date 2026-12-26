@@ -181,16 +181,12 @@ struct RunningTalk {
     signing_in: Vec<Task<()>>,
 }
 
-fn talk_blocked(note: &Entity<Editor>, cx: &App) -> bool {
-    suzuri_study::exam_in_progress(cx) || markdown_live_preview::is_note_partly_off_page(note, cx)
-}
-
 impl Talking {
     fn blocked(&self, cx: &App) -> bool {
         self.running
             .as_ref()
             .and_then(|running| running.note.upgrade())
-            .is_none_or(|note| talk_blocked(&note, cx))
+            .is_none_or(|note| suzuri_study::help_is_blocked(&note, cx))
     }
 
     pub(crate) fn new(
@@ -254,7 +250,7 @@ impl Talking {
     }
 
     fn start(&mut self, note: &Entity<Editor>, by: StartedBy, cx: &mut Context<Self>) {
-        if talk_blocked(note, cx) {
+        if suzuri_study::help_is_blocked(note, cx) {
             self.handle(Input::End, cx);
             self.give_up_wanted(cx);
             return;
@@ -406,7 +402,7 @@ impl Talking {
             self.give_up_wanted(cx);
             return;
         };
-        if talk_blocked(&note, cx) {
+        if suzuri_study::help_is_blocked(&note, cx) {
             self.give_up_wanted(cx);
             return;
         }

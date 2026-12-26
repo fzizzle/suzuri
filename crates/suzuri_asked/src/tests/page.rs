@@ -83,11 +83,18 @@ impl<'a> Desk<'a> {
             suzuri_evening::init(cx);
             suzuri_paper::init(cx);
             crate::init(cx);
+            let keymap = settings::DEFAULT_KEYMAP_PATH;
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx);
+            cx.bind_keys(keys.expect("the default keymap"));
             cx.set_reduce_motion(true);
         });
         let fs = FakeFs::new(cx.executor());
         let files = json!({ "Swing.md": note, "Swing.study": study });
         fs.insert_tree(path!("/notes"), files).await;
+        Self::window(cx, fs, "Swing.md").await
+    }
+
+    async fn window(cx: &'a mut TestAppContext, fs: Arc<FakeFs>, name: &str) -> Self {
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
@@ -102,16 +109,11 @@ impl<'a> Desk<'a> {
         });
         let (root, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        cx.update(|_, cx| {
-            let keymap = settings::DEFAULT_KEYMAP_PATH;
-            let keys = settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx);
-            cx.bind_keys(keys.expect("the default keymap"));
-        });
         cx.simulate_resize(size(px(1252.), px(700.)));
         let workspace = root.read_with(cx, |root, _| root.workspace().clone());
         let item = workspace
             .update_in(cx, |workspace, window, cx| {
-                let path = Path::new(path!("/notes/Swing.md")).to_path_buf();
+                let path = Path::new(path!("/notes")).join(name);
                 workspace.open_abs_path(path, OpenOptions::default(), window, cx)
             })
             .await
@@ -119,8 +121,10 @@ impl<'a> Desk<'a> {
         let note = item.downcast::<Editor>().expect("an editor");
         let mut desk = Self { note, fs, cx };
         desk.draw();
-        desk.cx.dispatch_action(ToggleReadingMode);
-        desk.draw();
+        if !desk.is_read() {
+            desk.cx.dispatch_action(ToggleReadingMode);
+            desk.draw();
+        }
         desk
     }
 

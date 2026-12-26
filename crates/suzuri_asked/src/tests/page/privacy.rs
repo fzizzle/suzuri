@@ -198,3 +198,79 @@ async fn a_sheet_keeps_a_chat_from_the_project(cx: &mut TestAppContext) {
     pending_enter(&mut desk);
     assert!(chats.take().is_empty());
 }
+
+fn activate(desk: &mut Desk<'_>) {
+    let note = desk.note.clone();
+    desk.cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&note.focus_handle(cx), cx);
+    });
+    desk.draw();
+    assert!(desk.cx.update(|window, _| window.is_window_active()));
+}
+
+#[gpui::test]
+async fn an_exam_in_another_window_keeps_help_away_until_it_ends(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.fs
+        .insert_file(Path::new(path!("/notes/Beam.md")), EXAM.as_bytes().to_vec())
+        .await;
+    let mut app = desk.cx.cx.clone();
+    let mut other = Desk::window(&mut app, desk.fs.clone(), "Beam.md").await;
+    other.cx.dispatch_action(suzuri_clock::AnExam);
+    other.draw();
+    other.keys("enter");
+    assert!(
+        other
+            .note
+            .read_with(other.cx, |note, _| suzuri_clock::is_under_way(note))
+    );
+    activate(&mut desk);
+    desk.ask_the_unsaid();
+    assert_eq!(claude.count(), 0);
+    assert!(!desk.is_asking());
+    activate(&mut other);
+    other.keys("escape escape");
+    assert!(
+        !other
+            .note
+            .read_with(other.cx, |note, _| suzuri_clock::is_under_way(note))
+    );
+    activate(&mut desk);
+    assert!(desk.cx.read(|cx| !suzuri_study::exam_in_progress(cx)));
+    // A named sign answers locally. Ask for one the note does not know.
+    desk.keys("?");
+    desk.write("Q");
+    desk.keys("enter");
+    assert_eq!(desk.stage(), Some(Stage::Offered));
+    desk.say_yes();
+    assert_eq!(claude.count(), 1);
+}
+
+#[gpui::test]
+async fn a_sheet_over_a_separate_buffer_of_the_same_file(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let mut app = desk.cx.cx.clone();
+    let mut other = Desk::window(&mut app, desk.fs.clone(), "Swing.md").await;
+    other.cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    other.draw();
+    assert!(
+        other
+            .note
+            .read_with(other.cx, |note, _| markdown_live_preview::sheet_is_laid(
+                note
+            ))
+    );
+    assert!(
+        !desk
+            .note
+            .read_with(desk.cx, |note, _| markdown_live_preview::sheet_is_laid(
+                note
+            ))
+    );
+    activate(&mut desk);
+    desk.ask_the_unsaid();
+    assert_eq!(claude.count(), 0);
+}

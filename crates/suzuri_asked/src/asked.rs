@@ -24,7 +24,7 @@ use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
     choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page, has_page_layer,
-    is_note_partly_off_page, layer_takes_click, light_formulas, ranges_kept_from_view,
+    layer_takes_click, light_formulas, ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -522,9 +522,9 @@ impl NoteAsked {
     /// An answer quotes the note, so while a part of it is kept from the reader, as during an
     /// exam, nothing is asked and nothing that was kept is shown.
     pub(crate) fn is_kept_from_view(&self, cx: &App) -> bool {
-        let editor = self.editor.upgrade();
-        suzuri_study::exam_in_progress(cx)
-            || editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+        self.editor
+            .upgrade()
+            .is_none_or(|editor| suzuri_study::help_is_blocked(&editor, cx))
     }
 
     // --- The question ---
