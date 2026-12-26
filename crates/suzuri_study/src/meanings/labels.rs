@@ -173,7 +173,16 @@ pub(super) fn name_before(before: &str) -> Option<Range<usize>> {
         words.push((at + cut, &word[cut..]));
         at += word.len() + 1;
     }
-    let start = called(&words).or_else(|| quantity(&words))?;
+    let start = called(&words).or_else(|| quantity(&words)).or_else(|| {
+        // The object in “length of the rail” belongs to the name.
+        let [before @ .., (_, "of"), (_, "the"), (_, object)] = words.as_slice() else {
+            return None;
+        };
+        if object.is_empty() || !object.chars().all(char::is_alphabetic) {
+            return None;
+        }
+        quantity(before)
+    })?;
     Some(start..end)
 }
 

@@ -1159,6 +1159,9 @@ pub(super) fn is_about_same(one: &str, other: &str) -> bool {
 /// Whether two sentences tell different things of a sign.
 pub(super) fn differ(one: &Said, other: &Said) -> bool {
     if one.is_label || other.is_label {
+        if one.words.contains(" of the ") && other.words.contains(" of the ") {
+            return meaning(&one.words) != meaning(&other.words);
+        }
         !is_about_same(&one.words, &other.words)
     } else {
         !is_same(&one.words, &other.words)

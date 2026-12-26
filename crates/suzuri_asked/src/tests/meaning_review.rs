@@ -288,3 +288,10 @@ fn letters_in_a_derivative_or_an_exponential_are_not_free_signs() {
         }
     }
 }
+
+#[test]
+fn a_new_name_for_another_object_counts_even_if_both_are_lengths() {
+    let text = "$L$ is the length of the cord.\n\n$$Q=Lx$$\n\nThe length of the rail $L$ changes.\n\n$$P=L y$$";
+    let note = read(text, &[]);
+    assert!(!answer(&note, "L", 3).contains("cord"));
+}
