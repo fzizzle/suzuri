@@ -213,7 +213,9 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
         let linked = match fs.filter(|_| !linked.is_empty()) {
             Some(fs) => {
                 let edits = cx.update(|cx| unsaved_notes(cx));
-                cx.background_spawn(async move { read_notes(linked, own_path, fs, edits).await })
+                let mut skip = cx.update(|cx| covered_paths(cx));
+                skip.extend(own_path);
+                cx.background_spawn(async move { read_notes(linked, skip, fs, edits).await })
                     .await
             }
             None => Vec::new(),
@@ -261,10 +263,28 @@ fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
         .collect()
 }
 
+/// A link must not restore a note that a sheet hides. Resolve aliases
+/// together with the other paths, off the drawing thread.
+pub(crate) fn covered_paths(cx: &App) -> HashSet<PathBuf> {
+    note_editors(cx)
+        .into_iter()
+        .filter_map(|note| {
+            let editor = note.read(cx);
+            if !markdown_live_preview::is_partly_off_page(editor)
+                && !markdown_live_preview::sheet_is_laid(editor)
+            {
+                return None;
+            }
+            let buffer = editor.buffer().read(cx).as_singleton()?;
+            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+        })
+        .collect()
+}
+
 /// In the order given, each once and without the open note.
 async fn read_notes(
     paths: Vec<PathBuf>,
-    own_path: Option<PathBuf>,
+    skip: HashSet<PathBuf>,
     fs: Arc<dyn Fs>,
     edits: Vec<(PathBuf, language::BufferSnapshot)>,
 ) -> Vec<OtherNote> {
@@ -278,7 +298,7 @@ async fn read_notes(
             .or_insert(Some(snapshot));
     }
     let mut seen = HashSet::default();
-    if let Some(own_path) = own_path {
+    for own_path in skip {
         // A new note has a path before it has a file.
         seen.insert(fs.canonicalize(&own_path).await.unwrap_or(own_path));
     }
@@ -1213,6 +1233,48 @@ mod tests {
                 |part| matches!(part,MessagePart::Text(text) if text.contains("Covered: line 3."))
             ),
             "{sent:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn privacy_of_a_link_under_a_sheet(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", b"[[Method]]"),
+                ("Method.md", b"Visible\n\nSecret answer."),
+            ],
+            "Method.md",
+        )
+        .await;
+        let method = vault.note.clone();
+        vault.note = vault
+            .workspace
+            .update_in(vault.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    vault.folder.join("Beam.md"),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open the first note")
+            .downcast::<Editor>()
+            .expect("a note");
+        method.update_in(vault.cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let start = text.text().find("Visible").expect("the first line");
+            let anchor = text.anchor_before(multi_buffer::MultiBufferOffset(start));
+            markdown_live_preview::lay_sheet(note, anchor, window, cx);
+            assert!(covered_from(note, cx).is_some());
+        });
+        let source = vault.gather().await;
+        assert!(
+            source
+                .linked
+                .iter()
+                .all(|note| !note.text.contains("Secret"))
         );
     }
 }
