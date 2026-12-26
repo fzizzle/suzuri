@@ -277,6 +277,23 @@ pub fn evening_line_bounds(
     Some(bounds)
 }
 
+/// Where the paragraph around `at` ends, in the note and in the window. `None` when that is no
+/// text, as in a heading or in a formula that is open.
+pub(crate) fn end_of_paragraph(
+    editor: &Entity<Editor>,
+    at: Anchor,
+    cx: &App,
+) -> Option<(Anchor, Pixels)> {
+    let page = Page::new(editor, cx)?;
+    let at = at.to_offset(&page.snapshot).0;
+    let text = page.containing(at..at)?;
+    if text.kind != ThingKind::Text {
+        return None;
+    }
+    let text = page.paragraph(text, at, None);
+    Some((text.range.end, page.bottom_of_text(&text)?))
+}
+
 /// The editor that draws what is at `at`, and that place in it. What is written in a callout has an
 /// editor of its own, and only there the lines below a place can be moved.
 pub fn drawn_in(editor: &Entity<Editor>, at: Anchor, cx: &App) -> (Entity<Editor>, Anchor) {

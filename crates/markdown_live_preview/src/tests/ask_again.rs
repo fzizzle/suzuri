@@ -1148,6 +1148,41 @@ async fn test_the_words_after_asking_cover_no_text_without_a_chosen_row(cx: &mut
     asks_beside_no_text(&others, &mut vault);
 }
 
+/// Not after the row of it that the cursor is in.
+#[gpui::test]
+async fn test_the_box_stands_after_the_whole_paragraph(cx: &mut TestAppContext) {
+    let long = "and it is written in many words so that it takes several rows ".repeat(4);
+    let note = format!(
+        "Above it.\n\n1. Here it begins {long} to the finish.\n   And one line more.\n2. Below it.\n"
+    );
+    let mut vault = open_reading(&note, cx).await;
+    vault
+        .editor
+        .update(vault.cx, |editor, _| editor.set_soft_wrap());
+    for _ in 0..2 {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([Point::new(2, 5)..Point::new(2, 5)]);
+            });
+        });
+        super::reading_behaviour::frames(&mut vault);
+        super::reading_behaviour::press(&mut vault, "shift-f7");
+        let field = vault.cx.debug_bounds(BOX).expect("a box");
+        let first = drawn_line("Here it begins", &mut vault);
+        let end = drawn_line("to the finish", &mut vault);
+        let last = drawn_line("And one line more", &mut vault);
+        let next = drawn_line("Below it", &mut vault);
+        assert!(last.end <= field.top() + px(1.) && field.bottom() <= next.start + px(1.));
+        assert!(field.top() - last.end < (last.end - last.start) * 2.);
+        assert!(
+            end.start - first.end > px(20.),
+            "it takes several rows: {first:?} to {end:?}"
+        );
+        super::reading_behaviour::press(&mut vault, "escape");
+        super::reading_behaviour::switch(&mut vault);
+    }
+}
+
 #[gpui::test]
 async fn test_escape_from_the_box_at_the_foot_leaves_the_page_where_it_was(
     cx: &mut TestAppContext,
