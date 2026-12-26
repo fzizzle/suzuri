@@ -19,6 +19,7 @@ mod beside;
 mod book;
 mod callout_room;
 mod callout_title;
+mod cell_steps;
 mod cell_words;
 mod chosen_row;
 mod column;

@@ -428,6 +428,7 @@ fn attach_live_preview(
     if callout.is_none() {
         subscriptions.extend(reading::register_keys(editor, window, cx));
         subscriptions.extend(open_row::register(editor, cx));
+        subscriptions.extend(cell_steps::register_note(editor, cx));
     }
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
@@ -2336,6 +2337,10 @@ struct ActiveTableCell {
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
     source: field_source::FieldSource,
+    /// The last step of the note when the cell was opened. Undo and Redo go on from there.
+    opened_after: Option<text::TransactionId>,
+    /// The step that added this cell with Tab, and the cell the key was pressed in.
+    came_from: Option<(text::TransactionId, Range<Anchor>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -7052,6 +7057,7 @@ fn start_cell_edit(
 
     cell_editor.update(cx, |editor, cx| {
         subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
+        subscriptions.extend(cell_steps::register(&weak_editor, editor, cx));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
@@ -7107,6 +7113,11 @@ fn start_cell_edit(
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
+        let opened_after = editor.buffer().update(cx, |buffer, cx| {
+            // What is written elsewhere from now on is a step of its own.
+            buffer.finalize_last_transaction(cx);
+            buffer.last_transaction_id(cx)
+        });
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.selected_table_unit = None;
             addon.selected_cells = None;
@@ -7115,6 +7126,8 @@ fn start_cell_edit(
                 cell_range,
                 source: field_source::FieldSource::new(&snapshot, start..end),
                 editor: cell_editor,
+                opened_after,
+                came_from: None,
                 _subscriptions: subscriptions,
             });
         }
@@ -16929,6 +16942,7 @@ mod beside;
 mod book_picture;
 mod callout_title;
 mod cell_bars;
+mod cell_steps;
 mod cell_text;
 mod column;
 mod comments;

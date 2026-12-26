@@ -248,7 +248,12 @@ fn after_frame(
     });
 }
 
-fn scroll_by(editor: &mut Editor, distance: Pixels, window: &mut Window, cx: &mut Context<Editor>) {
+pub(crate) fn scroll_by(
+    editor: &mut Editor,
+    distance: Pixels,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     let line_height = line_height(editor, window, cx);
     super::behaviour::scroll_by_lines(editor, f64::from(distance / line_height), window, cx);
 }

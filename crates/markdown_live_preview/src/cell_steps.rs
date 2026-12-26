@@ -1,0 +1,387 @@
+//! Undo and Redo in an open cell. Once the words of the cell itself are used up they go on with
+//! the steps of the note. What such a step changes is always shown: the cell it is in opens, or
+//! the cursor goes to its place in the text.
+
+use editor::{
+    Editor, SelectionEffects,
+    actions::{Redo, Undo},
+    scroll::Autoscroll,
+};
+use gpui::{Action, App, Context, Subscription, WeakEntity, Window, px};
+use multi_buffer::{
+    Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+};
+use std::ops::Range;
+
+use crate::{
+    BlockRenderKind, LivePreviewAddon, TableCellPosition, TableStructure, apply_decorations,
+    beside, page_in_sight, parse_table_at, reading, refocus_main_editor, return_keys_to_cursor,
+    table_arrows, table_cell_source,
+};
+
+/// The frames in which a step is looked for. A table is drawn again only once it is read.
+const FRAMES: usize = 4;
+
+pub(crate) fn register(
+    note: &WeakEntity<Editor>,
+    field: &mut Editor,
+    cx: &Context<Editor>,
+) -> [Subscription; 2] {
+    [
+        go_on_with::<Undo>(note, field, true, cx),
+        go_on_with::<Redo>(note, field, false, cx),
+    ]
+}
+
+fn go_on_with<A: Action>(
+    note: &WeakEntity<Editor>,
+    field: &mut Editor,
+    is_back: bool,
+    cx: &Context<Editor>,
+) -> Subscription {
+    let note = note.clone();
+    let weak = cx.weak_entity();
+    field.register_action::<A>(move |_, window, cx| {
+        // Redo has no more to bring back in a field that was written in since, as in any text.
+        let is_used_up = weak
+            .read_with(cx, |field, cx| {
+                let words = field.buffer().read(cx);
+                !has_step(words, true, cx) && (is_back || !has_step(words, false, cx))
+            })
+            .unwrap_or(false);
+        let shown = is_used_up
+            .then(|| note.update(cx, |editor, cx| step(editor, is_back, window, cx)))
+            .and_then(Result::ok)
+            .flatten();
+        match shown {
+            Some(Shown::Cell(cell)) => {
+                let place = cell.start;
+                table_arrows::enter(&note, cell, false, window, cx);
+                bring_into_sight(note.clone(), place, None, FRAMES, window);
+            }
+            Some(Shown::Text(Some(place))) => {
+                bring_into_sight(note.clone(), place, None, FRAMES, window);
+            }
+            Some(Shown::Text(None)) => {}
+            None => cx.propagate(),
+        }
+    })
+}
+
+fn has_step(buffer: &MultiBuffer, is_back: bool, cx: &App) -> bool {
+    buffer.as_singleton().is_some_and(|buffer| {
+        let buffer = buffer.read(cx);
+        if is_back {
+            buffer.peek_undo_stack().is_some()
+        } else {
+            buffer.peek_redo_stack().is_some()
+        }
+    })
+}
+
+/// Where a step of the note is to be seen.
+enum Shown {
+    Cell(Range<Anchor>),
+    /// The cursor is there, or else the place itself is given.
+    Text(Option<Anchor>),
+}
+
+/// Takes one step in the note, and closes the cell. `None` if there is none to take from here.
+fn step(
+    editor: &mut Editor,
+    is_back: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<Shown> {
+    if !crate::field_source::can_write(editor, cx) {
+        return None;
+    }
+    let buffer = editor.buffer().clone();
+    let last = buffer.read(cx).last_transaction_id(cx);
+    let addon = editor.addon_mut::<LivePreviewAddon>()?;
+    let active = addon.active_cell.as_ref()?;
+    // What another view or program has written since the cell was opened stays.
+    if last != active.opened_after || !has_step(buffer.read(cx), is_back, cx) {
+        return None;
+    }
+    let cell = active.cell_range.start;
+    let came_from = active
+        .came_from
+        .clone()
+        .filter(|(added, _)| is_back && last == Some(*added));
+    addon.active_cell = None;
+
+    let before = buffer.read(cx).snapshot(cx);
+    buffer.update(cx, |buffer, cx| {
+        if is_back {
+            buffer.undo(cx)
+        } else {
+            buffer.redo(cx)
+        }
+    });
+    cx.notify();
+    if let Some((_, cell)) = came_from {
+        return Some(Shown::Cell(cell));
+    }
+    let after = buffer.read(cx).snapshot(cx);
+    let cell = cell.to_offset(&before);
+    let changed = changed_text(&before, &after).unwrap_or(cell..cell);
+    if let Some(cell) = changed_cell(editor, &before, &after, changed.start, cell) {
+        unfold_at(editor, changed.start, cx);
+        return Some(Shown::Cell(cell));
+    }
+    unfold_at(editor, changed.end, cx);
+    // Inside the properties no cursor shows. A letter below them gets a line of its own.
+    let below = editor
+        .addon::<LivePreviewAddon>()
+        .into_iter()
+        .flat_map(|addon| &addon.applied_blocks)
+        .filter(|block| beside::has_ends_of_its_own(&block.kind))
+        .map(|block| block.range.start.to_offset(&after)..block.range.end.to_offset(&after))
+        .find(|block| block.start <= changed.end && changed.end < block.end)
+        .map(|block| block.end);
+    let cursor = below.unwrap_or(changed.end);
+    editor.change_selections(
+        SelectionEffects::scroll(Autoscroll::fit()),
+        window,
+        cx,
+        |selections| selections.select_ranges([cursor..cursor]),
+    );
+    return_keys_to_cursor(editor);
+    refocus_main_editor(editor, window, cx);
+    let hidden = below.map(|_| after.anchor_before(changed.start));
+    Some(Shown::Text(hidden))
+}
+
+/// The part of the text that is not as it was, from its first letter to its last.
+fn changed_text(
+    before: &MultiBufferSnapshot,
+    after: &MultiBufferSnapshot,
+) -> Option<Range<MultiBufferOffset>> {
+    let (before, after) = (before.text(), after.text());
+    if before == after {
+        return None;
+    }
+    let same = |one: &mut dyn Iterator<Item = (char, char)>| {
+        one.take_while(|(one, other)| one == other)
+            .map(|(letter, _)| letter.len_utf8())
+            .sum::<usize>()
+    };
+    let start = same(&mut before.chars().zip(after.chars()));
+    let rest = (&before[start..], &after[start..]);
+    let end = same(&mut rest.0.chars().rev().zip(rest.1.chars().rev()));
+    Some(MultiBufferOffset(start)..MultiBufferOffset(after.len() - end))
+}
+
+/// The cell to open after a step that changed a drawn table at `at`. `cell` was open before it.
+fn changed_cell(
+    editor: &Editor,
+    before: &MultiBufferSnapshot,
+    after: &MultiBufferSnapshot,
+    at: MultiBufferOffset,
+    cell: MultiBufferOffset,
+) -> Option<Range<Anchor>> {
+    // Below a last row that is gone there is no table any more.
+    let (table, now) = parse_table_at(after, at).or_else(|| {
+        let (table, _) = parse_table_at(before, at)?;
+        parse_table_at(after, table.start)
+    })?;
+    if at < table.start {
+        return None;
+    }
+    let (_, was) = parse_table_at(before, table.start)?;
+    let open = parse_table_at(before, cell)
+        .filter(|(open, _)| open.start == table.start)
+        .and_then(|_| was.position_where(|other| other.start.to_offset(before) == cell));
+    let is_drawn = open.is_some()
+        || editor
+            .addon::<LivePreviewAddon>()?
+            .applied_blocks
+            .iter()
+            .any(|block| {
+                matches!(block.kind, BlockRenderKind::Table(_))
+                    && block.range.start.to_offset(after) == table.start
+            });
+    if !is_drawn {
+        return None;
+    }
+    let (row, column) = changed_position(
+        &words(&was, before),
+        &words(&now, after),
+        open.unwrap_or_default(),
+    );
+    let position = (0..=column)
+        .rev()
+        .map(|column| (row, column))
+        .find(|position| now.has_cell_at(*position))
+        .or_else(|| now.position_where(|_| true))?;
+    now.cell_at(position).cloned()
+}
+
+fn words(table: &TableStructure, snapshot: &MultiBufferSnapshot) -> Vec<Vec<String>> {
+    std::iter::once(&table.header)
+        .chain(&table.rows)
+        .map(|cells| {
+            cells
+                .iter()
+                .map(|cell| table_cell_source(cell, snapshot))
+                .collect()
+        })
+        .collect()
+}
+
+/// A row or column that came has its first cell opened. Where one went the cursor stays in its
+/// row or column, as near as it can.
+fn changed_position(
+    before: &[Vec<String>],
+    after: &[Vec<String>],
+    open: TableCellPosition,
+) -> TableCellPosition {
+    let last_row = after.len().saturating_sub(1);
+    if before.len() != after.len() {
+        let row = before
+            .iter()
+            .zip(after)
+            .take_while(|(before, after)| before == after)
+            .count()
+            .min(last_row);
+        let column = if after.len() < before.len() {
+            open.1
+        } else {
+            0
+        };
+        return (row, column);
+    }
+    let columns = |table: &[Vec<String>]| table.first().map_or(0, Vec::len);
+    let (columns_before, columns_after) = (columns(before), columns(after));
+    if columns_before != columns_after {
+        let is_same = |column: &usize| {
+            before
+                .iter()
+                .zip(after)
+                .all(|(before, after)| before.get(*column) == after.get(*column))
+        };
+        let column = (0..columns_before.min(columns_after))
+            .take_while(is_same)
+            .count()
+            .min(columns_after.saturating_sub(1));
+        let row = if columns_after < columns_before {
+            open.0
+        } else {
+            0
+        };
+        return (row, column);
+    }
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .find_map(|(row, (before, after))| {
+            let column = before
+                .iter()
+                .zip(after)
+                .position(|(before, after)| before != after)?;
+            Some((row, column))
+        })
+        .unwrap_or(open)
+}
+
+/// Opens the folded section that a place is in.
+fn unfold_at(editor: &mut Editor, at: MultiBufferOffset, cx: &mut Context<Editor>) {
+    let is_folded = editor
+        .display_snapshot(cx)
+        .folds_in_range(at..at)
+        .next()
+        .is_some();
+    if is_folded {
+        editor.unfold_ranges(&[at..at], true, false, cx);
+        // Unfolding takes away the widgets in its way.
+        apply_decorations(editor, cx);
+    }
+}
+
+/// Scrolls as little as it takes to show the line or the row of a table that `place` is in. Where
+/// a row is in its table is known only once it was drawn.
+fn bring_into_sight(
+    note: WeakEntity<Editor>,
+    place: Anchor,
+    seen_with: Option<Anchor>,
+    frames: usize,
+    window: &Window,
+) {
+    window.on_next_frame(move |window, cx| {
+        let Some(editor) = note.upgrade() else {
+            return;
+        };
+        // The next key can have moved the cursor already, and the page with it.
+        let cursor = editor.read(cx).selections.newest_anchor().head();
+        if seen_with.is_some_and(|before| before != cursor) {
+            return;
+        }
+        let page = page_in_sight(&editor, cx);
+        editor.update(cx, |editor, cx| {
+            let line = reading::screen_y(editor, place, window, cx);
+            if let Some((page, line)) = page.zip(line) {
+                let air = reading::line_height(editor, window, cx);
+                let above = line.start - air - page.top();
+                let below = line.end + air - page.bottom();
+                let distance = if above < px(0.) {
+                    above
+                } else {
+                    below.max(px(0.)).min(above)
+                };
+                if distance != px(0.) {
+                    reading::scroll_by(editor, distance, window, cx);
+                }
+            }
+        });
+        if frames > 1 {
+            bring_into_sight(note, place, Some(cursor), frames - 1, window);
+        }
+    });
+}
+
+/// The change of a table does not move the cursor of the note. So a step back or on in the note
+/// can be far from the cursor, where the editor scrolls to.
+pub(crate) fn register_note(editor: &mut Editor, cx: &mut Context<Editor>) -> [Subscription; 2] {
+    [
+        show_step_on::<Undo>(editor, cx),
+        show_step_on::<Redo>(editor, cx),
+    ]
+}
+
+fn show_step_on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
+    let weak = cx.weak_entity();
+    editor.register_action::<A>(move |_, window, cx| {
+        cx.propagate();
+        let Ok(before) = weak.read_with(cx, |editor, cx| editor.buffer().read(cx).snapshot(cx))
+        else {
+            return;
+        };
+        let weak = weak.clone();
+        window.defer(cx, move |window, cx| {
+            let place = weak.update(cx, |editor, cx| place_to_show(editor, &before, cx));
+            if let Ok(Some(place)) = place {
+                bring_into_sight(weak, place, None, FRAMES, window);
+            }
+        });
+    })
+}
+
+/// Where a step was, if the cursor is not there. The page does not go to the cursor then.
+fn place_to_show(
+    editor: &mut Editor,
+    before: &MultiBufferSnapshot,
+    cx: &mut Context<Editor>,
+) -> Option<Anchor> {
+    let after = editor.buffer().read(cx).snapshot(cx);
+    let changed = changed_text(before, &after)?;
+    let cursor = editor.selections.newest_anchor().head().to_point(&after);
+    let rows = changed.start.to_point(&after).row..=changed.end.to_point(&after).row;
+    if rows.contains(&cursor.row) {
+        return None;
+    }
+    editor.scroll_manager.take_autoscroll_request();
+    unfold_at(editor, changed.start, cx);
+    Some(after.anchor_before(changed.start))
+}

@@ -12,15 +12,15 @@ use editor::actions::{
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
 use zed_actions::editor::{MoveDown, MoveUp};
 
-const NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nend\n";
+pub(super) const NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nend\n";
 
-fn click(vault: &mut Vault, selector: &'static str) {
+pub(super) fn click(vault: &mut Vault, selector: &'static str) {
     let at = bounds(vault, selector).center();
     vault.cx.simulate_click(at, Modifiers::none());
     draw(vault);
 }
 
-fn text(vault: &mut Vault) -> String {
+pub(super) fn text(vault: &mut Vault) -> String {
     vault
         .editor
         .read_with(vault.cx, |editor, cx| editor.text(cx))
@@ -34,7 +34,7 @@ fn selected_unit(vault: &mut Vault) -> Option<TableUnit> {
 }
 
 /// Selects the cells of the first row that are not the header, and the ones below them.
-fn drag_over_cells(vault: &mut Vault) {
+pub(super) fn drag_over_cells(vault: &mut Vault) {
     let from = bounds(vault, "mdlp-cell-0-0").center();
     let to = bounds(vault, "mdlp-cell-1-1").center();
     let button = MouseButton::Left;
@@ -83,7 +83,7 @@ fn copied_text(vault: &mut Vault) -> String {
     item.and_then(|item| item.text()).unwrap_or_default()
 }
 
-fn act(vault: &mut Vault, action: impl gpui::Action) {
+pub(super) fn act(vault: &mut Vault, action: impl gpui::Action) {
     vault.cx.dispatch_action(action);
     draw(vault);
 }
@@ -227,7 +227,7 @@ async fn test_typing_goes_to_the_cursor_once_no_table_is_drawn(cx: &mut TestAppC
     assert_eq!(text(&mut vault), format!("x{NOTE}"));
 }
 
-fn put_cursor(vault: &mut Vault, place: usize) {
+pub(super) fn put_cursor(vault: &mut Vault, place: usize) {
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         editor.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges([MultiBufferOffset(place)..MultiBufferOffset(place)]);
@@ -946,7 +946,7 @@ async fn an_arrow_stays_in_a_field_with_more_than_one_cursor(cx: &mut TestAppCon
     assert_eq!(finished_note(&mut vault), source.replace("ABC", "AzBCz"));
 }
 
-fn active_text(vault: &mut Vault) -> Option<String> {
+pub(super) fn active_text(vault: &mut Vault) -> Option<String> {
     vault.editor.read_with(vault.cx, |editor, cx| {
         active_cell_editor(editor).map(|field| field.read(cx).text(cx))
     })
