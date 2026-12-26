@@ -149,8 +149,12 @@ fn leave(
     cx: &mut Context<Editor>,
 ) {
     if cancel {
-        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            addon.active_cell = None;
+        if let Some(mut active) = editor
+            .addon_mut::<LivePreviewAddon>()
+            .and_then(|addon| addon.active_cell.take())
+            && crate::field_source::can_write(editor, cx)
+        {
+            active.source.restore(editor.buffer(), cx);
         }
         cx.notify();
     } else {
