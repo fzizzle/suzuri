@@ -461,3 +461,40 @@ async fn shift_tab_goes_back_through_a_table(cx: &mut TestAppContext) {
     assert_eq!(seen, cells);
     assert_eq!(desk.look().text, FIELDS);
 }
+
+#[gpui::test]
+async fn undo_in_a_field_keeps_what_the_note_has(cx: &mut TestAppContext) {
+    init(false, cx);
+    for (enter, is) in [
+        ((|desk| desk.click("mdlp-cell-0-0")) as fn(&mut Desk), "1"),
+        (property, "Rods"),
+    ] {
+        let mut desk = open(FIELDS, cx).await;
+        enter(&mut desk);
+        desk.one_key("a");
+        for _ in 0..3 {
+            desk.one_key("ctrl-z");
+        }
+        assert_eq!(desk.look().field.unwrap().0, is);
+        desk.one_key("enter");
+        assert_eq!(desk.look().text, FIELDS);
+    }
+}
+
+#[gpui::test]
+async fn undo_in_a_question_keeps_what_was_asked(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut desk = open(FIELDS, cx).await;
+    let place = FIELDS.find("After").unwrap();
+    desk.select(&[place..place]);
+    desk.one_key("shift-f7");
+    desk.pause(300);
+    desk.cx.simulate_input("why");
+    desk.one_key("enter");
+    desk.pause(600);
+    desk.one_key("shift-f7");
+    desk.pause(600);
+    assert_eq!(desk.look().field.unwrap().0, "why");
+    desk.one_key("ctrl-z");
+    assert_eq!(desk.look().field.unwrap().0, "why");
+}

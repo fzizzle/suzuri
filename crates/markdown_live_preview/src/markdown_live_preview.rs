@@ -6882,7 +6882,7 @@ fn start_cell_edit(
         // A table escape is not a TeX command. Only a backslash the reader
         // puts back into this field can mean a double bar.
         let field = text.trim().replace(r"\|", "|");
-        editor.set_text(field.as_str(), window, cx);
+        fill_field(&mut editor, &field, window, cx);
         if let Some(place) = pressed.and_then(|pressed| pressed.place_in(&field)) {
             let place = MultiBufferOffset(place);
             editor.change_selections(Default::default(), window, cx, |selections| {
@@ -7039,6 +7039,19 @@ fn go_to_cell(
                 .update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
                 .log_err();
         }
+    }
+}
+
+/// Puts what is to be changed in a field. Undo in the field does not take it away: an empty field
+/// would be written into the note.
+fn fill_field(field: &mut Editor, text: &str, window: &mut Window, cx: &mut Context<Editor>) {
+    let filled = field.transact(window, cx, |field, window, cx| {
+        field.set_text(text, window, cx);
+    });
+    if let Some(filled) = filled {
+        field
+            .buffer()
+            .update(cx, |buffer, cx| buffer.forget_transaction(filled, cx));
     }
 }
 
@@ -12795,7 +12808,7 @@ fn start_property_edit(
 
     let property_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
-        editor.set_text(raw_value.trim(), window, cx);
+        fill_field(&mut editor, raw_value.trim(), window, cx);
         editor
     });
     install_property_editor(
