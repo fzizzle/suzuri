@@ -203,3 +203,13 @@ fn a_unit_is_not_appended_to_a_cell_that_already_has_one() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_second_step_must_not_see_the_answer_in_the_first_warning() {
+    let note = "## Question\n\nFind both.\n\n### Step 1: Start\n\n$$\nL=4\n$$\n\n> [!warning] Later\n>\n> | $D$ | Unit |\n> | --- | --- |\n> | 278 | mm |\n\n### Step 2: Count\n\n$$\nD=278\n$$";
+    let all = exercises(note);
+    assert!(
+        !format!("{:?}", all[0].steps[0].worked).contains("278"),
+        "{all:?}"
+    );
+}

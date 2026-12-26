@@ -42,6 +42,8 @@ pub struct Step {
     pub clue: Option<Clue>,
     /// All from the first result on, which stays covered until it is asked for.
     pub worked: Vec<Piece>,
+    /// Warnings included with the answer can also talk about a later task.
+    warnings: Vec<Range<usize>>,
     /// A place in the last thing that shows with the result.
     pub worked_at: usize,
 }
@@ -501,21 +503,32 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
     // A title can be shared by several tasks. An early hint or sentence can also
     // give away what the student is still to find in a later step.
     for step in exercise.steps.iter_mut().rev() {
-        let own = results(&step.worked);
-        later.retain(|result| !own.contains(result));
+        let safe = |piece: &Piece| match &piece.kind {
+            PieceKind::Text(text) => !tells(text, later),
+            PieceKind::Formula(latex) => !formula_tells(latex, later),
+            PieceKind::Table(rows) => !table_tells(rows, later),
+            _ => true,
+        };
+        // A table in a warning is not a second result of the step itself.
+        for warning in &step.warnings {
+            let inside = |piece: &Piece| warning.contains(&piece.range.start);
+            if step
+                .worked
+                .iter()
+                .any(|piece| inside(piece) && !safe(piece))
+            {
+                step.worked.retain(|piece| !inside(piece));
+            }
+        }
         if !later.is_empty() {
             step.title = without_results(&step.title, later);
-            let safe = |piece: &Piece| match &piece.kind {
-                PieceKind::Text(text) => !tells(text, later),
-                PieceKind::Formula(latex) => !formula_tells(latex, later),
-                PieceKind::Table(rows) => !table_tells(rows, later),
-                _ => true,
-            };
             step.say.retain(safe);
             step.worked.retain(|piece| !is_text(piece) || safe(piece));
             step.clue
                 .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
         }
+        let own = results(&step.worked);
+        later.retain(|result| !own.contains(result));
         later.extend(own);
         step.ask = crate::results::question_without_results(&step.ask, later);
     }
@@ -699,7 +712,9 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
             .flat_map(|aside| aside.clue.body)
             .collect();
     }
+    let mut warning_ranges = Vec::new();
     for Aside { starts, clue, .. } in warnings {
+        warning_ranges.push(starts..(clue_end(&clue).max(starts) + 1));
         let title = clue.title.replace("**", "");
         let title = (!title.is_empty()).then(|| Piece {
             range: starts..starts + 1,
@@ -743,6 +758,7 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
         clue,
         worked,
         worked_at,
+        warnings: warning_ranges,
     }
 }
 
