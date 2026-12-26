@@ -1489,7 +1489,6 @@ async fn notes_safe_same_time_while_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: closing a tab drops letters typed while the save is running"]
 async fn notes_safe_typing_during_close(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     write(&editor, "First.", "Mine.", &mut cx);

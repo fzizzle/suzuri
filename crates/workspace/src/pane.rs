@@ -2047,6 +2047,7 @@ impl Pane {
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = true;
+                let mut discard_after_error = false;
                 if save_intent == SaveIntent::Close {
                     workspace.update(cx, |workspace, cx| {
                         if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
@@ -2055,6 +2056,12 @@ impl Pane {
                     })?;
                 }
 
+                // The tab still takes input while the save or a prompt is pending.
+                let closing = cx.update(|_, cx| {
+                    let buffer = item_to_close.read_only_toggle_buffer(cx)?;
+                    let version = buffer.read(cx).version();
+                    Some((buffer, version))
+                })?;
                 if should_save {
                     let Some(pane_handle) = pane.upgrade() else {
                         return Ok(());
@@ -2091,20 +2098,23 @@ impl Pane {
                             })?;
                             should_close = matches!(answer.await, Ok(1));
                             // SUZURI
-                            if should_close {
-                                cx.update(|_window, cx| item_to_close.give_up_unsaved(false, cx))?;
-                            }
+                            discard_after_error = should_close;
                         }
                     }
                 }
 
                 // Remove the item from the pane.
                 if should_close {
-                    // SUZURI: what is not saved here is in another tab.
-                    if !should_save {
-                        cx.update(|_window, cx| item_to_close.give_up_unsaved(false, cx))?;
-                    }
                     pane.update_in(cx, |pane, window, cx| {
+                        if let Some((buffer, version)) = &closing {
+                            let buffer = buffer.read(cx);
+                            if buffer.version() != *version && buffer.is_dirty() {
+                                return;
+                            }
+                        }
+                        if !should_save || discard_after_error {
+                            item_to_close.give_up_unsaved(false, cx);
+                        }
                         pane.remove_item(item_to_close.item_id(), false, true, window, cx);
                     })
                     .ok();
