@@ -771,6 +771,9 @@ impl PageLayer for RowLayer {
     fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
         self.0
             .update(cx, |editor, cx| {
+                if crate::sheet::is_laid(editor) {
+                    return false;
+                }
                 let was_shown = chosen_row(editor).is_some();
                 let_go_of_row(editor, cx);
                 was_shown

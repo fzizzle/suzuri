@@ -51,10 +51,8 @@ pub(crate) fn register(
             }
         }),
         on_page::<MoveDown>(editor, cx, |editor, window, cx| {
-            if !chosen_row::step(editor, true, window, cx)
-                && !(sheet::is_laid(editor)
-                    && end_of_page(editor, window, cx) <= scrolled(editor, cx)
-                    && sheet::uncover_next(editor, window, cx))
+            if !sheet::uncover_next(editor, window, cx)
+                && !chosen_row::step(editor, true, window, cx)
             {
                 glide(editor, LINES_PER_KEY, window, cx);
             }

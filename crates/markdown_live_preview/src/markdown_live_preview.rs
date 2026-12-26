@@ -956,6 +956,7 @@ fn attach_live_preview(
         note_font_family: None,
         hidden_by_layer: Vec::new(),
         sheet: None,
+        sheet_hint: None,
         sheet_aside: None,
         sheet_text: None,
         restoring_sheet: None,
@@ -1168,6 +1169,7 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
+    sheet_hint: Option<Subscription>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
     /// The text that the boundary of the sheet, laid or aside, was last found in.
