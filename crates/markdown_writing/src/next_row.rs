@@ -446,7 +446,7 @@ fn begins_the_right_side(text: &str) -> bool {
 fn ends_with_line_break(row: &str) -> bool {
     let row = row.trim_end();
     let backslashes = row.len() - row.trim_end_matches('\\').len();
-    backslashes > 0 && backslashes % 2 == 0
+    backslashes > 0 && backslashes.is_multiple_of(2)
 }
 
 pub(crate) fn is_prefix_character(character: char) -> bool {
