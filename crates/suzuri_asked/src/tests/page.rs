@@ -33,6 +33,7 @@ mod chat;
 mod enter;
 mod guard;
 mod keep;
+mod later;
 mod margin;
 mod privacy;
 mod row;
@@ -81,6 +82,7 @@ impl<'a> Desk<'a> {
             command_palette_hooks::init(cx);
             command_palette::init(cx);
             suzuri_study::init(cx);
+            suzuri_stand::init(cx);
             suzuri_clock::init(cx);
             suzuri_evening::init(cx);
             suzuri_paper::init(cx);
@@ -1839,4 +1841,29 @@ async fn the_answer_leaves_with_its_line(cx: &mut TestAppContext) {
             assert_eq!(desk.scrolled(), 0.);
         }
     }
+}
+
+#[gpui::test]
+async fn one_letter_on_a_page_of_three_thousand_lines(cx: &mut TestAppContext) {
+    let source = super::meaning_review::long_note();
+    let mut desk = Desk::open_with(
+        cx,
+        &source,
+        r#"{"study":1,"list":["m  mass of the shell"]}"#,
+    )
+    .await;
+    assert_eq!(desk.text(), source);
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    desk.keys("ctrl-home");
+    let start = std::time::Instant::now();
+    desk.cx.simulate_input("x");
+    let typed = start.elapsed();
+    desk.draw();
+    let drawn = start.elapsed();
+    assert_eq!(desk.text(), format!("x{source}"));
+    eprintln!("3000 lines, one letter {typed:?}, including settling and three redraws {drawn:?}");
+    desk.cx.dispatch_action(Undo);
+    desk.draw();
+    assert_eq!(desk.text().as_bytes(), source.as_bytes());
 }

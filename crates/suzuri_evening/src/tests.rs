@@ -19,6 +19,8 @@ use workspace::MultiWorkspace;
 
 use super::*;
 
+mod words;
+
 const NOTE: &str = "# Intervals\n\nMeasure the first interval.\n\nCompare the two readings.\n\nLeave the last one for later.\n";
 
 struct Desk {
@@ -47,7 +49,10 @@ impl Desk {
             editor::init(cx);
             file_finder::init(cx);
             markdown_live_preview::init(cx);
+            suzuri_line::init(cx);
             init(cx);
+            let cancel = editor::actions::Cancel;
+            cx.bind_keys([gpui::KeyBinding::new("escape", cancel, Some("Editor"))]);
         });
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
@@ -55,6 +60,10 @@ impl Desk {
             json!({ "Intervals.md": source, "Other.txt": "Plain text", "Intervals.qmd": source }),
         )
         .await;
+        Self::window(fs, cx).await
+    }
+
+    async fn window(fs: Arc<FakeFs>, cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
@@ -398,7 +407,7 @@ impl Desk {
 }
 
 #[gpui::test]
-async fn morning_fades_but_leaves_the_words_until_the_first_key(cx: &mut TestAppContext) {
+async fn morning_fades_but_leaves_the_words_until_something_is_written(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     assert!(!pen_is_drawn(cx));
     desk.keep_words(cx);
@@ -890,7 +899,7 @@ async fn evening_has_room_of_its_own_under_the_line(cx: &mut TestAppContext) {
     assert!(has_room(&desk.note, cx));
     assert!(rows_of(&desk.note, NEXT, cx)[0].top() > was[0].top());
 
-    cx.simulate_keystrokes("f13");
+    cx.simulate_keystrokes("escape");
     frames(cx);
     assert!(!has_room(&desk.note, cx));
     assert_eq!(rows_of(&desk.note, NEXT, cx), was);
@@ -914,7 +923,7 @@ async fn morning_words_have_room_of_their_own(cx: &mut TestAppContext) {
         "{was:?} {next:?}"
     );
 
-    cx.simulate_keystrokes("f13");
+    cx.simulate_keystrokes("escape");
     cx.executor().advance_clock(Duration::from_millis(120));
     frames(cx);
     assert!(!has_room(&note, cx));
@@ -955,7 +964,8 @@ async fn study_keys_leave_the_evening_draft_in_place(cx: &mut TestAppContext) {
         draw(cx);
         cx.simulate_keystrokes("a b");
         let evening = desk.evening(cx).expect("the words are open");
-        for key in workspace_keys(path) {
+        let [keys @ .., the_line] = workspace_keys(path);
+        for key in keys {
             cx.simulate_keystrokes(key);
             draw(cx);
             assert_eq!(desk.evening(cx), Some(evening.clone()), "{path} {key}");
@@ -967,6 +977,38 @@ async fn study_keys_leave_the_evening_draft_in_place(cx: &mut TestAppContext) {
                 "{path} {key}"
             );
         }
+
+        // That key is for the line, and what was written is there when one comes back.
+        drop(evening);
+        cx.simulate_keystrokes(the_line);
+        draw(cx);
+        assert_eq!(desk.evening(cx), None, "{path}");
+        assert!(cx.debug_bounds("the-line-foot").is_some(), "{path}");
+        assert_eq!(desk.words(cx), None);
+        cx.simulate_keystrokes("escape");
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            draw(cx);
+        }
+        let is_left = desk.workspace.update_in(cx, |workspace, window, cx| {
+            !workspace.has_active_modal(window, cx)
+        });
+        assert!(is_left, "{path}");
+        cx.dispatch_action(GoodNight);
+        draw(cx);
+        cx.simulate_keystrokes("c");
+        let written = |cx: &mut VisualTestContext| {
+            let evening = desk.evening(cx).expect("the words are open again");
+            evening.read_with(cx, |evening, cx| evening.input.read(cx).text(cx))
+        };
+        assert_eq!(written(cx), "abc", "{path}");
+
+        // Who leaves with Escape has given them up.
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.dispatch_action(GoodNight);
+        draw(cx);
+        assert_eq!(written(cx), "", "{path}");
         cx.simulate_keystrokes("escape");
         draw(cx);
     }
@@ -1357,7 +1399,7 @@ fn row_and_field(desk: &Desk, cx: &mut VisualTestContext) -> (String, Bounds<Pix
     cx.update(|_, cx| {
         let evening = desk.workspace.read(cx).active_modal::<Evening>(cx);
         let evening = evening.expect("the evening comes").read(cx);
-        let line = evening.paper.line().expect("a row").range.clone();
+        let line = evening.paper.line().expect("a row").range;
         let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
         let field = evening.input.read(cx).drawn_text().expect("the field");
         let line = text.text_for_range(line).collect::<String>();
@@ -1489,4 +1531,34 @@ async fn the_evening_says_how_to_go_on(cx: &mut TestAppContext) {
     assert_eq!(desk.words(cx).as_deref(), Some("check the sum"));
     assert!(cx.debug_bounds("evening-end").is_none());
     assert_eq!(rows_of(&desk.note, "Compare the two readings.", cx), next);
+}
+
+/// The page is read in another font than it is written in.
+#[gpui::test]
+async fn the_hint_has_the_font_of_the_page(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |content| {
+                let written = content.markdown_preview.get_or_insert_default();
+                written.font_family = Some(settings::FontFamilyName("Written".into()));
+                let page = content.markdown_live_preview.get_or_insert_default();
+                let reading = page.reading.get_or_insert_default();
+                reading.font_family = Some(settings::FontFamilyName("Read".into()));
+            });
+        });
+    });
+    for family in ["Written", "Read"] {
+        cx.update(|_, cx| {
+            let mut row = paper::Hint::row(&desk.note, cx);
+            let of_hint = row.style().text.font_family.clone();
+            assert_eq!(of_hint.as_deref(), Some(family));
+            let (of_page, _) = markdown_live_preview::text_font(&desk.note, cx);
+            assert_eq!(of_page.family.as_ref(), family);
+        });
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+    }
 }

@@ -29,6 +29,7 @@ use markdown_live_preview::{
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
+use project_panel::ProjectPanel;
 use ui::ActiveTheme as _;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
@@ -223,6 +224,35 @@ struct Drawing {
     /// Nothing is drawn outside of it.
     room: Bounds<Pixels>,
     elements: Vec<(AnyElement, Point<Pixels>)>,
+}
+
+/// Renames the open note or puts it in the trash, as the list of files does it.
+fn change_file(
+    workspace: &mut Workspace,
+    deed: Deed,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let place = workspace
+        .active_item(cx)
+        .and_then(|item| item.project_path(cx));
+    let Some((place, files)) = place.zip(workspace.panel::<ProjectPanel>(cx)) else {
+        return;
+    };
+    let is_new_name = deed == wishes::RENAME;
+    if is_new_name {
+        workspace.open_panel::<ProjectPanel>(window, cx);
+    }
+    files.update(cx, |files, cx| {
+        if !files.choose(&place, cx) {
+            return;
+        }
+        if is_new_name {
+            files.rename(&project_panel::Rename, window, cx);
+        } else {
+            files.ask_to_trash(window, cx);
+        }
+    });
 }
 
 pub fn empty_message(workspace: &Workspace, window: &Window, cx: &App) -> Option<AnyElement> {
@@ -1102,12 +1132,20 @@ impl TheLine {
     }
 
     fn confirm_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(shown) = &self.wish else {
+        let Some(shown) = &mut self.wish else {
             return;
         };
         let deed = shown.wish.deed;
+        if (deed == wishes::RENAME || deed == wishes::DELETE) && shown.nothing.is_none() {
+            // The file can disappear between typing the command and pressing Enter.
+            shown.nothing = wishes::hindrance(deed, window, cx);
+            cx.notify();
+        }
         if shown.nothing.is_some() {
-            self.leave(window, cx);
+            // The next words are meant for the name field, never the note.
+            if deed != wishes::RENAME {
+                self.leave(window, cx);
+            }
         } else if let Some((deed, granted)) = self.granted.take() {
             granted.keep(deed, self.fs.clone(), cx);
             if let Some(page) = &mut self.page {
@@ -1122,8 +1160,14 @@ impl TheLine {
             self.input
                 .update(cx, |input, cx| input.set_text(word, window, cx));
         } else if wishes::is_seen(deed) {
-            // Shown now, and kept by the next Enter.
+            // Keep the preview until Enter or Escape. A new command
+            // replaces the old one instead of becoming a new note name.
             self.grant(window, cx);
+            if matches!(deed, Deed::Letters(_) | Deed::Width(_)) {
+                self.input.update(cx, |input, cx| {
+                    input.select_all(&editor::actions::SelectAll, window, cx)
+                });
+            }
             self.tick_soon(window, cx);
             cx.notify();
         } else if deed == Deed::Uncover {
@@ -1165,6 +1209,12 @@ impl TheLine {
             if !has_page && let Some(workspace) = workspace.upgrade() {
                 let pane = workspace.read(cx).active_pane().focus_handle(cx);
                 pane.focus(window, cx);
+            }
+            if deed == wishes::RENAME || deed == wishes::DELETE {
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| change_file(workspace, deed, window, cx));
+                }
+                return;
             }
             // Toggle closes only a focused chat. Do not open it or close a neighbouring panel.
             if deed == Deed::Command("agent::Toggle") {

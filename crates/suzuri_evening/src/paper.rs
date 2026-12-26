@@ -5,22 +5,20 @@ use std::{
 
 use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
 use gpui::{
-    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, DispatchPhase, Entity, Font,
-    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, MouseDownEvent, ParentElement as _,
-    Pixels, Point, ScrollEvent, SharedString, Size, Styled as _, Subscription, TextAlign, TextRun,
-    WeakEntity, Window, WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point,
-    px, quad, size, transparent_black,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, Div, Entity, Font,
+    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point,
+    SharedString, Size, Styled as _, TextAlign, TextRun, WeakEntity, Window, WrappedLine, div,
+    fill, linear_color_stop, linear_gradient, point, px, quad, size, transparent_black,
 };
 use markdown_live_preview::{
     BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_as_drawn,
-    evening_line_bounds, hint_words, note_font, sheet_is_laid, text_column, text_font,
-    tinted_boxes,
+    evening_line_bounds, hint_words, sheet_is_laid, text_column, text_font, tinted_boxes,
 };
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
-use crate::room;
+use crate::room::{self, Moves};
 
 pub(super) const GAP: Pixels = px(10.);
 const INSET: Pixels = px(3.);
@@ -44,9 +42,9 @@ pub(super) enum Scene {
     },
 }
 
-/// How wide the two things are that the hint says.
+/// How wide the two things are that are said under the words.
 #[derive(Clone, Copy)]
-struct Hint([Pixels; 2]);
+pub(super) struct Hint([Pixels; 2]);
 
 impl Hint {
     fn words(cx: &App) -> [String; 2] {
@@ -57,11 +55,16 @@ impl Hint {
         ]
     }
 
-    fn measure(window: &Window, cx: &App) -> Self {
-        Self(Self::words(cx).map(|words| {
+    fn measure(note: &Entity<Editor>, window: &Window, cx: &App) -> Self {
+        Self::of(Self::words(cx), note, window, cx)
+    }
+
+    pub(super) fn of(words: [String; 2], note: &Entity<Editor>, window: &Window, cx: &App) -> Self {
+        let font = Self::font(note, cx);
+        Self(words.map(|words| {
             let run = TextRun {
                 len: words.len(),
-                font: note_font(cx),
+                font: font.clone(),
                 color: transparent_black(),
                 background_color: None,
                 underline: None,
@@ -74,27 +77,38 @@ impl Hint {
         }))
     }
 
+    /// That of the page, which can be another one while it is read.
+    fn font(note: &Entity<Editor>, cx: &App) -> Font {
+        text_font(note, cx).0
+    }
+
+    /// Whether both are on one row.
+    fn is_one_row(self, width: Pixels) -> bool {
+        let [first, second] = self.0;
+        first <= px(0.) || first + HINT_BETWEEN + second <= width
+    }
+
     fn height(self, width: Pixels) -> Pixels {
-        let [end, back] = self.0;
-        let rows = if end + HINT_BETWEEN + back <= width {
-            1.
-        } else {
-            2.
-        };
+        let rows = if self.is_one_row(width) { 1. } else { 2. };
         HINT_GAP + HINT_ROW * rows
     }
 
-    fn draw(evening: WeakEntity<super::Evening>, cx: &App) -> AnyElement {
-        let [end, back] = Self::words(cx);
-        let leaving = evening.clone();
+    /// The row of both, as every hint of the evening looks.
+    pub(super) fn row(note: &Entity<Editor>, cx: &App) -> Div {
         div()
             .flex()
             .flex_wrap()
             .w_full()
             .gap_x(HINT_BETWEEN)
-            .font(note_font(cx))
+            .font(Self::font(note, cx))
             .text_size(HINT_SIZE)
             .line_height(HINT_ROW)
+    }
+
+    fn draw(evening: WeakEntity<super::Evening>, note: &Entity<Editor>, cx: &App) -> AnyElement {
+        let [end, back] = Self::words(cx);
+        let leaving = evening.clone();
+        Self::row(note, cx)
             .child(hint_words("evening-end", end, cx, move |window, cx| {
                 evening
                     .update(cx, |evening, cx| {
@@ -103,8 +117,10 @@ impl Hint {
                     })
                     .ok();
             }))
-            .child(hint_words("evening-back", back, cx, move |_, cx| {
-                leaving.update(cx, |_, cx| cx.emit(gpui::DismissEvent)).ok();
+            .child(hint_words("evening-back", back, cx, move |window, cx| {
+                leaving
+                    .update(cx, |evening, cx| evening.give_up(window, cx))
+                    .ok();
             }))
             .into_any_element()
     }
@@ -130,7 +146,7 @@ pub(super) struct Placement {
     is_over_the_page: bool,
     em: Pixels,
     /// What is said under the words. Its room is kept when it has gone, so that the page is still.
-    hint: Option<Hint>,
+    pub(super) hint: Option<Hint>,
 }
 
 impl Placement {
@@ -144,6 +160,35 @@ impl Placement {
     pub(super) fn foot(self) -> Pixels {
         let hint = self.hint;
         self.field.bottom() + hint.map_or(px(0.), |hint| hint.height(self.field.size.width))
+    }
+
+    /// Where the second thing is that is said under the words.
+    pub(super) fn end_of_hint(self) -> Option<Bounds<Pixels>> {
+        let hint = self.hint?;
+        let [first, second] = hint.0;
+        let mut origin = self.under_words();
+        if !hint.is_one_row(self.field.size.width) {
+            origin.y += HINT_ROW;
+        } else if first > px(0.) {
+            origin.x += first + HINT_BETWEEN;
+        }
+        Some(Bounds::new(origin, size(second, HINT_ROW)))
+    }
+
+    fn under_words(self) -> Point<Pixels> {
+        point(self.field.left(), self.field.bottom() + HINT_GAP)
+    }
+
+    pub(super) fn prepaint_hint(self, hint: &mut AnyElement, window: &mut Window, cx: &mut App) {
+        hint.layout_as_root(
+            size(
+                AvailableSpace::Definite(self.field.size.width),
+                AvailableSpace::MaxContent,
+            ),
+            window,
+            cx,
+        );
+        hint.prepaint_at(self.under_words(), window, cx);
     }
 
     pub(super) fn pen(self) -> Bounds<Pixels> {
@@ -225,8 +270,6 @@ pub(super) struct Paper {
     tried_scroll: Cell<Option<Size<Pixels>>>,
     active: Rc<Cell<bool>>,
     original_scroll: Point<f64>,
-    resting_words: Rc<RefCell<Option<SharedString>>>,
-    dawn_keys: RefCell<Option<Subscription>>,
 }
 
 impl Paper {
@@ -243,8 +286,6 @@ impl Paper {
             tried_scroll: Cell::new(None),
             active: Rc::new(Cell::new(true)),
             original_scroll,
-            resting_words: Rc::default(),
-            dawn_keys: RefCell::default(),
         }
     }
 
@@ -289,25 +330,6 @@ impl Paper {
         }
     }
 
-    pub fn leave_words(&self, words: SharedString, window: &Window, cx: &mut App) {
-        self.stop();
-        self.resting_words.replace(Some(words));
-        let words = Rc::downgrade(&self.resting_words);
-        let note = self.note.clone();
-        let id = window.window_handle();
-        self.dawn_keys
-            .replace(Some(cx.intercept_keystrokes(move |_, window, cx| {
-                if window.window_handle() == id
-                    && let Some(words) = words.upgrade()
-                    && words.take().is_some()
-                {
-                    // At once: what the key opens may want the room in the page.
-                    note.update(cx, room::give_back).ok();
-                    window.refresh();
-                }
-            })));
-    }
-
     pub fn prepaint(
         &self,
         scene: Scene,
@@ -338,8 +360,9 @@ impl Paper {
         };
         if let Some(mut place) = self.place.get()
             && let Some((font, font_size)) = self.face.borrow().clone()
+            && let Some(note) = self.note.upgrade()
         {
-            place.hint = Some(Hint::measure(window, cx));
+            place.hint = Some(Hint::measure(&note, window, cx));
             if let Some(input) = input {
                 let written = input.read(cx).text(cx);
                 let shown = if written.is_empty() {
@@ -371,26 +394,15 @@ impl Paper {
                     )
                     .height;
                 field.prepaint_at(place.field.origin, window, cx);
-                let mut hint = Hint::draw(evening, cx);
-                hint.layout_as_root(
-                    size(
-                        AvailableSpace::Definite(place.field.size.width),
-                        AvailableSpace::MaxContent,
-                    ),
-                    window,
-                    cx,
-                );
-                let under = point(place.field.left(), place.field.bottom() + HINT_GAP);
-                hint.prepaint_at(under, window, cx);
+                let mut hint = Hint::draw(evening, &note, cx);
+                place.prepaint_hint(&mut hint, window, cx);
                 frame.hint = Some(hint);
                 // On a page set like a book the words stand in a free place, if there is one.
-                if let Some(note) = self.note.upgrade()
-                    && place.wants_room()
-                {
+                if place.wants_room() {
                     let active = self.active.clone();
                     let is_wanted = move || active.get();
                     let line = self.line.borrow().clone();
-                    room::make(&note, &line, place, is_wanted, window, cx);
+                    room::make(&note, &line, place, Moves::Freely, is_wanted, window, cx);
                 }
                 if let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
@@ -461,7 +473,6 @@ impl Paper {
 }
 
 impl PageLayer for Paper {
-    // At dawn the words can stay, but the sheet no longer hides the page.
     fn keeps_from_view(&self, _: &Editor) -> bool {
         self.active.get()
     }
@@ -473,11 +484,9 @@ impl PageLayer for Paper {
         window: &mut Window,
         cx: &mut App,
     ) -> LayerElements {
-        let resting = self.resting_words.borrow().clone();
-        if self.line_removed.get() || (!self.active.get() && resting.is_none()) {
+        if self.line_removed.get() || !self.active.get() {
             room::give_back_soon(note, window, cx);
             self.place.set(None);
-            self.dawn_keys.take();
             return LayerElements::default();
         }
         let (font, font_size) = text_font(note, cx);
@@ -489,7 +498,7 @@ impl PageLayer for Paper {
         }
         let thing = self.line.borrow().clone();
         let line = evening_line_bounds(note, &thing, cx);
-        if self.active.get() && self.keep_visible(page, line, note, window, cx) {
+        if self.keep_visible(page, line, note, window, cx) {
             // Room for the words is made where the line comes to stand.
             self.place.set(None);
             return LayerElements::default();
@@ -500,47 +509,7 @@ impl PageLayer for Paper {
             .map(|line| placement(page, line, step, note, &boxes, &font, font_size, window, cx));
         self.place.set(place);
         self.boxes.replace(boxes);
-        let Some((words, mut place)) = resting.zip(place) else {
-            return LayerElements::default();
-        };
-        place.hint = Some(Hint::measure(window, cx));
-        let ink = cx.theme().colors().editor_foreground;
-        let layout = place.set_words(|place| {
-            let layout = Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
-            let height = layout.height();
-            (layout, height)
-        });
-        if place.wants_room() {
-            let resting = Rc::downgrade(&self.resting_words);
-            let is_wanted = move || {
-                resting
-                    .upgrade()
-                    .is_some_and(|words| words.borrow().is_some())
-            };
-            room::make(note, &thing, place, is_wanted, window, cx);
-        }
-        let words = self.resting_words.clone();
-        LayerElements {
-            over_page: Some(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, cx| {
-                        paint_band(place, 1., window);
-                        layout.paint(place.field.origin, window, cx);
-                        let on_click = words.clone();
-                        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _| {
-                            clear_on_hand(&on_click, phase, window);
-                        });
-                        window.on_mouse_event(move |_: &ScrollEvent, phase, window, _| {
-                            clear_on_hand(&words, phase, window);
-                        });
-                    },
-                )
-                .size_full()
-                .into_any_element(),
-            ),
-            foot: None,
-        }
+        LayerElements::default()
     }
 
     fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
@@ -591,12 +560,6 @@ pub(super) fn placement(
         tint,
         has_sheet: sheet_is_laid(note.read(cx)),
         has_room: room::is_made(note, cx),
-    }
-}
-
-fn clear_on_hand(words: &RefCell<Option<SharedString>>, phase: DispatchPhase, window: &mut Window) {
-    if phase == DispatchPhase::Capture && words.take().is_some() {
-        window.refresh();
     }
 }
 
@@ -652,7 +615,7 @@ impl Words {
             .sum()
     }
 
-    fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
+    pub(super) fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
         let width = self
             .lines
             .iter()

@@ -132,7 +132,7 @@ pub fn follow(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     let reader = reader_of(workspace.project(), cx);
     let entity = cx.entity();
     cx.subscribe(&entity, move |workspace, _, event, cx| {
-        if !matches!(event, workspace::Event::ActiveItemChanged) {
+        if workspace.is_restoring() || !matches!(event, workspace::Event::ActiveItemChanged) {
             return;
         }
         if let Some(path) = open_file(workspace, cx) {

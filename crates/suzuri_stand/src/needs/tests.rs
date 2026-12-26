@@ -1,3 +1,5 @@
+mod shapes;
+
 use indoc::indoc;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -114,7 +116,8 @@ fn test_given_values_come_only_where_numbers_are_put_in() {
 
 #[test]
 fn test_what_the_file_does_not_say_is_not_there() {
-    let nothing = vec![shown(&[]); 3];
+    // What the note says itself is there without it.
+    let nothing = [shown(&[]), shown(&["from Step 1"]), shown(&["from Step 2"])];
     assert_eq!(captions(json!({})), nothing);
     assert_eq!(
         captions(json!({ "list": ["q  a load that is not here  value: 3"] })),
@@ -140,8 +143,8 @@ fn test_a_formula_that_gives_the_result_away_comes_with_it() {
         captions(file),
         [
             with_result("1. Cuts"),
-            shown(&["2. Stress"]),
-            with_result("3. Hooke")
+            shown(&["from Step 1", "2. Stress"]),
+            [shown(&["from Step 2"]), with_result("3. Hooke")].concat(),
         ]
     );
 }
@@ -168,13 +171,17 @@ fn test_one_bad_entry_harms_no_other() {
 }
 
 #[test]
-fn test_never_more_than_three_things() {
-    let formula = |formula: &str| json!({ "at": "Spread the force:", "formula": formula });
+fn test_what_there_is_no_room_for_is_only_named() {
+    let formula = |formula: &str, book: &str| json!({ "at": "Spread the force:", "formula": formula, "book": book });
     let file = json!({
         "list": ["N  normal force", "S  section  value: $100$ mm²"],
-        "beside": [formula("a"), formula("b"), formula("c")],
+        "beside": [formula("m = 1", "Book#a"), formula("n = 2", "Book#b"), formula("o = 3", "Book#c")],
     });
-    assert_eq!(captions(file)[1].len(), 3);
+    let captions = captions(file);
+    assert_eq!(
+        captions[1],
+        shown(&["from Step 1", "a", "b", "section", "also c"])
+    );
 }
 
 #[test]
@@ -288,6 +295,8 @@ fn test_what_a_step_takes_over_is_shown_as_the_reading_view_calls_it() {
         ] },
         { "from": "Assume the beam stays straight across.", "at": [{ "at": "Start from the moment" }] },
     ]);
+    // Its load has a formula in the note, which stands there too.
+    let load = formula("from Step 1", r"q = \rho g A", false);
     // The row alone, as it is brought to the page, and not the formula it stands in.
     assert_eq!(
         taken(uses, 3),
@@ -297,12 +306,16 @@ fn test_what_a_step_takes_over_is_shown_as_the_reading_view_calls_it() {
                 NeedContent::Lines(vec!["Assume the beam stays straight across.".to_string()]),
                 false,
             ),
+            load.clone(),
             formula("the moment", shown, false),
         ]
     );
     // Without a name of its own it has the heading above it, as on the page.
     let unnamed = json!([{ "from": moment, "at": [{ "at": "Start from the moment" }] }]);
-    assert_eq!(taken(unnamed, 3), [formula("Step 2: Moment", shown, false)]);
+    assert_eq!(
+        taken(unnamed, 3),
+        [load.clone(), formula("Step 2: Moment", shown, false)]
+    );
     // Two rows of one formula are one thing to read.
     let both = json!([
         { "from": moment, "name": "both", "at": [{ "at": "Start from the moment" }] },
@@ -310,11 +323,14 @@ fn test_what_a_step_takes_over_is_shown_as_the_reading_view_calls_it() {
     ]);
     assert_eq!(
         taken(both, 3),
-        [formula(
-            "both",
-            "\\begin{gathered}\nM(x) = \\frac{q x^2}{2} \\\\\nV(x) = q x\n\\end{gathered}",
-            false
-        )]
+        [
+            load,
+            formula(
+                "both",
+                "\\begin{gathered}\nM(x) = \\frac{q x^2}{2} \\\\\nV(x) = q x\n\\end{gathered}",
+                false
+            )
+        ]
     );
 }
 
@@ -326,13 +342,15 @@ fn test_nothing_is_taken_over_that_the_file_does_not_say() {
         { "from": "Words that are not there.", "at": at_third },
         { "from": r"V(x) &= q x \end{aligned}", "at": [{ "at": "No such line" }] },
     ]);
-    assert_eq!(taken(gone, 3), []);
+    // What the note itself shows that it needs.
+    let without_file = taken(json!([]), 3);
+    assert_eq!(taken(gone, 3), without_file);
     // Nor what a step has itself, or finds only later.
     let own = json!([
         { "from": r"\begin{aligned} EI v'' &= -M(x)", "at": at_third },
         { "from": r"\begin{aligned} EI v'' &= -M(x)", "at": [{ "at": "Assume the beam" }] },
     ]);
-    assert_eq!(taken(own.clone(), 3), []);
+    assert_eq!(taken(own.clone(), 3), without_file);
     assert_eq!(taken(own, 1), []);
 }
 
@@ -343,7 +361,10 @@ fn test_what_says_the_result_comes_with_it() {
     ] }]);
     assert_eq!(
         taken(uses, 4),
-        [formula("the moment", r"M(x) = \frac{q x^2}{2}", true)]
+        [
+            formula("from Step 1", r"q = \rho g A", false),
+            formula("the moment", r"M(x) = \frac{q x^2}{2}", true)
+        ]
     );
 }
 
@@ -400,6 +421,7 @@ fn test_a_picture_of_the_book_stands_in_for_the_formula() {
         needs(NOTE, &file.to_string(), &exercise, &pictures)
             .into_iter()
             .flatten()
+            .filter(|need| !need.caption.starts_with("from Step"))
             .map(|need| (need.caption, need.content))
             .collect::<Vec<_>>()
     };
@@ -415,7 +437,7 @@ fn test_a_picture_of_the_book_stands_in_for_the_formula() {
 }
 
 #[test]
-fn test_a_given_value_that_is_the_result_comes_with_it() {
+fn test_a_value_that_the_step_finds_is_not_given() {
     let note = indoc! {r"
         ## Question
 
@@ -440,8 +462,9 @@ fn test_a_given_value_that_is_the_result_comes_with_it() {
             .map(|need| need.with_result)
             .collect::<Vec<_>>()
     };
-    assert_eq!(with_result("3"), [true]);
-    assert_eq!(with_result("4"), [false]);
+    // What the step finds is not given, also where the file has another number for it.
+    assert_eq!(with_result("3"), Vec::<bool>::new());
+    assert_eq!(with_result("4"), Vec::<bool>::new());
 }
 
 /// A step goes on from a row further up, and puts in what stands in words between.
@@ -572,7 +595,7 @@ fn test_a_sign_named_in_the_words_brings_its_row() {
         let needs = needs[step].iter();
         needs.map(|need| need.key.clone()).collect::<Vec<_>>()
     };
-    assert_eq!(keys(1), []);
+    assert_eq!(keys(1), [NeedKey::Found(0, 0)]);
     assert_eq!(keys(2), [NeedKey::Found(0, 0), NeedKey::Found(1, 0)]);
 }
 
@@ -624,4 +647,207 @@ fn test_a_step_after_a_table_has_what_it_uses_of_it() {
     assert!(!need.with_result);
     assert_eq!(needs[0], []);
     assert_eq!(needs[2], []);
+}
+
+/// Two questions about one plate. The second file has the values of all that is found.
+const PLATE: &str = indoc! {r"
+    # A heated plate
+
+    ## Problem statement
+
+    A plate of thickness $e = 0.20$ m passes the heat $p = 50$ W/m².
+
+    1. Find the temperature $T(x)$.
+    2. Find the temperature in the middle.
+
+    ## 1. The temperature
+
+    **Step 1, integrate twice.** It gives two constants:
+
+    $$
+    \lambda T(x) = 12.5\,x^2 + B_1 x + B_2
+    $$
+
+    The left side is cold, so $B_2 = 0$ and $B_1 = p e / 2$.
+
+    **Step 2, insert the constants.** Then divide:
+
+    $$
+    T(x) = \frac{p}{2 \lambda} (x^2 / 2 + e x)
+    $$
+
+    ## 2. The middle
+
+    **Step 1, put in the middle.** It is half the thickness from either side:
+
+    $$
+    T(e/2) = \frac{5 p e^2}{16 \lambda}
+    $$
+"};
+
+#[test]
+fn test_what_a_step_finds_does_not_stand_there_before() {
+    let file = json!({
+        "list": [
+            "p  heat  value: 50 W/m²",
+            "B_1  first constant  value: 5.0 W/m",
+            "B_2  second constant  value: 0",
+        ],
+        "beside": [
+            { "at": "The left side is cold", "formula": r"T(e/2) = \dfrac{5\,p\,e^{2}}{16 \lambda}" },
+            { "at": "**Step 1, integrate twice.**", "formula": r"p = -\lambda T'" },
+        ],
+    });
+    let exercises = exercises(PLATE);
+    let shown = |exercise: usize| {
+        let needs = needs(
+            PLATE,
+            &file.to_string(),
+            &exercises[exercise],
+            &Default::default(),
+        );
+        needs
+            .iter()
+            .map(|needs| format!("{needs:?}"))
+            .collect::<Vec<_>>()
+    };
+    let first = shown(0);
+    for early in ["B_1", "B_2", "16"] {
+        assert!(!first[0].contains(early), "{early}: {}", first[0]);
+    }
+    assert!(first[0].contains(r"\\lambda T'"), "{}", first[0]);
+    assert!(!first[1].contains("16"), "{}", first[1]);
+}
+
+#[test]
+fn test_all_that_a_row_finds_is_a_result() {
+    let note = indoc! {r"
+        ## Question
+
+        Find how the pipe runs.
+
+        ### Step 1: Balance
+
+        So that $v = 3$ m/s and $q = 6$, and with $h = 2$ m:
+
+        $$
+        v = 3\ \text{m/s}, \qquad q = 2 v = 6 \qquad (h > 0)
+        $$
+    "};
+    let step = &exercises(note)[0].steps[0];
+    assert_eq!(step.say, []);
+    let note = note.replace("So that $v = 3$ m/s and $q = 6$, and with", "With");
+    let step = &exercises(&note)[0].steps[0];
+    assert_eq!(step.say.len(), 1);
+}
+
+#[test]
+fn a_caption_cannot_give_away_the_result_in_a_picture() {
+    let note = "## Question\n\nFind the heat flux.\n\n### Step 1: Conduction\n\nUse the wall.\n\n$$\nq = 23\n$$";
+    let book = "Walls#Flux $q = 23$";
+    let file = json!({"beside": [{"at": "Use the wall.", "book": book, "formula": "q = k T / L"}]});
+    let pictures = [(book.to_string(), "wall.svg".into())]
+        .into_iter()
+        .collect();
+    let exercise = &exercises(note)[0];
+    let found = needs(note, &file.to_string(), exercise, &pictures);
+    assert!(
+        found[0]
+            .iter()
+            .all(|need| need.with_result || !need.caption.contains("23")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_table_can_tell_the_result_across_two_cells() {
+    let table = Need {
+        key: NeedKey::Given(Vec::new()),
+        content: NeedContent::Table(vec![
+            vec!["Load".into(), "$R$".into()],
+            vec!["left".into(), "$31$".into()],
+        ]),
+        caption: "supports".into(),
+        with_result: false,
+    };
+    assert!(table.says(&[Found {
+        left: Left::new("R"),
+        value: "31".into()
+    }]));
+    assert!(!table.says(&[Found {
+        left: Left::new("R"),
+        value: "33".into()
+    }]));
+}
+
+#[test]
+fn a_given_can_be_an_unknown_in_another_exercise() {
+    let first = "## Exercise 1\n\nFind the load.\n\n### Step 1: Balance\n\n$$\nF = 47\n$$\n\n";
+    let second = "## Exercise 2\n\nFor a load $F = 12$ kN, find the moment.\n\n### Step 1: Balance\n\n$$\nM = F L = 120\n$$";
+    let file = json!({"list": ["F  load  value: $12$ kN"]});
+    for note in [
+        second.to_string(),
+        format!("{first}{second}"),
+        format!("{second}\n\n{first}"),
+    ] {
+        let exercises = exercises(&note);
+        let exercise = exercises
+            .iter()
+            .find(|ex| ex.steps[0].ask.contains("load $F"))
+            .expect("the second exercise");
+        let found = needs(&note, &file.to_string(), exercise, &Default::default());
+        assert!(
+            found[0]
+                .iter()
+                .any(|need| !need.with_result && need.caption == "load"),
+            "{note}\n{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_given_at_one_end_is_not_the_function_to_find() {
+    let note = "## Question\n\nGiven $M(0) = 12$ kNm, find $M(x)$.\n\n### Step 1: Add\n\n$$\nM(x) = M(0) + R x = 12 + 30 x\n$$";
+    let file = json!({"list": ["M(0)  end moment  value: $12$ kNm"]});
+    let found = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        found[0]
+            .iter()
+            .any(|need| !need.with_result && need.caption == "end moment"),
+        "{found:?}"
+    );
+}
+
+mod review;
+
+#[test]
+fn the_name_of_a_given_does_not_say_the_next_result() {
+    let note = "## Question\n\nFind the length.\n\n### Step 1: Divide\n\n$$x = F \\cdot 12$$\n\n### Step 2: Finish\n\n$$L = 783$$\n";
+    let exercise = exercises(note).remove(0);
+    for name in ["load", "load giving $L=783$", "load giving a length of 783"] {
+        let file = json!({"list":[format!("F  {name}  value: $12$")]});
+        let found = needs(note, &file.to_string(), &exercise, &Default::default());
+        assert!(
+            if name == "load" {
+                found[0].iter().any(|need| need.caption == "load")
+            } else {
+                !found[0].iter().any(|need| need.caption.contains("783"))
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_stand_does_not_restore_a_rejected_name_and_value() {
+    let note = "## Question\n\nHere $F$ is the frequency of the signal.\n\n### Step 1: Divide\n\n$$x = F \\cdot 12$$\n";
+    let exercise = exercises(note).remove(0);
+    let file = json!({"list":["F  load on the wall  value: $93$"]});
+    let found = needs(note, &file.to_string(), &exercise, &Default::default());
+    assert!(!found[0].iter().any(|need|need.caption.contains("load") || matches!(&need.content,NeedContent::Lines(lines) if lines.iter().any(|line|line.contains("93")))), "{found:?}");
 }

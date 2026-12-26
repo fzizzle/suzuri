@@ -34,6 +34,7 @@ suzuri_study.workspace = true
 text.workspace = true
 theme.workspace = true
 util.workspace = true
+workspace.workspace = true
 
 [dev-dependencies]
 assets.workspace = true
@@ -55,6 +56,7 @@ settings = { workspace = true, features = ["test-support"] }
 suzuri_clock.workspace = true
 suzuri_evening.workspace = true
 suzuri_paper.workspace = true
+suzuri_stand.workspace = true
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
 tree-sitter-md.workspace = true

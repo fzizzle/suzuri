@@ -19,6 +19,23 @@ impl Editor {
         }
     }
 
+    /// The place just inside the opening bracket if the editor supplied the closer at `at`.
+    pub fn auto_close_start(
+        &self,
+        selection_id: usize,
+        at: MultiBufferOffset,
+        buffer: &MultiBufferSnapshot,
+    ) -> Option<MultiBufferOffset> {
+        self.autoclose_regions
+            .iter()
+            .find(|region| {
+                region.selection_id == selection_id
+                    && region.range.end.to_offset(buffer) == at
+                    && buffer.contains_str_at(at, &region.pair.end)
+            })
+            .map(|region| region.range.start.to_offset(buffer))
+    }
+
     pub fn set_use_autoclose(&mut self, autoclose: bool) {
         self.use_autoclose = autoclose;
     }

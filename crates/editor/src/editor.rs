@@ -148,7 +148,7 @@ pub use multi_buffer::{
     ToPoint,
 };
 pub use note_place::{
-    FirstTextOnScreen, NoteWork, OpenedText, SavedSheet, SettleOpenedPlace, Spot,
+    FirstTextOnScreen, LeftWords, NoteWork, OpenedText, SavedSheet, SettleOpenedPlace, Spot,
 }; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI

@@ -19,12 +19,15 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     AnExam, SetClock,
-    exam::{ABOVE, FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
+    exam::{ABOVE, FOOT, HOLD, LINE, MORE, PAPER, WHOLE, is_under_way},
     paint::{THREAD, WORDS, even_lines},
     prompt::PROMPT,
     questions::{ExamQuestion, find},
     time::{Length, left_in_words, next_in_words, read_length},
 };
+
+mod answers;
+mod exercises;
 
 /// Every answer in these notes says "namely", and nothing else does.
 const HEADINGS: &str = "\
@@ -1585,6 +1588,22 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_some());
 
+    // The line that asks how long would lie across what the stand shows.
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(cx.debug_bounds("exam-begin").is_some());
+    assert!(cx.debug_bounds("stand").is_none(), "it goes before that");
+    tap("escape", cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(cx.debug_bounds("exam-begin").is_none());
+    assert!(cx.debug_bounds("stand").is_some(), "it comes back");
+    tap("escape", cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(cx.debug_bounds("stand").is_none(), "the stand had the keys");
+
+    open_stand(cx);
+    assert!(cx.debug_bounds("stand").is_some());
     begin(cx);
     wait(Duration::from_secs(1), cx);
     assert!(takes_exam(&note, cx));
@@ -3822,4 +3841,83 @@ async fn escape_again_fits_beside_the_way_back_to_the_statement(cx: &mut TestApp
         start.top() == end.top() && end.right() <= px(700.) - start.left(),
         "{start:?} {end:?}"
     );
+}
+
+#[gpui::test]
+async fn the_exam_opens_two_parts_with_their_table(cx: &mut TestAppContext) {
+    let note = r"## Question
+
+| Sign | Value |
+| --- | --- |
+| $L$ | 13 mm |
+| $B$ | 7 mm |
+
+a) Find the perimeter.
+
+b) Find twice the perimeter.
+
+## a) Perimeter
+
+### Step 1: Add
+
+$$
+P = 2(L+B) = 40
+$$
+
+## b) Double
+
+### Step 1: Multiply
+
+$$
+T = 2P = 80
+$$";
+    let (desk, cx) = Desk::new(&[("Sheet.md", note)], cx).await;
+    let editor = desk.read("Sheet.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    begin(cx);
+    wait(Duration::from_secs(1), cx);
+    let first = page(&editor, cx);
+    tap("space", cx);
+    wait(Duration::from_secs(1), cx);
+    let next = page(&editor, cx);
+    let parts = asked(note);
+    assert!(
+        first.contains("Find the perimeter") && !first.contains("twice"),
+        "{first:?}"
+    );
+    assert!(
+        next.contains("Find twice") && !next.contains("Find the perimeter"),
+        "{next:?}"
+    );
+    assert_eq!(parts.len(), 2);
+    for (i, part) in parts.iter().enumerate() {
+        assert!(
+            part.shown.contains("13 mm") && part.shown.contains("7 mm"),
+            "{}",
+            part.shown
+        );
+        assert!(
+            !part.shown.contains("40") && !part.shown.contains("80"),
+            "{}",
+            part.shown
+        );
+        assert_eq!(part.shown.contains("Find twice"), i == 1);
+        assert!(
+            part.answer.contains(if i == 0 { "40" } else { "80" }),
+            "{}",
+            part.answer
+        );
+    }
+}
+
+#[test]
+fn test_points_are_not_an_exam() {
+    for title in [
+        "From raw test points to a curve",
+        "Tensile test results",
+        "Test points",
+    ] {
+        let text = format!("# {title}\n\n1. Find the mean strain.\n2. Calculate the slope.\n");
+        assert!(find(&text).is_empty(), "{title}");
+    }
 }

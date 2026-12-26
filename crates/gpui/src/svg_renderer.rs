@@ -190,8 +190,7 @@ impl SvgRenderer {
                 if db.is_empty() {
                     *db = fontdb.lock().database.clone();
                 }
-                // SUZURI: `sans_serif_stand_in`
-                let id = sans_serif_stand_in(font, db).or_else(|| default_font_resolver(font, db));
+                let id = family_stand_in(font, db).or_else(|| default_font_resolver(font, db));
                 let id = id.or_else(|| {
                     // fontdb doesn't recognize CSS system font keywords like "system-ui"
                     // or "ui-sans-serif", so fall back to sans-serif before any face.
@@ -217,7 +216,8 @@ impl SvgRenderer {
                         }
                     }
 
-                    default_fallback_selection(ch, fonts, db)
+                    similar_face_with_sign(ch, fonts, db)
+                        .or_else(|| default_fallback_selection(ch, fonts, db))
                 };
                 let Some(fontdb) = enriched_fontdb.get() else {
                     return select(fonts);
@@ -535,6 +535,33 @@ fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Dat
     }
 }
 
+const SANS: &[&str] = &[
+    "Liberation Sans",
+    "Noto Sans",
+    "DejaVu Sans",
+    "Arial",
+    "Helvetica",
+    "IBM Plex Sans",
+];
+const SERIF: &[&str] = &[
+    "Noto Serif",
+    "Liberation Serif",
+    "DejaVu Serif",
+    "Times New Roman",
+    "Times",
+    "Georgia",
+    "Latin Modern Roman",
+    "CMU Serif",
+];
+const MONO: &[&str] = &[
+    "Liberation Mono",
+    "DejaVu Sans Mono",
+    "Noto Sans Mono",
+    "Courier New",
+    "Menlo",
+    "Lilex",
+];
+
 // fontdb defaults generic families to Microsoft fonts ("Arial", "Times New Roman")
 // which aren't installed on most Linux systems. fontconfig normally overrides these,
 // but when it fails the defaults remain and all generic family queries return None.
@@ -546,31 +573,10 @@ fn load_bundled_fonts(asset_source: &dyn AssetSource, db: &mut usvg::fontdb::Dat
 fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     use usvg::fontdb::{Family, Query};
 
-    // The last of each is bundled.
     let families_and_fallbacks: [(Family<'_>, &[&str]); 5] = [
-        (
-            Family::SansSerif,
-            &[
-                "Liberation Sans",
-                "Noto Sans",
-                "DejaVu Sans",
-                "IBM Plex Sans",
-            ],
-        ),
-        // No serif font bundled; use sans-serif as best available fallback.
-        (
-            Family::Serif,
-            &[
-                "Noto Serif",
-                "Liberation Serif",
-                "DejaVu Serif",
-                "IBM Plex Sans",
-            ],
-        ),
-        (
-            Family::Monospace,
-            &["Liberation Mono", "DejaVu Sans Mono", "Lilex"],
-        ),
+        (Family::SansSerif, SANS),
+        (Family::Serif, SERIF),
+        (Family::Monospace, MONO),
         (Family::Cursive, &["IBM Plex Sans"]),
         (Family::Fantasy, &["IBM Plex Sans"]),
     ];
@@ -590,6 +596,8 @@ fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
         let Some(name) = fallback_names
             .iter()
             .copied()
+            // No serif face is bundled. Only use the bundled sans if none is installed.
+            .chain((family == Family::Serif).then_some("IBM Plex Sans"))
             .find(|name| is_installed(Family::Name(name)))
         else {
             continue;
@@ -605,26 +613,46 @@ fn fix_generic_font_families(db: &mut usvg::fontdb::Database) {
     }
 }
 
-/// SUZURI: Fonts without serifs that pictures often name, and that many computers do not have.
-const SANS_SERIF_NAMES: &[&str] = &[
-    "-apple-system",
-    "Arial",
-    "Calibri",
-    "Helvetica",
-    "Helvetica Neue",
-    "Roboto",
-    "Segoe UI",
-    "system-ui",
-    "ui-sans-serif",
-    "Verdana",
-];
+/// Common names in drawings, including those absent on this computer.
+fn kind_of(name: &str) -> Option<usvg::fontdb::Family<'static>> {
+    use usvg::fontdb::Family;
+    let known = |names: &[&str]| names.iter().any(|other| name.eq_ignore_ascii_case(other));
+    if known(MONO)
+        || known(&[
+            "Courier",
+            "Consolas",
+            "Monaco",
+            "ui-monospace",
+            "Latin Modern Mono",
+        ])
+    {
+        Some(Family::Monospace)
+    } else if known(SERIF) || known(&["Latin Modern", "ui-serif"]) {
+        Some(Family::Serif)
+    } else if known(SANS)
+        || known(&[
+            "-apple-system",
+            "Calibri",
+            "Helvetica Neue",
+            "Roboto",
+            "Segoe UI",
+            "system-ui",
+            "ui-sans-serif",
+            "Verdana",
+            "Latin Modern Sans",
+        ])
+    {
+        Some(Family::SansSerif)
+    } else {
+        None
+    }
+}
 
-/// SUZURI: What such a font is drawn in when nothing that the picture names is here. The library
-/// takes a font with serifs for every name it does not find.
-fn sans_serif_stand_in(font: &usvg::Font, db: &usvg::fontdb::Database) -> Option<usvg::fontdb::ID> {
+/// Keep an explicit generic or an installed name anywhere in the list ahead of a guess.
+fn family_stand_in(font: &usvg::Font, db: &usvg::fontdb::Database) -> Option<usvg::fontdb::ID> {
     use usvg::fontdb::{Family, Query, Style, Weight};
 
-    let mut is_sans_serif = false;
+    let mut kind = None;
     for family in font.families() {
         let usvg::FontFamily::Named(name) = family else {
             return None;
@@ -636,15 +664,10 @@ fn sans_serif_stand_in(font: &usvg::Font, db: &usvg::fontdb::Database) -> Option
         if db.query(&query).is_some() {
             return None;
         }
-        is_sans_serif |= SANS_SERIF_NAMES
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(name));
-    }
-    if !is_sans_serif {
-        return None;
+        kind = kind.or_else(|| kind_of(name));
     }
     db.query(&Query {
-        families: &[Family::SansSerif],
+        families: &[kind?],
         weight: Weight(font.weight()),
         style: match font.style() {
             usvg::FontStyle::Normal => Style::Normal,
@@ -653,6 +676,54 @@ fn sans_serif_stand_in(font: &usvg::Font, db: &usvg::fontdb::Database) -> Option
         },
         ..Default::default()
     })
+}
+
+/// One missing sign can make usvg replace the entire line with the first
+/// face that has it. Try faces like the original before that wider search.
+fn similar_face_with_sign(
+    ch: char,
+    fonts: &[usvg::fontdb::ID],
+    db: &usvg::fontdb::Database,
+) -> Option<usvg::fontdb::ID> {
+    use usvg::fontdb::{Family, Query};
+
+    let base = db.face(*fonts.first()?)?;
+    let choices = if base.monospaced {
+        MONO
+    } else {
+        match base.families.iter().find_map(|(name, _)| kind_of(name))? {
+            Family::Serif => SERIF,
+            Family::SansSerif => SANS,
+            Family::Monospace => MONO,
+            _ => return None,
+        }
+    };
+    let mut closest = None;
+    for name in choices {
+        let Some(id) = db.query(&Query {
+            families: &[Family::Name(name)],
+            weight: base.weight,
+            style: base.style,
+            stretch: base.stretch,
+        }) else {
+            continue;
+        };
+        if fonts.contains(&id) || !font_has_char(db, id, ch) {
+            continue;
+        }
+        let face = db.face(id)?;
+        if face.style == base.style && face.weight == base.weight {
+            return Some(id);
+        }
+        let distance = (
+            face.style != base.style,
+            face.weight.0.abs_diff(base.weight.0),
+        );
+        if closest.is_none_or(|(best, _)| distance < best) {
+            closest = Some((distance, id));
+        }
+    }
+    closest.map(|(_, id)| id)
 }
 
 #[cfg(test)]
@@ -972,6 +1043,129 @@ mod tests {
             let name = &face.expect("a face").families[0].0;
             assert_eq!(name, "IBM Plex Sans", "{family:?}");
         }
+    }
+
+    #[test]
+    fn a_serif_label_with_an_inequality_stays_in_serif_type() -> Result<()> {
+        let renderer = SvgRenderer::new(Arc::new(BundledFonts));
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Missing Roman, serif">T ≤ 300 K</text></svg>"#;
+        let parsed = renderer.parse_svg(svg.as_bytes())?;
+        let tree = parsed.tree();
+        let db = tree.fontdb();
+        let usvg::Node::Text(label) = &tree.root().children()[0] else {
+            panic!("text")
+        };
+        // A system with no serif face may only have the bundled letters.
+        if ["Liberation Serif", "DejaVu Serif"].iter().any(|name| {
+            db.query(&Query {
+                families: &[Family::Name(name)],
+                ..Default::default()
+            })
+            .is_some_and(|id| font_has_char(db, id, '≤'))
+        }) {
+            for glyph in &label.layouted()[0].positioned_glyphs {
+                let font = db.face(glyph.font).expect("font");
+                assert!(
+                    !font.monospaced && font.weight == usvg::fontdb::Weight::NORMAL,
+                    "{:?}",
+                    font.post_script_name
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn one_missing_sign_keeps_the_family_and_style_of_the_label() -> Result<()> {
+        use usvg::fontdb::{Style, Weight};
+
+        // Make a small font directory from the two bundled faces. Only the
+        // second has the line sign. A random match would pick the first face
+        // in the directory for the whole label.
+        let fonts = db_with_bundled_fonts();
+        let face = |name| {
+            fonts
+                .face(
+                    fonts
+                        .query(&Query {
+                            families: &[Family::Name(name)],
+                            ..Default::default()
+                        })
+                        .expect("bundled"),
+                )
+                .expect("face")
+                .clone()
+        };
+        let mut db = Database::new();
+        let mut other = face("Lilex");
+        other.weight = Weight::BOLD;
+        db.push_face_info(other);
+        for (primary, second, mono) in [
+            ("Noto Serif", "Liberation Serif", false),
+            ("Noto Sans", "Liberation Sans", false),
+            ("Noto Sans Mono", "Liberation Mono", true),
+        ] {
+            for (name, family) in [(primary, "IBM Plex Sans"), (second, "Lilex")] {
+                let mut font = face(family);
+                font.families[0].0 = name.into();
+                font.monospaced = mono;
+                db.push_face_info(font.clone());
+                font.style = Style::Italic;
+                font.weight = Weight::BOLD;
+                db.push_face_info(font);
+            }
+        }
+        db.set_serif_family("Noto Serif");
+        db.set_sans_serif_family("Noto Sans");
+        db.set_monospace_family("Noto Sans Mono");
+        let mut renderer = SvgRenderer::new(Arc::new(()));
+        Arc::get_mut(&mut renderer.usvg_options)
+            .expect("only owner")
+            .fontdb = Arc::new(db);
+        for (family, expected) in [
+            ("Times", "Liberation Serif"),
+            ("Georgia", "Liberation Serif"),
+            ("'Latin Modern'", "Liberation Serif"),
+            ("Times, Georgia, 'Latin Modern', serif", "Liberation Serif"),
+            ("'Latin Modern', serif", "Liberation Serif"),
+            ("Unknown, serif", "Liberation Serif"),
+            ("Helvetica Neue", "Liberation Sans"),
+            ("Helvetica, sans-serif", "Liberation Sans"),
+            ("Unknown, monospace", "Liberation Mono"),
+            ("Courier New", "Liberation Mono"),
+            ("Times, monospace", "Liberation Mono"),
+            ("Courier, serif", "Liberation Serif"),
+            ("Courier, Noto Sans", "Liberation Sans"),
+        ] {
+            for (weight, style, css) in [
+                (Weight::NORMAL, Style::Normal, ""),
+                (
+                    Weight::BOLD,
+                    Style::Italic,
+                    r#"font-weight="700" font-style="italic""#,
+                ),
+            ] {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg"><text font-family="{family}" {css}>A ━ B</text></svg>"#
+                );
+                let parsed = renderer.parse_svg(svg.as_bytes())?;
+                let tree = parsed.tree();
+                let usvg::Node::Text(label) = &tree.root().children()[0] else {
+                    panic!("text")
+                };
+                let glyphs = &label.layouted()[0].positioned_glyphs;
+                assert!(!glyphs.is_empty());
+                for glyph in glyphs {
+                    let actual = tree.fontdb().face(glyph.font).expect("font");
+                    assert_eq!(
+                        (actual.families[0].0.as_str(), actual.weight, actual.style),
+                        (expected, weight, style),
+                        "{family} {css}"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

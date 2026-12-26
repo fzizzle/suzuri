@@ -102,6 +102,10 @@ const fn of_note(
     }
 }
 
+/// These two are done in the list of files, where the open note is chosen first.
+pub const RENAME: Deed = Deed::Command("project_panel::Rename");
+pub const DELETE: Deed = Deed::Command("project_panel::Trash");
+
 pub static WISHES: &[Wish] = &[
     of_note(
         Deed::Letters(Step::More),
@@ -225,6 +229,12 @@ pub static WISHES: &[Wish] = &[
         &["good night"],
         &["bonne nuit"],
     ),
+    of_note(
+        Deed::Command("study::GoodNightWords"),
+        "shows the words that you left in this note at good night",
+        &["good night words", "evening words"],
+        &["mots du soir"],
+    ),
     wish(
         Deed::Command("lamp::TheLamp"),
         "shows the lamp, to make the page lighter or darker",
@@ -314,6 +324,18 @@ pub static WISHES: &[Wish] = &[
         "saves this note under another name",
         &["save as"],
         &["enregistrer sous"],
+    ),
+    of_note(
+        RENAME,
+        "gives this note another name",
+        &["rename", "rename note"],
+        &["renommer"],
+    ),
+    of_note(
+        DELETE,
+        "puts this note in the trash, and asks first",
+        &["delete", "delete note", "trash"],
+        &["supprimer", "corbeille"],
     ),
     wish(
         Deed::Command("agent::FocusAgent"),
@@ -873,6 +895,35 @@ pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static s
         "workspace::ActivateNextPane" | "pane::JoinAll" if workspace.panes().len() < 2 => {
             Some("There is only one column.")
         }
+        _ if deed == RENAME || deed == DELETE => {
+            let project = workspace.project().read(cx);
+            if workspace.panel::<project_panel::ProjectPanel>(cx).is_none() {
+                return Some("The file list is not ready yet.");
+            }
+            let place = workspace.active_item(cx)?.project_path(cx);
+            if let Some(place) = &place
+                && deed == RENAME
+            {
+                let tree = project.worktree_for_id(place.worktree_id, cx)?;
+                let hidden_root = place.path.is_empty()
+                    && (cfg!(target_os = "windows")
+                        || project_panel::project_panel_settings::ProjectPanelSettings::get_global(
+                            cx,
+                        )
+                        .hide_root
+                            && project.visible_worktrees(cx).count() == 1);
+                if !tree.read(cx).is_visible() || hidden_root {
+                    return Some("Open the folder to rename this note.");
+                }
+            }
+            match place.and_then(|place| project.entry_for_path(&place, cx)) {
+                None => Some("This note is not saved yet."),
+                Some(file) if deed == DELETE && project.entry_is_worktree_root(file.id, cx) => {
+                    Some("This note is not in the open folder.")
+                }
+                Some(_) => None,
+            }
+        }
         "pane::GoToItemBefore" if !pane.has_item_before() => {
             Some("There is no note to go back to.")
         }
@@ -891,6 +942,8 @@ pub fn is_possible(
     window: &Window,
     cx: &mut App,
 ) -> bool {
+    // The list of files alone knows the trash, but both are in the same place.
+    let deed = if deed == DELETE { RENAME } else { deed };
     match deed {
         Deed::Read(reading) => {
             note.is_some_and(|note| is_reading(note.read(cx)) != reading)
@@ -945,6 +998,7 @@ mod tests {
             ("sheet", Deed::Command("markdown::ToggleSheet")),
             ("the sheet", Deed::Command("markdown::ToggleSheet")),
             ("good night", Deed::Command("study::GoodNight")),
+            ("evening words", Deed::Command("study::GoodNightWords")),
             ("Practice exam", Deed::Command("clock::AnExam")),
             ("examen", Deed::Command("clock::AnExam")),
             ("the stand", Deed::Command("stand::TheStand")),

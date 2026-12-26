@@ -541,9 +541,14 @@ impl PickerDelegate for ThemeSelectorDelegate {
     fn confirm(
         &mut self,
         _secondary: bool,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Picker<ThemeSelectorDelegate>>,
     ) {
+        // SUZURI: what was shown in passing is not a choice.
+        if self.matches.get(self.selected_index).is_none() {
+            self.dismissed(window, cx);
+            return;
+        }
         self.selection_completed = true;
 
         let theme_name: Arc<str> = self.new_theme.name.as_str().into();
@@ -624,7 +629,15 @@ impl PickerDelegate for ThemeSelectorDelegate {
 
             this.update(cx, |this, cx| {
                 this.delegate.matches = matches;
-                if query.is_empty() && this.delegate.selected_theme.is_none() {
+                // SUZURI: a name that is typed in full is the one that is meant.
+                let named = this
+                    .delegate
+                    .matches
+                    .iter()
+                    .position(|found| found.string.eq_ignore_ascii_case(query.trim()));
+                if let Some(named) = named {
+                    this.delegate.selected_index = named;
+                } else if query.is_empty() && this.delegate.selected_theme.is_none() {
                     this.delegate.selected_index = this
                         .delegate
                         .selected_index
@@ -1043,5 +1056,55 @@ mod tests {
         cx.simulate_modifiers_change(Modifiers::none());
         assert_eq!(shown_theme_name(cx), "Test Light");
         assert_eq!(ui_font_size(cx), px(18.0));
+    }
+
+    #[gpui::test]
+    async fn test_enter_without_a_match_changes_nothing(cx: &mut TestAppContext) {
+        let (workspace, cx) = setup_workspace(cx).await;
+        let before = shown_theme_name(cx);
+        let picker = open_theme_selector(&workspace, cx);
+        cx.simulate_input("Test Dark A");
+        cx.run_until_parked();
+        assert_eq!(shown_theme_name(cx), "Test Dark A");
+        cx.simulate_input("qqq");
+        cx.run_until_parked();
+        picker.read_with(cx, |picker, _| assert!(picker.delegate.matches.is_empty()));
+        picker.update_in(cx, |picker, window, cx| {
+            picker.delegate.confirm(false, window, cx)
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_modal::<ThemeSelector>(cx).is_none());
+        });
+        assert_eq!(shown_theme_name(cx), before);
+    }
+
+    #[gpui::test]
+    async fn test_a_name_typed_in_full_is_chosen(cx: &mut TestAppContext) {
+        let (workspace, cx) = setup_workspace(cx).await;
+        cx.update(|_, cx| {
+            let registry = ThemeRegistry::global(cx);
+            let mut longer = (*registry.get("Test Dark A").expect("it is there")).clone();
+            longer.id = "longer".to_string();
+            longer.name = "Test Dark A and more".into();
+            registry.register_test_themes([ThemeFamily {
+                id: "longer-family".to_string(),
+                name: "Longer Family".into(),
+                author: "test".into(),
+                themes: vec![longer],
+                scales: default_color_scales(),
+            }]);
+        });
+        let picker = open_theme_selector(&workspace, cx);
+        for typed in ["Test Dark A", "test dark a"] {
+            picker.update_in(cx, |picker, window, cx| picker.set_query("", window, cx));
+            cx.run_until_parked();
+            select_theme(&picker, "Test Dark A and more", cx);
+            cx.simulate_input(typed);
+            cx.run_until_parked();
+            picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.matches.len(), 2));
+            assert_eq!(selected_theme_name(&picker, cx), "Test Dark A", "{typed}");
+            assert_eq!(shown_theme_name(cx), "Test Dark A", "{typed}");
+        }
     }
 }

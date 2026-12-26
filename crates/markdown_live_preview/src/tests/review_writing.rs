@@ -1,0 +1,590 @@
+//! Edits in the drawing and the exact bytes that reach the file.
+use super::beside::{set_note, type_text};
+use super::column::{bounds, draw, open};
+use super::deleting::saved;
+use super::note_files::Vault;
+use super::*;
+use editor::actions::{
+    Backspace, Copy, Cut, Delete, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveToEndOfLine,
+    Newline, Paste, Redo, Tab, Undo,
+};
+
+fn text(vault: &mut Vault) -> String {
+    vault
+        .editor
+        .read_with(vault.cx, |editor, cx| editor.text(cx))
+}
+
+fn select(vault: &mut Vault, places: &[Range<usize>]) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.finalize_last_transaction(cx);
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges(
+                places
+                    .iter()
+                    .map(|r| MultiBufferOffset(r.start)..MultiBufferOffset(r.end)),
+            )
+        });
+    });
+    draw(vault);
+}
+
+fn cursors(vault: &mut Vault) -> Vec<Range<usize>> {
+    vault.editor.read_with(vault.cx, |editor, cx| {
+        selection_offset_ranges(editor, &editor.buffer().read(cx).snapshot(cx))
+    })
+}
+
+fn key(vault: &mut Vault, name: &str) {
+    match name {
+        "back" => vault.cx.dispatch_action(Backspace),
+        "delete" => vault.cx.dispatch_action(Delete),
+        "ctrl-back" => vault
+            .cx
+            .dispatch_action(DeleteToPreviousWordStart::default()),
+        "ctrl-delete" => vault.cx.dispatch_action(DeleteToNextWordEnd::default()),
+        "enter" => vault.cx.dispatch_action(Newline),
+        "end" => vault.cx.dispatch_action(MoveToEndOfLine::default()),
+        "tab" => vault.cx.dispatch_action(Tab),
+        "undo" => vault.cx.dispatch_action(Undo),
+        "redo" => vault.cx.dispatch_action(Redo),
+        "copy" => vault.cx.dispatch_action(Copy),
+        "cut" => vault.cx.dispatch_action(Cut),
+        "paste" => {
+            vault
+                .cx
+                .update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("π".into())));
+            vault.cx.dispatch_action(Paste);
+        }
+        other => vault.cx.simulate_input(other),
+    }
+    draw(vault);
+}
+
+fn clipboard(vault: &mut Vault) -> String {
+    vault
+        .cx
+        .read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied text")
+}
+
+fn cell(vault: &mut Vault) -> String {
+    // Beside the words: a click on a link opens it.
+    let cell = bounds(vault, "mdlp-cell-0-1");
+    let at = gpui::point(cell.right() - px(3.), cell.center().y);
+    vault.cx.simulate_click(at, Modifiers::none());
+    draw(vault);
+    vault.editor.read_with(vault.cx, |editor, cx| {
+        active_cell_editor(editor).expect("cell").read(cx).text(cx)
+    })
+}
+
+fn table(value: &str) -> String {
+    format!(
+        "Above\n\n| A | B | C |\n| - | - | - |\n| first | {value} | last |\n| 2 | 3 | 4 |\n\nBelow\n"
+    )
+}
+
+const CELLS: &[&str] = &[
+    r"$\|x\|$",
+    r"$\\|x\\|$",
+    r"$\\\|x\\\|$",
+    r"$x\\|y$",
+    r"$x\\\|y$",
+    r"one\|two",
+    r"two\\\|three",
+    r"`a\|b`",
+    r"`a\\\|b`",
+    r"[[roof\|top]]",
+    r"$\begin{array}{c\|c}a&b\end{array}$",
+];
+
+#[gpui::test]
+async fn tab_with_no_edit_preserves_every_bar(cx: &mut TestAppContext) {
+    for value in CELLS
+        .iter()
+        .copied()
+        .chain([r"$|x|$", r"$a|b$", r"`a\\|b`"])
+    {
+        let source = table(value);
+        let mut vault = open(cx, &source).await;
+        for leave in ["tab", "enter"] {
+            let field = cell(&mut vault);
+            key(&mut vault, leave);
+            assert_eq!(text(&mut vault), source, "field {field:?}");
+            assert_eq!(saved(&mut vault).await, source, "field {field:?}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn typing_one_letter_keeps_the_other_signs_of_a_cell(cx: &mut TestAppContext) {
+    let mut wrong = Vec::new();
+    for &value in CELLS {
+        let source = table(value);
+        let mut vault = open(cx, &source).await;
+        let mut expected = value.to_owned();
+        for pass in 0..2 {
+            let previous = text(&mut vault);
+            let field = cell(&mut vault);
+            key(&mut vault, "end");
+            key(&mut vault, "z");
+            key(&mut vault, "enter");
+            expected.push('z');
+            let got = saved(&mut vault).await;
+            if got != table(&expected) {
+                wrong.push(format!(
+                    "{value:?} pass {pass} field {field:?} got {:?}",
+                    got.lines().nth(4)
+                ));
+            }
+            key(&mut vault, "undo");
+            assert_eq!(saved(&mut vault).await, previous, "undo {value}");
+            key(&mut vault, "redo");
+            assert_eq!(saved(&mut vault).await, got, "redo {value}");
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn dragging_a_selection_moves_all_of_the_table_and_undo_selects_it_again(
+    cx: &mut TestAppContext,
+) {
+    let source = "Above\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nBelow\n";
+    let mut vault = open(cx, source).await;
+    let start = source.find('b').expect("above");
+    let end = source.rfind('|').expect("table") + 1;
+    select(&mut vault, &[start..source.find('-').expect("inside")]);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let selection = *editor.selections.newest_anchor();
+        let target = editor.display_snapshot(cx).max_point();
+        editor.move_selection_on_drop(&selection, target, true, window, cx);
+    });
+    draw(&mut vault);
+    assert_eq!(
+        text(&mut vault),
+        format!(
+            "{}{}{}",
+            &source[..start],
+            &source[end..],
+            &source[start..end]
+        )
+    );
+    key(&mut vault, "undo");
+    assert_eq!(saved(&mut vault).await, source);
+    assert_eq!(cursors(&mut vault), [start..end]);
+}
+
+#[gpui::test]
+async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
+    for block in [
+        "$$\nx=5\n$$",
+        "| a | b |\n| - | - |\n| c | d |",
+        "![[chart.svg]]",
+        "> [!note]- Box\n> words",
+    ] {
+        let source = format!("Top\n\n{block}\n\nEnd\n");
+        let start = 1;
+        let edge = 5 + block.len() / 2;
+        set_note(&mut vault, &source);
+        select(&mut vault, &[start..edge]);
+        // Resolve through the display map while the block is still on the page.
+        // Copy and the editing commands may take it off before reading the range.
+        let shown = vault.editor.update(vault.cx, |editor, cx| {
+            let selection = editor
+                .selections
+                .newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
+            selection.start.0..selection.end.0
+        });
+        // The drag handler takes the raw anchors when the mouse goes down.
+        assert_eq!(
+            cursors(&mut vault),
+            std::slice::from_ref(&shown),
+            "drag {block}"
+        );
+        key(&mut vault, "copy");
+        let copied = clipboard(&mut vault);
+        if copied != source[shown.clone()] {
+            wrong.push(format!(
+                "{block:?} shows {:?} but copies {copied:?}",
+                &source[shown.clone()]
+            ));
+        }
+        for action in [
+            "back",
+            "delete",
+            "ctrl-back",
+            "ctrl-delete",
+            "cut",
+            "Z",
+            "paste",
+            "enter",
+        ] {
+            set_note(&mut vault, &source);
+            select(&mut vault, &[start..edge]);
+            let replacement = match action {
+                "Z" => "Z",
+                "paste" => "π",
+                "enter" => "\n",
+                _ => "",
+            };
+            let mut expected = source.clone();
+            expected.replace_range(shown.clone(), replacement);
+            key(&mut vault, action);
+            let got = saved(&mut vault).await;
+            if got != expected
+                || (action == "cut" && clipboard(&mut vault) != source[shown.clone()])
+            {
+                wrong.push(format!(
+                    "{block:?} {action} copied {copied:?} got {got:?}, clipboard {:?}",
+                    clipboard(&mut vault)
+                ));
+            }
+            if got != source {
+                key(&mut vault, "undo");
+                assert_eq!(saved(&mut vault).await, source, "undo {action}");
+                assert_eq!(
+                    cursors(&mut vault),
+                    std::slice::from_ref(&shown),
+                    "undo {action} in {block}"
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn backspace_reaches_nested_ends_and_can_cross_the_line(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
+    for (mark, inside) in [
+        ("**$x$**", "x"),
+        ("[a $x$ b](link)", "b"),
+        ("***word***", "d"),
+        ("$a*b$", "b"),
+        ("[**x**](url)", "x"),
+        ("[[abc|$x$]]", "x"),
+        ("**é**", "é"),
+        ("$x$", "x"),
+    ] {
+        let source = format!("A {mark} tail\n");
+        set_note(&mut vault, &source);
+        let mut end = 2 + mark.len();
+        select(&mut vault, &[end..end]);
+        let mut reached = false;
+        for _ in 0..(2 * end + 1) {
+            key(&mut vault, "back");
+            let now = cursors(&mut vault)[0].start;
+            let file = text(&mut vault);
+            if now >= end {
+                wrong.push(format!("{mark} stuck {now}: {file:?}"));
+                break;
+            }
+            if !reached {
+                if file != source {
+                    wrong.push(format!("{mark} outside inner end {now}: {file:?}"));
+                }
+                reached = now == source.find(inside).expect("letter") + inside.len();
+            }
+            end = now;
+            if end == 0 {
+                break;
+            }
+        }
+        let got = saved(&mut vault).await;
+        if !reached || !got.ends_with(" tail\n") {
+            wrong.push(format!("{mark} reached {reached}, left {got:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn a_second_cursor_can_erase_a_plain_letter(cx: &mut TestAppContext) {
+    let source = "A $x$ and ABC.\n";
+    let mut vault = open(cx, source).await;
+    select(&mut vault, &[5..5, 13..13]);
+    key(&mut vault, "back");
+    let places = cursors(&mut vault);
+    assert_eq!(saved(&mut vault).await, "A $x$ and AB.\n", "{places:?}");
+}
+
+#[gpui::test]
+async fn two_links_leave_their_automatic_brackets(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "\n\n\n\nEnd\n").await;
+    select(&mut vault, &[0..0, 2..2]);
+    for letter in "![[a.svg".chars() {
+        type_text(&mut vault, &letter.to_string());
+    }
+    assert_eq!(text(&mut vault), "![[a.svg]]\n\n![[a.svg]]\n\nEnd\n");
+    key(&mut vault, "enter");
+    key(&mut vault, "Q");
+    assert_eq!(
+        saved(&mut vault).await,
+        "![[a.svg]]\nQ\n\n![[a.svg]]\nQ\n\nEnd\n"
+    );
+}
+
+/// A fresh sequence of key presses on each note. Undo must retrace every change,
+/// including edits across two ranges. Check the file at both ends of the trip.
+#[gpui::test]
+#[ignore = "long fixed-seed check of saved notes, undo and redo"]
+async fn random_edits_leave_the_rest_alone_and_undo_byte_for_byte(cx: &mut TestAppContext) {
+    use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
+    let mut random = StdRng::seed_from_u64(0x5e_a1_ed);
+    let mut vault = open(cx, "").await;
+    // Exercise the editing keys without an extra whitespace edit on save.
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .project
+                    .all_languages
+                    .defaults
+                    .remove_trailing_whitespace_on_save = Some(false);
+            })
+        })
+    });
+    let blocks = [
+        "$$\na+b\n$$",
+        "![[a.svg]]",
+        "| a | b |\n| - | - |\n| 1 | $\\|x\\|$ |",
+        "> [!note]- Box\n> text",
+        "%% hidden %%",
+        "![](x.html)",
+        "~~~\nbody\n~~~",
+        "[[文|title]]",
+    ];
+    let marks = [
+        "**$x$**",
+        "[a $x$ b](link)",
+        "***word***",
+        "$a*b$",
+        "~word~",
+        "![[a.svg]]",
+        "$α$",
+        "`ø`",
+    ];
+    let keys = [
+        "back",
+        "delete",
+        "ctrl-back",
+        "ctrl-delete",
+        "enter",
+        "tab",
+        "cut",
+        "paste",
+        "星",
+        "$",
+        "[",
+        "*",
+        "|",
+    ];
+    const ABOVE: &str = "雪 first\n\none two three four five six\n\n";
+    const BELOW: &str = "\n\nsix five four three two one\n\nlast 雪\n";
+    for case in 0..64 {
+        let block = blocks[random.random_range(0..blocks.len())];
+        let first = marks[random.random_range(0..marks.len())];
+        let last = marks[random.random_range(0..marks.len())];
+        let source = format!("{ABOVE}Left {first}.\n\n{block}\n\nRight {last}.{BELOW}");
+        let mut places = Vec::new();
+        for mark in [first, last] {
+            let at = if places.is_empty() {
+                ABOVE.len() + 5
+            } else {
+                source.len() - BELOW.len() - 1 - last.len()
+            };
+            places.push(match random.random_range(0..4) {
+                0 => at..at,
+                1 => at + mark.len()..at + mark.len(),
+                2 => at - 2..at + mark.len(),
+                _ => at..at + mark.len() + 1,
+            });
+        }
+        match case % 4 {
+            0 => places.truncate(1),
+            1 => places = vec![places[1].clone()],
+            2 => {
+                let at = source.find(block).expect("block");
+                let end = at + block.len();
+                places = vec![if random.random_bool(0.5) {
+                    at..at
+                } else {
+                    end..end
+                }];
+            }
+            _ => {}
+        }
+        set_note(&mut vault, &source);
+        select(&mut vault, &places);
+        let mut history = vec![source.clone()];
+        let mut steps = Vec::new();
+        for _ in 0..6 {
+            let action = keys[random.random_range(0..keys.len())];
+            steps.push(action);
+            vault
+                .editor
+                .update(vault.cx, |editor, cx| editor.finalize_last_transaction(cx));
+            key(&mut vault, action);
+            let now = text(&mut vault);
+            assert!(
+                now.starts_with("雪 first\n\n") && now.ends_with("\n\nlast 雪\n"),
+                "{case} {source:?} {places:?} {steps:?} {now:?}"
+            );
+            if history.last() != Some(&now) {
+                history.push(now);
+            }
+        }
+        let trace = format!("{case} {source:?} {places:?} {steps:?}");
+        assert_eq!(
+            &saved(&mut vault).await,
+            history.last().expect("after"),
+            "save {trace}"
+        );
+        for before in history.iter().rev().skip(1) {
+            key(&mut vault, "undo");
+            assert_eq!(&text(&mut vault), before, "undo {trace}");
+        }
+        assert_eq!(saved(&mut vault).await, source, "restored {trace}");
+        for after in history.iter().skip(1) {
+            key(&mut vault, "redo");
+            assert_eq!(&text(&mut vault), after, "redo {trace}");
+        }
+        assert_eq!(
+            &saved(&mut vault).await,
+            history.last().expect("after"),
+            "again {trace}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn word_deletion_across_spaces_never_leaves_a_lone_delimiter(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
+    for mark in [
+        "$x$",
+        "**hey**",
+        "[word](url)",
+        "***bold***",
+        "$a*b$",
+        "**$x$**",
+    ] {
+        for gap in ["", " ", "  ", "\t", "   "] {
+            for forward in [true, false] {
+                let source = format!("A {gap}{mark}{gap} B\n");
+                set_note(&mut vault, &source);
+                let at = if forward { 2 } else { source.len() - 3 };
+                select(&mut vault, &[at..at]);
+                key(
+                    &mut vault,
+                    if forward { "ctrl-delete" } else { "ctrl-back" },
+                );
+                let got = saved(&mut vault).await;
+                if !got.contains(mark) && got.contains(&mark[0..1]) {
+                    wrong.push(format!("{source:?} forward {forward} left {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn several_cursors_reach_the_inside_of_each_formula(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for mark in ["**$x$**", "[a $x$ b](link)", "***word***", "$a*b$"] {
+        let line = format!("A {mark}");
+        let at = line.len();
+        let other = at * 2 + 1;
+        let source = format!("{line}\n{line}\n");
+        set_note(&mut vault, &source);
+        select(&mut vault, &[at..at, other..other]);
+        key(&mut vault, "back");
+        if mark == "**$x$**" {
+            key(&mut vault, "back");
+        }
+        key(&mut vault, "Z");
+        let body = match mark {
+            "**$x$**" => "x",
+            "***word***" => "d",
+            _ => "b",
+        };
+        let expected = source.replace(body, &format!("{body}Z"));
+        assert_eq!(saved(&mut vault).await, expected);
+        key(&mut vault, "undo");
+        assert_eq!(saved(&mut vault).await, source);
+    }
+}
+
+#[gpui::test]
+async fn enter_after_a_non_link_and_a_multibyte_letter(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for (typed, end) in [
+        ("α(foo", ")"),
+        ("雪[abc", "]"),
+        ("雪![[例.svg", "]]"),
+        ("λ[link](α", ")"),
+    ] {
+        set_note(&mut vault, "");
+        for letter in typed.chars() {
+            type_text(&mut vault, &letter.to_string());
+        }
+        assert_eq!(text(&mut vault), format!("{typed}{end}"));
+        key(&mut vault, "enter");
+        key(&mut vault, "Z");
+        let expected = if typed.contains("[[") || typed.contains("](") {
+            format!("{typed}{end}\nZ\n")
+        } else {
+            format!("{typed}\nZ{end}\n")
+        };
+        assert_eq!(saved(&mut vault).await, expected);
+    }
+}
+
+#[gpui::test]
+async fn only_new_norms_are_spelled_out(cx: &mut TestAppContext) {
+    let source = table(r"  $\\|x\\|$ and $||b||$   ");
+    let mut vault = open(cx, &source).await;
+    cell(&mut vault);
+    key(&mut vault, "end");
+    key(&mut vault, r" $||a||$ and $\|b\|$");
+    key(&mut vault, "enter");
+    let expected = table(r"  $\\|x\\|$ and $||b||$ $\Vert a\Vert$ and $\Vert b\Vert$   ");
+    assert_eq!(saved(&mut vault).await, expected);
+    key(&mut vault, "undo");
+    assert_eq!(saved(&mut vault).await, source);
+}
+
+#[gpui::test]
+async fn enter_leaves_only_the_link_among_two_automatic_pairs(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "[a]\nB\n").await;
+    select(&mut vault, &[3..3, 5..5]);
+    for letter in "(x".chars() {
+        type_text(&mut vault, &letter.to_string());
+    }
+    assert_eq!(text(&mut vault), "[a](x)\nB(x)\n");
+    key(&mut vault, "enter");
+    key(&mut vault, "Q");
+    assert_eq!(saved(&mut vault).await, "[a](x)\nQ\nB(x\nQ)\n");
+}
+
+#[gpui::test]
+async fn a_selection_and_a_formula_can_share_a_delete(cx: &mut TestAppContext) {
+    let source = "A $x$ and ABC.\n";
+    let mut vault = open(cx, source).await;
+    for (action, place, inside) in [("delete", 2, 3), ("ctrl-delete", 2, 3), ("ctrl-back", 5, 4)] {
+        select(&mut vault, &[place..place, 10..13]);
+        key(&mut vault, action);
+        assert_eq!(saved(&mut vault).await, "A $x$ and .\n");
+        assert_eq!(cursors(&mut vault), [inside..inside, 10..10]);
+        key(&mut vault, "undo");
+        assert_eq!(saved(&mut vault).await, source);
+        assert_eq!(cursors(&mut vault), [place..place, 10..13]);
+    }
+}

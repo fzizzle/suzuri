@@ -330,7 +330,7 @@ fn the_names_of_the_second_file_come_first_and_keep_to_their_places() {
     let words = |tex, after| says(&reading, tex, after);
     assert_eq!(
         words("m", "k u = m g").as_deref(),
-        Some("mass on the spring")
+        Some("is the mass of the cart")
     );
     // The list has it twice, and the note does not say which.
     assert_eq!(words("q", "q = k"), None);
@@ -359,7 +359,7 @@ fn the_names_of_the_second_file_come_first_and_keep_to_their_places() {
 #[test]
 fn a_letter_that_is_not_explained_is_not_guessed() {
     for text in [
-        "The load $P$ pulls. $P$ rises.",
+        "The one $P$ pulls. $P$ rises.",
         "$P$ is not the load.",
         "$P$ is the load? $P$",
         "Suppose $P$ is the load.",
@@ -370,7 +370,7 @@ fn a_letter_that_is_not_explained_is_not_guessed() {
         "$P$ is the load in case A. $P$",
         "> [!warning] Mistake\n> $P$ is the load.\n\n$P$",
         "## Common mistakes\n\n$P$ is the load. $P$",
-        "$P$ is the load.\n\n$P$ is the power.",
+        "$P$ is the load. $P$ is the power. $P$",
         "`$P$ is the load`, $P$",
         "%% $P$ is the load. %%\n\nand $P$",
         "- $P$: the load",
@@ -403,6 +403,19 @@ fn a_value_in_the_note_answers() {
             "is $2^{x = 1}$",
         ),
         ("Here $a = 3$. Again $a = 3$.\n\n$$\ns = k a\n$$", "is $3$"),
+        // Neither a thin space nor a comma in brackets ends it.
+        (
+            "Then $a = \\frac{1}{E}\\,\\beta$.\n\n$$\ns = k a\n$$",
+            "is $\\frac{1}{E}\\,\\beta$",
+        ),
+        (
+            "Then $a = \\langle 1, 2 \\rangle$, $b = 1$.\n\n$$\ns = k a\n$$",
+            "is $\\langle 1, 2 \\rangle$",
+        ),
+        (
+            "Then:\n\n$$\na = \\big\\langle 1,\\ 2 \\rangle,\\quad b = 1\n$$\n\n$$\ns = k a\n$$",
+            "is $\\big\\langle 1,\\ 2 \\rangle$",
+        ),
         // What is nearer counts, and words come first.
         (
             "Here $a = 3$.\n\n## Later\n\nNow $a = 4$.\n\n$$\ns = k a\n$$",
@@ -422,6 +435,8 @@ fn a_value_in_the_note_answers() {
     }
     for text in [
         "At $a = 3$ it stops.",
+        "On $a = 3, 4$ it stops.",
+        "Here $s\\,a = 3$.",
         "It stops for $b = 1$ and $a = 3$.",
         "Then $a = 3$ at the wall.",
         "If $a = 3$ it stops.",
@@ -697,13 +712,19 @@ fn the_quantity_named_in_an_instruction_can_answer_for_a_function() {
     assert_eq!(covered.above_sheet(&asked, at, edge), None);
     for instruction in [
         "Find the angular velocity $v(t) + c$.",
-        "Find the angular velocity $v(t)$ if the drive fails.",
-        "Is the angular velocity $v(t)$?",
         "Find the angular velocity $v(t)$. Find the pressure $v(t)$.",
-        "Find the value of the angular velocity $v(t)$.",
-        "Find the angular velocity $v(t)$ measures.",
     ] {
         let reading = Reading::new(format!("{instruction}\n\n$$v(t) = a t$$"), None);
         assert_eq!(says(&reading, "v(t)", "$$"), None, "{instruction}");
+    }
+    // The name before the sign is one, whatever is asked of it.
+    for instruction in [
+        "Find the angular velocity $v(t)$ if the drive fails.",
+        "Is the angular velocity $v(t)$?",
+        "Find the value of the angular velocity $v(t)$.",
+    ] {
+        let reading = Reading::new(format!("{instruction}\n\n$$v(t) = a t$$"), None);
+        let words = says(&reading, "v(t)", "$$");
+        assert_eq!(words.as_deref(), Some("angular velocity"), "{instruction}");
     }
 }

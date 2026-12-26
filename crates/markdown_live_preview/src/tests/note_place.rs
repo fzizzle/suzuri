@@ -436,6 +436,69 @@ async fn test_a_note_opens_where_its_steps_were(cx: &mut TestAppContext) {
     }
 }
 
+/// For the editor a cursor in a formula that is drawn is a selection of all of the formula. It was
+/// remembered as one, and the formula was painted as selected when the note was opened again.
+#[gpui::test]
+async fn test_a_formula_that_was_clicked_is_not_selected_the_next_day(cx: &mut TestAppContext) {
+    let note = format!("{}\n{}", super::book::EXERCISE, long_note());
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    vault.cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+    switch(&mut vault);
+    for is_book in [true, false] {
+        super::book::set(&mut vault, is_book);
+        let formula = super::book::place_of(&mut vault, "M = F L");
+        vault
+            .cx
+            .simulate_click(formula.center(), gpui::Modifiers::none());
+        frames(&mut vault);
+        let is_cursor = |vault: &mut Vault| {
+            active(vault).read_with(vault.cx, |note, cx| {
+                let text = note.buffer().read(cx).snapshot(cx);
+                let set = note.selections.newest_anchor();
+                let (head, tail) = (set.head().to_point(&text), set.tail().to_point(&text));
+                assert!(head.row > 8, "the cursor went to the formula: {head:?}");
+                head == tail
+            })
+        };
+        assert!(is_cursor(&mut vault));
+        assert_eq!(super::book::painted_areas(&mut vault), []);
+
+        close(&mut vault).await;
+        open_file(&mut vault, "Note.md").await;
+        assert_eq!(super::book::painted_areas(&mut vault), []);
+        assert!(is_cursor(&mut vault), "nothing was selected");
+    }
+}
+
+/// What was selected with the mouse still is.
+#[gpui::test]
+async fn test_what_was_selected_is_selected_when_the_note_opens(cx: &mut TestAppContext) {
+    let mut vault = open(cx, &[("Note.md", super::book::EXERCISE)]).await;
+    vault.cx.simulate_resize(gpui::size(px(1400.), px(900.)));
+    switch(&mut vault);
+    let selected = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |note, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let set = note.selections.newest_anchor();
+            text.text_for_range(set.range()).collect::<String>()
+        })
+    };
+    let words = "wall.\n\n$$\nM = F L\n$$\n\n**Step 2, find";
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        let start = note.text(cx).find(words).expect("in the note");
+        let range = MultiBufferOffset(start)..MultiBufferOffset(start + words.len());
+        let effects = editor::SelectionEffects::no_scroll();
+        note.change_selections(effects, window, cx, |selections| {
+            selections.select_ranges([range])
+        });
+    });
+    frames(&mut vault);
+    close(&mut vault).await;
+    open_file(&mut vault, "Note.md").await;
+    assert_eq!(selected(&mut vault), words);
+    assert!(!super::book::painted_areas(&mut vault).is_empty());
+}
+
 /// Another program empties a note and writes it again a moment later.
 #[gpui::test]
 async fn test_a_note_emptied_for_a_moment_stays_at_its_place(cx: &mut TestAppContext) {

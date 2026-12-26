@@ -656,3 +656,61 @@ async fn test_a_name_as_it_is_written_wins_over_another_spelling(cx: &mut TestAp
     ];
     assert_eq!(vault.images(), expected);
 }
+
+/// A note that was never saved has no place that a link could begin at. It is answered all the same.
+#[gpui::test]
+async fn test_a_link_in_a_note_that_was_never_saved(cx: &mut TestAppContext) {
+    for opened in ["", "Note.md"] {
+        let files = [("Note.md", "top\n"), ("Other.md", "Other\n")];
+        let mut vault = Vault::open(cx, &files, "Note.md", opened).await;
+        vault.cx.dispatch_action(workspace::NewFile);
+        vault.cx.run_until_parked();
+        let note = vault
+            .workspace
+            .read_with(vault.cx, |workspace, cx| {
+                workspace.active_item_as::<Editor>(cx)
+            })
+            .expect("a new note");
+        let markdown = vault.workspace.read_with(vault.cx, |workspace, cx| {
+            let languages = workspace.project().read(cx).languages().clone();
+            languages.language_for_name("Markdown")
+        });
+        let markdown = markdown.await.expect("the language is there");
+        note.update_in(vault.cx, |note, window, cx| {
+            note.set_text(
+                "top\n\nSee [how](nowhere.md) and [it](Other.md).\n",
+                window,
+                cx,
+            );
+            let buffer = note.buffer().read(cx).as_singleton().expect("one text");
+            buffer.update(cx, |buffer, cx| buffer.set_language(Some(markdown), cx));
+        });
+        draw(&mut vault);
+        let link = note.downgrade();
+        let follow = |target: &'static str, vault: &mut Vault| {
+            vault
+                .cx
+                .update(|window, cx| crate::open_markdown_link(&link, target, window, cx));
+            vault.cx.run_until_parked();
+        };
+        let missing = vault.cx.debug_bounds("mdlp-missing-link");
+        assert!(missing.is_some(), "it looks as if it led somewhere");
+        assert_eq!(
+            vault.cx.debug_bounds("mdlp-link").is_some(),
+            opened.is_empty()
+        );
+        follow("nowhere.md", &mut vault);
+        let toast =
+            workspace::notifications::NotificationId::Named("markdown-live-preview-link".into());
+        assert!(
+            vault
+                .workspace
+                .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
+        );
+        assert_eq!(vault.active_file(), None);
+        if opened.is_empty() {
+            follow("Other.md", &mut vault);
+            assert_eq!(vault.active_file(), Some(vault.folder.join("Other.md")));
+        }
+    }
+}

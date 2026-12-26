@@ -1,5 +1,4 @@
-//! How wide the columns of a table are on a page being read: as wide as what is in them. The
-//! count of characters that serves while writing makes them wider, and them all unlike.
+//! Column widths measured in the type and size of the reading page.
 
 use gpui::{App, SharedString, Window};
 use parking_lot::Mutex;

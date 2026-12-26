@@ -84,6 +84,9 @@ pub(crate) fn prepare_edit(
         take_widgets_off(editor, &reach, cx);
         return;
     };
+    if command.as_any().is::<editor::actions::Newline>() {
+        leave_finished_link(editor, window, cx);
+    }
     let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
     show_hidden_text(editor, &reach, false, cx);
     let command = command.as_any();
@@ -112,6 +115,67 @@ pub(crate) fn prepare_edit(
 pub(crate) fn prepare_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
     show_hidden_text(editor, &Reach::Page, true, cx);
     take_widgets_off(editor, &Reach::Page, cx);
+}
+
+/// A selection can end inside the source of a table even though the
+/// whole table is highlighted. Settle its anchors on mouse-up, before a
+/// drag, an edit or Copy can remove the widget and see a shorter range.
+pub(crate) fn include_drawn_blocks(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if editor.selections.pending_anchor().is_some()
+        || editor.selection_is_from_search()
+        || editor
+            .selections
+            .disjoint_anchors()
+            .iter()
+            .all(|selection| selection.start == selection.end)
+    {
+        return;
+    }
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    if addon.reading.on || addon.applied_blocks.is_empty() {
+        return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let mut selections = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&snapshot)))
+        .collect::<Vec<_>>();
+    let mut changed = false;
+    for block in &addon.applied_blocks {
+        if block.below || !block.kind.stays_drawn_when_selected() {
+            continue;
+        }
+        let start = block.range.start.to_offset(&snapshot);
+        let end = block.range.end.to_offset(&snapshot);
+        for selection in &mut selections {
+            if selection.is_empty() || selection.end <= start || selection.start >= end {
+                continue;
+            }
+            // Two ends inside the same widget are one display point.
+            // A character of its hidden source does not select the widget.
+            if selection.start >= start && selection.end <= end {
+                continue;
+            }
+            if selection.start > start || selection.end < end {
+                selection.start = selection.start.min(start);
+                selection.end = selection.end.max(end);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select(selections)
+        });
+    }
 }
 
 /// Copying works its text out in the same way.
@@ -494,4 +558,48 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
             // The editor was closed by the command.
             .ok();
     });
+}
+
+/// Enter at the end of a link just typed starts the next line outside it.
+/// Leave hand-written closers and ordinary brackets to the editor.
+fn leave_finished_link(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if editor.selections.pending_anchor().is_some() {
+        return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let mut selections = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&snapshot)))
+        .collect::<Vec<_>>();
+    let mut moved = false;
+    for selection in &mut selections {
+        if !selection.is_empty() {
+            continue;
+        }
+        let at = selection.head();
+        let Some(inside) = editor.auto_close_start(selection.id, at, &snapshot) else {
+            continue;
+        };
+        if inside.0 < 2 || inside >= at {
+            continue;
+        }
+        let row = at.to_point(&snapshot).row;
+        let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(&snapshot);
+        let wiki = end == at + 2usize
+            && snapshot.contains_str_at(inside - 2, "[[")
+            && snapshot.contains_str_at(at, "]]")
+            && editor.auto_close_start(selection.id, at + 1usize, &snapshot) == Some(inside - 1);
+        let link = end == at + 1usize
+            && snapshot.contains_str_at(inside - 2, "](")
+            && snapshot.contains_str_at(at, ")");
+        if wiki || link {
+            selection.collapse_to(end, language::SelectionGoal::None);
+            moved = true;
+        }
+    }
+    if moved {
+        editor.change_selections(Default::default(), window, cx, |s| s.select(selections));
+    }
 }

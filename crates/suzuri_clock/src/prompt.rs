@@ -48,6 +48,7 @@ impl Prompt {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        set_asking(&note, true, cx);
         let input = cx.new(|cx| {
             let mut input = Editor::single_line(window, cx);
             input.set_text(proposal, window, cx);
@@ -174,11 +175,21 @@ impl Prompt {
     }
 }
 
+fn set_asking(note: &Entity<Editor>, asking: bool, cx: &mut App) {
+    note.update(cx, |note, cx| {
+        if let Some(exams) = note.addon_mut::<crate::exam::Exams>() {
+            exams.asking_for_length = asking;
+            cx.notify();
+        }
+    });
+}
+
 impl EventEmitter<DismissEvent> for Prompt {}
 
 impl ModalView for Prompt {
     fn on_before_dismiss(&mut self, _: &mut Window, cx: &mut Context<Self>) -> DismissDecision {
         self.give_back_room(cx);
+        set_asking(&self.note, false, cx);
         DismissDecision::Dismiss(true)
     }
 }

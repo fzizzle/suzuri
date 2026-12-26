@@ -7,18 +7,26 @@
 
 use std::{any::TypeId, ops::Range};
 
-use editor::{Editor, actions::Newline};
-use gpui::{App, Context, DispatchPhase, Window, actions};
-use language::{BufferSnapshot, LanguageName};
+use editor::{
+    Addon, Editor, EditorEvent,
+    actions::{Backspace, Backtab, Newline, Paste, Tab},
+};
+use gpui::{App, Context, DispatchPhase, EntityInputHandler as _, Window, actions};
+use language::{BufferSnapshot, LanguageName, TransactionId};
 use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
 
 use emphasis::Emphasis;
+use list_depth::Moved;
 
 mod carry_line;
+mod closing_fence;
 mod emphasis;
+mod list_depth;
+mod next_row;
 mod word_count;
 
+pub use next_row::{NextRow, Offer};
 pub use word_count::{WordCount, WordCountSettings};
 
 actions!(
@@ -67,7 +75,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(register_editor).detach();
 }
 
-fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, _cx: &mut Context<Editor>) {
+fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut Context<Editor>) {
     if !editor.mode().is_full() {
         return;
     }
@@ -96,7 +104,24 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, _cx: &mut 
     register::<ToggleHeading5>(editor, |text, selection| set_heading(text, selection, 5));
     register::<ToggleHeading6>(editor, |text, selection| set_heading(text, selection, 6));
     register::<ClearHeading>(editor, |text, selection| set_heading(text, selection, 0));
-    register_quote_continuation(editor);
+    editor.register_addon(TypedText);
+    register_key::<Newline>(editor, |editor, window, cx| {
+        carry_line::carry_line_at_cursor(editor, window, cx) || continue_quotes(editor, window, cx)
+    });
+    register_key::<Tab>(editor, |editor, window, cx| {
+        move_list_items(editor, true, window, cx)
+    });
+    register_key::<Backtab>(editor, |editor, window, cx| {
+        move_list_items(editor, false, window, cx)
+    });
+    register_key::<Backspace>(editor, carry_line::delete_carried_row);
+    register_key::<Paste>(editor, carry_line::paste_in_carried_row);
+    cx.subscribe_self(|editor, event, cx| {
+        if let EditorEvent::SelectionsChanged { .. } = event {
+            carry_line::leave_carried_row(editor, cx);
+        }
+    })
+    .detach();
 }
 
 fn register<A: gpui::Action>(editor: &mut Editor, transform: fn(&str, Range<usize>) -> Change) {
@@ -166,7 +191,7 @@ fn apply_changes(
     mut changes: Vec<Change>,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) {
+) -> Option<TransactionId> {
     changes.sort_by_key(|change| change.range.start);
     // Two cursors in the same word would produce overlapping edits; the
     // first one wins rather than the buffer receiving a contradiction.
@@ -205,7 +230,7 @@ fn apply_changes(
         editor.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges(new_selections);
         });
-    });
+    })
 }
 
 /// One replacement in the source: `range` becomes `text`, and `selection` is
@@ -631,31 +656,115 @@ fn set_heading(text: &str, selection: Range<usize>, level: usize) -> Change {
     }
 }
 
-/// Enter in a block quote continues the quote, as Obsidian and Typora do: the
-/// new line repeats the `>` markers, and a list item inside the quote
-/// continues as a list item. Enter on a quote line with nothing after its
-/// markers leaves one level of the quote instead. Zed continues lists but
-/// knows nothing of quotes, so without this the new line drops out of the
-/// quote, and the list indentation it carries over shows up once a `>` is
-/// typed back in.
-///
-/// Before that, Enter at the end of a row of a derivation carries the row.
-fn register_quote_continuation(editor: &mut Editor) {
+/// Moves the items of a list that are selected in or out. `false` when the key means something
+/// else at the selection.
+fn move_list_items(
+    editor: &mut Editor,
+    is_deeper: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let multibuffer = editor.buffer().read(cx);
+    if editor.read_only(cx) || !multibuffer.language_settings(cx).indent_list_on_tab {
+        return false;
+    }
+    let snapshot = multibuffer.snapshot(cx);
+    let display = editor.display_snapshot(cx);
+    let selections = editor.selections.all::<MultiBufferOffset>(&display);
+    let [selection] = selections.as_slice() else {
+        return false;
+    };
+    let text = snapshot.text();
+    let selection = selection.start.0..selection.end.0;
+    let line_start = carry_line::line_at(&text, selection.start).start;
+    let is_in_code = snapshot
+        .point_to_buffer_offset(MultiBufferOffset(line_start))
+        .and_then(|(buffer, offset)| enclosing_block(buffer, offset.0))
+        == Some("fenced_code_block");
+    // A row of a formula can begin with a minus.
+    let is_in_formula = text[..line_start].matches("$$").count() % 2 == 1;
+    if is_in_code || is_in_formula {
+        return false;
+    }
+    match list_depth::move_items(&text, selection, is_deeper) {
+        Some(Moved::Items(change)) => {
+            editor.finalize_last_transaction(cx);
+            apply_changes(editor, vec![change], window, cx);
+            editor.finalize_last_transaction(cx);
+            true
+        }
+        Some(Moved::Nothing) => true,
+        None => false,
+    }
+}
+
+/// Hears what is typed in a note.
+struct TypedText;
+
+impl Addon for TypedText {
+    fn typed_text(&self) -> Option<editor::TypedText> {
+        Some(close_box_of_code)
+    }
+
+    fn to_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Puts a line that is only a closing fence as far in as the opening one, with its last sign.
+fn close_box_of_code(
+    editor: &mut Editor,
+    typed: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(typed @ ("`" | "~")) = typed else {
+        return false;
+    };
+    if editor.read_only(cx)
+        || !is_markdown(editor, cx)
+        || editor.marked_text_range(window, cx).is_some()
+    {
+        return false;
+    }
+    let display = editor.display_snapshot(cx);
+    let selections = editor.selections.all::<MultiBufferOffset>(&display);
+    let [selection] = selections.as_slice() else {
+        return false;
+    };
+    let text = display.buffer_snapshot().text();
+    let Some((range, prefix)) = selection
+        .is_empty()
+        .then(|| closing_fence::place_of_closing_fence(&text, selection.start.0, typed))
+        .flatten()
+    else {
+        return false;
+    };
+    let range = MultiBufferOffset(range.start)..MultiBufferOffset(range.end);
+    editor.transact(window, cx, |editor, window, cx| {
+        editor.edit([(range, prefix)], cx);
+        editor.handle_input(typed, window, cx);
+    });
+    true
+}
+
+/// For a key that means something else in some places of a note. `run` says whether it took it.
+fn register_key<A: gpui::Action>(
+    editor: &mut Editor,
+    run: fn(&mut Editor, &mut Window, &mut Context<Editor>) -> bool,
+) {
     editor
-        .register_action_renderer(|editor, window, cx| {
+        .register_action_renderer(move |editor, window, cx| {
             if !is_markdown(editor, cx) {
                 return;
             }
             let weak_editor = cx.weak_entity();
-            window.on_action(TypeId::of::<Newline>(), move |_, phase, window, cx| {
+            window.on_action(TypeId::of::<A>(), move |_, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
                 let handled = weak_editor
-                    .update(cx, |editor, cx| {
-                        carry_line::carry_line_at_cursor(editor, window, cx)
-                            || continue_quotes(editor, window, cx)
-                    })
+                    .update(cx, |editor, cx| run(editor, window, cx))
                     .log_err()
                     .unwrap_or(false);
                 if !handled {
@@ -666,6 +775,14 @@ fn register_quote_continuation(editor: &mut Editor) {
         .detach();
 }
 
+/// Enter in a block quote continues the quote, as Obsidian and Typora do: the
+/// new line repeats the `>` markers, and a list item inside the quote
+/// continues as a list item. Enter on a quote line with nothing after its
+/// markers leaves one level of the quote instead. Zed continues lists but
+/// knows nothing of quotes, so without this the new line drops out of the
+/// quote, and the list indentation it carries over shows up once a `>` is
+/// typed back in.
+///
 /// Continues the quote at every cursor, or returns false, leaving the buffer
 /// untouched, when any selection is not a cursor on a quote line, so Zed's own
 /// newline (indentation, list continuation) handles the rest.
@@ -856,6 +973,34 @@ fn list_item(body: &str) -> Option<(usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use editor::test::editor_test_context::EditorTestContext;
+
+    pub(crate) async fn markdown_editor(cx: &mut gpui::TestAppContext) -> EditorTestContext {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            init(cx);
+        });
+        let mut cx = EditorTestContext::new(cx).await;
+        cx.update_buffer(|buffer, cx| buffer.set_language(Some(language::markdown_lang()), cx));
+        cx
+    }
+
+    /// Types `text` key by key, with Enter at the end of every line. `→` is Tab, and `←` is
+    /// Shift+Tab.
+    pub(crate) fn write(text: &str, cx: &mut EditorTestContext) {
+        for character in text.chars() {
+            match character {
+                '\n' => cx.dispatch_action(Newline),
+                '→' => cx.dispatch_action(editor::actions::Tab),
+                '←' => cx.dispatch_action(editor::actions::Backtab),
+                _ => cx.simulate_input(&character.to_string()),
+            }
+            cx.executor().run_until_parked();
+        }
+    }
 
     /// The Format menu greys an item out when `is_action_available` finds no
     /// listener, and a buffer's language can arrive after its editor exists.

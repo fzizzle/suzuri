@@ -34,6 +34,7 @@ mod preprocess;
 
 pub use page::{Page, PageFile, PageText, page_needs, typeset_page};
 pub use pandoc::Format;
+pub use pandoc::{not_fetched, offer};
 
 use output::Place;
 use pandoc::CslInput;
@@ -190,10 +191,7 @@ fn export(
     // tens of megabytes because someone opened a menu.
     if let Some(what) = pandoc::pending_download(format, &request.pdf_engine) {
         let handle = cx.entity().downgrade();
-        let message = format!(
-            "Exporting to {} needs {what}. Install it now?",
-            format.label()
-        );
+        let message = pandoc::offer(&format!("Exporting to {}", format.label()), what);
         workspace.show_toast(
             Toast::new(NotificationId::unique::<ExportToast>(), message).on_click(
                 "Install",
@@ -396,6 +394,7 @@ fn write(
         None => show_toast(workspace, &format!("Exporting to {}…", format.label()), cx),
     }
 
+    let engine = pdf_engine.clone();
     let http = typeset_preview::Downloader::new(cx);
     let conversion = pandoc::Conversion {
         format,
@@ -430,9 +429,13 @@ fn write(
             // A toast is gone in seconds and cannot be copied; the log is
             // where a failed export can still be diagnosed afterwards.
             log::warn!("markdown export to {} failed: {error:#}", format.label());
+            let message = match pandoc::pending_download(format, &engine) {
+                Some(programs) => pandoc::not_fetched(programs),
+                None => format!("Export failed. {error:#}"),
+            };
             workspace
                 .update(cx, |workspace, cx| {
-                    show_toast(workspace, &format!("Export failed. {error:#}"), cx);
+                    show_toast(workspace, &message, cx);
                 })
                 .ok();
         }
