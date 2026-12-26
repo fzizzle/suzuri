@@ -1962,12 +1962,16 @@ pub(crate) const TWO_PARTS: &str = indoc! {r"
 #[gpui::test]
 async fn both_parts_open_with_what_they_need(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
-    desk.write("Sheet.md", TWO_PARTS, cx).await;
+    let text = format!(
+        "{TWO_PARTS}\n## Question 2\n\nFind the area.\n\n### Step 1: Area\n\n$$\nA = L B = 91\n$$"
+    );
+    desk.write("Sheet.md", &text, cx).await;
     let note = desk.read("Sheet.md", cx).await;
     resize(700., 900., cx);
-    for row in ["P = 2(L+B)", "T = 2P"] {
-        choose_text(&note, row, cx);
-        open_stand(cx);
+    choose_text(&note, "P = 2(L+B)", cx);
+    open_stand(cx);
+    for step in [1, 2] {
+        assert_eq!(shown(cx), (vec![step], false, false));
         let need = cx.debug_bounds("stand-need-1").expect("what the part uses");
         assert!(
             need.left() >= px(0.) && need.right() <= px(700.) && need.bottom() <= px(900.),
@@ -1975,7 +1979,14 @@ async fn both_parts_open_with_what_they_need(cx: &mut TestAppContext) {
         );
         tap(cx);
         tap(cx);
-        assert!(!is_open(cx));
     }
-    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), TWO_PARTS);
+    assert!(!is_open(cx));
+    choose_text(&note, "T = 2P", cx);
+    open_stand(cx);
+    assert_eq!(shown(cx).0, [2]);
+    assert!(cx.debug_bounds("stand-need-1").is_some());
+    key("left", cx);
+    assert_eq!(shown(cx).0, [1]);
+    key("escape", cx);
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), text);
 }

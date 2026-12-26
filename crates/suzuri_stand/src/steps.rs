@@ -188,10 +188,20 @@ fn named_steps(blocks: &[Block], questions: &[Question]) -> Vec<Vec<Opening>> {
         let goes_on = groups.last_mut().filter(|group| {
             group.last().is_some_and(|last| {
                 let between = blocks[last.block].start()..block.start();
+                if questions
+                    .iter()
+                    .any(|question| between.contains(&question.source.start))
+                {
+                    return false;
+                }
+                // A new part of the same question can start again at Step 1.
                 last.number < number
-                    && !questions
-                        .iter()
-                        .any(|question| between.contains(&question.source.start))
+                    || questions.windows(2).any(|pair| {
+                        pair[0].source == pair[1].source
+                            && pair[0].source.end <= between.start
+                            && between.start < pair[0].scope_end
+                            && (pair[0].scope_end..pair[1].scope_end).contains(&between.end)
+                    })
             })
         });
         match goes_on {

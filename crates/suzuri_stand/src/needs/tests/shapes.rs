@@ -316,8 +316,8 @@ fn test_a_beam() {
                 "given: $L = 2.4$ m | $p = 150$ N/m".to_string(),
             ],
             vec![
-                r"Formulas used: E I\,w'' = M".to_string(),
                 r"from Step 1 of The moment: M(x) = -\frac{p (L - x)^2}{2}".to_string(),
+                r"Formulas used: E I\,w'' = M".to_string(),
                 "given: $L = 2.4$ m | $p = 150$ N/m".to_string(),
             ],
             vec![
@@ -466,9 +466,14 @@ fn test_nothing_says_what_is_found_later() {
 fn the_two_parts_use_the_table_then_the_first_result() {
     let note = crate::tests::TWO_PARTS;
     let all = exercises(note);
-    let tasks = all
+    assert_eq!(all.len(), 1);
+    // As with any two steps of one exercise, the result can move across.
+    let rows = needs(note, "", &all[0], &Default::default());
+    assert_eq!(rows[1][0].key, NeedKey::Found(0, 0));
+    let tasks = all[0]
+        .steps
         .iter()
-        .flat_map(|part| part.steps.iter().map(|step| step.ask.as_str()))
+        .map(|step| step.ask.as_str())
         .collect::<Vec<_>>();
     assert_eq!(
         tasks,
