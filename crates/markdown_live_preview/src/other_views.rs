@@ -6,6 +6,7 @@ use super::*;
 #[derive(Default)]
 pub(crate) struct OtherViews {
     hidden: Vec<Range<Anchor>>,
+    covered_by: Vec<WeakEntity<Editor>>,
     watching_workspace: Option<Subscription>,
 }
 
@@ -212,19 +213,27 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         return;
     };
     let this = cx.entity_id();
-    let mut others = covers
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    // Two windows do not hear of a new name at the same moment. The answers of an exam must not
+    // show in between.
+    let covered_by = &addon.other_views.covered_by;
+    let others = covers
         .0
         .iter()
         .filter(|(view, cover)| view.entity_id() != this && !cover.ranges.is_empty())
         .filter_map(|(view, cover)| Some((view.upgrade()?, cover)))
-        .filter(|(view, _)| is_same_note(editor, view.read(cx), cx))
-        .peekable();
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return;
-    };
-    if others.peek().is_none() && !addon.other_views.keep_something_off() {
+        .filter(|(view, _)| {
+            let other = view.read(cx);
+            is_same_note(editor, other, cx)
+                || page_layer::ends_the_page(other) && covered_by.contains(&view.downgrade())
+        })
+        .collect::<Vec<_>>();
+    if others.is_empty() && !addon.other_views.keep_something_off() {
         return;
     }
+    let covered_by = others.iter().map(|(view, _)| view.downgrade()).collect();
     let text = editor.buffer().read(cx).snapshot(cx);
     let mut hidden = Vec::new();
     if !page_layer::ends_the_page(editor) {
@@ -253,6 +262,7 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
+    addon.other_views.covered_by = covered_by;
     let offsets =
         |range: &Range<Anchor>| range.start.to_offset(&text).0..range.end.to_offset(&text).0;
     if !addon

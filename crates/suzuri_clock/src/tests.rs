@@ -3328,6 +3328,48 @@ async fn an_exam_that_covers_nothing_goes_on_in_the_other_view(cx: &mut TestAppC
     assert!(!takes_exam(&second, there), "Escape ends it here");
 }
 
+#[gpui::test(iterations = 10)]
+async fn a_rename_leaves_the_exam_where_it_is(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let mut app = cx.cx.clone();
+    let files = files(&desk, cx);
+    let (other, there) = Desk::window(files.clone(), &mut app).await;
+    let second = other.read("note.md", there).await;
+    begin(cx);
+    tap("space", cx);
+    draw(there);
+    let (from, to) = (path!("/notes/note.md"), path!("/notes/other.md"));
+    files
+        .rename(from.as_ref(), to.as_ref(), Default::default())
+        .await
+        .expect("rename the note");
+    // The two windows do not hear of it at the same moment.
+    let mut leaked = Vec::new();
+    loop {
+        let goes_on = cx.executor().tick();
+        for (name, shown) in [
+            ("first", page(&first, cx)),
+            ("second", page(&second, there)),
+        ] {
+            if shown.contains("namely") {
+                leaked.push(name);
+            }
+        }
+        if !goes_on {
+            break;
+        }
+    }
+    draw(cx);
+    draw(there);
+    assert!(leaked.is_empty(), "{leaked:?}");
+    assert!(takes_exam(&first, cx) && takes_exam(&second, there));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx) && !takes_exam(&second, there));
+    assert!(page(&first, cx).contains("namely") && page(&second, there).contains("namely"));
+}
+
 #[gpui::test]
 async fn escape_works_in_a_view_opened_through_a_link(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
