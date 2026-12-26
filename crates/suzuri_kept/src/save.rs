@@ -93,7 +93,16 @@ impl NewText {
             return Unseen::Unreadable;
         };
         let expected = self.expected_text();
-        if text == expected {
+        // The *next* encoding need not be the one in which this page was opened.
+        if text == expected
+            || (self.format.encoding != encoding_rs::UTF_8
+                && std::str::from_utf8(bytes).is_ok_and(|old| {
+                    let old = old.strip_prefix('\u{feff}').unwrap_or(old);
+                    old == expected
+                        || old.contains('\r')
+                            && old.replace("\r\n", "\n").replace('\r', "\n") == expected
+                }))
+        {
             return Unseen::AsExpected;
         }
         let not_expected = join::gives_way(&text, expected);

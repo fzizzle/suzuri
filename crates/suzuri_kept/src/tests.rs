@@ -174,6 +174,10 @@ async fn a_note_gets_another_encoding(cx: &mut TestAppContext) {
         let saved = save(fs.as_ref(), &cx.executor(), &store, NOTE.as_ref(), new).await;
         saved.unwrap();
         assert_eq!(fs.read_file_sync(NOTE).unwrap(), b"La cl\xe9.\n");
+        assert!(
+            kept_texts(&fs).is_empty(),
+            "the page already had the old text"
+        );
         assert_eq!(files_beside(&fs), 0);
     }
 }
