@@ -49,6 +49,8 @@ pub(super) struct Said {
     pub words: String,
     /// What it is set to, if that is told.
     pub value: String,
+    /// The same with its unit, where it is told along with the words.
+    pub number: Option<String>,
     /// It is only the name before the sign, and more may be told of it.
     pub is_label: bool,
 }
@@ -327,6 +329,7 @@ impl Paragraph {
             may_count_from: self.begins,
             words,
             value: String::new(),
+            number: None,
             is_label: false,
         }
     }
@@ -401,8 +404,12 @@ impl Paragraph {
             }
             let mut clauses: Vec<(usize, usize)> = Vec::new();
             let mut is_list = false;
-            for (at, sign) in flat.match_indices(FORMULA) {
+            let formulas = self.flat[..sentence.start].matches(FORMULA).count()..;
+            for (index, (at, sign)) in formulas.zip(flat.match_indices(FORMULA)) {
                 let after = at + sign.len();
+                let formula = &text[self.formulas[index].clone()];
+                let unit = sign_or_value(formula, &flat[after..]).and_then(|(_, number)| number);
+                let after = after + unit.map_or(0, |(_, unit)| unit);
                 let before = flat[..at].trim_end();
                 let link = link_before(before);
                 let begins = match link {
@@ -439,12 +446,17 @@ impl Paragraph {
                 let start = sentence.start + start;
                 let index = self.flat[..start].matches(FORMULA).count();
                 let formula = &text[self.formulas[index].clone()];
-                let Some(key) = only_sign(formula) else {
+                let after = &clause[FORMULA.len_utf8()..];
+                let Some((key, number)) = sign_or_value(formula, after) else {
                     continue;
                 };
                 let end = start + clause.len();
-                let words = self.quote(text, start + FORMULA.len_utf8()..end);
-                said.push(self.tells(key, start..end, words.trim().to_string()));
+                let unit = number.as_ref().map_or(0, |(_, unit)| *unit);
+                let words = self.quote(text, start + FORMULA.len_utf8() + unit..end);
+                said.push(Said {
+                    number: number.map(|(number, _)| number),
+                    ..self.tells(key, start..end, words.trim().to_string())
+                });
             }
         }
         said
@@ -460,11 +472,14 @@ impl Paragraph {
                 continue;
             }
             if let Some(name) = labels::name_before(&self.flat[..at])
-                && let Some(key) = only_sign(&text[self.formulas[index].clone()])
+                && let Some((key, number)) =
+                    sign_or_value(&text[self.formulas[index].clone()], &self.flat[end..])
             {
                 let words = self.flat[name.clone()].to_string();
+                let end = end + number.as_ref().map_or(0, |(_, unit)| *unit);
                 found.push(Said {
                     is_label: true,
+                    number: number.map(|(number, _)| number),
                     ..self.tells(key, name.start..end, words)
                 });
             }
@@ -579,6 +594,7 @@ pub(super) fn drawn_values(text: &str, formulas: &[Formula]) -> Vec<Drawn> {
                 may_count_from: formula.range.start,
                 words: format!("is ${}$", one_line(given.value)),
                 value: given.value.to_string(),
+                number: None,
                 is_label: false,
             },
         }));
@@ -666,6 +682,7 @@ pub(super) fn said_in_tables(text: &str) -> Vec<Said> {
                 may_count_from: start,
                 words: one_line(&words.replace("**", "")),
                 value: String::new(),
+                number: None,
                 is_label: false,
             });
         }
@@ -838,6 +855,21 @@ fn leads_back(paragraph: &str) -> bool {
     const LEADS: &[&str] = &["where", "with", "here", "où", "avec", "ici"];
     let word = paragraph.split([' ', ',', ':']).next().unwrap_or("");
     LEADS.contains(&word.to_lowercase().as_str())
+}
+
+/// The key of a formula that is one sign, or that gives one its value. This is told with its unit,
+/// and how long the unit behind the formula is.
+fn sign_or_value(formula: &str, after: &str) -> Option<(String, Option<(String, usize)>)> {
+    if let Some(key) = only_sign(formula) {
+        return Some((key, None));
+    }
+    let mut given = values::given(formula);
+    let given = given.pop().filter(|_| given.is_empty())?;
+    // Nothing else may stand in the formula.
+    let is_whole = signs::key(formula) == signs::key(&format!("{} = {}", given.key, given.value));
+    let unit = values::unit(given.value, after).map_or(0, |unit| unit.end);
+    let number = format!("${}${}", one_line(given.value), &after[..unit]);
+    is_whole.then_some((given.key, Some((number, unit))))
 }
 
 /// How long the words after a sign are that may give it a meaning.

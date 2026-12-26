@@ -7,8 +7,8 @@ use super::signs;
 
 /// Before or after a formula, these say where something holds and not what a sign is.
 const PLACES: &[&str] = &[
-    "at", "for", "when", "if", "until", "from", "to", "near", "en", "à", "pour", "si", "quand",
-    "lorsque",
+    "at", "on", "sur", "for", "when", "if", "until", "from", "to", "near", "en", "à", "pour", "si",
+    "quand", "lorsque",
 ];
 
 /// Units that stand behind the dollars and belong to the number in them.
@@ -116,23 +116,7 @@ fn side(formula: &str) -> &str {
         ",\\",
         ",&",
     ];
-    let mut depth = 0i32;
-    let mut is_escaped = false;
-    let end = formula.char_indices().find_map(|(at, character)| {
-        if std::mem::take(&mut is_escaped) {
-            return None;
-        }
-        if depth == 0 && ENDS.iter().any(|end| formula[at..].starts_with(end)) {
-            return Some(at);
-        }
-        match character {
-            '\\' => is_escaped = true,
-            '{' | '(' | '[' => depth += 1,
-            '}' | ')' | ']' => depth -= 1,
-            _ => {}
-        }
-        (depth < 0).then_some(at)
-    });
+    let end = place_outside(formula, |rest| ENDS.iter().any(|end| rest.starts_with(end)));
     &formula[..end.unwrap_or(formula.len())]
 }
 
@@ -217,16 +201,36 @@ pub(super) fn is_counted_along(key: &str, others: &str) -> bool {
 
 /// What stands before and after the first character at which `is_cut`, but in no brackets.
 fn cut_at(formula: &str, is_cut: impl Fn(&str) -> bool) -> Option<(&str, &str)> {
-    let mut depth = 0i32;
-    formula.char_indices().find_map(|(at, character)| {
-        match character {
-            '{' | '(' | '[' => depth += 1,
-            '}' | ')' | ']' => depth -= 1,
-            _ if depth == 0 && is_cut(&formula[at..]) => {
-                return Some((&formula[..at], &formula[at + character.len_utf8()..]));
-            }
-            _ => {}
+    let at = place_outside(formula, is_cut)?;
+    let next = formula[at..].chars().next()?;
+    matches!(next, ',' | '=').then_some((&formula[..at], &formula[at + next.len_utf8()..]))
+}
+
+/// The first place in no brackets at which `is_wanted`, or the bracket that closes one from before.
+fn place_outside(formula: &str, is_wanted: impl Fn(&str) -> bool) -> Option<usize> {
+    const OPEN: &[&str] = &["{", "(", "[", r"\{", r"\langle", r"\lbrace"];
+    const CLOSE: &[&str] = &["}", ")", "]", r"\}", r"\rangle", r"\rbrace"];
+    let mut depth = 0;
+    let mut at = 0;
+    while let Some(next) = formula[at..].chars().next() {
+        let rest = &formula[at..];
+        if depth == 0 && is_wanted(rest) {
+            return Some(at);
         }
-        None
-    })
+        let begins = |brackets: &[&str]| brackets.iter().any(|it| rest.starts_with(it));
+        if begins(OPEN) {
+            depth += 1;
+        } else if begins(CLOSE) {
+            if depth == 0 {
+                return Some(at);
+            }
+            depth -= 1;
+        }
+        at += next.len_utf8();
+        // The comma of a thin space is none.
+        if next == '\\' {
+            at += formula[at..].chars().next().map_or(0, char::len_utf8);
+        }
+    }
+    None
 }
