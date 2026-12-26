@@ -709,3 +709,52 @@ async fn test_a_jump_lifts_the_sheet_after_a_rewrite(cx: &mut TestAppContext) {
         assert_eq!(first_covered(&mut vault), None, "{change}");
     }
 }
+
+#[gpui::test]
+async fn test_changed_words_are_not_selected_for_overwriting(cx: &mut TestAppContext) {
+    let before = "An exercise.\n\nThe scale was 2 metres.\n\nRead the result.\n";
+    let after = "An exercise.\n\nThe length is 9 metres.\n\nRead the result.\n";
+    let mut vault = open(cx, &[("Note.md", before)]).await;
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([Point::new(2, 14)..Point::new(2, 4)]);
+        });
+    });
+    frames(&mut vault);
+    close(&mut vault).await;
+    vault.write("Note.md", after).await;
+    frames(&mut vault);
+    open_file(&mut vault, "Note.md").await;
+    assert_eq!(
+        active(&mut vault).read_with(vault.cx, |note, cx| note.text(cx)),
+        after
+    );
+    vault.cx.simulate_input("!");
+    let written = active(&mut vault).read_with(vault.cx, |note, cx| note.text(cx));
+    assert_eq!(written, after.replacen("length", "!length", 1));
+}
+
+#[gpui::test]
+async fn test_a_backward_selection_moves_with_the_note(cx: &mut TestAppContext) {
+    let before = "A load.\n\nThe scale was 2 metres.\n\nRead the result.\n";
+    let mut vault = open(cx, &[("Note.md", before)]).await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([Point::new(2, 15)..Point::new(2, 4)]);
+        });
+    });
+    frames(&mut vault);
+    close(&mut vault).await;
+    vault
+        .write("Note.md", &format!("Another day.\n\n{before}"))
+        .await;
+    frames(&mut vault);
+    open_file(&mut vault, "Note.md").await;
+    active(&mut vault).read_with(vault.cx, |note, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let set = note.selections.newest_anchor();
+        assert_eq!(set.head().to_point(&text), Point::new(4, 4));
+        assert_eq!(set.tail().to_point(&text), Point::new(4, 15));
+    });
+}

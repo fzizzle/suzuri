@@ -50,7 +50,7 @@ impl Desk {
         self.frames(200);
     }
 
-    fn asks(&mut self) -> DrawnVersions {
+    pub fn asks(&mut self) -> DrawnVersions {
         ASKED.take();
         self.frames(0);
         ASKED.with_borrow(DrawnVersions::clone)

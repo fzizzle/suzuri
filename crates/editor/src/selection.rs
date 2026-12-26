@@ -1348,7 +1348,18 @@ impl Editor {
                 SelectMode::Character => {
                     tail = pending.tail().to_point(buffer);
                     // SUZURI: See the function.
-                    head = before_hidden_lines(position, tail, &display_map).to_point(&display_map);
+                    let position = before_hidden_lines(position, tail, &display_map);
+                    let point = position.to_point(&display_map);
+                    // On release the editor includes a block the mouse has reached.
+                    // Paint and copy the same range while the button is still down.
+                    head = if self.is_page()
+                        && point > tail
+                        && display_map.is_block_line(position.row())
+                    {
+                        display_map.display_point_to_point(position, Bias::Right)
+                    } else {
+                        point
+                    };
                 }
                 SelectMode::Word(original_range) => {
                     let offset = display_map

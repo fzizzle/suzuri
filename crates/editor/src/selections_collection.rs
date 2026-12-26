@@ -231,6 +231,15 @@ impl SelectionsCollection {
     where
         D: MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord + std::fmt::Debug,
     {
+        resolve_selections_wrapping_blocks(self.anchors_in_row_range(range, snapshot), snapshot)
+            .collect()
+    }
+
+    pub(crate) fn anchors_in_row_range(
+        &self,
+        range: Range<Anchor>,
+        snapshot: &DisplaySnapshot,
+    ) -> &[Selection<Anchor>] {
         let buffer = snapshot.buffer_snapshot();
         let start_row = range.start.to_point(buffer).row;
         let end_row = range.end.to_point(buffer).row;
@@ -240,7 +249,7 @@ impl SelectionsCollection {
         let end_ix = self
             .disjoint
             .partition_point(|probe| probe.start.to_point(buffer).row <= end_row);
-        resolve_selections_wrapping_blocks(&self.disjoint[start_ix..end_ix], snapshot).collect()
+        &self.disjoint[start_ix..end_ix]
     }
 
     pub fn disjoint_in_range<D>(
