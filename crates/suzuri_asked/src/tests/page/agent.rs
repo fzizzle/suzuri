@@ -395,3 +395,36 @@ async fn without_an_answerer_all_is_as_before(cx: &mut TestAppContext) {
     assert_eq!(desk.stage(), Some(Stage::Silent));
     assert_eq!((desk.words_shown(), claude.count()), (old_words, 0));
 }
+
+#[gpui::test]
+#[ignore = "shows a fault: two clicks on a formula send the note, without a key"]
+async fn a_double_click_sends_nothing(cx: &mut TestAppContext) {
+    // Nothing says what the letters are, as in most notes.
+    let note = "# Swing\n\nBalance it:\n\n$$\nm \\cdot a = q\n$$\n\nThat is all.\n";
+    let mut desk = Desk::open_with(cx, note, r#"{"study": 1}"#).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.click_sign(point(formula.left() + px(4.), formula.center().y));
+    desk.wait(AGENT_AFTER * 3);
+    assert_eq!(claude.count(), 0, "nobody pressed a key");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: an open question answers from the note as it was before it changed"]
+async fn a_changed_note_does_not_answer_with_its_old_words(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("?");
+    let changed = NOTE.replace("is the inertia of the gate", "is the weight of the hand");
+    let path = Path::new(path!("/notes/Swing.md"));
+    desk.fs
+        .insert_file(path, changed.clone().into_bytes())
+        .await;
+    desk.draw();
+    assert_eq!(desk.text(), changed);
+    assert!(desk.is_asking(), "the question is still open");
+    desk.keys("enter");
+    let old = answered("J", "is the inertia of the gate");
+    assert_ne!(desk.answer(), old, "the note no longer says this");
+}

@@ -243,3 +243,28 @@ fn each_trouble_has_its_line() {
         About::Sign { .. }
     ));
 }
+
+#[test]
+#[ignore = "shows a fault: comments and paths in a heading are sent"]
+fn a_heading_is_sent_without_its_paths_and_comments() {
+    let note = "# Bar, see [the table](/srv/me/table.pdf) %%mine%%\n\n\
+                ## Rows as in [[Folder/Other bar|the other bar]] <!-- later -->\n\n\
+                $$\nk u_2 = F\n$$\n";
+    let context = asked(note, "u_2", &[]).context;
+    let sent = ["/srv/me", "mine", "Folder", "later"];
+    let sent = sent.into_iter().filter(|private| context.contains(private));
+    assert_eq!(sent.collect::<Vec<_>>(), Vec::<&str>::new(), "{context}");
+}
+
+#[test]
+#[ignore = "shows a fault: code in a line and some paths are sent"]
+fn code_in_a_line_and_every_path_stay_here() {
+    let note = "# Bar\n\nRun `/srv/code/run.py` first. From [the table][1].\n\n\
+                <iframe src=\"/srv/frame/bar.html\"></iframe>\n\n\
+                <a href=\"/srv/anchor/bar.html\">the page</a>\n\n\
+                $$\nk u_2 = F\n$$\n\n[1]: /srv/reference/table.pdf\n";
+    let context = asked(note, "u_2", &[]).context;
+    let sent = ["/srv/code", "/srv/frame", "/srv/anchor", "/srv/reference"];
+    let sent = sent.into_iter().filter(|private| context.contains(private));
+    assert_eq!(sent.collect::<Vec<_>>(), Vec::<&str>::new(), "{context}");
+}

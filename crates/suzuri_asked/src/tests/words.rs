@@ -485,3 +485,44 @@ fn an_answer_the_plugin_kept_is_read() {
         ]
     );
 }
+
+/// Two exercises, in which one letter stands for two things.
+const TWO_MEANINGS: &str = "# Two bars\n\n\
+    ## Exercise 1\n\n$$\nT = 2 a\n$$\n\n\
+    ## Exercise 2\n\n$$\nT = 3 b\n$$\n";
+
+fn kept_for(row: &str, says: &str) -> crate::keep::Entry {
+    crate::keep::Entry {
+        sign: Some("T".into()),
+        row: row.into(),
+        nth: None,
+        name: None,
+        says: says.into(),
+        by: "claude".into(),
+        model: None,
+        on: "2030-01-01".into(),
+    }
+}
+
+#[test]
+#[ignore = "shows a fault: an answer kept in one exercise is shown for its letter in another"]
+fn a_kept_answer_is_for_its_own_exercise() {
+    let file = crate::keep::with_entry(None, &kept_for("T = 2 a", "The pull in the bar."));
+    let reading = Reading::new(TWO_MEANINGS.into(), file.as_deref());
+    let kept = |after: &str| {
+        let (sign, at) = sign(&reading, "T", after);
+        matches!(reading.answer(&sign, at), Reply::Kept(_))
+    };
+    assert!(kept("## Exercise 1"));
+    assert!(!kept("## Exercise 2"), "there it is the warmth, say");
+}
+
+#[test]
+#[ignore = "shows a fault: keeping an answer deletes the one kept for the letter in another exercise"]
+fn an_answer_that_is_kept_leaves_that_of_another_exercise() {
+    let first = kept_for("T = 2 a", "The pull in the bar.");
+    let second = kept_for("T = 3 b", "How warm the bar is.");
+    let file = crate::keep::with_entry(None, &first).expect("a file");
+    let file = crate::keep::with_entry(Some(&file), &second).expect("a file");
+    assert_eq!(crate::keep::entries(&file), [first, second]);
+}

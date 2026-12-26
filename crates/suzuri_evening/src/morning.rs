@@ -430,3 +430,34 @@ fn date_label(when: SystemTime, now: SystemTime) -> String {
         _ => when.format("%-d %B").to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone as _;
+
+    #[test]
+    #[ignore = "shows a fault: work after midnight is given to the night after it"]
+    fn work_after_midnight_belongs_to_the_night_before() {
+        // The 25th of January 2030 is a Friday.
+        let at = |day: u32, hour: u32| {
+            let time = Local.with_ymd_and_hms(2030, 1, day, hour, 0, 0).earliest();
+            SystemTime::from(time.expect("a time of that day"))
+        };
+        let said = [
+            date_label(at(25, 1), at(25, 9)),
+            date_label(at(24, 23), at(26, 9)),
+            date_label(at(25, 1), at(26, 9)),
+            date_label(at(25, 1), at(28, 9)),
+        ];
+        assert_eq!(
+            said,
+            [
+                "last night",
+                "Thursday, late",
+                "Thursday, late",
+                "Thursday, late"
+            ]
+        );
+    }
+}

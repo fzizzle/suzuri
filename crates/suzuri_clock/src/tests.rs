@@ -1544,3 +1544,202 @@ async fn test_a_list_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
         "{shown}"
     );
 }
+
+// --- Faults that are not mended yet ---
+
+/// What of these questions shows although it is the answer. Every answer says "namely".
+fn told_too_early<'a>(notes: &[(&'a str, &str)]) -> Vec<&'a str> {
+    let tells = |note: &str| {
+        let asked = asked(note);
+        assert!(!asked.is_empty(), "nothing is asked in {note}");
+        asked.iter().any(|asked| asked.shown.contains("namely"))
+    };
+    let told = notes.iter().filter(|(_, note)| tells(note));
+    told.map(|(name, _)| *name).collect()
+}
+
+#[test]
+#[ignore = "shows a fault: an answer in the paragraph of its question shows in an exam"]
+fn test_an_answer_right_below_its_question_is_covered() {
+    let told = told_too_early(&[
+        (
+            "the next line",
+            "## Question 1\n\nWhat is the pressure at the inlet?\nIt is namely 3 bar.\n",
+        ),
+        (
+            "the same line",
+            "## Question 1\n\nWhat is the pressure at the inlet? It is namely 3 bar.\n",
+        ),
+        (
+            "under a number",
+            "## Questions\n\n1. What is the pressure?\n   It is namely 3 bar.\n\
+             2. What is the flow?\n   It is namely 2 litres.\n",
+        ),
+    ]);
+    assert!(told.is_empty(), "the answer shows: {told:?}");
+}
+
+#[test]
+#[ignore = "shows a fault: an answer that is marked behind its question shows in an exam"]
+fn test_an_answer_that_is_marked_in_the_line_is_covered() {
+    let told = told_too_early(&[
+        (
+            "a plain word",
+            "## Question 1\n\nWhat is the pressure? Answer: namely 3 bar.\n",
+        ),
+        (
+            "a slanted word",
+            "## Question 1\n\nWhat is the pressure? *Answer:* namely 3 bar.\n",
+        ),
+    ]);
+    assert!(told.is_empty(), "the answer shows: {told:?}");
+}
+
+#[test]
+#[ignore = "shows a fault: an answer that opens like something given shows in an exam"]
+fn test_working_that_begins_with_take_or_use_is_covered() {
+    let told = told_too_early(&[
+        (
+            "take",
+            "## Question 1\n\nCompute the force.\n\nTake the sum along the bar: it is namely 3 N.\n",
+        ),
+        (
+            "use",
+            "## Question 1\n\nCompute the force.\n\nUse the balance, which gives namely 3 N.\n",
+        ),
+        (
+            "assume",
+            "## Question 1\n\nCompute the force.\n\nAssume it is at rest, so it is namely 3 N.\n",
+        ),
+        (
+            "a callout",
+            "## Question 1\n\nCompute the force.\n\n> [!note] Result\n> It is namely 3 N.\n",
+        ),
+    ]);
+    assert!(told.is_empty(), "the answer shows: {told:?}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: an exam whose clock is put back begins its time again"]
+async fn test_a_clock_that_is_put_back_gives_no_time(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    desk.read("note.md", cx).await;
+    // Three questions make 45 minutes.
+    set_clock(60 * MINUTE, cx);
+    begin(cx);
+    set_clock(100 * MINUTE, cx);
+    wait(Duration::from_secs(40 * MINUTE), cx);
+    assert!(!is_drawn(LINE, cx), "five minutes are left");
+    // An hour back, and the five minutes pass.
+    set_clock(46 * MINUTE, cx);
+    wait(Duration::from_secs(6 * MINUTE), cx);
+    assert!(is_drawn(LINE, cx), "the time is over");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: an exam that ends after midnight is gone without a word"]
+async fn test_an_exam_that_ends_after_midnight_is_still_there(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let midnight = crate::time::next_day(NOON as i64) as u64 - NOON;
+    let note = desk.read("note.md", cx).await;
+    set_clock(midnight - 30 * MINUTE, cx);
+    begin(cx);
+    tap("space", cx);
+    set_clock(midnight - 20 * MINUTE, cx);
+    desk.close(note, cx);
+    // The time ended at a quarter past midnight. By day the reader comes back to the end of it.
+    set_clock(midnight + 16 * MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a note closed among the answers does not come back to them"]
+async fn test_the_answers_are_there_after_a_restart(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    assert!(page(&note, cx).contains("second zero"));
+    desk.close(note, cx);
+    set_clock(MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx), "two answers are not compared yet");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: what differed is forgotten before it is compared again"]
+async fn test_what_differed_is_kept_until_it_is_compared_again(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..5 {
+        tap("space", cx);
+    }
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    tap("escape", cx);
+    // Another exam, which is left at its first answer.
+    begin(cx);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
+    assert!(is_covered, "the second question is asked again");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: after a restart another question is asked when the note has changed"]
+async fn test_a_restart_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    assert!(page(&note, cx).contains("Compute"));
+    desk.close(note, cx);
+    let new = "## Question 9\n\nName the units.\n\n### Answer\n\nThey are namely new.\n\n";
+    let with_new = HEADINGS.replace("## Question 2", &format!("{new}## Question 2"));
+    let project = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let file_system = project.read_with(cx, |project, _| project.fs().clone());
+    file_system
+        .atomic_write(Path::new(path!("/notes/note.md")).to_path_buf(), with_new)
+        .await
+        .expect("the note is written");
+    draw(cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+    let shown = page(&note, cx);
+    assert!(shown.contains("Compute"), "{shown}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: an exam and a second view of its note do not know of each other"]
+async fn test_a_second_view_shows_no_answer_and_ends_with_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let views = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>()
+    });
+    assert_eq!(views.len(), 2);
+    let second = views.into_iter().find(|view| *view != first);
+    let second = second.expect("the second view");
+    let shown = page(&second, cx);
+    assert!(!shown.contains("namely"), "{shown}");
+    let both = [takes_exam(&first, cx), takes_exam(&second, cx)];
+    tap("escape", cx);
+    tap("escape", cx);
+    let after = [takes_exam(&first, cx), takes_exam(&second, cx)];
+    assert_eq!((both, after), ([true, true], [false, false]));
+}

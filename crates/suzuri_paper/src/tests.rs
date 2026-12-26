@@ -993,3 +993,88 @@ async fn test_text_from_elsewhere_leaves_the_covers(cx: &mut TestAppContext) {
         assert_eq!(desk.covered(cx), [true; 4], "{to}");
     }
 }
+
+/// Two exercises, whose headings read the same.
+const TWO_ALIKE: &str = "\
+# Two bars
+
+## Exercise
+
+How long is the first?
+
+**Step 1, look at it.** It is namely-1 short.
+
+## Exercise
+
+How long is the second?
+
+**Step 1, look at it.** It is namely-2 long.
+
+**Step 2, measure it.** It is namely-3 two metres.
+";
+
+/// The words of the note that a cover keeps from view.
+fn kept_from_view(desk: &Desk, cx: &mut VisualTestContext) -> String {
+    desk.note.read_with(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let kept = markdown_live_preview::ranges_kept_from_view(note);
+        let words = kept
+            .into_iter()
+            .map(|range| snapshot.text_for_range(range).collect::<String>());
+        words.collect::<Vec<_>>().join("|")
+    })
+}
+
+fn go_to(desk: &Desk, words: &str, cx: &mut VisualTestContext) {
+    desk.note.update_in(cx, |note, window, cx| {
+        let at = note.text(cx).rfind(words).expect("it is in the note");
+        let at = multi_buffer::MultiBufferOffset(at);
+        note.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([at..at]);
+        });
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: covering a step of one exercise uncovers those of another"]
+async fn test_a_cover_stays_when_another_exercise_is_covered(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the first", cx);
+    cx.dispatch_action(CoverThisStep);
+    draw(cx);
+    assert!(kept_from_view(&desk, cx).contains("namely-1"));
+    go_to(&desk, "measure it", cx);
+    cx.dispatch_action(CoverThisStep);
+    draw(cx);
+    let kept = kept_from_view(&desk, cx);
+    assert!(kept.contains("namely-3"), "{kept}");
+    assert!(kept.contains("namely-1"), "{kept}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: text from elsewhere moves the covers to a heading that reads the same"]
+async fn test_text_from_elsewhere_leaves_the_covers_on_their_exercise(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the second", cx);
+    desk.lay(&[true; 2], cx);
+    let kept = kept_from_view(&desk, cx);
+    assert!(
+        kept.contains("namely-2") && kept.contains("namely-3"),
+        "{kept}"
+    );
+    // A word is mended far from what is covered.
+    desk.note.update(cx, |note, cx| {
+        let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(2..5, "Both")], None, cx);
+            buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+        });
+    });
+    draw(cx);
+    let kept = kept_from_view(&desk, cx);
+    assert!(
+        kept.contains("namely-2") && kept.contains("namely-3"),
+        "{kept}"
+    );
+}
