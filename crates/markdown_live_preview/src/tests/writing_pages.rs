@@ -3,7 +3,7 @@
 use super::heights::course;
 use super::note_files::Vault;
 use super::reading_behaviour::{
-    active, cursor_row, frame, frames, press, put_cursor, read, switch,
+    active, cursor_row, frame, frames, line_of, press, put_cursor, read, switch,
 };
 use super::*;
 use editor::display_map::DisplayRow;
@@ -179,6 +179,50 @@ pub(super) fn drawing(height: u32) -> String {
          <rect x=\"5\" y=\"5\" width=\"280\" height=\"{}\" fill=\"#335577\"/></svg>\n\n",
         height - 10
     )
+}
+
+/// Where a click has put the cursor can be seen already. A page that made room around it would have
+/// another line under the mouse at the next click.
+#[gpui::test]
+async fn test_a_click_near_the_foot_leaves_the_page_in_place(cx: &mut TestAppContext) {
+    let rows = (0..40)
+        .map(|row| format!("> Row {row}, with some words.\n>\n"))
+        .collect::<String>();
+    let note = format!(
+        "Above.\n\n> [!note] Box\n{rows}\n{}",
+        "After it.\n\n".repeat(30)
+    );
+    let words = "Row 20, with";
+    let row = note[..note.find(words).expect("a line")]
+        .matches('\n')
+        .count();
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    let page = page(&mut vault);
+    let (top, foot) = (f32::from(page.top()), f32::from(page.bottom()));
+    for y in [foot - 36., foot - 12., top + 36., top + 12.] {
+        // The box is drawn, and its source is not there.
+        put_cursor(&mut vault, 0);
+        for _ in 0..3 {
+            let line = line_of(&mut vault, words);
+            active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+                let mut position = editor.scroll_position(cx);
+                let away = (line.start + line.end) / 2. - y;
+                position.y += f64::from(away / (line.end - line.start));
+                editor.set_scroll_position(position, window, cx);
+            });
+            frames(&mut vault);
+        }
+        let line = line_of(&mut vault, words);
+        assert!((line.start..line.end).contains(&y), "{line:?}");
+        let before = scrolled(&mut vault);
+        let at = gpui::point(page.center().x, px(y));
+        vault.cx.simulate_click(at, gpui::Modifiers::none());
+        frames(&mut vault);
+        assert_eq!(cursor_row(&mut vault) as usize, row);
+        let after = scrolled(&mut vault);
+        assert!((after - before).abs() < 0.05, "{before} to {after} at {y}");
+        assert!((line_of(&mut vault, words).start - line.start).abs() < 2.);
+    }
 }
 
 #[gpui::test]

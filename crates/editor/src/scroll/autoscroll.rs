@@ -24,6 +24,13 @@ impl Autoscroll {
         Self::Strategy(AutoscrollStrategy::Fit, None)
     }
 
+    /// SUZURI: Scrolls only if the cursor is not to be seen at all, and leaves no margin around it.
+    /// For a click on something drawn: nobody has to be shown what they have just clicked, and the
+    /// next click would hit another line.
+    pub fn in_sight() -> Self {
+        Self::Strategy(AutoscrollStrategy::InSight, None)
+    }
+
     /// scrolls the minimal amount to fit the newest cursor
     pub fn newest() -> Self {
         Self::Strategy(AutoscrollStrategy::Newest, None)
@@ -103,6 +110,8 @@ pub enum AutoscrollStrategy {
     /// SUZURI: The text of the target starts so many pixels from the top of the window, and
     /// not above the editor.
     WindowY(ScrollOffset),
+    /// SUZURI: See [`Autoscroll::in_sight`].
+    InSight,
 }
 
 impl Eq for AutoscrollStrategy {}
@@ -303,6 +312,25 @@ impl Editor {
                 scroll_position.y =
                     display_map.row_for_visual_y(target_top - lines as ScrollOffset);
                 self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+            }
+            // SUZURI
+            AutoscrollStrategy::InSight => {
+                let start_row = display_map.visual_y_for_row(scroll_position.y);
+                let end_row = start_row + visible_lines;
+                let top = if target_bottom <= start_row {
+                    Some(target_top)
+                } else if target_top >= end_row {
+                    Some(target_bottom - visible_lines)
+                } else {
+                    None
+                };
+                match top {
+                    Some(top) => {
+                        scroll_position.y = display_map.row_for_visual_y(top.max(0.));
+                        self.set_scroll_position_internal(scroll_position, local, true, window, cx)
+                    }
+                    None => WasScrolled(false),
+                }
             }
             // SUZURI
             AutoscrollStrategy::WindowY(y) => {
