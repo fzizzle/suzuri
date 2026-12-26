@@ -32,7 +32,7 @@ use crate::{
     draw::{Drawn, StepTexts},
     fit::Fit,
     motion::{Tween, UNSEEN},
-    needs::{NeedKey, needs},
+    needs::{NeedKey, needs_for},
     steps::{Exercise, Figure, exercises},
 };
 
@@ -147,6 +147,8 @@ pub(crate) struct Stand {
     space: Space,
     /// Stays while it fades.
     pub look: Option<Look>,
+    /// Which one it is of those that Tab goes through.
+    look_turn: usize,
     pub motion: Motion,
     pub fit: Option<Fit>,
     /// Where each result was last drawn in the window, on the ledge and at the side.
@@ -173,7 +175,7 @@ pub(crate) fn open(
         }
     });
     let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
-    let mut exercises = exercises(&text);
+    let exercises = exercises(&text);
     // Of a note that is being written, the step with the cursor is the one at work.
     let from_writing = !is_reading(note.read(cx));
     let at_cursor = if from_writing {
@@ -196,8 +198,17 @@ pub(crate) fn open(
         }
     }
     markdown_live_preview::prepare_for_study(note, window, cx);
-    let exercise = exercises.swap_remove(index);
-    let stand = cx.new(|cx| Stand::new(note, text, exercise, step, from_writing, window, cx));
+    let stand = cx.new(|cx| {
+        Stand::new(
+            note,
+            text,
+            exercises,
+            (index, step),
+            from_writing,
+            window,
+            cx,
+        )
+    });
     let focus = stand.read(cx).focus.clone();
     note.update(cx, |editor, cx| {
         let layer = Rc::new(StandLayer(stand.clone()));
@@ -304,12 +315,26 @@ impl Stand {
     fn new(
         note: &Entity<Editor>,
         text: String,
-        exercise: Exercise,
-        step: usize,
+        exercises: Vec<Exercise>,
+        (index, step): (usize, usize),
         from_writing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut exercise = exercises[index].clone();
+        // Both linked pictures and drawings on the page obey the sheet.
+        // Leave worked figures alone: the reader asks for those explicitly.
+        if let Some(from) = note.update(cx, |editor, cx| {
+            let from = covered_from(editor, cx)?;
+            Some(from.to_offset(&editor.buffer().read(cx).snapshot(cx)).0)
+        }) {
+            exercise
+                .question_figure
+                .take_if(|figure| figure.range.end > from);
+            for step in &mut exercise.steps {
+                step.figure.take_if(|figure| figure.range.end > from);
+            }
+        }
         let now = cx.background_executor().now();
         let focus = cx.focus_handle();
         let editor_focus = note.focus_handle(cx);
@@ -348,7 +373,7 @@ impl Stand {
             Self::on_page(note, &exercise, step, window, cx)
         };
         let mut tasks = vec![Self::keep_screen_on(cx)];
-        tasks.extend(Self::read_second_file(note, text, cx));
+        tasks.extend(Self::read_second_file(note, text, exercises, index, cx));
         tasks.extend(Self::find_pictures(note, &exercise, cx));
         let entry = Place {
             step,
@@ -371,6 +396,7 @@ impl Stand {
             sheet_was_at,
             space: Space::Free,
             look: None,
+            look_turn: 0,
             motion: Motion {
                 page: unseen,
                 ledge: unseen,
@@ -450,6 +476,8 @@ impl Stand {
     fn read_second_file(
         note: &Entity<Editor>,
         text: String,
+        exercises: Vec<Exercise>,
+        index: usize,
         cx: &mut Context<Self>,
     ) -> Option<Task<()>> {
         let editor = note.read(cx);
@@ -466,9 +494,13 @@ impl Stand {
                 return;
             };
             let pictures = pictures.await;
+            let needs = cx
+                .background_spawn(async move {
+                    needs_for(&text, &file, &exercises[index], &exercises, &pictures)
+                })
+                .await;
             stand
                 .update(cx, |stand, cx| {
-                    let needs = needs(&text, &file, &stand.exercise, &pictures);
                     for (texts, needs) in stand.texts.iter_mut().zip(needs) {
                         texts.set_needs(needs, |file| picture_source(&note, file, cx));
                     }
@@ -547,8 +579,9 @@ impl Stand {
             cx.background_executor().timer(HOLD).await;
             stand
                 .update_in(cx, |stand, window, cx| {
-                    if let Some(look) = stand.first_look(cx) {
+                    if let Some(look) = stand.looks(cx).into_iter().next() {
                         stand.space = Space::Looking;
+                        stand.look_turn = 0;
                         stand.show(look, window, cx);
                     }
                 })
@@ -666,16 +699,14 @@ impl Stand {
         self.turn(cx);
     }
 
-    /// Covers the result. While Space is held it goes from the figure to the
-    /// question and back.
+    /// Covers the result. While Space is held it goes from the figure of the step to that of the
+    /// question, to its words, and back.
     pub fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.space, Space::Looking) {
-            let other = match self.look {
-                Some(Look::Question) => self.figure(cx),
-                _ => (!self.question.is_empty()).then_some(Look::Question),
-            };
-            if let Some(other) = other {
-                self.show(other, window, cx);
+            let looks = self.looks(cx);
+            if looks.len() > 1 {
+                self.look_turn = (self.look_turn + 1) % looks.len();
+                self.show(looks[self.look_turn].clone(), window, cx);
             }
             return;
         }
@@ -686,17 +717,35 @@ impl Stand {
 
     // --- The look ---
 
-    fn first_look(&self, cx: &mut App) -> Option<Look> {
-        self.figure(cx)
-            .or_else(|| (!self.question.is_empty()).then_some(Look::Question))
+    /// What Space shows first while it is held, in words.
+    pub fn held(&self) -> Option<&'static str> {
+        let own = &self.exercise.steps[self.at.step].figure;
+        if own.is_some() || self.exercise.question_figure.is_some() {
+            Some("the drawing")
+        } else {
+            (!self.question.is_empty()).then_some("the question")
+        }
     }
 
-    fn figure(&self, cx: &mut App) -> Option<Look> {
-        let step = &self.exercise.steps[self.at.step];
-        let figure = step
-            .figure
-            .as_ref()
-            .or(self.exercise.question_figure.as_ref())?;
+    /// What there is to see while Space is held, in the order in which Tab brings it.
+    fn looks(&self, cx: &mut App) -> Vec<Look> {
+        let own = self.exercise.steps[self.at.step].figure.as_ref();
+        let asked = self.exercise.question_figure.as_ref();
+        let asked = asked.filter(|asked| {
+            // The same drawing can stand in both places.
+            own.is_none_or(|own| own.picture.is_none() || own.picture != asked.picture)
+        });
+        let figures = own.into_iter().chain(asked);
+        let mut looks = figures
+            .filter_map(|figure| self.figure(figure, cx))
+            .collect::<Vec<_>>();
+        if !self.question.is_empty() {
+            looks.push(Look::Question);
+        }
+        looks
+    }
+
+    fn figure(&self, figure: &Figure, cx: &mut App) -> Option<Look> {
         let path = figure
             .picture
             .as_ref()

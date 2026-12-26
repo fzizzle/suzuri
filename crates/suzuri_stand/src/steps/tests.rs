@@ -264,13 +264,48 @@ fn test_what_shows_before_the_result() {
     };
     assert_eq!(picture(&cut.figure).as_deref(), Some("cut.svg"));
     assert_eq!(texts(&cut.say), ["Cut through both bars:"]);
-    assert_eq!(texts(&cut.worked), ["2 N = F", "table"]);
-    let clue = cut.clue.as_ref().expect("a clue");
-    assert_eq!(clue.title, "Look at the signs");
-    assert_eq!(texts(&clue.body), ["A pull is positive."]);
+    // What it warns of stands under the formula, so it comes with that.
+    assert_eq!(
+        texts(&cut.worked),
+        [
+            "2 N = F",
+            "**Look at the signs**",
+            "A pull is positive.",
+            "table"
+        ]
+    );
+    assert_eq!(cut.clue, None);
     // The drawing is the result, so holding Space must not show it.
     assert_eq!(draw.figure, None);
     assert_eq!(texts(&draw.worked), ["figure"]);
+}
+
+#[test]
+fn test_a_warning_is_a_clue_only_before_the_result() {
+    let note = |before: &str, after: &str| {
+        format!(
+            "## Question\n\nFind the speed.\n\n### Step 1: Divide\n\nWay over time:\n\n\
+             {before}$$\nv = 6 / 2 = 3\n$$\n\n{after}"
+        )
+    };
+    let warning = "> [!warning] Not twice as fast\n> At three it is slow.\n\n";
+    let before = &exercises(&note(warning, ""))[0].steps[0];
+    let clue = before.clue.as_ref().expect("a clue");
+    assert_eq!(texts(&clue.body), ["At three it is slow."]);
+    assert_eq!(texts(&before.worked), ["v = 6 / 2 = 3"]);
+    let after = &exercises(&note("", warning))[0].steps[0];
+    assert_eq!(after.clue, None);
+    assert_eq!(
+        texts(&after.worked),
+        [
+            "v = 6 / 2 = 3",
+            "**Not twice as fast**",
+            "At three it is slow."
+        ]
+    );
+    // A tip helps to find it, wherever it stands.
+    let tip = warning.replace("warning", "tip");
+    assert!(exercises(&note("", &tip))[0].steps[0].clue.is_some());
 }
 
 #[test]
@@ -379,8 +414,8 @@ fn test_a_step_keeps_what_only_looks_like_its_result() {
         $$
     "};
     let step = exercises(note).remove(0).steps.remove(0);
-    // The question may say what is to be shown.
-    assert_eq!(step.ask, "Show that $v = 3$ m/s.");
+    // The question keeps the sign and unit while its answer waits.
+    assert_eq!(step.ask, "Show that $v = ?$ m/s.");
     assert_eq!(step.title, "Divide by $t = 2$");
     assert_eq!(
         texts(&step.say),
@@ -421,11 +456,14 @@ fn test_the_mark_of_a_block_is_not_shown() {
     "};
     let exercise = exercises(note).remove(0);
     assert_eq!(texts(&exercise.question), ["Find the moment."]);
-    let [step] = &exercise.steps[..] else {
-        panic!("one step");
+    // The formula and the table have separate tasks under the same title.
+    let [first, second] = &exercise.steps[..] else {
+        panic!("two tasks");
     };
-    assert_eq!(step.title, "Load");
-    let pieces = step.say.iter().chain(&step.worked).cloned();
+    assert_eq!(first.title, "Load");
+    assert_eq!(second.title, first.title);
+    assert!(second.goes_on);
+    let pieces = exercise.steps.iter().flat_map(|step| step.say.iter().chain(&step.worked)).cloned();
     let pieces = pieces.collect::<Vec<_>>();
     assert_eq!(
         texts(&pieces),
@@ -526,6 +564,32 @@ fn test_each_result_of_a_step_has_its_own_task() {
         assert!(pair[0].worked_at < pair[1].range.start);
     }
     assert_eq!(steps[0].range.end, steps[1].range.start);
+}
+
+#[test]
+fn test_the_drawing_of_the_statement_is_there_for_every_step() {
+    let note = |above: &str| {
+        format!(
+            "# A frame\n\n{above}## 1. The force\n\nFind the force.\n\n**Step 1, cut.** Then:\n\n\
+             $$\nN = 2 F\n$$\n\n![](found.svg)\n\n## 2. The stress\n\nFind the stress.\n\n\
+             **Step 1, spread it.** Then:\n\n$$\ns = N / S\n$$\n"
+        )
+    };
+    let drawings = |above: &str| {
+        let exercises = exercises(&note(above)).into_iter();
+        let drawings = exercises.map(|exercise| exercise.question_figure?.picture);
+        drawings.collect::<Vec<_>>()
+    };
+    let frame = Some("frame.svg".to_string());
+    assert_eq!(
+        drawings("## Problem statement\n\nIt is loaded so:\n\n![](frame.svg)\n\n"),
+        [frame.clone(), frame]
+    );
+    // What a step found is no drawing of the statement, and a box can hold the solution.
+    assert_eq!(
+        drawings("> [!success] Solution\n> ![](frame.svg)\n\n"),
+        [None, None]
+    );
 }
 
 #[test]

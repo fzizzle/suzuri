@@ -9,14 +9,18 @@ use std::ops::Range;
 
 use markdown_live_preview::{Question, note_questions, question_text::asks, without_block_ids};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use suzuri_study::parts::Parts;
 
-use crate::results::{formula_tells, results, tells, without_results};
+use crate::results::{formula_tells, results, table_tells, tells, without_results};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Exercise {
     /// The whole question, for when Space is held.
     pub question: Vec<Piece>,
     pub question_figure: Option<Figure>,
+    /// Where the question stands in the note. Empty if nothing above the steps is called one or
+    /// asks something.
+    pub told: Range<usize>,
     pub steps: Vec<Step>,
 }
 
@@ -38,6 +42,8 @@ pub struct Step {
     pub clue: Option<Clue>,
     /// All from the first result on, which stays covered until it is asked for.
     pub worked: Vec<Piece>,
+    /// Warnings included with the answer can also talk about a later task.
+    warnings: Vec<Range<usize>>,
     /// A place in the last thing that shows with the result.
     pub worked_at: usize,
 }
@@ -78,9 +84,9 @@ pub struct Figure {
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub piece: Piece,
-    heading: Option<usize>,
+    pub heading: Option<usize>,
     /// Where each of the quotes around it starts, the outermost first.
-    quotes: Vec<usize>,
+    pub quotes: Vec<usize>,
     /// How many lists it is in, and its number or bullet if it opens an item.
     lists: usize,
     item: Option<String>,
@@ -131,15 +137,21 @@ pub fn exercises(note: &str) -> Vec<Exercise> {
         .flatten()
         .map(|opening| opening.block)
         .collect::<Vec<_>>();
+    let parts = Parts::new(note);
     let mut before = 0;
-    groups
+    let mut exercises = groups
         .iter()
         .map(|group| {
-            let exercise = read_exercise(&blocks, group, &starts, before, &questions);
+            let exercise = read_exercise(&blocks, group, &starts, before, &questions, &parts);
             before = exercise.steps.last().map_or(before, |step| step.range.end);
             exercise
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let mut later = Vec::new();
+    for exercise in exercises.iter_mut().rev() {
+        keep_back(exercise, &mut later);
+    }
+    exercises
 }
 
 // --- Openings ---
@@ -267,7 +279,7 @@ fn head_of(block: &Block) -> Option<(String, &str)> {
 }
 
 /// The label, the number and the title of "Step 3, integrate".
-fn step_name(head: &str) -> Option<(String, (u32, Option<char>), &str)> {
+pub(crate) fn step_name(head: &str) -> Option<(String, (u32, Option<char>), &str)> {
     let head = head.trim();
     let word_end = head.find(|character: char| !character.is_alphabetic())?;
     let word = head[..word_end].to_lowercase();
@@ -344,6 +356,7 @@ fn read_exercise(
     starts: &[usize],
     before: usize,
     questions: &[Question],
+    parts: &Parts,
 ) -> Exercise {
     let start = blocks[group[0].block].start();
     let asked = questions
@@ -391,7 +404,7 @@ fn read_exercise(
     // Without a question no box is one either.
     let depth = asked
         .as_ref()
-        .and(above.first())
+        .and_then(|_| blocks.iter().find(|block| told.contains(&block.start())))
         .map_or(0, |block| block.quotes.len());
     let mut question = above
         .iter()
@@ -406,10 +419,19 @@ fn read_exercise(
         }
         true
     });
+    // A picture in a solution box, or below the answer, is part of the solution.
+    let answer = blocks.iter().find(|block| {
+        (told.start..work).contains(&block.start())
+            && block.quotes.len() <= depth
+            && block.text().is_some_and(|text| before_answer(text) != text)
+    });
+    let end = answer.map_or(work, Block::start);
     let question_figure = blocks
         .iter()
-        .filter(|block| (told.start..work).contains(&block.start()))
-        .find_map(|block| figure(&block.piece));
+        .filter(|block| (told.start..end).contains(&block.start()) && block.quotes.len() <= depth)
+        .find_map(|block| figure(&block.piece))
+        .or_else(|| drawing_above(&blocks[..group[0].block], start, starts, parts))
+        .filter(|figure| figure.range.start < end);
 
     let ask_here = |place: usize| {
         let entry = questions.iter().find(|question| {
@@ -437,7 +459,7 @@ fn read_exercise(
         }
     };
 
-    let mut steps: Vec<Step> = group
+    let steps: Vec<Step> = group
         .iter()
         .flat_map(|opening| {
             let first = &blocks[opening.block];
@@ -465,41 +487,79 @@ fn read_exercise(
             )
         })
         .collect();
-    // A title can be shared by several tasks. An early hint or sentence can also
-    // give away what the student is still to find in a later step.
-    let mut later = Vec::new();
-    for step in steps.iter_mut().rev() {
-        let own = results(&step.worked);
-        later.retain(|result| !own.contains(result));
-        if !later.is_empty() {
-            step.title = without_results(&step.title, &later);
-            let safe = |piece: &Piece| match &piece.kind {
-                PieceKind::Text(text) => !tells(text, &later),
-                PieceKind::Formula(latex) => !formula_tells(latex, &later),
-                _ => true,
-            };
-            step.say.retain(safe);
-            step.worked.retain(|piece| !is_text(piece) || safe(piece));
-            step.clue
-                .take_if(|clue| tells(&clue.title, &later) || !clue.body.iter().all(safe));
-        }
-        later.extend(own);
-    }
-    // A question may say what is to be shown, and other words above the steps may not.
-    if asked.is_none() && task.is_none() {
-        let found = steps.iter().flat_map(|step| results(&step.worked));
-        let found = found.collect::<Vec<_>>();
-        question.retain(|piece| match &piece.kind {
-            PieceKind::Text(text) => !tells(text, &found),
-            PieceKind::Formula(latex) => !formula_tells(latex, &found),
-            _ => true,
-        });
-    }
     Exercise {
         question,
         question_figure,
+        told: if asked.is_some() || task.is_some() {
+            told
+        } else {
+            start..start
+        },
         steps,
     }
+}
+
+fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
+    // A title can be shared by several tasks. An early hint or sentence can also
+    // give away what the student is still to find in a later step.
+    for step in exercise.steps.iter_mut().rev() {
+        let safe = |piece: &Piece| match &piece.kind {
+            PieceKind::Text(text) => !tells(text, later),
+            PieceKind::Formula(latex) => !formula_tells(latex, later),
+            PieceKind::Table(rows) => !table_tells(rows, later),
+            _ => true,
+        };
+        // A table in a warning is not a second result of the step itself.
+        for warning in &step.warnings {
+            let inside = |piece: &Piece| warning.contains(&piece.range.start);
+            if step
+                .worked
+                .iter()
+                .any(|piece| inside(piece) && !safe(piece))
+            {
+                step.worked.retain(|piece| !inside(piece));
+            }
+        }
+        if !later.is_empty() {
+            step.title = without_results(&step.title, later);
+            step.say.retain(safe);
+            step.worked.retain(|piece| !is_text(piece) || safe(piece));
+            step.clue
+                .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
+        }
+        let own = results(&step.worked);
+        later.retain(|result| !own.contains(result));
+        later.extend(own);
+        step.ask = crate::results::question_without_results(&step.ask, later);
+    }
+    let is_question = !exercise.told.is_empty();
+    exercise.question.retain_mut(|piece| match &mut piece.kind {
+        PieceKind::Text(text) if is_question => {
+            *text = crate::results::question_without_results(text, later);
+            true
+        }
+        PieceKind::Text(text) => !tells(text, later),
+        PieceKind::Formula(latex) => !formula_tells(latex, later),
+        PieceKind::Table(rows) => !table_tells(rows, later),
+        _ => true,
+    });
+}
+
+/// The last drawing above the steps that is there for them. After the first step of the problem it
+/// can show what that finds.
+fn drawing_above(above: &[Block], start: usize, starts: &[usize], parts: &Parts) -> Option<Figure> {
+    let is_first = |step: &usize| {
+        let step = above.get(*step).map(Block::start);
+        step.is_some_and(|step| parts.is_same_problem(step, start))
+    };
+    let first = starts.iter().copied().filter(is_first).min();
+    above[..first.unwrap_or(above.len())]
+        .iter()
+        .rev()
+        .filter(|block| parts.is_about(block.start(), start))
+        // A box can hold the solution.
+        .filter(|block| block.quotes.is_empty())
+        .find_map(|block| figure(&block.piece))
 }
 
 /// A box in a step, with its kind and where it begins.
@@ -624,6 +684,13 @@ fn is_text(piece: &Piece) -> bool {
 /// One task of a step: what it says, and what it finds.
 fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: usize) -> Step {
     let clue_end = |clue: &Clue| clue.body.last().map_or(0, last_place);
+    // What the note warns of after a result is about that result.
+    let found_at = main.iter().find(|piece| is_result(piece));
+    let found_at = found_at.map(|piece| piece.range.start);
+    let warnings = asides.extract_if(.., |aside| {
+        is_warning(&aside.kind) && found_at.is_some_and(|found| aside.starts > found)
+    });
+    let warnings = warnings.collect::<Vec<_>>();
     let mut clue = asides
         .iter()
         .position(|aside| is_clue(&aside.kind))
@@ -645,11 +712,24 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
             .flat_map(|aside| aside.clue.body)
             .collect();
     }
+    let mut warning_ranges = Vec::new();
+    for Aside { starts, clue, .. } in warnings {
+        warning_ranges.push(starts..(clue_end(&clue).max(starts) + 1));
+        let title = clue.title.replace("**", "");
+        let title = (!title.is_empty()).then(|| Piece {
+            range: starts..starts + 1,
+            kind: PieceKind::Text(format!("**{title}**")),
+        });
+        let after = worked.iter().position(|piece| piece.range.start > starts);
+        let place = after.unwrap_or(worked.len());
+        worked.splice(place..place, title.into_iter().chain(clue.body));
+    }
     // Words before the result, or a clue, that say it wait for it as well.
     let found = results(&worked);
     let tells_it = |piece: &Piece| match &piece.kind {
         PieceKind::Text(text) => tells(text, &found),
         PieceKind::Formula(latex) => formula_tells(latex, &found),
+        PieceKind::Table(rows) => table_tells(rows, &found),
         _ => false,
     };
     if let Some(from) = say.iter().position(tells_it) {
@@ -678,6 +758,7 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
         clue,
         worked,
         worked_at,
+        warnings: warning_ranges,
     }
 }
 
@@ -714,7 +795,7 @@ fn without_callout_mark(block: &Block) -> Piece {
 }
 
 /// The kind, the title and the first paragraph of a callout.
-fn callout(text: &str) -> Option<(String, &str, &str)> {
+pub(crate) fn callout(text: &str) -> Option<(String, &str, &str)> {
     let (kind, rest) = text.strip_prefix("[!")?.split_once(']')?;
     let rest = rest.strip_prefix(['+', '-']).unwrap_or(rest);
     let (title, body) = rest.split_once('\n').unwrap_or((rest, ""));
@@ -722,10 +803,11 @@ fn callout(text: &str) -> Option<(String, &str, &str)> {
 }
 
 fn is_clue(kind: &str) -> bool {
-    matches!(
-        kind,
-        "tip" | "hint" | "clue" | "indice" | "astuce" | "warning" | "caution" | "attention"
-    )
+    matches!(kind, "tip" | "hint" | "clue" | "indice" | "astuce") || is_warning(kind)
+}
+
+fn is_warning(kind: &str) -> bool {
+    matches!(kind, "warning" | "caution" | "attention")
 }
 
 // --- Blocks ---
