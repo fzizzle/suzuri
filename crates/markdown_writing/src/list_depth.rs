@@ -21,7 +21,8 @@ pub(crate) enum Moved {
 /// something else there.
 pub(crate) fn move_items(text: &str, selection: Range<usize>, is_deeper: bool) -> Option<Moved> {
     let block = lines_of_list(text, selection.start)?;
-    let mut list = List::read(&text[block.clone()]);
+    let quote = quote_of(&text[line_at(text, selection.start)]);
+    let mut list = List::read(&text[block.clone()], quote);
     let line_of = |offset: usize| {
         text[block.start..offset.clamp(block.start, block.end)]
             .matches('\n')
@@ -82,13 +83,8 @@ fn lines_of_list(text: &str, offset: usize) -> Option<Range<usize>> {
     let quote = quote_of(&text[line.clone()]);
     Marker::read(&text[line.start + quote.len()..line.end])?;
     let kind_of = |line: Range<usize>| {
-        let Some(line) = text[line].strip_prefix(quote.trim_end()) else {
+        let Some(line) = after_quote(&text[line], quote) else {
             return Kind::Other;
-        };
-        let line = if quote.is_empty() {
-            line
-        } else {
-            line.strip_prefix(' ').unwrap_or(line)
         };
         if Marker::read(line).is_some() {
             Kind::Item
@@ -152,6 +148,15 @@ enum Kind {
 /// The quote marks that a line begins with.
 fn quote_of(line: &str) -> &str {
     quote_prefix(line).map_or("", |(_, len)| &line[..len])
+}
+
+/// Only the quote around the list stays put. A quote inside the item moves with it.
+fn after_quote<'a>(line: &'a str, quote: &str) -> Option<&'a str> {
+    if quote.is_empty() {
+        return Some(line);
+    }
+    let rest = line.strip_prefix(quote.trim_end())?;
+    Some(rest.strip_prefix([' ', '\t']).unwrap_or(rest))
 }
 
 struct Marker {
@@ -250,14 +255,14 @@ struct List {
 }
 
 impl List {
-    fn read(text: &str) -> Self {
+    fn read(text: &str, quote: &str) -> Self {
         let lines = text
             .split('\n')
             .map(|line| {
-                let quote = quote_of(line);
+                let body = after_quote(line, quote).unwrap_or(line);
                 Line {
-                    quote: quote.to_string(),
-                    text: line[quote.len()..].to_string(),
+                    quote: line[..line.len() - body.len()].to_string(),
+                    text: body.to_string(),
                 }
             })
             .collect::<Vec<_>>();
@@ -695,5 +700,18 @@ mod tests {
         let inside = moved(note, "b", true);
         assert_eq!(inside, "- a\n  - b\n    ~~~\n    \tword\n    ~~~\n- c");
         assert_eq!(moved(&inside, "b", false), note);
+    }
+
+    #[test]
+    fn a_quoted_block_moves_with_its_item() {
+        for quote in ["", "> "] {
+            let note =
+                format!("{quote}- a\n{quote}- b\n{quote}  > inner\n{quote}  > - x\n{quote}- c");
+            let inside = format!(
+                "{quote}- a\n{quote}  - b\n{quote}    > inner\n{quote}    > - x\n{quote}- c"
+            );
+            assert_eq!(moved(&note, "b", true), inside);
+            assert_eq!(moved(&inside, "b", false), note);
+        }
     }
 }
