@@ -109,23 +109,63 @@ fn on<A: Action>(
             let row = if onward { table.end } else { table.start }
                 .to_point(&snapshot)
                 .row;
-            commit_active_cell(editor, cx);
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let place = if onward {
-                Point::new(row + 1, 0).min(snapshot.max_point())
-            } else if row == 0 {
-                Point::zero()
-            } else {
-                Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
-            };
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([place..place]);
-            });
-            refocus_main_editor(editor, window, cx);
+            leave(editor, row, onward, false, window, cx);
             None
         });
         if let Ok(Some(cell)) = next {
             enter(&note, cell, onward, window, cx);
         }
     })
+}
+
+/// Enter and Escape return to the same place as an arrow leaving the last row.
+pub(crate) fn finish(
+    editor: &mut Editor,
+    cancel: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let Some(active) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_cell.as_ref())
+    else {
+        return;
+    };
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let at = active.cell_range.start.to_offset(&snapshot);
+    let row = parse_table_at(&snapshot, at)
+        .map_or(at, |(table, _)| table.end)
+        .to_point(&snapshot)
+        .row;
+    leave(editor, row, true, cancel, window, cx);
+}
+
+fn leave(
+    editor: &mut Editor,
+    row: u32,
+    onward: bool,
+    cancel: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if cancel {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.active_cell = None;
+        }
+        cx.notify();
+    } else {
+        commit_active_cell(editor, cx);
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let place = if onward {
+        Point::new(row + 1, 0).min(snapshot.max_point())
+    } else if row == 0 {
+        Point::zero()
+    } else {
+        Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
+    };
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    refocus_main_editor(editor, window, cx);
 }

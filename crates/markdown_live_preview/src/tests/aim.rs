@@ -835,3 +835,23 @@ async fn a_diagram_control_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) 
     vault.cx.simulate_input("QQ");
     assert!(super::beside::finished_note(&mut vault).contains("Force $F = 6$"));
 }
+
+#[gpui::test]
+async fn enter_and_escape_from_a_cell_put_the_cursor_below_the_table(cx: &mut TestAppContext) {
+    for cancel in [false, true] {
+        let mut vault = column::open(cx, ABOVE_TABLE).await;
+        open_six(&mut vault);
+        click_control(&mut vault, "mdlp-cell-1-1");
+        vault.cx.simulate_input("A");
+        if cancel {
+            vault.cx.dispatch_action(editor::actions::Cancel);
+        } else {
+            vault.cx.dispatch_action(editor::actions::Newline);
+        }
+        column::draw(&mut vault);
+        vault.cx.simulate_input("QQ");
+        let note = super::beside::finished_note(&mut vault);
+        assert!(note.contains("|\nQQ\n## End"), "{note}");
+        assert_eq!(note.contains('A'), !cancel);
+    }
+}

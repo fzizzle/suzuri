@@ -6995,8 +6995,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    commit_active_cell(editor, cx);
-                    refocus_main_editor(editor, window, cx);
+                    table_arrows::finish(editor, false, window, cx);
                 })
                 .log_err();
             },
@@ -7022,11 +7021,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.active_cell = None;
-                    }
-                    refocus_main_editor(editor, window, cx);
-                    cx.notify();
+                    table_arrows::finish(editor, true, window, cx);
                 })
                 .log_err();
             },
