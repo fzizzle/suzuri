@@ -111,3 +111,54 @@ async fn deleting_a_whole_table_still_works(cx: &mut TestAppContext) {
     erase(&mut vault, false, false);
     assert_eq!(saved(&mut vault).await, "First\n\n\nLast\n");
 }
+
+#[gpui::test]
+async fn deletion_opens_inline_math_before_touching_a_dollar(cx: &mut TestAppContext) {
+    let source = "Limit $x = 8$ mm.\n";
+    let mut vault = open(cx, source).await;
+    let place = source.find("mm").expect("units");
+    select(&mut vault, place..place);
+    erase(&mut vault, false, false);
+    erase(&mut vault, false, false);
+    assert_eq!(saved(&mut vault).await, "Limit $x = 8$mm.\n");
+    vault.cx.simulate_input("0");
+    draw(&mut vault);
+    assert_eq!(saved(&mut vault).await, "Limit $x = 80$mm.\n");
+}
+
+#[gpui::test]
+async fn erasing_at_either_edge_enters_the_visible_words(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for marked in [
+        "$é$",
+        "$$é$$",
+        r"\(é\)",
+        "**é**",
+        "*é*",
+        "_é_",
+        "~~é~~",
+        "`é`",
+        "``é``",
+        "[é](target)",
+        "[é][ref]",
+        "[[city|é]]",
+        "[[é]]",
+    ] {
+        let source = format!("Before {marked} after.\n");
+        for forward in [true, false] {
+            for word in [false, true] {
+                set_note(&mut vault, &source);
+                let place = "Before ".len() + if forward { 0 } else { marked.len() };
+                select(&mut vault, place..place);
+                erase(&mut vault, forward, word);
+                vault.cx.simulate_input("x");
+                draw(&mut vault);
+                assert_eq!(
+                    saved(&mut vault).await,
+                    source.replace('é', if forward { "xé" } else { "éx" }),
+                    "{marked} forward {forward} word {word}"
+                );
+            }
+        }
+    }
+}
