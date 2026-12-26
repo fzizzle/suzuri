@@ -1,5 +1,5 @@
-//! What a step needs from elsewhere, as far as the second file of the note says
-//! so. Without that file, and where it says nothing, there is nothing.
+//! What a step needs from elsewhere, as far as the second file of the note says so, and what the
+//! note itself shows that it goes on from.
 
 #[cfg(test)]
 mod tests;
@@ -13,7 +13,11 @@ use std::{
 use serde::Deserialize;
 use suzuri_study::{Place, Row, Shown, Study, entries_of, read};
 
-use crate::steps::{Block, Exercise, PieceKind, Step, blocks, exercises};
+use crate::{
+    before::{GREEK, goes_on_from},
+    results::{Found, results, tells},
+    steps::{Block, Exercise, PieceKind, Step, blocks, exercises},
+};
 
 /// More than this is another page to read.
 const MOST: usize = 3;
@@ -116,7 +120,22 @@ pub fn needs(
         .collect::<Vec<_>>();
     (0..exercise.steps.len())
         .map(|step| {
-            let taken = taken(exercise, step, &all_steps, &study);
+            let mut taken = taken(exercise, step, &all_steps, &study);
+            let is_there = |need: &Need, place: usize, taken: &[(Need, usize)]| {
+                // The file says which part of a formula it is.
+                let piece = exercise.steps[..step].iter().find_map(|earlier| {
+                    let piece = piece_at(earlier, place)?;
+                    Some(earlier.worked[piece].range.clone())
+                });
+                taken.iter().any(|(other, at)| {
+                    other.key == need.key || piece.as_ref().is_some_and(|piece| piece.contains(at))
+                })
+            };
+            for (need, place) in goes_on_from(exercise, step) {
+                if !is_there(&need, place, &taken) {
+                    taken.push((need, place));
+                }
+            }
             // A formula of which a part is taken over is not brought whole as well.
             let has_part = |need: &Need| match need.key {
                 NeedKey::Found(earlier, piece) => {
@@ -129,7 +148,12 @@ pub fn needs(
             let mut others = rows_before(exercise, step, &study);
             others.extend(from_book(&exercise.steps[step], &beside, &blocks, pictures));
             others.extend(signs_before(exercise, step, &signs));
-            others.extend(given(step, &signs, &study));
+            others.extend(given(
+                step,
+                &signs,
+                &study,
+                &results(&exercise.steps[step].worked),
+            ));
             others.retain(|need| !has_part(need));
             let mut found = taken.into_iter().map(|(need, _)| need).collect::<Vec<_>>();
             found.extend(others);
@@ -184,14 +208,18 @@ impl Signs {
 
 /// Whether `latex` puts a number in: one with two digits or more or a point in it, or with a
 /// unit or a mark of degrees or percent behind it. A power, a counter under a sign and a factor
-/// as in a half are not such numbers.
+/// as in a half or in `24 E I` are not such numbers.
 fn has_a_number(latex: &str) -> bool {
     let mut rest = latex;
+    // Below letters.
+    let mut factor_ends = None;
     while let Some(character) = rest.chars().next() {
         if character == '_' || character == '^' {
             rest = after_one(&rest[1..]);
         } else if character.is_ascii_digit() {
             let mut digits = 0;
+            let mut is_whole = true;
+            let is_factor = factor_ends == Some(rest.len());
             loop {
                 let digit = |text: &str| text.starts_with(|next: char| next.is_ascii_digit());
                 if digit(rest) {
@@ -207,12 +235,18 @@ fn has_a_number(latex: &str) -> bool {
                 match after {
                     Some(after) => {
                         digits += 1;
+                        is_whole = false;
                         rest = after;
                     }
                     None => break,
                 }
             }
-            if digits > 1 || has_unit(rest) {
+            let next = rest.trim_start_matches([' ', '~']);
+            let before_a_sign = is_whole
+                && (next.starts_with(|next: char| next.is_alphabetic())
+                    || next.strip_prefix('\\').is_some_and(starts_with_a_sign));
+            let is_factor = before_a_sign || is_whole && is_factor && next.starts_with('}');
+            if has_unit(rest) || digits > 1 && !is_factor {
                 return true;
             }
         } else if character == '\\' {
@@ -221,12 +255,26 @@ fn has_a_number(latex: &str) -> bool {
                 .find(|next: char| !next.is_ascii_alphabetic())
                 .unwrap_or(rest.len() - 1);
             let name = name.max(rest[1..].chars().next().map_or(0, char::len_utf8));
+            let is_fraction = matches!(&rest[1..1 + name], "frac" | "dfrac" | "tfrac");
             rest = &rest[1 + name..];
+            if is_fraction && let Some(above) = group(rest, 0) {
+                let has_letters = rest[above.clone()].contains(char::is_alphabetic);
+                let below = rest[above.end..].trim_start().strip_prefix('{');
+                factor_ends = below
+                    .filter(|_| has_letters)
+                    .map(|below| below.trim_start().len());
+            }
         } else {
             rest = &rest[character.len_utf8()..];
         }
     }
     false
+}
+
+/// Whether this is the name of a letter, without its `\\`.
+fn starts_with_a_sign(command: &str) -> bool {
+    let end = command.find(|next: char| !next.is_ascii_alphabetic());
+    GREEK.contains(&&command[..end.unwrap_or(command.len())])
 }
 
 /// What follows the one thing that a `^` or a `_` is for.
@@ -301,7 +349,7 @@ fn left_sign(
 
 /// `latex` with its boxes blanked, and the dollars in which a box of text holds
 /// its formula. Every place stays where it is.
-fn unboxed(latex: &str) -> String {
+pub(crate) fn unboxed(latex: &str) -> String {
     let mut plain = latex.as_bytes().to_vec();
     let mut blank = |range: Range<usize>| {
         for byte in plain.get_mut(range).into_iter().flatten() {
@@ -388,6 +436,10 @@ fn rows_unboxed(file: &str) -> String {
     value.to_string()
 }
 
+pub(crate) fn caption_of(step: &Step) -> String {
+    format!("from {}", name_of(step))
+}
+
 /// "Step 3" or "3", and the title of a part of an exercise.
 fn name_of(step: &Step) -> &str {
     if step.label.is_empty() {
@@ -411,7 +463,7 @@ fn found_in(exercise: &Exercise, step: usize, piece: usize) -> Option<Need> {
     Some(Need {
         key: NeedKey::Found(step, piece),
         content: NeedContent::Formula(latex.clone()),
-        caption: format!("from {}", name_of(from)),
+        caption: caption_of(from),
         with_result: false,
     })
 }
@@ -467,7 +519,7 @@ fn taken(
         let key =
             whole.unwrap_or_else(|| NeedKey::Taken(formula.map_or(place, |at| at.range.start)));
         let caption = match lean.called() {
-            called if called.is_empty() => format!("from {}", name_of(from)),
+            called if called.is_empty() => caption_of(from),
             called => called,
         };
         match things.iter_mut().find(|thing| thing.key == key) {
@@ -537,10 +589,6 @@ fn says_result(shown: &Shown, step: &Step) -> bool {
         .clone()
         .next_back()
         .and_then(|latex| rows_of(latex).into_iter().rfind(|row| !row.is_empty()));
-    let is_boxed = |written: &str| {
-        let mut boxes = BOXES.iter();
-        boxes.any(|(name, _)| written.contains(&format!("\\{name}")))
-    };
     let boxed = formulas
         .flat_map(|latex| rows_of(latex).into_iter().zip(latex.split(r"\\")))
         .filter(|(_, written)| is_boxed(written))
@@ -562,9 +610,14 @@ fn says_result(shown: &Shown, step: &Step) -> bool {
     })
 }
 
+pub(crate) fn is_boxed(written: &str) -> bool {
+    let mut boxes = BOXES.iter();
+    boxes.any(|(name, _)| written.contains(&format!("\\{name}")))
+}
+
 /// The rows of a formula with only the signs that say something, also the empty
 /// ones.
-fn rows_of(latex: &str) -> Vec<String> {
+pub(crate) fn rows_of(latex: &str) -> Vec<String> {
     let rows = unboxed(latex);
     let rows = rows.split(r"\\").map(|row| {
         let mut row = row.to_string();
@@ -635,7 +688,7 @@ fn signs_before(exercise: &Exercise, step: usize, signs: &[Signs]) -> Vec<Need> 
 
 /// The signs with a value that no step has to find, where the step puts numbers in. A step
 /// that works in letters has no use for them.
-fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
+fn given(step: usize, signs: &[Signs], study: &Study, results: &[Found]) -> Option<Need> {
     if !signs[step].puts_numbers {
         return None;
     }
@@ -664,6 +717,7 @@ fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
             })
         })
         .collect::<Vec<_>>();
+    let with_result = lines.iter().any(|line| tells(line, results));
     let caption = match entries.as_slice() {
         [] => return None,
         [only] => study.names.get(*only)?.means.clone(),
@@ -673,7 +727,7 @@ fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
         key: NeedKey::Given(entries),
         content: NeedContent::Lines(lines),
         caption,
-        with_result: false,
+        with_result,
     })
 }
 

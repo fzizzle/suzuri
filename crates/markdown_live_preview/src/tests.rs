@@ -27,7 +27,6 @@ mod display_lines;
 mod drawing_faults;
 mod drawings;
 mod edge;
-mod turns;
 mod equation_numbers;
 mod formula_ink;
 mod frames_page;
@@ -62,6 +61,7 @@ mod still_page;
 mod svg_block;
 mod table_keys;
 mod table_rewrites;
+mod turns;
 mod writing_pages;
 
 fn init_test(cx: &mut TestAppContext) {

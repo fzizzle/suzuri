@@ -492,44 +492,56 @@ impl OffPage {
     }
 }
 
-/// Has the formulas in the text that begin at these places drawn in the colour of what is meant,
-/// instead of those that were before.
-pub fn light_formulas(editor: &mut Editor, starts: Vec<Anchor>, cx: &mut Context<Editor>) {
+/// A formula in the text that is drawn in the colour of what is meant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LitFormula {
+    pub start: Anchor,
+    /// `None` for all of it.
+    pub part: Option<LitPart>,
+}
+
+/// Has these formulas in the text lit, instead of those that were before.
+pub fn light_formulas(editor: &mut Editor, formulas: Vec<LitFormula>, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-        && addon.lit_formulas != starts
+        && addon.lit_formulas != formulas
     {
-        addon.lit_formulas = starts;
+        addon.lit_formulas = formulas;
         cx.notify();
     }
 }
 
-/// The colour of a formula in the text of `editor`. It is quiet in the reason for a step of a
-/// derivation, as the words around it are.
+/// The colour of a formula in the text of `editor`, and the part of it that is lit if not all of it
+/// is. It is quiet in the reason for a step of a derivation, as the words around it are.
 pub(crate) fn formula_color(
     editor: &WeakEntity<Editor>,
     range: &Range<Anchor>,
     is_quiet: bool,
     cx: &App,
-) -> Hsla {
-    let is_lit = editor.upgrade().is_some_and(|editor| {
-        let editor = editor.read(cx);
-        let lit = editor
-            .addon::<LivePreviewAddon>()
-            .map_or([].as_slice(), |addon| &addon.lit_formulas);
+) -> (Hsla, Option<LitPart>) {
+    let lit = note_editor(editor, cx).upgrade().and_then(|note| {
+        let note = note.read(cx);
+        let lit = &note.addon::<LivePreviewAddon>()?.lit_formulas;
         if lit.is_empty() {
-            return false;
+            return None;
         }
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        // The text of a callout is in an editor of its own.
+        let (_, range) = range_in_note(editor, range.clone(), cx);
+        let snapshot = note.buffer().read(cx).snapshot(cx);
         let start = range.start.to_offset(&snapshot);
-        lit.iter().any(|lit| lit.to_offset(&snapshot) == start)
+        lit.iter()
+            .find(|lit| lit.start.to_offset(&snapshot) == start)
+            .cloned()
     });
     let colors = cx.theme().colors();
-    if is_lit {
-        colors.text_accent
-    } else if is_quiet {
+    let color = if is_quiet {
         colors.text_muted
     } else {
         colors.editor_foreground
+    };
+    match lit {
+        Some(LitFormula { part: None, .. }) => (colors.text_accent, None),
+        Some(LitFormula { part, .. }) => (color, part),
+        None => (color, None),
     }
 }
 

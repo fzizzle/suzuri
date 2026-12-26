@@ -7,8 +7,10 @@ mod tests;
 
 use std::ops::Range;
 
-use markdown_live_preview::{Question, note_questions};
+use markdown_live_preview::{Question, note_questions, question_text::asks};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+use crate::results::{formula_tells, results, tells, without_results};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Exercise {
@@ -337,18 +339,35 @@ fn read_exercise(
             .find(|start| *start > asked.start)
             .unwrap_or(start)
     });
-    let told = match (&asked, first_heading) {
-        (Some(asked), _) => asked.start..asked.end.min(work),
-        (None, Some(heading)) => heading.piece.range.end.max(before)..start,
-        (None, None) => before..start,
+    // Where the note calls nothing a question, the last paragraph above that asks something is it.
+    let task = blocks[..group[0].block].iter().rposition(|block| {
+        asked.is_none()
+            && block.start() >= before
+            && block.heading.is_none()
+            && block.quotes.is_empty()
+            && block.text().is_some_and(asks)
+    });
+    let told = match (&asked, task, first_heading) {
+        (Some(asked), _, _) => asked.start..asked.end.min(work),
+        (None, Some(task), _) => {
+            let heading = blocks[..task].iter().rfind(|block| block.heading.is_some());
+            let begins = heading.map_or(0, |heading| heading.piece.range.end);
+            begins.max(before)..blocks[task].piece.range.end
+        }
+        (None, None, Some(heading)) => heading.piece.range.end.max(before)..start,
+        (None, None, None) => before..start,
     };
     let above = blocks
         .iter()
         .filter(|block| told.contains(&block.start()) && block.heading.is_none())
         .collect::<Vec<_>>();
     // A hint or a solution in the question is no part of it.
-    let depth = above.first().map_or(0, |block| block.quotes.len());
-    let question = above
+    // Without a question no box is one either.
+    let depth = asked
+        .as_ref()
+        .and(above.first())
+        .map_or(0, |block| block.quotes.len());
+    let mut question = above
         .iter()
         .filter(|block| block.quotes.len() <= depth)
         .filter(|block| !matches!(block.piece.kind, PieceKind::Figure(_)))
@@ -366,18 +385,26 @@ fn read_exercise(
         match entry {
             // Steps in the same section as the question are in its text.
             Some(entry) if entry.source.end <= work => entry.text.clone(),
-            _ => question
-                .iter()
-                .find_map(|piece| match &piece.kind {
-                    PieceKind::Text(text) => Some(text.clone()),
+            _ => {
+                let texts = question.iter().filter_map(|piece| match &piece.kind {
+                    PieceKind::Text(text) => Some(text),
                     _ => None,
-                })
-                .or_else(|| Some(first_heading?.text()?.to_string()))
-                .unwrap_or_default(),
+                });
+                // What only stands above the steps can say what they find.
+                let asked = match (&asked, task) {
+                    (Some(_), _) => texts.clone().next(),
+                    (None, Some(_)) => texts.clone().next_back(),
+                    (None, None) => None,
+                };
+                asked
+                    .cloned()
+                    .or_else(|| Some(first_heading?.text()?.to_string()))
+                    .unwrap_or_default()
+            }
         }
     };
 
-    let steps = group
+    let steps: Vec<Step> = group
         .iter()
         .map(|opening| {
             let first = &blocks[opening.block];
@@ -405,6 +432,16 @@ fn read_exercise(
             )
         })
         .collect();
+    // A question may say what is to be shown, and other words above the steps may not.
+    if asked.is_none() && task.is_none() {
+        let found = steps.iter().flat_map(|step| results(&step.worked));
+        let found = found.collect::<Vec<_>>();
+        question.retain(|piece| match &piece.kind {
+            PieceKind::Text(text) => !tells(text, &found),
+            PieceKind::Formula(latex) => !formula_tells(latex, &found),
+            _ => true,
+        });
+    }
     Exercise {
         question,
         question_figure,
@@ -446,7 +483,7 @@ fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) ->
         asides.push((quote, kind, clue));
     }
     let clue_end = |clue: &Clue| clue.body.last().map_or(0, last_place);
-    let clue = asides
+    let mut clue = asides
         .iter()
         .position(|(_, kind, _)| is_clue(kind))
         .map(|index| asides.remove(index).2);
@@ -470,6 +507,21 @@ fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) ->
             .flat_map(|(_, _, aside)| aside.body)
             .collect();
     }
+    // Words before the result, or a clue, that say it wait for it as well.
+    let found = results(&worked);
+    let tells_it = |piece: &Piece| match &piece.kind {
+        PieceKind::Text(text) => tells(text, &found),
+        PieceKind::Formula(latex) => formula_tells(latex, &found),
+        _ => false,
+    };
+    if let Some(from) = say.iter().position(tells_it) {
+        worked.splice(0..0, say.split_off(from));
+    }
+    if let Some(told) =
+        clue.take_if(|clue| tells(&clue.title, &found) || clue.body.iter().any(tells_it))
+    {
+        worked.extend(told.body);
+    }
     let figure = say.iter().find_map(figure);
     say.retain(is_text);
 
@@ -482,7 +534,7 @@ fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) ->
         .max(clue.as_ref().map_or(0, clue_end));
     Step {
         label: opening.label.clone(),
-        title: opening.title.clone(),
+        title: without_results(&opening.title, &found),
         ask,
         range: first.start()..end,
         say,

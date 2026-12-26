@@ -364,7 +364,6 @@ fn a_letter_that_is_not_explained_is_not_guessed() {
         "$P$ is the load? $P$",
         "Suppose $P$ is the load.",
         "Beside $P$ is the load of the beam.",
-        "$P = 3$ is the load, so $P$ counts.",
         "$P$ is the same as before.",
         "$P$ is the first to vanish. $P$",
         "$P$ is the quantity we want. $P$",
@@ -385,6 +384,80 @@ fn a_letter_that_is_not_explained_is_not_guessed() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_value_in_the_note_answers() {
+    for (text, words) in [
+        (
+            "Find $s$ with $a = 1/\\sqrt{2}$:\n\n$$\ns = k a\n$$",
+            "is $1/\\sqrt{2}$",
+        ),
+        ("$$\ns = k a\n$$\n\nwhere $a = b / c$.", "is $b / c$"),
+        (
+            "The bar has $L = 2$ m and $a = 0.3$ m.\n\n$$\ns = k a\n$$",
+            "is $0.3$ m",
+        ),
+        (
+            "- $k = 4, a = 2^{x = 1}$\n\n$$\ns = k a\n$$",
+            "is $2^{x = 1}$",
+        ),
+        ("Here $a = 3$. Again $a = 3$.\n\n$$\ns = k a\n$$", "is $3$"),
+        // What is nearer counts, and words come first.
+        (
+            "Here $a = 3$.\n\n## Later\n\nNow $a = 4$.\n\n$$\ns = k a\n$$",
+            "is $4$",
+        ),
+        (
+            "Here $a = 3$ and $a$ is the arm.\n\n$a$ is the arm.\n\n$$\ns = k a\n$$",
+            "is the arm",
+        ),
+    ] {
+        let reading = Reading::new(text.into(), None);
+        assert_eq!(
+            says(&reading, "a", "s = k").as_deref(),
+            Some(words),
+            "{text}"
+        );
+    }
+    for text in [
+        "At $a = 3$ it stops.",
+        "It stops for $b = 1$ and $a = 3$.",
+        "Then $a = 3$ at the wall.",
+        "If $a = 3$ it stops.",
+        "Is $a = 3$?",
+        "Here $a = 3$. There $a = 4$.",
+        "So $a^2 = 3$ and $2 a = 3$ and $a = a + b$.",
+        "> [!warning] Mistake\n> $a = 3$",
+        // Along such a sign one goes, and it is at `L` for a moment only.
+        "With $a = L$ in $w(a) = 1$ it is short.",
+        "With $a = L$ in $\\frac{\\partial w}{\\partial a}$ it is short.",
+        "With $a = L$ in $\\int w \\, da$ it is short.",
+    ] {
+        let note = format!("{text}\n\n$$\ns = k a\n$$");
+        let reading = Reading::new(note, None);
+        let (sign, at) = sign(&reading, "a", "s = k");
+        assert_eq!(reading.answer(&sign, at), Reply::Silent, "{text}");
+    }
+}
+
+#[test]
+fn a_value_counts_in_its_exercise_and_above_the_sheet() {
+    let note = "## Exercise 1\n\n### Given\n\n$a = 3$\n\n### Step 1\n\n$b = 5$\n\n### Step 2\n\n\
+                $$\ns = b a\n$$\n\n## Exercise 2\n\n$$\nr = b a\n$$\n";
+    let reading = Reading::new(note.into(), None);
+    assert_eq!(says(&reading, "a", "s = b").as_deref(), Some("is $3$"));
+    let (b, at) = sign(&reading, "b", "s = b");
+    assert!(matches!(reading.answer(&b, at), Reply::Elsewhere(_)));
+    for tex in ["a", "b"] {
+        let (other, at) = sign(&reading, tex, "r = b");
+        assert_eq!(reading.answer(&other, at), Reply::Silent, "{tex}");
+    }
+    let below = "$$\ns = k a\n$$\n\nIn the end $a = 7$.\n";
+    let reading = Reading::new(below.into(), None);
+    let (a, at) = sign(&reading, "a", "s = k");
+    let sheet = below.find("In the end").expect("the end");
+    assert_eq!(reading.above_sheet(&a, at, sheet), None);
 }
 
 /// A sign that is used for something else too, in whatever words.

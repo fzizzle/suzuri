@@ -33,6 +33,36 @@ struct Picture {
     path: SharedString,
 }
 
+/// The signs of a formula in two pictures as large as the whole: those that a layer has lit, and
+/// the rest.
+#[derive(Clone, Debug)]
+pub struct LitPart {
+    rest: Picture,
+    lit: Picture,
+}
+
+impl LitPart {
+    pub fn new(rest: String, lit: String) -> Self {
+        Self {
+            rest: Picture::new(rest),
+            lit: Picture::new(lit),
+        }
+    }
+
+    /// What the window calls its pictures, to throw them away.
+    pub fn names(&self) -> impl Iterator<Item = SharedString> {
+        [&self.rest, &self.lit]
+            .into_iter()
+            .map(|picture| picture.path.clone())
+    }
+}
+
+impl PartialEq for LitPart {
+    fn eq(&self, other: &Self) -> bool {
+        self.rest.path == other.rest.path && self.lit.path == other.lit.path
+    }
+}
+
 #[derive(Debug)]
 struct ColorLayer {
     picture: Picture,
@@ -83,6 +113,17 @@ impl FormulaInk {
             let color = layer.color_on(&page).opacity(color.a);
             element.layer(&layer.picture.svg, color, layer.is_ground)
         })
+    }
+
+    /// The same with a part of it in the colour `lit`.
+    pub(crate) fn element_with(&self, part: &LitPart, color: Hsla, lit: Hsla, cx: &App) -> Svg {
+        let has_own_colors = !self.colors.is_empty() || self.frame.is_some();
+        let element = if has_own_colors {
+            self.element(color, cx)
+        } else {
+            svg().data(&part.rest.svg).text_color(color)
+        };
+        element.layer(&part.lit.svg, lit, false)
     }
 
     pub(crate) fn paint(

@@ -3,6 +3,7 @@
 //! the same dots as the page's own picture.
 
 use std::{
+    collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
     sync::Arc,
@@ -12,12 +13,27 @@ use gpui::{
     App, Bounds, Hsla, Pixels, Point, SharedString, TransformationMatrix, Window, fill, point, px,
     size,
 };
-use markdown_live_preview::FormulaOnPage;
+use markdown_live_preview::{FormulaOnPage, LitFormula, LitPart};
 use math_render::{Area, MathStyle, MathTheme, Pieces};
+use multi_buffer::Anchor;
 use suzuri_study::Formula;
 use util::ResultExt as _;
 
 use crate::read::Sign;
+
+/// A sign as it is lit on the page.
+#[derive(Clone, Debug)]
+pub(crate) struct Meant {
+    pub key: String,
+    /// Where it stands in the note with the same meaning.
+    pub places: HashSet<usize>,
+}
+
+impl Meant {
+    pub fn is(&self, sign: &Sign) -> bool {
+        sign.key == self.key && self.places.contains(&sign.range.start)
+    }
+}
 
 /// A formula cut at its signs.
 pub(crate) struct Cut {
@@ -209,10 +225,28 @@ impl Cut {
             .and_then(|(_, mark)| self.signs.get(mark))
     }
 
+    /// A formula in the text with one sign lit, or `None` without that sign.
+    pub fn light_in_text(&self, meant: &Meant, start: Anchor) -> Option<LitFormula> {
+        let is_lit = self.lit_pieces(|sign| meant.is(sign));
+        let (lit, rest): (Vec<_>, Vec<_>) = (0..is_lit.len()).partition(|piece| is_lit[*piece]);
+        if lit.is_empty() {
+            return None;
+        }
+        let whole = Area {
+            left_em: 0.,
+            top_em: 0.,
+            right_em: self.pieces.width_em,
+            bottom_em: self.pieces.height_em + self.pieces.depth_em,
+        };
+        let svg = |pieces: &[usize]| self.pieces.svg(pieces, whole);
+        let part = (!rest.is_empty()).then(|| LitPart::new(svg(&rest), svg(&lit)));
+        Some(LitFormula { start, part })
+    }
+
     /// The formula with one sign in the colour `lit`, or `None` without that sign.
     pub fn light(
         &self,
-        key: &str,
+        meant: &Meant,
         picture: Bounds<Pixels>,
         scale: f32,
         paper: Hsla,
@@ -220,7 +254,7 @@ impl Cut {
         lit: Hsla,
     ) -> Option<Lit> {
         let placed = Placed::new(&self.pieces, picture, scale);
-        let is_lit = self.lit_pieces(key);
+        let is_lit = self.lit_pieces(|sign| meant.is(sign));
         let (meant, rest): (Vec<_>, Vec<_>) = (0..is_lit.len()).partition(|piece| is_lit[*piece]);
         if meant.is_empty() {
             return None;
@@ -245,10 +279,10 @@ impl Cut {
         })
     }
 
-    /// Which pieces the sign with this key is made of.
-    pub fn lit_pieces(&self, key: &str) -> Vec<bool> {
+    /// Which pieces the signs that are wanted are made of.
+    pub fn lit_pieces(&self, is_wanted: impl Fn(&Sign) -> bool) -> Vec<bool> {
         let wanted = (self.marks.iter().zip(&self.signs))
-            .filter(|(_, sign)| sign.key == key)
+            .filter(|(_, sign)| is_wanted(sign))
             .map(|(mark, _)| mark)
             .collect::<Vec<_>>();
         // A piece is told by the smallest sign it is in, and that can be a part of the wanted one.

@@ -272,3 +272,118 @@ fn test_what_shows_before_the_result() {
     assert_eq!(draw.figure, None);
     assert_eq!(texts(&draw.worked), ["figure"]);
 }
+
+#[test]
+fn test_a_box_above_the_steps_is_not_what_is_asked() {
+    // Nothing here is under a heading that says "Question".
+    let note = indoc! {r"
+        # A hanging chain
+
+        Two links of length $a$ carry a load $P$.
+
+        Find the pull in each link and the movement of the lower end.
+
+        ## Solution
+
+        > [!info] Formulas used
+        > **Straight link:** no load along it, so the pull is the same everywhere.
+
+        ### Step 1: Choose the pull
+
+        Nothing pulls on a link between its ends:
+
+        $$
+        \frac{\mathrm{d}N}{\mathrm{d}x} = 0 \;\Rightarrow\; N = P
+        $$
+
+        ### Step 2: Add up
+
+        $$
+        u = \frac{2 P a}{E A}
+        $$
+    "};
+    let exercise = exercises(note).remove(0);
+    for step in &exercise.steps {
+        assert_eq!(
+            step.ask,
+            "Find the pull in each link and the movement of the lower end."
+        );
+    }
+    assert_eq!(
+        texts(&exercise.question),
+        [
+            "Two links of length $a$ carry a load $P$.",
+            "Find the pull in each link and the movement of the lower end."
+        ]
+    );
+    // Without a task the chapter is named, and nothing it tells.
+    let note = note.replace("Find the pull in each link and", "The chain is still. Mind");
+    let note = note.replace("> [!info] Formulas used\n> **Straight link:** no", "No");
+    let exercise = exercises(&note).remove(0);
+    assert_eq!(exercise.steps[0].ask, "Solution");
+}
+
+#[test]
+fn test_a_result_shows_nowhere_before_it_is_asked_for() {
+    let note = indoc! {r"
+        # Hanging rod
+
+        ## Solution
+
+        In short, $u = \frac{P L}{E A}$ at the end. The rod has the section $A$.
+
+        ### Step 1: Integrate the strain, $u = \frac{P L}{E A}$
+
+        The strain is the same everywhere.
+
+        This gives $u = \frac{PL}{EA}$, since the wall holds:
+
+        > [!tip] The end
+        > It moves by $u = \frac{P L}{E A}$.
+
+        $$
+        \begin{aligned}
+        u &= \int_0^L \varepsilon \,\mathrm{d}x \\
+          &= \boxed{\frac{P L}{E A}}
+        \end{aligned}
+        $$
+    "};
+    let exercise = exercises(note).remove(0);
+    let step = &exercise.steps[0];
+    assert_eq!(step.ask, "Solution");
+    assert_eq!(step.title, "Integrate the strain, $u$");
+    assert_eq!(texts(&step.say), ["The strain is the same everywhere."]);
+    assert_eq!(step.clue, None);
+    assert_eq!(texts(&exercise.question), Vec::<&str>::new());
+    let worked = texts(&step.worked);
+    assert_eq!(
+        worked[0],
+        r"This gives $u = \frac{PL}{EA}$, since the wall holds:"
+    );
+    assert_eq!(worked.last(), Some(&r"It moves by $u = \frac{P L}{E A}$."));
+}
+
+#[test]
+fn test_a_step_keeps_what_only_looks_like_its_result() {
+    let note = indoc! {r"
+        ## Question
+
+        Show that $v = 3$ m/s.
+
+        ### Step 1: Divide by $t = 2$
+
+        The way is $s = 6$ and there are $n = 3$ carts:
+
+        $$
+        v = \frac{s}{t} = 3
+        $$
+    "};
+    let step = exercises(note).remove(0).steps.remove(0);
+    // The question may say what is to be shown.
+    assert_eq!(step.ask, "Show that $v = 3$ m/s.");
+    assert_eq!(step.title, "Divide by $t = 2$");
+    assert_eq!(
+        texts(&step.say),
+        ["The way is $s = 6$ and there are $n = 3$ carts:"]
+    );
+}

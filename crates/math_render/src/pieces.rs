@@ -448,7 +448,7 @@ fn may_be_argument(before: &str) -> bool {
         // The second argument after a first one without braces, as in `\frac12`.
         || before
             .strip_suffix(|character: char| character.is_ascii_alphanumeric())
-            .is_some_and(is_command)
+            .is_some_and(|before| is_command(before.trim_end()))
 }
 
 /// Keeps what the colour of a mark would take with it, or be taken by: a colour
@@ -718,6 +718,8 @@ pub(crate) mod tests {
         r"⟨M_{max}⟩ = \frac{⟨⟨q⟩ L^2⟩}{8}",
         r"x^⟨2⟩ + y_⟨i⟩^⟨n⟩",
         r"\frac⟨1⟩⟨2⟩ m v^2",
+        r"⟨y⟩ = \frac ⟨F⟩⟨k⟩ + ⟨a⟩",
+        r"\tfrac ⟨F⟩ ⟨k⟩",
         r"\tfrac{⟨\pi⟩}{4} ⟨d_1⟩^2",
         r"⟨a⟩ ⟨+⟩ ⟨b⟩ ⟨=⟩ ⟨c⟩",
         r"\sqrt{⟨x⟩^2 + ⟨y^2⟩}",

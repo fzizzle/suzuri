@@ -18,7 +18,7 @@ use theme::ActiveTheme as _;
 
 use crate::{
     AskHere, Confirm, Erase, LookThere, NextSign, OpenChat, PreviousSign, PutAway,
-    asked::{COME, GIVE_WAY, NoteAsked, Question, Stage, THREAD, lasting},
+    asked::{COME, GIVE_WAY, NoteAsked, Question, Stage, THREAD, lasting, place_of_cut},
     light::Lit,
     motion::gently,
 };
@@ -140,6 +140,9 @@ impl NoteAsked {
         let mut box_at = None;
         let mut moves = false;
         let mut painted = Vec::new();
+        if !self.uncut_on_page(editor, cx).is_empty() {
+            self.cut_formulas(editor, cx);
+        }
         let is_open = self.question.is_some();
         if let Some(question) = &mut self.question
             && question.visit.is_none()
@@ -358,9 +361,10 @@ impl NoteAsked {
         window: &Window,
         cx: &App,
     ) -> Vec<Lit> {
-        let Some(key) = question.lit.as_ref() else {
+        let Some(meant) = question.lit.as_ref() else {
             return Vec::new();
         };
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
         let colors = cx.theme().colors();
         let (ink, lit) = (colors.editor_foreground, colors.text_accent);
         formulas_on_page(editor, cx)
@@ -368,9 +372,10 @@ impl NoteAsked {
             // The sheet lies on the rest of the others.
             .filter(|formula| formula.rows_shown >= formula.rows.len())
             .filter_map(|formula| {
-                let cut = self.cuts.get(&formula.source)?.as_ref()?;
+                let place = place_of_cut(&formula, &snapshot);
+                let cut = self.cuts.get(&place)?.as_ref()?;
                 let scale = window.scale_factor();
-                cut.light(key, formula.picture, scale, formula.paper, ink, lit)
+                cut.light(meant, formula.picture, scale, formula.paper, ink, lit)
             })
             .collect()
     }
@@ -497,8 +502,8 @@ impl NoteAsked {
             .on_action(cx.listener(|note, _: &editor::actions::Redo, _, cx| {
                 note.undo_typing(true, cx);
             }))
-            .on_action(cx.listener(|note, _: &NextSign, _, cx| note.turn(1, cx)))
-            .on_action(cx.listener(|note, _: &PreviousSign, _, cx| note.turn(-1, cx)))
+            .on_action(cx.listener(|note, _: &NextSign, window, cx| note.turn(1, window, cx)))
+            .on_action(cx.listener(|note, _: &PreviousSign, window, cx| note.turn(-1, window, cx)))
             .on_action(cx.listener(|note, _: &Confirm, window, cx| note.enter(window, cx)))
             .on_action(cx.listener(|note, _: &Erase, _, cx| note.erase(cx)))
             .on_action(cx.listener(|note, _: &LookThere, window, cx| {

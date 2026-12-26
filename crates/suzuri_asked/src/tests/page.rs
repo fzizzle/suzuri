@@ -14,15 +14,17 @@ use language::{Capability, Language, LanguageConfig};
 use markdown_live_preview::{
     chosen_row, covered_from, formulas_on_page, reading::ToggleReadingMode,
 };
+use multi_buffer::ToOffset as _;
 use pretty_assertions::assert_eq;
 use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
+use suzuri_study::BEFORE_YES;
 use util::path;
 use workspace::{MultiWorkspace, OpenOptions};
 
 use crate::{
-    asked::{AskedAddon, HOLD, NoteAsked, Stage},
+    asked::{AskedAddon, HOLD, NoteAsked, Stage, place_of_cut},
     read::Answer,
 };
 
@@ -1171,11 +1173,14 @@ async fn the_whole_derivative_is_lit_with_its_letters(cx: &mut TestAppContext) {
     let (whole, letter) = desk.cx.read(|cx| {
         let asked = asked.read(cx);
         let drawn = formulas_on_page(&note, cx).remove(0);
-        let cut = asked.cuts[&drawn.source].clone().expect("it can be cut");
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let place = place_of_cut(&drawn, &snapshot);
+        let cut = asked.cuts[&place].clone().expect("it can be cut");
         let question = asked.question.as_ref().expect("a question");
-        let key = question.lit.clone().expect("the whole is lit");
-        assert_eq!(key, r"\frac{d^2M}{dx^2}");
-        (cut.lit_pieces(&key), cut.lit_pieces("M"))
+        let meant = question.lit.clone().expect("the whole is lit");
+        assert_eq!(meant.key, r"\frac{d^2M}{dx^2}");
+        let whole = cut.lit_pieces(|sign| meant.is(sign));
+        (whole, cut.lit_pieces(|sign| sign.key == "M"))
     });
     // d, 2, M, the line, d, x and 2, and then "= - q".
     assert_eq!(
@@ -1416,4 +1421,160 @@ async fn the_side_arrows_turn_between_signs(cx: &mut TestAppContext) {
     assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
     desk.keys("escape");
     assert!(desk.has_keys());
+}
+
+/// Two springs one after the other, in one exercise and then in another.
+const SPRINGS: &str = indoc! {r"
+    # Springs
+
+    ## Exercise 1
+
+    Find $s_2$ from the two rows with $c = 1/\sqrt{3}$, where $k$ is the stiffness of the spring.
+
+    $$
+    k \begin{bmatrix} 1 & -c \\ -c & 3 \end{bmatrix} \begin{Bmatrix} s_1 \\ s_2 \end{Bmatrix} = \begin{Bmatrix} F \\ 0 \end{Bmatrix}
+    $$
+
+    Divide by $k$:
+
+    $$
+    s_1 = \frac Fk + c\,s_2
+    $$
+
+    Since $c^2 = 1/3$ and $\frac{k}{k} = 1$:
+
+    $$
+    s_2 = \frac{cF}{k}
+    $$
+
+    > [!note] In words
+    > The share $k/2$ goes to one side.
+
+    ## Exercise 2
+
+    Here $k$ is the wave number.
+
+    $$
+    s_1 = \frac{F}{k}
+    $$
+"};
+
+/// What is lit: how many signs of each formula on a line of its own, and the formulas in the text,
+/// with whether all of it is.
+fn lit_on_page(desk: &mut Desk) -> (Vec<usize>, Vec<(String, bool)>) {
+    desk.draw();
+    let asked = desk.asked();
+    let note = desk.note.clone();
+    desk.cx.read(|cx| {
+        let asked = asked.read(cx);
+        let question = asked.question.as_ref().expect("a question");
+        let meant = question.lit.as_ref().expect("a sign is lit");
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let rows = formulas_on_page(&note, cx)
+            .into_iter()
+            .map(|drawn| {
+                let cut = asked.cuts[&place_of_cut(&drawn, &snapshot)].as_ref();
+                let is_lit = cut
+                    .expect("it can be cut")
+                    .lit_pieces(|sign| meant.is(sign));
+                is_lit.into_iter().filter(|is_lit| *is_lit).count()
+            })
+            .collect();
+        let text = snapshot.text();
+        let in_text = asked
+            .lit_in_text(&note, cx)
+            .into_iter()
+            .map(|lit| {
+                let from = &text[lit.start.to_offset(&snapshot).0 + 1..];
+                let formula = from.split('$').next().expect("a formula");
+                (formula.to_string(), lit.part.is_none())
+            })
+            .collect();
+        (rows, in_text)
+    })
+}
+
+#[gpui::test]
+async fn a_sign_is_lit_wherever_it_means_the_same(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, SPRINGS, "{}").await;
+    desk.cx.simulate_resize(size(px(1252.), px(1600.)));
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? k enter");
+    let (rows, in_text) = lit_on_page(&mut desk);
+    assert_eq!(rows, [1, 1, 1, 0]);
+    let in_text = in_text
+        .iter()
+        .map(|(formula, is_whole)| (formula.as_str(), *is_whole))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        in_text,
+        [
+            ("k", true),
+            ("k", true),
+            (r"\frac{k}{k} = 1", false),
+            ("k/2", false)
+        ]
+    );
+    // What the note says nothing of is lit in its own exercise.
+    desk.keys("escape ? c enter");
+    let (rows, in_text) = lit_on_page(&mut desk);
+    assert_eq!(rows, [2, 1, 1, 0]);
+    let in_text = in_text.iter().map(|(formula, _)| formula.as_str());
+    let in_text = in_text.collect::<Vec<_>>();
+    assert_eq!(in_text, [r"c = 1/\sqrt{3}", "c^2 = 1/3"]);
+}
+
+#[gpui::test]
+async fn a_formula_that_comes_into_sight_is_lit_too(cx: &mut TestAppContext) {
+    let far = SPRINGS.replace(
+        "Divide by",
+        &format!("{}Divide by", "Words.\n\n".repeat(40)),
+    );
+    let mut desk = Desk::open_with(cx, &far, "{}").await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? k enter");
+    let (rows, _) = lit_on_page(&mut desk);
+    assert_eq!(rows, [1]);
+    let comes_at = (1..12).map(|step| 8. * step as f64).find(|y| {
+        desk.note.update_in(desk.cx, |note, window, cx| {
+            note.set_scroll_position(point(0., *y), window, cx);
+        });
+        let (rows, _) = lit_on_page(&mut desk);
+        !rows.is_empty() && desk.scrolled() > 40.
+    });
+    assert!(comes_at.is_some());
+    let (rows, _) = lit_on_page(&mut desk);
+    assert_eq!(rows[0], 1);
+}
+
+#[gpui::test]
+async fn a_value_beside_the_row_is_an_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, SPRINGS, "{}").await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? c enter");
+    assert_eq!(desk.answer(), answered("c", r"is $1/\sqrt{3}$"));
+    assert!(desk.is_shown("asked-from"));
+}
+
+#[gpui::test]
+async fn staying_at_a_sign_brings_its_answer(cx: &mut TestAppContext) {
+    let names = r#"{ "study": 1, "list": ["M  bending moment"] }"#;
+    let mut desk = Desk::open_with(cx, BEAM, names).await;
+    desk.keys("? tab");
+    assert!(!desk.is_shown("asked-general"), "one may go on");
+    desk.wait(BEFORE_YES);
+    assert!(desk.is_shown("asked-general") && desk.is_shown("asked-from"));
+    let before = desk.text();
+    // An Enter that was on its way asks and keeps nothing.
+    desk.keys("shift-tab");
+    desk.wait(BEFORE_YES);
+    assert_eq!(desk.answer(), answered("M", "bending moment"));
+    desk.keys("enter");
+    assert_eq!(desk.text(), before);
+    desk.wait(BEFORE_YES);
+    desk.keys("enter");
+    assert_ne!(desk.text(), before);
 }
