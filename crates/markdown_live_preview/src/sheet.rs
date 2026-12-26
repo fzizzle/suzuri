@@ -355,7 +355,7 @@ fn lay(
         // Closing the question can give the note its scroll position back.
         let note = cx.entity();
         window.defer(cx, move |window, cx| {
-            page_layer::close_question(&note, window, cx)
+            page_layer::prepare_for_study(&note, window, cx)
         });
         keep_selections_before(editor, from, window, cx);
         // The edge of the sheet marks the place now.

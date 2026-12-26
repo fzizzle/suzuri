@@ -319,6 +319,30 @@ fn clean_title(title: &str) -> String {
 
 // --- What a step holds ---
 
+/// A marked answer can follow the prompt in the very same paragraph.
+fn before_answer(text: &str) -> &str {
+    for (index, letter) in text.char_indices() {
+        if !matches!(letter, 'A' | 'a' | 'R' | 'r' | 'S' | 's') {
+            continue;
+        }
+        let before = text[..index].trim_end_matches(['*', '_']);
+        if !before.is_empty()
+            && !before.ends_with('\n')
+            && !before.trim_end().ends_with(['.', '?', '!'])
+        {
+            continue;
+        }
+        let Some((word, _)) = text[index..].split_once(':') else {
+            break;
+        };
+        let word = word.trim_end_matches(['*', '_', ' ']).to_lowercase();
+        if matches!(word.as_str(), "answer" | "réponse" | "solution") {
+            return before.trim_end();
+        }
+    }
+    text
+}
+
 fn read_exercise(
     blocks: &[Block],
     group: &[Opening],
@@ -353,7 +377,7 @@ fn read_exercise(
             && block.start() >= before
             && block.heading.is_none()
             && block.quotes.is_empty()
-            && block.text().is_some_and(asks)
+            && block.text().is_some_and(|text| asks(before_answer(text)))
     });
     let told = match (&asked, task, first_heading) {
         (Some(asked), _, _) => asked.start..asked.end.min(work),
@@ -381,6 +405,13 @@ fn read_exercise(
         .filter(|block| !matches!(block.piece.kind, PieceKind::Figure(_)))
         .map(|block| without_callout_mark(block))
         .collect::<Vec<_>>();
+    question.retain_mut(|piece| {
+        if let PieceKind::Text(text) = &mut piece.kind {
+            text.truncate(before_answer(text).len());
+            return !text.is_empty();
+        }
+        true
+    });
     let question_figure = blocks
         .iter()
         .filter(|block| (told.start..work).contains(&block.start()))
@@ -393,7 +424,7 @@ fn read_exercise(
         });
         match entry {
             // Steps in the same section as the question are in its text.
-            Some(entry) if entry.source.end <= work => entry.text.clone(),
+            Some(entry) if entry.source.end <= work => before_answer(&entry.text).to_string(),
             _ => {
                 let texts = question.iter().filter_map(|piece| match &piece.kind {
                     PieceKind::Text(text) => Some(text),
@@ -413,7 +444,7 @@ fn read_exercise(
         }
     };
 
-    let steps: Vec<Step> = group
+    let mut steps: Vec<Step> = group
         .iter()
         .flat_map(|opening| {
             let first = &blocks[opening.block];
@@ -441,6 +472,26 @@ fn read_exercise(
             )
         })
         .collect();
+    // A title can be shared by several tasks. An early hint or sentence can also
+    // give away what the student is still to find in a later step.
+    let mut later = Vec::new();
+    for step in steps.iter_mut().rev() {
+        let own = results(&step.worked);
+        later.retain(|result| !own.contains(result));
+        if !later.is_empty() {
+            step.title = without_results(&step.title, &later);
+            let safe = |piece: &Piece| match &piece.kind {
+                PieceKind::Text(text) => !tells(text, &later),
+                PieceKind::Formula(latex) => !formula_tells(latex, &later),
+                _ => true,
+            };
+            step.say.retain(safe);
+            step.worked.retain(|piece| !is_text(piece) || safe(piece));
+            step.clue
+                .take_if(|clue| tells(&clue.title, &later) || !clue.body.iter().all(safe));
+        }
+        later.extend(own);
+    }
     // A question may say what is to be shown, and other words above the steps may not.
     if asked.is_none() && task.is_none() {
         let found = steps.iter().flat_map(|step| results(&step.worked));

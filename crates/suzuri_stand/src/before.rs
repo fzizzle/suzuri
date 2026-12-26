@@ -37,10 +37,10 @@ const NOT_GIVEN: [&str; 16] = [
     "exemple",
 ];
 /// Units that can stand behind a formula and not in it: "$L = 4$ m".
-const UNITS: [&str; 40] = [
-    "m", "mm", "cm", "km", "µm", "μm", "s", "ms", "min", "h", "kg", "g", "t", "N", "kN", "MN",
-    "Pa", "kPa", "MPa", "GPa", "bar", "J", "kJ", "MJ", "W", "kW", "MW", "K", "°C", "°", "%", "rad",
-    "mol", "V", "A", "Hz", "L", "l", "Ω", "rpm",
+const UNITS: [&str; 45] = [
+    "Nm", "kNm", "MNm", "Nmm", "hPa", "m", "mm", "cm", "km", "µm", "μm", "s", "ms", "min", "h",
+    "kg", "g", "t", "N", "kN", "MN", "Pa", "kPa", "MPa", "GPa", "bar", "J", "kJ", "MJ", "W", "kW",
+    "MW", "K", "°C", "°", "%", "rad", "mol", "V", "A", "Hz", "L", "l", "Ω", "rpm",
 ];
 
 /// What a piece of the note says that a sign is.
@@ -116,7 +116,7 @@ pub(crate) struct NeededHere {
 }
 
 pub(crate) struct Given {
-    pub sign: String,
+    pub left: Left,
     /// Markdown.
     pub line: String,
 }
@@ -399,7 +399,10 @@ impl<'a> Facts<'a> {
             .any(|(finds, later)| {
                 self.parts.is_same_problem(start, later.range.start)
                     && finds.iter().any(|found| {
-                        found.is(left) || found.signs == left.signs && !left.signs.is_empty()
+                        found.is(left)
+                            || left.place.is_none()
+                                && found.signs == left.signs
+                                && !left.signs.is_empty()
                     })
             })
     }
@@ -546,6 +549,18 @@ impl<'a> Facts<'a> {
             }
         }
         let tables = self.tables_for(step, &mut values, &own);
+        // `M(0)` in what it works out is another thing than the `M(x)` that it finds.
+        let written = said.iter().flat_map(|said| said.sides.iter().skip(1));
+        let written = written.map(|side| bare(side)).collect::<Vec<_>>();
+        for (at, fact) in self.facts.iter().enumerate() {
+            let place = bare(&fact.written);
+            if fact.left.place.is_some()
+                && written.iter().any(|side| side.contains(&place))
+                && self.is_ready(fact, step)
+            {
+                values.push(("", Some(at)));
+            }
+        }
         let mut chosen = values
             .iter()
             .filter_map(|(_, value)| *value)
@@ -561,7 +576,7 @@ impl<'a> Facts<'a> {
             .into_iter()
             .partition(|fact| self.is_given_line(&self.facts[*fact]));
         let given = given.into_iter().map(|fact| Given {
-            sign: self.facts[fact].left.signs.join(" "),
+            left: self.facts[fact].left.clone(),
             line: self.facts[fact].line(),
         });
         // What was found last is what the step is most about, if there is no room for all.

@@ -48,8 +48,10 @@ pub struct Lamp {
     pressed: Option<(Direction, usize)>,
     /// Whether the key for it is down.
     shows_printed: bool,
-    /// From 0 to 1, how much sheets and figures are as printed.
+    /// A PDF returns to white paper when the lamp goes out. A figure in a note
+    /// has white paper only while the reader asks to see it as printed.
     printed: f32,
+    card: f32,
     /// From 0 to 1, how much of the line at the foot is there.
     pub(crate) foot: f32,
     /// The theme it has set last.
@@ -186,6 +188,7 @@ impl Lamp {
                 pressed: None,
                 shows_printed: false,
                 printed: 0.,
+                card: 0.,
                 foot: 0.,
                 shone: None,
                 last_frame: None,
@@ -463,11 +466,18 @@ impl Lamp {
             Some(Motion::Hand { to, part, .. }) => part < 1. || self.at != to,
             Some(_) => true,
         };
-        moves || self.printed != self.printed_goal(cx) || self.foot != self.foot_goal()
+        moves
+            || self.printed != self.printed_goal(cx)
+            || self.card != self.card_goal()
+            || self.foot != self.foot_goal()
     }
 
     fn foot_goal(&self) -> f32 {
         if self.open.is_some() { 1. } else { 0. }
+    }
+
+    fn card_goal(&self) -> f32 {
+        if self.shows_printed { 1. } else { 0. }
     }
 
     /// Without the lamp a sheet is as printed, at night too.
@@ -506,11 +516,12 @@ impl Lamp {
         let foot_goal = self.foot_goal();
         let foot_lasts = if foot_goal > 0. { 0.26 } else { 0.2 };
         self.foot = towards(self.foot, foot_goal, foot_lasts);
-        let printed_goal = self.printed_goal(cx);
-        let printed_lasts = if printed_goal > 0. { 0.22 } else { 0.26 };
-        let printed = towards(self.printed, printed_goal, printed_lasts);
-        if self.printed != printed {
+        let fade = |from, to| towards(from, to, if to > 0. { 0.22 } else { 0.26 });
+        let printed = fade(self.printed, self.printed_goal(cx));
+        let card = fade(self.card, self.card_goal());
+        if self.printed != printed || self.card != card {
             self.printed = printed;
+            self.card = card;
             self.light_pictures(cx);
             cx.refresh_windows();
         }
@@ -650,7 +661,8 @@ impl Lamp {
 
     fn light_pictures(&self, cx: &mut Context<Self>) {
         let both = self.open.is_some() || self.motion.is_some();
-        let light = self.themes.pictures_at(self.shown_at(), self.printed, both);
+        let mut light = self.themes.pictures_at(self.shown_at(), self.printed, both);
+        light.card.a = self.card;
         lamp_pictures::set_light(Some(light), cx);
     }
 
@@ -693,6 +705,7 @@ impl Lamp {
         self.pressed = None;
         self.shows_printed = false;
         self.printed = 0.;
+        self.card = 0.;
         self.foot = 0.;
         self.last_frame = None;
     }

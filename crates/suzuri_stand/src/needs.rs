@@ -17,9 +17,10 @@ use suzuri_study::{Place, Shown, Study, entries_of, read};
 use crate::{
     before::{Facts, Given, Needed},
     results::{
-        Found, finds, formula_tells, inline_formulas, passes, results, says, sentence_at, tells,
+        Found, finds, formula_tells, inline_formulas, passes, results, says, sentence_at,
+        table_results, tells,
     },
-    statements::{Left, signs, starts_with_a_sign},
+    statements::{Left, is_same_value, signs, starts_with_a_sign},
     steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises},
 };
 
@@ -240,6 +241,9 @@ impl<'a> Answers<'a> {
         let step = self.first + step;
         need.with_result |= self.results.get(step).is_some_and(|found| need.says(found));
         let later = self.later(step);
+        if tells(&need.caption, &later) {
+            return None;
+        }
         if let NeedContent::Lines(lines) = &mut need.content {
             lines.retain(|line| !tells(line, &later));
             return (!lines.is_empty()).then_some(need);
@@ -274,6 +278,30 @@ impl<'a> Answers<'a> {
         })
     }
 
+    /// A sign used elsewhere as an unknown can have a value here. Check the
+    /// value and its unit in this question before trusting the second file.
+    fn is_given(&self, sign: &str, value: &str) -> bool {
+        let written = without_spaces(&format!("{sign}={}", value.replace('$', "")));
+        self.question.iter().any(|piece| match &piece.kind {
+            PieceKind::Text(text) => inline_formulas(text).iter().any(|(range, latex)| {
+                let formula = without_spaces(latex);
+                if formula == written {
+                    return true;
+                }
+                let unit = text[range.end..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default();
+                let unit = unit.trim_end_matches([',', '.', ';', ':']);
+                written
+                    .strip_prefix(&formula)
+                    .is_some_and(|rest| !rest.is_empty() && rest == unit)
+            }),
+            PieceKind::Formula(latex) => without_spaces(latex) == written,
+            _ => false,
+        })
+    }
+
     /// Whether a step of the note finds what this sign is. The file can have its value too, and
     /// then that is no given one.
     fn is_found(&self, sign: &str) -> bool {
@@ -303,16 +331,23 @@ impl<'a> Answers<'a> {
 
 impl Need {
     fn says(&self, results: &[Found]) -> bool {
-        match &self.content {
-            NeedContent::Formula(latex) => formula_tells(latex, results),
-            NeedContent::Lines(lines) => lines.iter().any(|line| tells(line, results)),
-            NeedContent::Table(rows) => rows.iter().flatten().any(|cell| tells(cell, results)),
-            // The file can say which formula the picture shows.
-            NeedContent::Picture(_) => match &self.key {
-                NeedKey::Formula(latex) => formula_tells(latex, results),
-                _ => false,
-            },
-        }
+        tells(&self.caption, results)
+            || match &self.content {
+                NeedContent::Formula(latex) => formula_tells(latex, results),
+                NeedContent::Lines(lines) => lines.iter().any(|line| tells(line, results)),
+                NeedContent::Table(rows) => {
+                    table_results(rows).iter().any(|cell| {
+                        results.iter().any(|result| {
+                            cell.left.is(&result.left) && is_same_value(&cell.value, &result.value)
+                        })
+                    }) || rows.iter().flatten().any(|cell| tells(cell, results))
+                }
+                // The file can say which formula the picture shows.
+                NeedContent::Picture(_) => match &self.key {
+                    NeedKey::Formula(latex) => formula_tells(latex, results),
+                    _ => false,
+                },
+            }
     }
 }
 
@@ -769,12 +804,14 @@ fn given(
     entries.retain(|entry| {
         study.names.get(*entry).is_some_and(|name| {
             let is_in_note = || {
-                let sign = Left::new(&name.written).signs.join(" ");
-                given.iter().any(|given| given.sign == sign)
+                let left = Left::new(&name.written);
+                given.iter().any(|given| given.left.is(&left))
             };
-            name.value.is_some()
-                && !name.written.starts_with('@')
-                && !answers.is_found(&name.written)
+            let is_given = |value: &String| {
+                !answers.is_found(&name.written) || answers.is_given(&name.written, value)
+            };
+            !name.written.starts_with('@')
+                && name.value.as_ref().is_some_and(is_given)
                 && !is_in_note()
         })
     });
@@ -790,21 +827,19 @@ fn given(
             None => format!("${}$ = {value}", name.written),
         })
     });
-    let signs = given
-        .iter()
-        .map(|given| given.sign.clone())
-        .collect::<Vec<_>>();
+    let lefts = given.iter().map(|given| given.left.clone());
+    let lefts = lefts.collect::<Vec<_>>();
     let mut lines = given
         .into_iter()
         .map(|given| given.line)
         .collect::<Vec<_>>();
     lines.extend(from_file);
     let meaning = |entry: usize| study.names.get(entry).map(|name| name.means.clone());
-    let only = match (signs.as_slice(), entries.as_slice()) {
+    let only = match (lefts.as_slice(), entries.as_slice()) {
         ([], []) => return None,
         ([], [only]) => meaning(*only),
         ([only], []) => {
-            let is_it = |name: &&suzuri_study::Name| Left::new(&name.written).is_only(only);
+            let is_it = |name: &&suzuri_study::Name| Left::new(&name.written).is(only);
             let name = study.names.iter().find(is_it);
             name.map(|name| name.means.clone())
         }
