@@ -8727,6 +8727,15 @@ fn cell_widths(
         widest.held = widest.held.max(run.held);
         widest.word = widest.word.max(run.word);
     }
+    // Give a short group such as a sign and its unit, or a list of
+    // signs, one line while all columns have room for it.
+    if widest.line <= look.text_size(cx) * 8.
+        && pieces
+            .iter()
+            .any(|piece| matches!(piece, CellPiece::Math { .. }))
+    {
+        widest.held = widest.line;
+    }
     widest
 }
 

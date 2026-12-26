@@ -237,3 +237,25 @@ async fn the_last_cells_padding_does_not_suggest_another_column(cx: &mut TestApp
         toggle_reading(&mut vault);
     }
 }
+
+#[gpui::test]
+async fn short_signs_and_units_stay_together_beside_a_wrapping_paragraph(cx: &mut TestAppContext) {
+    let words = "until the gauge is steady ".repeat(5);
+    let note = format!(
+        "Flow\n\n| $v$ (m/s) | $D$ (10$^3$ mm) | Readings | Procedure |\n| ---: | ---: | --- | --- |\n| 8 | 6 | $p$, $q$, $r$, $s_0$ | {words} |\n"
+    );
+    let mut vault = open(cx, &note).await;
+    for (first, last) in [
+        ("mdlp-cell-h-0-piece-0", "mdlp-cell-h-0-piece-1"),
+        ("mdlp-cell-h-1-piece-0", "mdlp-cell-h-1-piece-3"),
+        ("mdlp-cell-0-2-piece-0", "mdlp-cell-0-2-piece-6"),
+    ] {
+        let start = bounds(&mut vault, first);
+        let end = bounds(&mut vault, last);
+        assert!(
+            start.bottom() > end.top() && start.top() < end.bottom(),
+            "{first} {start:?}, {last} {end:?}"
+        );
+    }
+    assert!(vault.cx.debug_bounds("mdlp-more-right").is_none());
+}
