@@ -1132,10 +1132,15 @@ impl TheLine {
     }
 
     fn confirm_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(shown) = &self.wish else {
+        let Some(shown) = &mut self.wish else {
             return;
         };
         let deed = shown.wish.deed;
+        if (deed == wishes::RENAME || deed == wishes::DELETE) && shown.nothing.is_none() {
+            // The file can disappear between typing the command and pressing Enter.
+            shown.nothing = wishes::hindrance(deed, window, cx);
+            cx.notify();
+        }
         if shown.nothing.is_some() {
             // The next words are meant for the name field, never the note.
             if deed != wishes::RENAME {

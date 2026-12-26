@@ -878,3 +878,26 @@ async fn line_file_rename_in_a_relative_folder(cx: &mut TestAppContext) {
     );
     assert_eq!(text(&note, cx), NOTE);
 }
+
+#[gpui::test]
+async fn line_file_rename_when_the_note_vanishes_before_enter(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    key(LINUX.finds, cx);
+    cx.simulate_input("rename");
+    draw(cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    fs.remove_file(Path::new(path!("/folder/Kiln.md")), Default::default())
+        .await
+        .unwrap();
+    draw(cx);
+    key("enter", cx);
+    key("ctrl-a", cx);
+    cx.simulate_input("Bridge");
+    draw(cx);
+    assert_eq!(text(&note, cx), NOTE);
+    assert!(desk.line(cx));
+}
