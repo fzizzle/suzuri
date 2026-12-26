@@ -2243,6 +2243,16 @@ enum CellAlignment {
     Right,
 }
 
+impl CellAlignment {
+    fn side(self) -> gpui::TextAlign {
+        match self {
+            Self::Center => gpui::TextAlign::Center,
+            Self::Right => gpui::TextAlign::Right,
+            Self::Left | Self::None => gpui::TextAlign::Left,
+        }
+    }
+}
+
 impl TableStructure {
     /// All cell ranges in reading order, for Tab navigation.
     fn cells_in_order(&self) -> Vec<Range<Anchor>> {
@@ -6937,6 +6947,10 @@ fn start_cell_edit(
     }
 
     let is_header = structure.header.contains(&cell_range);
+    let side = structure
+        .position_where(|cell| cell == &cell_range)
+        .and_then(|(_, column)| structure.alignments.get(column))
+        .map(|alignment| alignment.side());
     let cell_editor = cx.new(|cx| {
         // Not a single line, which scrolls sideways and shows only the end of
         // what is written. Its line breaks are never made: Enter ends the cell.
@@ -6948,6 +6962,7 @@ fn start_cell_edit(
         if is_header {
             style.font_weight = Some(FontWeight::BOLD);
         }
+        style.text_align = side;
         editor.set_text_style_refinement(style);
         // A table escape is not a TeX command. Only a backslash the reader
         // puts back into this field can mean a double bar.
@@ -8496,11 +8511,7 @@ fn closes_before_digit(text: &str, close_end: usize) -> bool {
 /// only this puts the lines of a text that wraps where the column asks.
 fn aligned(style: &MarkdownStyle, alignment: CellAlignment) -> MarkdownStyle {
     let mut style = style.clone();
-    style.base_text_style.text_align = match alignment {
-        CellAlignment::Center => gpui::TextAlign::Center,
-        CellAlignment::Right => gpui::TextAlign::Right,
-        CellAlignment::Left | CellAlignment::None => gpui::TextAlign::Left,
-    };
+    style.base_text_style.text_align = alignment.side();
     style
 }
 

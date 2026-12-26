@@ -1345,6 +1345,25 @@ async fn undo_leaves_no_mark_on_another_row(cx: &mut TestAppContext) {
     assert_eq!(selected_unit(&mut vault), None);
 }
 
+/// The words stay where they are drawn when the cell is opened.
+#[gpui::test]
+async fn a_cell_is_written_on_the_side_it_is_drawn_on(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let wide = "a long heading above it";
+    let note = format!("top\n\n| {wide} | {wide} | {wide} |\n| --: | :-: | :-- |\n| 1 | 2 | 3 |\n");
+    set_note(&mut vault, &note);
+    for (selector, side) in [
+        ("mdlp-cell-0-0", gpui::TextAlign::Right),
+        ("mdlp-cell-0-1", gpui::TextAlign::Center),
+        ("mdlp-cell-0-2", gpui::TextAlign::Left),
+    ] {
+        click(&mut vault, selector);
+        let field = cell_editor(&mut vault);
+        let align = field.update_in(vault.cx, |field, _, cx| field.style(cx).text.text_align);
+        assert_eq!(align, side, "{selector}");
+    }
+}
+
 /// The grammar gives up at a row without a word, but the page below is no part of that row.
 #[gpui::test]
 async fn an_empty_row_leaves_the_page_below_drawn(cx: &mut TestAppContext) {
