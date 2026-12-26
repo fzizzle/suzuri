@@ -727,9 +727,12 @@ pub fn hint_words(
             window.prevent_default();
             cx.stop_propagation();
         })
-        .on_click(move |_, window, cx| {
+        .on_click(move |event, window, cx| {
             cx.stop_propagation();
-            act(window, cx);
+            // A double click must not also answer what its first half asked.
+            if event.click_count() == 1 {
+                act(window, cx);
+            }
         })
         .child(words.into())
 }
@@ -778,6 +781,8 @@ fn draw_sheet(
     let next = move |window: &mut Window, cx: &mut App| {
         note_to_uncover
             .update(cx, |editor, cx| {
+                // The page below does not hear this click, and the next key belongs to it.
+                window.focus(&editor.focus_handle(cx), cx);
                 sheet::uncover_next(editor, window, cx);
             })
             .ok();

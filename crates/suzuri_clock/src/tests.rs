@@ -3591,3 +3591,38 @@ async fn the_mouse_can_read_more_and_mark_an_answer_at_the_foot(cx: &mut TestApp
     click_words("exam-close", cx);
     assert!(!takes_exam(&note, cx));
 }
+
+/// The second half of a double click at the last question would bring the answers.
+#[gpui::test]
+async fn a_double_click_turns_one_page_and_gives_the_note_the_keys(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let double = |at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext| {
+        for click_count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button: gpui::MouseButton::Left,
+                position: at,
+                modifiers: gpui::Modifiers::none(),
+                click_count,
+            });
+            draw(cx);
+        }
+    };
+    let elsewhere = cx.update(|_, cx| cx.focus_handle());
+    cx.update(|window, cx| window.focus(&elsewhere, cx));
+    let at = note.read_with(cx, |note, _| note.last_bounds().expect("page").center());
+    double(at, cx);
+    assert!(page(&note, cx).contains("comes"));
+    assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+    let close = cx.debug_bounds("exam-close").expect("end").center();
+    double(close, cx);
+    assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+}

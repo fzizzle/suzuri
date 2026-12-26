@@ -1664,6 +1664,8 @@ impl ExamLayer {
         move |window, cx| {
             note.update(cx, |editor, cx| {
                 if exam(editor).is_some_and(|exam| exam.is_on_page && exam.press.is_none()) {
+                    // The page below does not hear this click, and the next key belongs to it.
+                    window.focus(&editor.focus_handle(cx), cx);
                     act(editor, window, cx);
                 }
             })
@@ -1764,9 +1766,12 @@ impl ExamLayer {
         let page = page
             .id("exam-page")
             .h(height)
-            .on_click(move |_, window, cx| {
+            .on_click(move |event, window, cx| {
                 cx.stop_propagation();
-                turn(window, cx);
+                // A double click would turn past a question, or bring the answers after the last.
+                if event.click_count() == 1 {
+                    turn(window, cx);
+                }
             });
         div()
             .size_full()
