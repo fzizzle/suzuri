@@ -1037,7 +1037,6 @@ fn go_to(desk: &Desk, words: &str, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: covering a step of one exercise uncovers those of another"]
 async fn test_a_cover_stays_when_another_exercise_is_covered(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
     go_to(&desk, "How long is the first", cx);
@@ -1053,7 +1052,45 @@ async fn test_a_cover_stays_when_another_exercise_is_covered(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: text from elsewhere moves the covers to a heading that reads the same"]
+async fn test_covers_of_two_exercises_are_uncovered_in_turn(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the first", cx);
+    cx.dispatch_action(CoverThisStep);
+    draw(cx);
+    go_to(&desk, "How long is the second", cx);
+    desk.lay(&[true; 2], cx);
+    let mended = |from: &str, to: &str, cx: &mut VisualTestContext| {
+        desk.note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one file");
+            buffer.update(cx, |buffer, cx| {
+                let at = buffer.text().rfind(from).expect("it is in the note");
+                buffer.edit([(at..at + from.len(), to)], None, cx);
+                buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+            });
+        });
+        draw(cx);
+    };
+    let kept = |cx: &mut VisualTestContext| {
+        let kept = kept_from_view(&desk, cx);
+        let steps = ["namely-1", "namely-2", "namely-3"];
+        steps.map(|step| kept.contains(step))
+    };
+    assert_eq!(kept(cx), [true; 3]);
+    mended("# Two bars", "# Both bars", cx);
+    assert_eq!(kept(cx), [true; 3]);
+    // The heading of the second reads otherwise now, and that of the first does not.
+    mended("## Exercise", "## Exercise B", cx);
+    assert_eq!(kept(cx), [true; 3]);
+    // The one that is being checked comes first.
+    tap("space", cx);
+    assert_eq!(kept(cx), [true, false, true]);
+    tap("space", cx);
+    assert_eq!(kept(cx), [true, false, false]);
+    tap("space", cx);
+    assert_eq!(kept(cx), [false; 3]);
+}
+
+#[gpui::test]
 async fn test_text_from_elsewhere_leaves_the_covers_on_their_exercise(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
     go_to(&desk, "How long is the second", cx);
