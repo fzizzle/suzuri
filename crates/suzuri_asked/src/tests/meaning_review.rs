@@ -256,3 +256,18 @@ fn a_named_index_does_not_send_the_other_meaning_of_its_letter() {
         question.context
     );
 }
+
+#[test]
+fn a_mark_on_a_function_does_not_take_a_different_meaning_from_the_list() {
+    let note = read(
+        "$R(t)$ is the radius of the circle.\n\n$$A=R(t)$$",
+        &["R  reaction at the wall"],
+    );
+    assert_eq!(answer(&note, "R(t)", 1), "is the radius of the circle");
+    let formula = note.study.formulas.last().unwrap();
+    for mark in formula.rows.iter().flat_map(|row| &row.marks) {
+        if let Some(entry) = mark.entry {
+            assert!(!note.study.names[entry].means.contains("reaction"));
+        }
+    }
+}

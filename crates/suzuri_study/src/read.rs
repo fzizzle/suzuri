@@ -495,7 +495,7 @@ fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
         let meanings = Meanings::without_values(note, &names, &formulas);
         for formula in &mut formulas {
             for row in &mut formula.rows {
-                keep_what_is_meant(row, &names[..listed], &meanings, note.len());
+                keep_what_is_meant(row, &names[..listed], &meanings, note);
             }
             formula.names = names_in(&formula.rows);
         }
@@ -527,7 +527,9 @@ fn names_in(rows: &[Row]) -> Vec<usize> {
 
 /// The list knows a sign by its letters, and the note can use these for something else. What is
 /// marked in the file's copy of the row stays.
-fn keep_what_is_meant(row: &mut Row, listed: &[Name], meanings: &Meanings, end: usize) {
+fn keep_what_is_meant(row: &mut Row, listed: &[Name], meanings: &Meanings, note: &str) {
+    let source = &note[row.range.clone()];
+    let signs = std::cell::OnceCell::new();
     let mut places = Vec::new();
     let mut kept: Vec<Mark> = Vec::new();
     for mut mark in std::mem::take(&mut row.marks) {
@@ -535,7 +537,22 @@ fn keep_what_is_meant(row: &mut Row, listed: &[Name], meanings: &Meanings, end: 
         let name = name.filter(|name| mark.found && !name.means.is_empty());
         let meaning = name.map(|name| {
             let key = signs::key(&name.written);
-            meanings.at(&key, mark.range.start, end, |_| true)
+            // The mark can stop at the letter of a function. Its argument
+            // may make it a different sign with a definition of its own.
+            let mut here = &key;
+            if note[mark.range.end..].trim_start().starts_with('(') {
+                let found = signs.get_or_init(|| signs::signs(source, &[]));
+                if let Some(function) = found.iter().find(|sign| {
+                    row.range.start + sign.range.start == mark.range.start
+                        && sign
+                            .key
+                            .strip_prefix(&key)
+                            .is_some_and(|rest| rest.starts_with('('))
+                }) {
+                    here = &function.key;
+                }
+            }
+            meanings.at(here, mark.range.start, note.len(), |_| true)
         });
         // The marks come from the outer to the inner ones.
         mark.inside = mark.inside.and_then(|around| places[around]);
