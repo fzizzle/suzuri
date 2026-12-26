@@ -557,7 +557,7 @@ async fn two_covers_do_not_hold_each_other_down(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_closed_exam_window_no_longer_covers_the_note(cx: &mut TestAppContext) {
+async fn a_closed_exam_window_leaves_no_cover_after_escape_in_the_other(cx: &mut TestAppContext) {
     let (desk, cx) = covering_desk(false, cx).await;
     let (note, path) = covered(&desk, Cover::Exam, "Closed", cx).await;
     let other = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
@@ -566,6 +566,18 @@ async fn a_closed_exam_window_no_longer_covers_the_note(cx: &mut TestAppContext)
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
+    let remaining = cx
+        .cx
+        .windows()
+        .into_iter()
+        .next()
+        .expect("remaining window");
+    let there = &mut VisualTestContext::from_window(remaining, &cx.cx);
+    assert!(!shown(&other, there).contains("walrus"));
+    focus_view(&other.upgrade().expect("remaining note"), there);
+    press("escape", there);
+    press("escape", there);
+    wait(500, there);
     assert!(
         other
             .update(cx, |note, cx| note.display_text(cx))

@@ -1004,7 +1004,16 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
     if is_under_way(editor) {
         return;
     }
-    let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
+    let Some(path) = path(editor, cx) else { return };
+    let Some(database) = ExamsDb::try_global(cx) else {
+        // Without a saved id we can follow a single live exam, but must
+        // never guess between independent exams of the same note.
+        if let Some(owner) = owner_beside(editor, cx, |_| true)
+            && let Some(live) = exam(owner.read(cx))
+            && owner_beside(editor, cx, |other| other.id != live.id).is_none()
+        {
+            follow_exam(editor, owner, window, cx);
+        }
         return;
     };
     let kept = cx.background_spawn(async move {
