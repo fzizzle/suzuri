@@ -1415,7 +1415,7 @@ fn note_key(item: &dyn ItemHandle, cx: &App) -> EntityId {
 
 fn note_name(item: &dyn ItemHandle, cx: &App) -> SharedString {
     let name = item.tab_content_text(0, cx);
-    [".md", ".markdown"]
+    [".md", ".qmd", ".markdown"]
         .iter()
         .find_map(|extension| name.strip_suffix(*extension))
         .map_or_else(|| name.clone(), |name| name.to_string().into())
