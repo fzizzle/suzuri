@@ -315,3 +315,10 @@ fn a_unit_is_not_sent_as_a_variable() {
     let question = sent::question(&note, None, text.find("L=").unwrap(), &[]);
     assert!(!question.context.contains("mass"), "{}", question.context);
 }
+
+#[test]
+fn a_table_of_signs_stops_an_older_definition() {
+    let text = "The sign $h$ is the height of the tank.\n\n## Heat\n\n| Sign | Meaning |\n| --- | --- |\n| $h$ | heat transfer coefficient |\n\n$$P=h T$$";
+    let note = read(text, &["h  height of the tank"]);
+    assert!(!answer(&note, "h", 2).contains("height"));
+}
