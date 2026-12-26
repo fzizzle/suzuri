@@ -49,6 +49,18 @@ pub(crate) fn carry_line_at_cursor(
         return false;
     };
 
+    if !selection.is_empty() {
+        let Some(CarriedRow(row)) = editor.addon::<CarriedRow>() else {
+            return false;
+        };
+        let Some(change) = row.blank_line(selection.start.0..selection.end.0, &snapshot) else {
+            return false;
+        };
+        editor.unregister_addon::<CarriedRow>();
+        apply_changes(editor, vec![change], window, cx);
+        return true;
+    }
+
     // Nearly every Enter in a note is on a line without an `&`, and should not
     // pay for a copy of the whole text.
     let row = snapshot.offset_to_point(selection.start).row;
@@ -95,13 +107,9 @@ pub(crate) fn carry_line_at_cursor(
         environment: derivation.name.to_string(),
         transaction: apply_changes(editor, vec![change], window, cx),
     };
-    // Nothing is selected in the place of a row that was taken away.
-    if !selection.is_empty() {
-        // What is typed in the row is a step of its own too.
-        editor.finalize_last_transaction(cx);
-        if let Some(row) = NextRow::new(offer, editor, cx) {
-            editor.register_addon(CarriedRow(row));
-        }
+    editor.finalize_last_transaction(cx);
+    if let Some(row) = NextRow::new(offer, editor, cx) {
+        editor.register_addon(CarriedRow(row));
     }
     // A next row often starts with a bracket, which would otherwise be put
     // around the carried text instead of replacing it.
@@ -235,17 +243,13 @@ pub(crate) fn leave_carried_row(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
-/// What Enter does in a derivation: at the end of a row it starts the next one
-/// with the same right-hand side, selected so that typing replaces it, and
-/// with that text still selected it takes the carried row away again. `None`
-/// when Enter should do what it does everywhere else.
-pub(crate) fn carry_line(text: &str, selection: Range<usize>) -> Option<Change> {
-    let derivation = enclosing_derivation(text, selection.start)?;
-    if selection.is_empty() {
-        start_next_row(text, derivation.rows, selection.start)
-    } else {
-        remove_carried_row(text, derivation.rows, selection)
+/// The first Enter can only offer a row at a single cursor.
+fn carry_line(text: &str, selection: Range<usize>) -> Option<Change> {
+    if !selection.is_empty() {
+        return None;
     }
+    let derivation = enclosing_derivation(text, selection.start)?;
+    start_next_row(text, derivation.rows, selection.start)
 }
 
 fn start_next_row(text: &str, rows: usize, cursor: usize) -> Option<Change> {
@@ -274,38 +278,6 @@ fn start_next_row(text: &str, rows: usize, cursor: usize) -> Option<Change> {
     Some(Change {
         range: source_start + source.trim_end().len()..line.end,
         selection: before.len()..text.len(),
-        text,
-    })
-}
-
-fn remove_carried_row(text: &str, rows: usize, selection: Range<usize>) -> Option<Change> {
-    let line = line_at(text, selection.start);
-    let prefix = line_prefix(&text[line.clone()]);
-    let carried = text[line.start + prefix.len()..line.end].strip_prefix(ALIGNMENT)?;
-    if selection != (line.end - carried.len()..line.end) {
-        return None;
-    }
-
-    let previous = line_at(text, line.start.checked_sub(1)?);
-    let previous_prefix = line_prefix(&text[previous.clone()]);
-    let previous_source = rows.max(previous.start + previous_prefix.len())..previous.end;
-    let previous_row = last_row(text.get(previous_source)?)?;
-    if previous_row.line_break.is_none() || previous_row.right_hand_side != carried {
-        return None;
-    }
-
-    // Before `\end` the line break has no row left to separate.
-    let is_last_row = text[line.end..]
-        .trim_start_matches(|character| character == '\n' || is_prefix_character(character))
-        .starts_with("\\end{");
-    let start = match text[previous.clone()].strip_suffix(LINE_BREAK) {
-        Some(row) if is_last_row => previous.start + row.len(),
-        _ => previous.end,
-    };
-    let text = format!("\n{prefix}");
-    Some(Change {
-        range: start..line.end,
-        selection: text.len()..text.len(),
         text,
     })
 }
@@ -772,30 +744,33 @@ mod tests {
             enter("$$\\begin{aligned} y &= xˇ\n\\end{aligned}$$").as_deref(),
             Some("$$\\begin{aligned} y &= x \\\\\n&= «x»\n\\end{aligned}$$")
         );
-        assert_eq!(
-            enter("$$\\begin{aligned} y &= x \\\\\n&= «x»\n\\end{aligned}$$").as_deref(),
-            Some("$$\\begin{aligned} y &= x\nˇ\n\\end{aligned}$$")
-        );
     }
 
-    #[test]
-    fn enter_on_an_untouched_carried_row_leaves_an_empty_line() {
-        assert_eq!(
-            enter_in_aligned("y &= x \\\\\n&= «x»").as_deref(),
-            Some("y &= x\nˇ")
-        );
-        assert_eq!(
-            enter_in_aligned("y &= x \\\\[4pt]\n&= «x»").as_deref(),
-            Some("y &= x \\\\[4pt]\nˇ")
-        );
-        assert_eq!(
-            enter_in_aligned("y &= x \\\\\n&= «x»\nz &= 1").as_deref(),
-            Some("y &= x \\\\\nˇ\nz &= 1")
-        );
-        assert_eq!(
-            enter("> \\begin{aligned}\n>   y &= x \\\\\n>   &= «x»\n> \\end{aligned}").as_deref(),
-            Some("> \\begin{aligned}\n>   y &= x\n>   ˇ\n> \\end{aligned}")
-        );
+    #[gpui::test]
+    async fn enter_on_an_untouched_carried_row_leaves_an_empty_line(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for (before, after) in [
+            (
+                "$$\\begin{aligned} y &= xˇ\n\\end{aligned}$$",
+                "$$\\begin{aligned} y &= x\n\n\\end{aligned}$$",
+            ),
+            (
+                "\\begin{aligned}\ny &= x \\\\[4pt]ˇ\n\\end{aligned}",
+                "\\begin{aligned}\ny &= x \\\\[4pt]\n\n\\end{aligned}",
+            ),
+            (
+                "\\begin{aligned}\ny &= x \\\\ˇ\nz &= 1",
+                "\\begin{aligned}\ny &= x \\\\\n\nz &= 1",
+            ),
+            (
+                "> \\begin{aligned}\n>   y &= xˇ\n> \\end{aligned}",
+                "> \\begin{aligned}\n>   y &= x\n>   \n> \\end{aligned}",
+            ),
+        ] {
+            cx.set_state(before);
+            write("\n\n", &mut cx);
+            assert_eq!(cx.buffer_text(), after);
+        }
     }
 
     #[test]
@@ -1126,6 +1101,26 @@ mod tests {
             cx.executor().run_until_parked();
             assert_eq!(rows_now(&mut cx), written, "{typed}");
         }
+    }
+
+    #[gpui::test]
+    async fn enter_replaces_only_the_selection_in_a_row_that_looks_carried(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut cx = markdown_editor(cx).await;
+        cx.set_state("\\begin{aligned}\na &= 1 \\\\\n&= «1ˇ»\n\\end{aligned}");
+        write("\n", &mut cx);
+        assert!(
+            cx.buffer_text().contains("a &= 1 \\\\\n&= \n"),
+            "{}",
+            cx.buffer_text()
+        );
+    }
+
+    #[gpui::test]
+    async fn a_second_enter_keeps_a_break_already_in_the_note(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        assert_eq!(rows_after("a &= 1 \\\\ˇ", "\n\n", &mut cx), "a &= 1 \\\\\n");
     }
 
     #[gpui::test]

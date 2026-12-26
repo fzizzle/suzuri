@@ -205,6 +205,26 @@ impl NextRow {
         text == self.written || text == self.emptied
     }
 
+    /// A second Enter replaces just the offer, leaving a blank line.
+    pub(crate) fn blank_line(
+        &self,
+        selection: Range<usize>,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<crate::Change> {
+        let start = self.range.start.to_offset(snapshot).0;
+        let end = self.range.end.to_offset(snapshot).0;
+        if selection != (self.own_start(snapshot)..end) || !self.is_unwritten(snapshot) {
+            return None;
+        }
+        let line = self.above.strip_prefix(LINE_BREAK).unwrap_or(&self.above);
+        let text = format!("{}{line}", self.replaced);
+        Some(crate::Change {
+            range: start..end,
+            selection: text.len()..text.len(),
+            text,
+        })
+    }
+
     /// Takes the row away with the signs it begins with, when what followed them was deleted.
     pub(crate) fn delete_emptied(
         &self,
