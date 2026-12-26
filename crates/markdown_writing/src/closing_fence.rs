@@ -4,6 +4,8 @@
 
 use std::ops::Range;
 
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
+
 use crate::{carry_line::line_at, quote_prefix};
 
 /// What has to stand before the fence that `typed` finishes at the `cursor`, and where what stands
@@ -25,67 +27,38 @@ pub(crate) fn place_of_closing_fence(
         return None;
     }
 
-    let mut open = None::<Fence>;
-    for line in text[..line.start].split_terminator('\n') {
-        match &open {
-            Some(fence) if fence.is_closed_by(line) => open = None,
-            Some(_) => {}
-            None => open = Fence::opened_by(line),
-        }
+    // A quote or list can end a block without a closing fence. Ask
+    // Markdown which block reaches this line. The cursor may still be
+    // short of the indentation needed to stay in a list.
+    let opening = Parser::new(&text[..line.start])
+        .into_offset_iter()
+        .find_map(|(event, range)| {
+            (matches!(
+                event,
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)))
+            ) && range.start < line.start
+                && range.end == line.start)
+                .then_some(range.start)
+        })?;
+    let opening = &text[line_at(text, opening)];
+    let start = opening.find(typed)?;
+    let len = opening[start..].len() - opening[start..].trim_start_matches(typed).len();
+    if len < 3 || len > signs + 1 {
+        return None;
     }
-    let open = open.filter(|open| typed.starts_with(open.sign) && open.len <= signs + 1)?;
-    (open.prefix != prefix).then(|| (line.start..line.start + prefix.len(), open.prefix))
-}
-
-struct Fence {
-    sign: char,
-    len: usize,
-    /// What a line begins with that is as deep as this one.
-    prefix: String,
-    /// How deep the code can stand for all that a fence below it still closes it.
-    deepest: usize,
-}
-
-impl Fence {
-    fn opened_by(line: &str) -> Option<Self> {
-        let quote = quote_prefix(line).map_or(0, |(_, len)| len);
-        // A list item can begin with a box of code, and the box can be deep in a list.
-        let start = line.len()
-            - line[quote..]
-                .trim_start_matches(|character: char| {
-                    character.is_ascii_digit()
-                        || matches!(character, ' ' | '\t' | '-' | '*' | '+' | '.' | ')')
-                })
-                .len();
-        let rest = &line[start..];
-        let sign = rest
-            .chars()
-            .next()
-            .filter(|sign| matches!(sign, '`' | '~'))?;
-        let len = rest.len() - rest.trim_start_matches(sign).len();
-        if len < 3 || (sign == '`' && rest[len..].contains('`')) {
-            return None;
-        }
-        let space = line[quote..start]
-            .chars()
-            .map(|character| if character == '\t' { '\t' } else { ' ' })
-            .collect::<String>();
-        let is_in_list = !line[quote..start].trim().is_empty() || space.len() > 3;
-        Some(Self {
-            sign,
-            len,
-            deepest: if is_in_list { space.len() + 3 } else { 3 },
-            prefix: format!("{}{space}", &line[..quote]),
-        })
+    let before = &opening[..start];
+    let quoted = quote_prefix(before).map_or(0, |(_, len)| len);
+    // A greater-than sign in the code itself is never indentation.
+    if before[..quoted] != prefix[..quote] {
+        return None;
     }
-
-    fn is_closed_by(&self, line: &str) -> bool {
-        let quote = quote_prefix(line).map_or(0, |(_, len)| len);
-        let rest = line[quote..].trim_start();
-        let depth = line.len() - quote - rest.len();
-        let behind = rest.trim_start_matches(self.sign);
-        depth <= self.deepest && rest.len() - behind.len() >= self.len && behind.trim().is_empty()
-    }
+    let mut indent = prefix[..quote].to_string();
+    indent.extend(before[quoted..].chars().map(
+        |character| {
+            if character == '\t' { '\t' } else { ' ' }
+        },
+    ));
+    (indent != prefix).then(|| (line.start..line.start + prefix.len(), indent))
 }
 
 #[cfg(test)]
@@ -137,5 +110,22 @@ mod tests {
         cx.dispatch_action(Undo);
         cx.executor().run_until_parked();
         cx.assert_editor_state("```\n    a\n    ``ˇ");
+    }
+
+    #[gpui::test]
+    async fn a_fence_cannot_take_a_quote_from_another_line(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for before in [
+            "~~~rust\nbody\n>     ",
+            "> ~~~rust\n> body\nOutside\n    ",
+            "1. ~~~\n   body\n\nOutside\n    ",
+            "+++~~~\n    ",
+            "    ~~~\n    ",
+            "1~~~\n    ",
+        ] {
+            cx.set_state(&format!("{before}ˇ"));
+            write("~~~", &mut cx);
+            assert_eq!(cx.buffer_text(), format!("{before}~~~"));
+        }
     }
 }
