@@ -21,7 +21,7 @@ use util::ResultExt as _;
 use workspace::{DismissDecision, Item as _, ModalView};
 
 use crate::{
-    LivePreviewAddon, ToggleSheet, commit_active_cell,
+    LivePreviewAddon, ToggleSheet, commit_active_cell, fill_field,
     question_strip::{self, Strip, show_asked_again},
     reading, refocus_main_editor,
     sheet::{self, Sheet},
@@ -897,7 +897,7 @@ impl QuestionBox {
                         let mut input = Editor::single_line(window, cx);
                         input.set_placeholder_text("What should I ask you?", window, cx);
                         if let Some(draft) = draft {
-                            input.set_text(draft, window, cx);
+                            fill_field(&mut input, &draft, window, cx);
                             input.move_to_end(&Default::default(), window, cx);
                         }
                         input
@@ -920,7 +920,7 @@ impl QuestionBox {
                 this.saved = Some(saved.clone());
                 this.input.update(cx, |input, cx| {
                     if !saved.is_empty() && input.text(cx).is_empty() {
-                        input.set_text(saved, window, cx);
+                        fill_field(input, &saved, window, cx);
                         input.select_all(&SelectAll, window, cx);
                     }
                 });
