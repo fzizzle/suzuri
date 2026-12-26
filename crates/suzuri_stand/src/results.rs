@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Between two statements of one row.
-const APART: [&str; 7] = [
+pub(crate) const APART: [&str; 7] = [
     r"\Rightarrow",
     r"\Longrightarrow",
     r"\Leftrightarrow",
@@ -91,7 +91,7 @@ pub(crate) fn without_results(markdown: &str, results: &[Found]) -> String {
     text
 }
 
-fn inline_formulas(markdown: &str) -> Vec<(Range<usize>, String)> {
+pub(crate) fn inline_formulas(markdown: &str) -> Vec<(Range<usize>, String)> {
     Parser::new_ext(markdown, Options::ENABLE_MATH)
         .into_offset_iter()
         .filter_map(|(event, range)| match event {

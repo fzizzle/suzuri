@@ -94,6 +94,7 @@ fn test_given_values_come_only_where_numbers_are_put_in() {
         r"v = \int_{0}^{10} g \,\mathrm{d}t",
         r"v = g t \quad (t > 0), \quad v = 0 \text{ for } t = 0",
         r"v = \sqrt{2 g h}",
+        r"v = \frac{g t^2}{24} + \frac{g}{24 \beta t} - 12 g",
     ] {
         assert!(!given(letters), "{letters}");
     }
@@ -104,6 +105,8 @@ fn test_given_values_come_only_where_numbers_are_put_in() {
         r"v = g \cdot 2\,\text{s}",
         r"v = g t \sin 5^\circ",
         r"v = g \cdot 3 \,\mathrm{s}",
+        r"v = \frac{g \cdot 15}{24}",
+        r"v = \frac{24\,\text{m}}{t} - g t",
     ] {
         assert!(given(numbers), "{numbers}");
     }
@@ -439,4 +442,136 @@ fn test_a_given_value_that_is_the_result_comes_with_it() {
     };
     assert_eq!(with_result("3"), [true]);
     assert_eq!(with_result("4"), [false]);
+}
+
+/// A step goes on from a row further up, and puts in what stands in words between.
+const CABLE: &str = indoc! {r"
+    # A cable
+
+    Find how far the cable hangs.
+
+    ## The shape
+
+    **Step 1, integrate twice.** It gives two constants:
+
+    $$
+    H y(x) = \frac{p}{24} x^2 + C_1 x + C_2
+    $$
+
+    At $x = 0$ it is held, so $C_2 = 0$ and $C_1 = -p L/2$.
+
+    **Step 2, insert the constants.** Then take out the common factor:
+
+    $$
+    \begin{aligned}
+    H y(x) &= \frac{p}{24} x^2 - \frac{p L}{2} x \\
+    &= \frac{p x}{24} (x - 12 L)
+    \end{aligned}
+    $$
+
+    **Step 3, divide by $H$.** This is the shape:
+
+    $$
+    y(x) = \frac{p x}{24 H} (x - 12 L)
+    $$
+
+    **Step 4, look at the middle, $x = L/2$.** It hangs there by:
+
+    $$
+    y(L/2) = \frac{p L}{48 H} (L/2 - 12 L)
+    $$
+"};
+
+#[test]
+fn test_a_step_has_the_row_it_goes_on_from_and_what_it_puts_in() {
+    let file = json!({ "list": [
+        "p  load  value: $3$ kN/m",
+        "L  length  value: $4$ m",
+        "H  pull  value: $11$ kN",
+    ] });
+    let exercise = exercises(CABLE).remove(0);
+    for file in [String::new(), file.to_string()] {
+        let needs = needs(CABLE, &file, &exercise, &Default::default());
+        let shown = |step: usize| {
+            needs[step]
+                .iter()
+                .map(|need| {
+                    (
+                        need.caption.as_str(),
+                        need.content.clone(),
+                        need.with_result,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let formula = |latex: &str| NeedContent::Formula(latex.to_string());
+        assert_eq!(shown(0), []);
+        assert_eq!(
+            shown(1),
+            [
+                (
+                    "from Step 1",
+                    formula(r"H y(x) = \frac{p}{24} x^2 + C_1 x + C_2"),
+                    false
+                ),
+                (
+                    "from Step 1",
+                    NeedContent::Lines(vec!["$C_1 = -p L/2$".to_string(), "$C_2 = 0$".to_string()]),
+                    false
+                ),
+            ]
+        );
+        // Of several rows only the last, and `x` has no value from where the cable is held.
+        assert_eq!(
+            shown(2),
+            [(
+                "from Step 2",
+                formula(r"H y(x) = \frac{p x}{24} (x - 12 L)"),
+                false
+            )]
+        );
+        assert_eq!(
+            shown(3),
+            [(
+                "from Step 3",
+                formula(r"y(x) = \frac{p x}{24 H} (x - 12 L)"),
+                false
+            )]
+        );
+    }
+}
+
+#[test]
+fn test_a_sign_named_in_the_words_brings_its_row() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the moment.
+
+        ### Step 1: Share the load
+
+        $$
+        R = \frac{p L}{2}
+        $$
+
+        ### Step 2: Cut at $x$
+
+        $$
+        M(x) = R x - p x \cdot \frac{x}{2}
+        $$
+
+        ### Step 3: Insert $R$
+
+        $$
+        M(x) = \frac{p x}{2} (L - x)
+        $$
+    "};
+    let exercise = exercises(note).remove(0);
+    let needs = needs(note, "", &exercise, &Default::default());
+    let keys = |step: usize| {
+        let needs = needs[step].iter();
+        needs.map(|need| need.key.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(keys(1), []);
+    assert_eq!(keys(2), [NeedKey::Found(0, 0), NeedKey::Found(1, 0)]);
 }
