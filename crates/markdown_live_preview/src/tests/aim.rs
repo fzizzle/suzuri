@@ -548,8 +548,8 @@ fn selected_in(vault: &mut Vault) -> String {
 }
 
 /// Double clicks on the first letter of the bold word `**strong**` in the drawn body of a callout
-/// or a quote, on the centred page. The body is drawn by an editor of its own, which joins its
-/// lines into one, so the word lies to the right of where the line before it ends in the note.
+/// or a quote, on the centred page. The body is drawn by an editor of its own, and has the lines
+/// of the note.
 async fn double_click_on_strong(note: &str, third_click: &str, cx: &mut TestAppContext) {
     let mut vault = column::open(cx, note).await;
     let editor = vault.editor.clone();
@@ -573,8 +573,8 @@ async fn double_click_on_strong(note: &str, third_click: &str, cx: &mut TestAppC
     let letter = drawn(word);
     let end_of_line_before = drawn(newline);
     assert!(
-        letter.left() > end_of_line_before.left() && letter.top() < end_of_line_before.bottom(),
-        "the lines are joined: {letter:?} after {end_of_line_before:?}"
+        letter.left() < end_of_line_before.left() && letter.top() >= end_of_line_before.bottom(),
+        "it is on the next line: {letter:?} after {end_of_line_before:?}"
     );
     let at = gpui::point(letter.left() + px(2.), letter.center().y);
     click_page(&mut vault, at, 1);

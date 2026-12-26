@@ -39,20 +39,22 @@ fn drawn(selector: &'static str, cx: &mut EditorTestContext) -> Bounds<Pixels> {
 /// the cursor goes into the box and shows them.
 #[gpui::test]
 async fn test_a_box_takes_the_rows_of_its_lines(cx: &mut TestAppContext) {
-    let note = "top\n\n> [!note] Box\n> 1. one\n> 2. two\n\nafter\n\nlast";
-    let mut cx = written(note, cx).await;
-    let outside = place_of("after", &mut cx).y;
-    cx.set_state(&note.replace("1. one", "1. oˇne"));
-    settle(&mut cx);
-    assert!(
-        cx.cx.debug_bounds("mdlp-callout-Box").is_none(),
-        "the lines of the box are shown"
-    );
-    assert_near(
-        place_of("after", &mut cx).y,
-        f32::from(outside),
-        "after the box",
-    );
+    for lines in ["> 1. one\n> 2. two", "> one\n> two\n> three"] {
+        let note = format!("top\n\n> [!note] Box\n{lines}\n\nafter\n\nlast");
+        let mut cx = written(&note, &mut cx.clone()).await;
+        let outside = place_of("after", &mut cx).y;
+        cx.set_state(&note.replace("one", "oˇne"));
+        settle(&mut cx);
+        assert!(
+            cx.cx.debug_bounds("mdlp-callout-Box").is_none(),
+            "the lines of the box are shown"
+        );
+        assert_near(
+            place_of("after", &mut cx).y,
+            f32::from(outside),
+            "after the box",
+        );
+    }
 }
 
 /// A formula that is taller than a line leaves part of a row over, half above and half below.

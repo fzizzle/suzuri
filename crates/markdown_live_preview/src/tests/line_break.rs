@@ -532,3 +532,49 @@ async fn test_code_in_a_list_keeps_its_indentation_in_writing(cx: &mut TestAppCo
         );
     }
 }
+
+/// The lines of a box are those of the note, as in a paragraph beside it, and not one line.
+#[gpui::test]
+async fn test_a_box_keeps_the_lines_of_its_text(cx: &mut TestAppContext) {
+    for boxed in [
+        "> [!note] Box\n> one\n> two\n",
+        "> one\n> two\n",
+        "> [!note] Box\n> > [!tip] Inner\n> > one\n> > two\n",
+        "![[#Part]]\n\n# Part\n\none\ntwo\n",
+    ] {
+        let mut cx = written(&format!("top\n\n{boxed}\nafter\n"), &mut cx.clone()).await;
+        let editor = cx.editor.clone();
+        for view in ["writing", "reading"] {
+            if view == "reading" {
+                read_it(&mut cx);
+            }
+            let mut bodies = callout_body_editors(&editor, &mut cx.cx);
+            for body in bodies.clone() {
+                bodies.extend(callout_body_editors(&body, &mut cx.cx));
+            }
+            let shown = bodies
+                .iter()
+                .map(|body| body.update(&mut cx.cx, |body, cx| body.display_text(cx)))
+                .collect::<Vec<_>>();
+            assert!(
+                shown.iter().any(|shown| shown.contains("one\ntwo")),
+                "{view} {boxed:?}: {shown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_each_line_of_a_box_has_a_row() {
+    for (body, rows) in [
+        ("one\ntwo\nthree", 3),
+        ("one\n\ntwo\nthree", 4),
+        // The end of the code and where a link goes are not drawn.
+        ("```\na\nb\n```", 3),
+        ("one\n[site]: https://example.com", 1),
+    ] {
+        assert_eq!(body_height_estimate(body, false), rows, "{body:?}");
+        let quote = format!("> {}", body.replace('\n', "\n> "));
+        assert_eq!(quote_height_estimate(&quote, 0), rows, "{quote:?}");
+    }
+}
