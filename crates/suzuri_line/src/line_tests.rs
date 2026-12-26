@@ -167,6 +167,7 @@ impl Desk {
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
+                Target::Unsaved(_) => row.file.as_ref().expect("a name").name.to_string(),
                 Target::Help(item) => item.word.to_string(),
                 Target::NewNote(name) => format!("new: {name}"),
             });

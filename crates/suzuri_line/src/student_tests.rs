@@ -2,8 +2,9 @@
 
 use editor::SelectionEffects;
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use markdown_live_preview::lay_sheet;
 use multi_buffer::MultiBufferOffset;
-use workspace::GoBack;
+use workspace::{GoBack, NewFile};
 
 use super::*;
 
@@ -98,4 +99,46 @@ async fn test_one_back_returns_from_what_was_found(cx: &mut TestAppContext) {
     go_back(cx);
     assert_eq!(active(&desk, cx), gauges);
     assert_eq!(cursor(&gauges, cx), 4);
+}
+
+fn begin_note(desk: &Desk, text: &str, cx: &mut VisualTestContext) -> Entity<Editor> {
+    cx.dispatch_action(NewFile);
+    wait(500, cx);
+    let note = active(desk, cx);
+    note.update_in(cx, |note, window, cx| note.set_text(text, window, cx));
+    wait(500, cx);
+    note
+}
+
+#[gpui::test]
+async fn test_a_note_that_is_not_saved_yet_is_found(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    let loose = begin_note(&desk, "# Loose thought\n\nIt was never written down.\n", cx);
+    desk.open_note(cx).await;
+
+    ask(&desk, "loose thought", cx);
+    let line = desk.line(cx).expect("the line is open");
+    line.read_with(cx, |line, _| {
+        let first = line.rows.first().expect("it is found");
+        assert_eq!(first.whence.place, ["not saved yet"]);
+    });
+    press("enter", cx);
+    wait(1500, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(active(&desk, cx), loose);
+
+    // Under a sheet its first words are not told.
+    loose.update_in(cx, |note, window, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        lay_sheet(
+            note,
+            snapshot.anchor_before(MultiBufferOffset(0)),
+            window,
+            cx,
+        )
+    });
+    desk.open_note(cx).await;
+    ask(&desk, "loose thought", cx);
+    assert_eq!(desk.found(cx), ["new: loose thought"]);
 }

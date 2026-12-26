@@ -3,7 +3,7 @@
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use gpui::SharedString;
+use gpui::{EntityId, SharedString};
 use markdown_live_preview::{FoundPiece, Lights};
 
 use crate::{
@@ -36,6 +36,7 @@ pub enum RowKey {
     Found(Arc<Path>, FoundPlace, usize),
     File(Arc<Path>),
     Visited(Arc<Path>),
+    Unsaved(EntityId),
     Help(usize),
     NewNote,
 }
@@ -52,6 +53,7 @@ pub enum Target {
         path: Arc<Path>,
         place: Option<TypedPlace>,
     },
+    Unsaved(EntityId),
     Help(help::Item),
     NewNote(String),
 }
@@ -203,6 +205,24 @@ fn shortened(name: &str) -> String {
 /// Without the marks of bold and of formulas.
 fn heading_text(heading: &str) -> String {
     heading.replace(['*', '$', '`'], "")
+}
+
+pub fn unsaved_row(editor: EntityId, name: &str) -> Row {
+    let name = shortened(name);
+    Row {
+        key: RowKey::Unsaved(editor),
+        target: Target::Unsaved(editor),
+        piece: FoundPiece::plain(&name, &Lights::NONE),
+        whence: Whence {
+            course: None,
+            place: vec!["not saved yet".into()],
+        },
+        is_way: true,
+        file: Some(FileName {
+            name: name.into(),
+            beside: None,
+        }),
+    }
 }
 
 pub fn new_note_row(name: &str) -> Row {
