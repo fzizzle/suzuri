@@ -22,6 +22,7 @@ mod screens;
 mod search;
 mod settling;
 pub(crate) mod table;
+mod writing_pages;
 
 use std::{any::TypeId, cell::Cell, rc::Rc};
 
@@ -177,6 +178,7 @@ pub(crate) struct NoteReading {
     page: page::PageState,
     pub(crate) book: book::Book,
     edge: edge::Edge,
+    turned_pages: writing_pages::TurnedPages,
     pub(crate) chosen_row: chosen_row::ChosenRow,
 }
 
@@ -237,6 +239,14 @@ pub fn on_active_window_changed(cx: &mut App, changed: impl Fn(&mut App) + 'stat
         .detach();
     })
     .detach();
+}
+
+/// The keys that turn the page of a note that is written.
+pub(crate) fn register_page_keys(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+) -> [Subscription; 2] {
+    writing_pages::register(editor, cx)
 }
 
 /// Makes a note follow its window.

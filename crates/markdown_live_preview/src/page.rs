@@ -1360,7 +1360,7 @@ impl<'a> Page<'a> {
 
     /// From where to where in the window the line goes that was drawn at the height `y`. A widget
     /// without lines counts as one, but a figure does not.
-    fn line_at(&self, y: Pixels) -> Option<Range<Pixels>> {
+    pub(crate) fn line_at(&self, y: Pixels) -> Option<Range<Pixels>> {
         let rows = |bounds: Bounds<Pixels>| bounds.top()..bounds.bottom();
         let drawn = self.drawn.as_ref()?;
         if let Some(line) = drawn.row_at(y).and_then(|row| drawn.row_bounds(row)) {

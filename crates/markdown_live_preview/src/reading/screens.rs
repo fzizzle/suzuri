@@ -27,7 +27,7 @@ use crate::{BlockRenderKind, LivePreviewAddon, MarkerSet, page_layer, question_s
 pub(super) const ABOVE: f64 = 1.6;
 const BELOW: f64 = 0.75;
 /// What two parts of a widget have in common, so that a line cut on one is whole on the next.
-const PARTS_SHARE: f64 = 2.;
+pub(super) const PARTS_SHARE: f64 = 2.;
 /// How much of a screen the first part of a widget takes, so that what leads to it fits as well.
 const FIRST_PART: f64 = 0.7;
 /// For two places to be the same.
@@ -35,17 +35,17 @@ pub(super) const NEAR: f64 = 0.05;
 
 /// Something that is not cut: a line of text, a widget, or a part of one that is too high.
 #[derive(Clone, Debug, Default)]
-struct Row {
+pub(super) struct Row {
     /// On the page, and the line of the note it belongs to.
-    row: u32,
+    pub(super) row: u32,
     line: u32,
     /// Where it is in the note, unless it is the rest of a wrapped line. To know that of every row
     /// would take most of the time.
     at: Option<Point>,
-    top: f64,
-    bottom: f64,
+    pub(super) top: f64,
+    pub(super) bottom: f64,
     /// What a question pinned to the top covers of a screen that begins here.
-    covered: f64,
+    pub(super) covered: f64,
     kind: Kind,
     /// No screen should end with it.
     stays_with_next: bool,
@@ -57,6 +57,20 @@ impl Row {
     fn at(&self, map: &DisplaySnapshot) -> Point {
         self.at
             .unwrap_or_else(|| DisplayPoint::new(DisplayRow(self.row), 0).to_point(map))
+    }
+
+    /// `y`, which goes with it.
+    pub(super) fn spot(&self, y: f64, map: &DisplaySnapshot) -> Spot {
+        Spot::beside(map.buffer_snapshot().anchor_before(self.at(map)), y, map)
+    }
+
+    pub(super) fn is_text(&self) -> bool {
+        matches!(self.kind, Kind::Text(_) | Kind::Heading | Kind::Chapter)
+    }
+
+    /// Of a widget that is higher than a page, and not its beginning.
+    pub(super) fn is_further_part(&self) -> bool {
+        self.kind == Kind::FurtherPart
     }
 }
 
@@ -213,6 +227,24 @@ pub(super) fn screens<'a>(
     };
     let edge = &mut editor.addon_mut::<LivePreviewAddon>()?.reading.edge;
     Some(edge.screens.insert(screens))
+}
+
+/// What a note that is written has on its pages, which are `height` lines high and leave nothing
+/// free above and below.
+pub(super) fn rows_to_turn(
+    editor: &mut Editor,
+    height: f64,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Vec<Row> {
+    let line_height = line_height(editor, window, cx);
+    let map = editor.display_snapshot(cx);
+    let room = Room {
+        height,
+        above: 0.,
+        below: 0.,
+    };
+    rows(editor, &map, &room, line_height, cx)
 }
 
 /// The first rows of the screens up to the one the page stands on, or nothing when it stands on
