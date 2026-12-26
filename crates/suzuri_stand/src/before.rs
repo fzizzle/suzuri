@@ -619,6 +619,10 @@ impl<'a> Facts<'a> {
             matches!(fact.home, Home::Step(_))
                 && matches!(fact.said, Said::Formula(_))
                 && is_about
+                && (self
+                    .parts
+                    .is_same_exercise(fact.range.start, self.steps[step].range.start)
+                    || left.place.is_some() && other.place.is_none())
                 && (other.place.is_none() || other.place.as_ref() == place)
                 && self.is_ready(fact, step)
         })

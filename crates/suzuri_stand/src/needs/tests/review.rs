@@ -220,3 +220,40 @@ fn a_new_question_does_not_inherit_the_wrong_meaning() {
     let rows = side(note);
     assert!(!rows[1].contains("81"), "{rows:?}");
 }
+
+#[test]
+fn the_end_of_a_span_is_not_the_function() {
+    assert!(Left::new("w(L)").place.is_some());
+    assert!(Left::new("w(x)").place.is_none());
+    let note = "## Question\n\nGiven $w(L)=37$ mm, find the deflection.\n\n### Step 1: Work\n\n$$\ny=2w(x)\n$$\n\n### Step 2: At the end\n\n$$\nz=2w(L)\n$$";
+    let rows = side(note);
+    assert!(
+        !rows[0].contains("37") && rows[1].contains("37"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn the_question_keeps_a_given_at_a_different_place() {
+    let note =
+        "## Question\n\nGiven $w(L)=13$, find $w(x)$.\n\n### Step 1: Divide\n\n$$\nw(x)=13\n$$";
+    let all = exercises(note);
+    assert!(all[0].steps[0].ask.contains("13"), "{all:?}");
+}
+
+#[test]
+fn a_second_meaning_keeps_the_first_value_out() {
+    let note = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the resistance.\n\n### Step 1: Divide\n\n$$\nR=V/I=24\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("81"), "{rows:?}");
+}
+
+#[test]
+fn an_answer_is_not_part_of_the_question_even_in_another_section() {
+    let note = "## Question\n\nFind the area.\n\n### Step 1: Work\n\n$$\nL=13\n$$\n\n## Question 2\n\nGiven $h=29$, find the total.\n\n### Step 1: Work\n\n$$\nS=hL\n$$";
+    let names = side(note);
+    assert!(
+        names[1].contains("29") && names[1].contains("13"),
+        "{names:?}"
+    );
+}

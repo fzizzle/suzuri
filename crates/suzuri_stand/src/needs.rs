@@ -203,6 +203,7 @@ fn also(left: &[Need], names: &HashMap<NeedKey, String>) -> Option<Need> {
 
 /// What all steps of the note find, so that nothing says it before.
 struct Answers<'a> {
+    steps: &'a [Step],
     /// Where the steps of the exercise begin in `steps`.
     first: usize,
     question: &'a [Piece],
@@ -219,6 +220,7 @@ impl<'a> Answers<'a> {
             .iter()
             .position(|step| Some(step.range.start) == first);
         Self {
+            steps,
             first: first.unwrap_or_default(),
             question: &exercise.question,
             results: steps.iter().map(|step| results(&step.worked)).collect(),
@@ -232,9 +234,21 @@ impl<'a> Answers<'a> {
     fn keep_back(&self, mut need: Need, step: usize) -> Option<Need> {
         let step = self.first + step;
         need.with_result |= self.results.get(step).is_some_and(|found| need.says(found));
-        let later = self.later(step);
+        let mut later = self.later(step);
         if tells(&need.caption, &later) {
             return None;
+        }
+        // An earlier result may be used again in a later check. Only the
+        // actual row that found it can bring that result to the stand.
+        let source = match need.key {
+            NeedKey::Taken(place) => self.steps[..step]
+                .iter()
+                .position(|earlier| earlier.range.contains(&place)),
+            NeedKey::Found(index, _) => Some(self.first + index),
+            _ => None,
+        };
+        if let Some(source) = source.filter(|source| *source < step) {
+            later.retain(|answer| !self.results[source].contains(answer));
         }
         if let NeedContent::Lines(lines) = &mut need.content {
             lines.retain(|line| !tells(line, &later));
