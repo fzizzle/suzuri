@@ -783,7 +783,7 @@ const ASKING: [&str; 28] = [
 
 /// Whether what was typed is a question of its own, as "why is it half" is, and no sign or name
 /// that "What is" can stand before.
-pub(crate) fn is_question(typed: &str) -> bool {
+pub fn is_question(typed: &str) -> bool {
     let mut words = typed.split_whitespace();
     let Some(first) = words.next() else {
         return false;
