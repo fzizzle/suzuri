@@ -486,6 +486,12 @@ impl NoteAsked {
         this.debug_selector(|| "asked".into())
             .key_context(context)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|note, _: &editor::actions::Undo, _, cx| {
+                note.undo_typing(false, cx);
+            }))
+            .on_action(cx.listener(|note, _: &editor::actions::Redo, _, cx| {
+                note.undo_typing(true, cx);
+            }))
             .on_action(cx.listener(|note, _: &NextSign, _, cx| note.turn(1, cx)))
             .on_action(cx.listener(|note, _: &PreviousSign, _, cx| note.turn(-1, cx)))
             .on_action(cx.listener(|note, _: &Confirm, window, cx| note.confirm(window, cx)))

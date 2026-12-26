@@ -327,6 +327,8 @@ pub(crate) struct Question {
     /// How far from there it stands since something else was in its place.
     pub aside: Cell<Pixels>,
     pub typed: String,
+    undo: Vec<String>,
+    redo: Vec<String>,
     /// Why the row follows from the one above, and not what a sign is.
     pub is_about_row: bool,
     /// The signs of the line, each once.
@@ -522,7 +524,7 @@ impl NoteAsked {
             && question.visit.is_none()
             && !question.is_stale
         {
-            question.start_again(String::new());
+            question.clear_field();
             self.changed(cx);
             return;
         }
@@ -637,6 +639,8 @@ impl NoteAsked {
             y,
             aside: Cell::new(px(0.)),
             typed: String::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
             is_about_row: false,
             signs: Vec::new(),
             turned: None,
@@ -828,7 +832,7 @@ impl NoteAsked {
             Some(shown) => (shown as isize + by).rem_euclid(count),
             None => 0,
         };
-        question.start_again(String::new());
+        question.clear_field();
         question.turned = Some(next as usize);
         self.changed(cx);
     }
@@ -1153,6 +1157,26 @@ impl NoteAsked {
         });
     }
 
+    /// The note has an undo history of its own. Leave it alone even at either end.
+    pub(crate) fn undo_typing(&mut self, again: bool, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if question.visit.is_some() || question.is_aside() {
+            return;
+        }
+        let (from, to) = if again {
+            (&mut question.redo, &mut question.undo)
+        } else {
+            (&mut question.undo, &mut question.redo)
+        };
+        if let Some(typed) = from.pop() {
+            to.push(std::mem::take(&mut question.typed));
+            question.start_again(typed);
+            self.changed(cx);
+        }
+    }
+
     pub(crate) fn erase(&mut self, cx: &mut Context<Self>) {
         let Some(question) = &mut self.question else {
             return;
@@ -1161,7 +1185,10 @@ impl NoteAsked {
             return;
         }
         if question.stage == Stage::Asking {
-            question.typed.pop();
+            if !question.typed.is_empty() {
+                question.before_typing();
+                question.typed.pop();
+            }
             question.turned = None;
         } else {
             let typed = std::mem::take(&mut question.typed);
@@ -1181,6 +1208,7 @@ impl NoteAsked {
         if text.trim().is_empty() || question.visit.is_some() || question.is_aside() {
             return;
         }
+        question.before_typing();
         if question.stage == Stage::Asking {
             question.is_about_row = false;
             question.typed.push_str(&text);
@@ -1204,6 +1232,7 @@ impl NoteAsked {
         }
         if question.is_typed() {
             if !question.typed.ends_with(' ') {
+                question.before_typing();
                 question.typed.push(' ');
                 self.changed(cx);
             }
@@ -1825,6 +1854,18 @@ pub(crate) fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
 }
 
 impl Question {
+    fn before_typing(&mut self) {
+        self.undo.push(self.typed.clone());
+        self.redo.clear();
+    }
+
+    fn clear_field(&mut self) {
+        if !self.typed.is_empty() {
+            self.before_typing();
+        }
+        self.start_again(String::new());
+    }
+
     /// Another sign at the same line.
     fn start_again(&mut self, typed: String) {
         self.typed = typed;
