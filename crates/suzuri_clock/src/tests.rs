@@ -3136,3 +3136,70 @@ fn tables_on_engineering_sheets() {
         "answers shown {leaked:?}, data covered {hidden:?}"
     );
 }
+
+fn activate_column(desk: &Desk, note: &Entity<Editor>, cx: &mut VisualTestContext) {
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(note, true, true, window, cx);
+    });
+    draw(cx);
+}
+
+#[gpui::test]
+async fn closing_columns_keeps_the_live_question(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..5 {
+        draw(cx);
+    }
+    let third = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<Editor>(cx)
+            .find(|view| *view != first && *view != second)
+            .expect("third")
+    });
+    activate_column(&desk, &first, cx);
+    desk.close(first, cx);
+    for column in [&second, &third] {
+        let shown = page(column, cx);
+        assert!(
+            takes_exam(column, cx) && shown.contains("Compute") && !shown.contains("namely"),
+            "{shown}"
+        );
+    }
+    activate_column(&desk, &third, cx);
+    desk.close(third, cx);
+    activate_column(&desk, &second, cx);
+    assert!(!page(&second, cx).contains("namely"));
+    cx.dispatch_action(suzuri_stand::TheStand);
+    draw(cx);
+    assert!(!is_drawn("stand", cx));
+    set_clock(46 * MINUTE, cx);
+    wait(Duration::from_secs(30), cx);
+    assert!(is_drawn(LINE, cx) && !page(&second, cx).contains("namely"));
+    desk.close(second, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx) && !page(&note, cx).contains("namely"));
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+}
+
+#[gpui::test]
+async fn the_remaining_column_keeps_the_unrecognised_note_covered(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    activate_column(&desk, &first, cx);
+    first.update(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().expect("one note");
+        buffer.update(cx, |buffer, cx| buffer.set_text("It is namely large.", cx));
+    });
+    draw(cx);
+    assert!(!page(&second, cx).contains("namely"));
+    desk.close(first, cx);
+    assert!(
+        takes_exam(&second, cx) && !page(&second, cx).contains("namely"),
+        "{}",
+        page(&second, cx)
+    );
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&second, cx));
+}

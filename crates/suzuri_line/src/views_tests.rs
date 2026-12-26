@@ -697,7 +697,7 @@ async fn side_by_side_opens_a_covered_copy(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn closing_the_owner_also_frees_search(cx: &mut TestAppContext) {
+async fn search_waits_until_the_exam_ends_in_the_remaining_column(cx: &mut TestAppContext) {
     let (desk, cx) = covering_desk(false, cx).await;
     let (note, path) = covered(&desk, Cover::Exam, "Copper", cx).await;
     let other = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
@@ -710,6 +710,12 @@ async fn closing_the_owner_also_frees_search(cx: &mut TestAppContext) {
         .detach();
     });
     wait(900, cx);
+    assert!(!shown(&other, cx).contains("walrus"));
+    assert!(!asked(&desk, "walrus", cx).contains(&"Copper".to_string()));
+    focus_view(&other.upgrade().expect("remaining column"), cx);
+    press("escape", cx);
+    press("escape", cx);
+    wait(600, cx);
     assert!(shown(&other, cx).contains("walrus"));
     let found = asked(&desk, "walrus", cx);
     assert!(found.contains(&"Copper".to_string()), "{found:?}");

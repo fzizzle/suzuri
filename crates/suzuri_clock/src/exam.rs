@@ -413,7 +413,8 @@ impl Place {
 
 /// The exam in another column of this window, which covers this one too.
 struct Following {
-    owner: WeakEntity<Editor>,
+    // Keep the live exam until its column has handed it over.
+    owner: Entity<Editor>,
     has_ended: Rc<Cell<bool>>,
     _cancel: Subscription,
 }
@@ -546,16 +547,20 @@ fn take_up(
         _clock: None,
         _awake: awake,
     });
+    start_clock(editor, timing, window, cx);
+    say_about_answer(editor);
+    note_compared(editor, cx);
+    save_exam(editor, reached.resuming.is_none(), cx);
+    show(editor, true, window, cx);
+}
+
+fn start_clock(editor: &mut Editor, timing: Timing, window: &Window, cx: &mut Context<Editor>) {
     if tick(editor, cx) {
         let clock = run_clock(timing, window, cx);
         if let Some(exam) = exam_mut(editor) {
             exam._clock = Some(clock);
         }
     }
-    say_about_answer(editor);
-    note_compared(editor, cx);
-    save_exam(editor, reached.resuming.is_none(), cx);
-    show(editor, true, window, cx);
 }
 
 /// Draws the thread anew from time to time, and ends the exam when it has burned down.
@@ -977,6 +982,10 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
         return;
     };
     exams.looked_up = true;
+    follow_owner(editor, window, cx);
+    if is_under_way(editor) {
+        return;
+    }
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
@@ -1025,7 +1034,7 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     }
     let owner = owner_beside(editor, cx).and_then(|owner| {
         let exam = exam(owner.read(cx))?;
-        (exam.window == window.window_handle()).then(|| (owner.downgrade(), exam.has_ended.clone()))
+        (exam.window == window.window_handle()).then(|| (owner.clone(), exam.has_ended.clone()))
     });
     let following = editor
         .addon::<Exams>()
@@ -1041,10 +1050,12 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
         }
         return;
     };
-    if following.is_some_and(|following| Rc::ptr_eq(&following.has_ended, &has_ended)) {
+    if following.is_some_and(|following| {
+        following.owner == owner && Rc::ptr_eq(&following.has_ended, &has_ended)
+    }) {
         return;
     }
-    let weak_owner = owner.clone();
+    let weak_owner = owner.downgrade();
     let has_exam_ended = has_ended.clone();
     let cancel = editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
         if has_exam_ended.get()
@@ -1067,26 +1078,47 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
 
 /// The column with the exam was closed in the middle of it.
 fn take_over(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(exams) = editor.addon_mut::<Exams>() else {
+    let Some(following) = editor
+        .addon_mut::<Exams>()
+        .and_then(|exams| exams.following.take())
+    else {
         return;
     };
-    let following = exams.following.take();
-    if let Some(following) = following.filter(|following| !following.has_ended.get()) {
-        exams.looked_up = false;
-        // The history can keep the closed column, and bring it back.
-        following
-            .owner
-            .update(cx, |owner, cx| {
-                if let Some(exams) = owner.addon_mut::<Exams>() {
-                    exams.exam = None;
-                }
-                set_page_layer(owner, LayerOwner::Exam, None, cx);
-                hide_on_page(owner, Vec::new(), window, cx);
-            })
-            .ok();
-        look_up(editor, window, cx);
-    }
     cx.notify();
+    if following.has_ended.get()
+        || !editor
+            .workspace()
+            .is_some_and(|workspace| workspace.read(cx).pane_for(&cx.entity()).is_some())
+    {
+        return;
+    }
+    // Move the live exam before another frame can draw the answers. Its
+    // saved place may lag behind, or the note may not parse at this moment.
+    let moving = following.owner.update(cx, |owner, cx| {
+        let exams = owner.addon_mut::<Exams>()?;
+        let current = exams.exam.as_ref()?;
+        if !Rc::ptr_eq(&following.has_ended, &current.has_ended) {
+            return None;
+        }
+        let moving = exams.exam.take();
+        set_page_layer(owner, LayerOwner::Exam, None, cx);
+        hide_on_page(owner, Vec::new(), window, cx);
+        moving
+    });
+    let Some(mut moving) = moving else { return };
+    read(editor, window, cx);
+    moving.place_before = Place::take(editor, window, cx);
+    moving.press = None;
+    moving.is_on_page = true;
+    let timing = moving.timing;
+    moving._clock = None;
+    if let Some(exams) = editor.addon_mut::<Exams>() {
+        exams.exam = Some(moving);
+        exams.looked_up = true;
+        exams.said = None;
+    }
+    start_clock(editor, timing, window, cx);
+    show(editor, true, window, cx);
 }
 
 /// Returns false for an exam of another day, which nobody comes back to.
