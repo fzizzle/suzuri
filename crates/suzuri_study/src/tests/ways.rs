@@ -88,6 +88,46 @@ fn from_box(way: &[Point<f32>], ink: Bounds<f32>) -> f32 {
         .fold(f32::MAX, f32::min)
 }
 
+fn lines_of_move(above: &Side, target: &Side) -> Vec<Vec<Point<f32>>> {
+    let plan = Plan::new(above, target, false, false, false, 60., f32::MIN..f32::MAX);
+    let colors = Colors {
+        ink: gpui::black(),
+        lit: gpui::red(),
+        above_paper: gpui::white(),
+        target_paper: gpui::white(),
+    };
+    plan.strokes(5000., false, colors)
+        .into_iter()
+        .filter_map(|stroke| match stroke {
+            Stroke::Line { points, .. } => Some(points),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_move_leaves_the_ink_clear_even_between_close_rows() {
+    let (above, _) = row_of(r"a + \frac{X}{p} + b", &["a", "b"]);
+    let (mut target, _) = row_of(r"b + \frac{R}{z} + a", &["b", "a"]);
+    let bottom = above.box_of(&above.signs).expect("upper").bottom();
+    let top = target.box_of(&target.signs).expect("lower").top();
+    for gap in [-2., 2., 16., 40.] {
+        target.origin.y = above.origin.y + bottom - top + gap;
+        let lines = lines_of_move(&above, &target);
+        if gap >= 16. {
+            assert!(!lines.is_empty());
+        }
+        for line in lines {
+            for side in [&above, &target] {
+                for &sign in &side.signs {
+                    let distance = from_box(&line, ink_of(side, sign));
+                    assert!(distance >= 1.5 * UNIT, "{gap} leaves {distance} pixels");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn no_way_touches_a_sign() {
     for (latex, names) in ROWS {

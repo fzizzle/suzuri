@@ -937,7 +937,13 @@ fn marks_of(formula: &Formula, cited: &[Range<usize>], drawn: &FormulaOnPage) ->
                 Tie::Name(mark.name.clone())
             };
             for range in places(&mark.range) {
-                match marks.iter_mut().find(|other| other.range == range) {
+                // Two steps can name exactly the same piece differently.
+                // Keep both names so it can arrive by one and leave by the other.
+                match marks.iter_mut().find(|other| {
+                    other.range == range
+                        && !matches!((&other.tie, &tie),
+                        (Tie::Name(a), Tie::Name(b)) if a != b)
+                }) {
                     Some(other) => {
                         other.entry = other.entry.or(mark.entry);
                         if matches!(tie, Tie::Name(_)) {

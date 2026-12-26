@@ -514,8 +514,14 @@ impl Plan {
                 continue;
             }
             for index in 0..from.len().max(to.len()) {
-                let a = from[index.min(from.len() - 1)].clone();
-                let b = to[index.min(to.len() - 1)].clone();
+                let mut a = from[index.min(from.len() - 1)].clone();
+                let mut b = to[index.min(to.len() - 1)].clone();
+                // When 1/k becomes k, only k crosses over. The bar and
+                // the one leave with the other signs that disappear.
+                if from.len() == 1 && to.len() == 1 {
+                    keep_single_sign(above, &mut a, target, &b, &mut plain_out);
+                    keep_single_sign(target, &mut b, above, &a, &mut plain_in);
+                }
                 let is_merged = index > 0 && to.len() == 1 && from.len() > 1;
                 pairs.push((name.clone(), a, b, is_merged));
             }
@@ -945,6 +951,31 @@ fn how_far_down(
 /// How far on in its row a piece is, whether that is right of the relation, and its level.
 type Standing = ((usize, f32), Option<bool>, Option<i32>);
 
+/// Keep a single matching sign only when its place is unambiguous.
+fn keep_single_sign(
+    side: &Side,
+    piece: &mut Vec<usize>,
+    other: &Side,
+    there: &[usize],
+    rest: &mut Vec<usize>,
+) {
+    let [single] = there else { return };
+    if piece.len() <= 1 {
+        return;
+    }
+    let look = other.cut.pieces.signs[*single].look;
+    let mut matching = piece
+        .iter()
+        .copied()
+        .filter(|&i| side.cut.pieces.signs[i].look == look);
+    if let Some(sign) = matching.next()
+        && matching.next().is_none()
+    {
+        rest.extend(piece.iter().copied().filter(|&i| i != sign));
+        *piece = vec![sign];
+    }
+}
+
 /// Which pieces moved, and were not only carried along as the row closed up or made room: those
 /// that crossed the equals sign, went into or out of a power or a fraction, or changed places. Where
 /// the page has cut a row, a piece is where it would be in one line.
@@ -1133,8 +1164,9 @@ fn trails(
                 .filter(|sign| sign.left() < around.right() && sign.right() > around.left())
                 .fold(around, |all, sign| all.union(&sign))
         };
-        let start = point(from.center().x, column(above, from).bottom() + 2.);
-        let end = point(to.center().x, column(target, to).top() - 2.);
+        let gap = (above.per_em / 12.).max(2.);
+        let start = point(from.center().x, column(above, from).bottom() + gap);
+        let end = point(to.center().x, column(target, to).top() - gap);
         let highest = target
             .box_of(&target.signs)
             .map_or(end.y, |signs| signs.top() - 2.);
@@ -1155,7 +1187,25 @@ fn trails(
             let run = ((lowest + highest) / 2.).clamp(start.y.min(end.y), end.y.max(start.y));
             rounded(&[start, point(start.x, run), point(end.x, run), end], 10.)
         };
-        trails.push(points);
+        // The middle of a narrow gap may still pass through a fraction,
+        // especially where the line turns. Check the rounded path too.
+        let touches = [above, target].into_iter().any(|side| {
+            let clearance = (side.per_em / 19.).max(1.);
+            side.signs.iter().any(|&sign| {
+                let ink = side.sign_box(sign).dilate(clearance);
+                points.windows(2).any(|pair| {
+                    let [a, b] = [pair[0], pair[1]];
+                    Bounds::from_corners(
+                        point(a.x.min(b.x), a.y.min(b.y)),
+                        point(a.x.max(b.x), a.y.max(b.y)),
+                    )
+                    .intersects(&ink)
+                })
+            })
+        });
+        if !touches {
+            trails.push(points);
+        }
     }
     trails
 }
