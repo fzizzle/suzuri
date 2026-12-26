@@ -855,3 +855,52 @@ async fn enter_and_escape_from_a_cell_put_the_cursor_below_the_table(cx: &mut Te
         assert_eq!(note.contains('A'), !cancel);
     }
 }
+
+#[gpui::test]
+async fn tab_in_the_last_table_cell_adds_one_row(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, ABOVE_TABLE).await;
+    open_six(&mut vault);
+    click_control(&mut vault, "mdlp-cell-1-1");
+    vault.cx.simulate_input("A");
+    vault.cx.dispatch_action(editor::actions::Tab);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("9");
+    vault.cx.dispatch_action(editor::actions::Tab);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("10");
+    vault.cx.dispatch_action(editor::actions::Newline);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("11");
+    let note = super::beside::finished_note(&mut vault);
+    assert!(note.contains("| 9 | 10 |\n11\n## End"), "{note}");
+    assert!(note.contains("Force $F = 6$"), "{note}");
+}
+
+#[gpui::test]
+async fn one_undo_removes_the_empty_row_added_by_tab_in_a_cell(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, ABOVE_TABLE).await;
+    click_control(&mut vault, "mdlp-cell-1-1");
+    vault.cx.simulate_input("A");
+    vault.cx.dispatch_action(editor::actions::Tab);
+    column::draw(&mut vault);
+    column::bounds(&mut vault, "mdlp-cell-2-0");
+    vault.cx.dispatch_action(editor::actions::Undo);
+    column::draw(&mut vault);
+    let note = super::beside::finished_note(&mut vault);
+    assert_eq!(note, ABOVE_TABLE.replace(" 4 |", " 4A |"));
+}
+
+#[gpui::test]
+async fn backtab_in_the_first_cell_keeps_the_keys_there(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, ABOVE_TABLE).await;
+    open_six(&mut vault);
+    click_control(&mut vault, "mdlp-cell-h-0");
+    vault.cx.dispatch_action(editor::actions::Backtab);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("QQ");
+    let note = super::beside::finished_note(&mut vault);
+    assert!(
+        note.contains("Force $F = 6$") && note.lines().nth(4).expect("header").contains("QQ"),
+        "{note}"
+    );
+}

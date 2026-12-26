@@ -6987,7 +6987,12 @@ fn start_cell_edit(
             candidate.start.to_offset(&snapshot) == start
                 && candidate.end.to_offset(&snapshot) == end
         })
-        .and_then(|index| all_cells.get(index + 1).cloned());
+        .and_then(|index| {
+            all_cells[index + 1..]
+                .iter()
+                .find(|cell| **cell != (Anchor::Min..Anchor::Min))
+                .cloned()
+        });
 
     cell_editor.update(cx, |editor, cx| {
         subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
@@ -7003,18 +7008,15 @@ fn start_cell_edit(
         let weak = weak_editor.clone();
         subscriptions.push(
             editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
-                let next = next_cell.clone();
+                let Some(next) = next_cell.clone() else {
+                    table_arrows::append_row(&weak, window, cx);
+                    return;
+                };
                 weak.update(cx, |editor, cx| {
                     commit_active_cell(editor, cx);
                 })
                 .log_err();
-                match next {
-                    Some(next) => start_cell_edit(weak.clone(), next, None, window, cx),
-                    None => {
-                        weak.update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
-                            .log_err();
-                    }
-                }
+                start_cell_edit(weak.clone(), next, None, window, cx);
             }),
         );
         let weak = weak_editor.clone();
