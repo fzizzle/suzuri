@@ -330,7 +330,7 @@ fn the_names_of_the_second_file_come_first_and_keep_to_their_places() {
     let words = |tex, after| says(&reading, tex, after);
     assert_eq!(
         words("m", "k u = m g").as_deref(),
-        Some("mass on the spring")
+        Some("is the mass of the cart")
     );
     // The list has it twice, and the note does not say which.
     assert_eq!(words("q", "q = k"), None);

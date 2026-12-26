@@ -58,3 +58,18 @@ fn a_disputed_name_is_not_sent_as_two_answers() {
     let question = sent::question(&note, Some("h".into()), sign.range.start, &[]);
     assert!(!question.context.contains("$h$:"), "{}", question.context);
 }
+
+#[test]
+fn the_same_quantity_of_a_different_object_cannot_replace_the_words_of_the_note() {
+    let text = "Here $m$ is the mass of the shell.\n\n$$P=m g$$";
+    for wrong in [
+        "mass of the filling",
+        "mass of the shells",
+        "mass of the shell and contents",
+    ] {
+        let note = read(text, &[&format!("m  {wrong}")]);
+        assert_eq!(answer(&note, "m", 1), "is the mass of the shell");
+        let question = sent::question(&note, None, text.find("P=").unwrap(), &[]);
+        assert!(!question.context.contains(&format!("$m$: {wrong}")));
+    }
+}

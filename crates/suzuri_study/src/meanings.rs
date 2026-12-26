@@ -176,10 +176,9 @@ impl Meanings {
             .collect::<Vec<_>>();
         let (meaning, words) = match (self.nearest(key, at, end), listed.as_slice()) {
             (Nearest::Said(said), listed) => {
-                let has_two = !all_same(&self.said_of(key, end));
-                let is_it = |means: &str| {
-                    is_same(means, &said.words) || !has_two && is_about_same(means, &said.words)
-                };
+                // The same quantity can be measured on two different objects.
+                // Keep the words here unless the list actually says the same.
+                let is_it = |means: &str| is_same_meaning(means, &said.words);
                 let mut fitting = listed.iter().filter(|(_, means)| is_it(means));
                 match (fitting.next(), fitting.next()) {
                     (Some((entry, means)), None) => (Meaning::Listed(*entry), means),
