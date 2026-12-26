@@ -736,3 +736,24 @@ fn a_caption_cannot_give_away_the_result_in_a_picture() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_table_can_tell_the_result_across_two_cells() {
+    let table = Need {
+        key: NeedKey::Given(Vec::new()),
+        content: NeedContent::Table(vec![
+            vec!["Load".into(), "$R$".into()],
+            vec!["left".into(), "$31$".into()],
+        ]),
+        caption: "supports".into(),
+        with_result: false,
+    };
+    assert!(table.says(&[Found {
+        left: Left::new("R"),
+        value: "31".into()
+    }]));
+    assert!(!table.says(&[Found {
+        left: Left::new("R"),
+        value: "33".into()
+    }]));
+}

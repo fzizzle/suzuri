@@ -5,7 +5,7 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser};
 
 use crate::{
-    statements::{Left, Statement, is_a_place, is_same_value, statements},
+    statements::{Left, Statement, is_a_place, is_number, is_same_value, statements},
     steps::{Piece, PieceKind},
 };
 
@@ -58,7 +58,14 @@ pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
         Some((found, statement.is_boxed))
     });
     let said = said.collect::<Vec<_>>();
-    let mut results = Vec::new();
+    let mut results = worked
+        .iter()
+        .filter_map(|piece| match &piece.kind {
+            PieceKind::Table(rows) => Some(table_results(rows)),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>();
     for (index, (found, is_boxed)) in said.iter().enumerate() {
         let is_last = !said[index + 1..]
             .iter()
@@ -68,6 +75,43 @@ pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
         }
     }
     results
+}
+
+/// A column can give the sign once at the top and the values in the rows below it.
+pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
+    let Some((head, rows)) = rows.split_first() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for row in rows {
+        for (title, cell) in head.iter().zip(row) {
+            let formulas = inline_formulas(cell);
+            for (_, latex) in &formulas {
+                for statement in statements(latex) {
+                    if let Some((left, value)) = statement.result() {
+                        found.push(Found {
+                            left: Left::new(left),
+                            value: value.to_string(),
+                        });
+                    }
+                }
+            }
+            let value = match formulas.as_slice() {
+                [(_, value)] => value.as_str(),
+                [] => cell.trim(),
+                _ => continue,
+            };
+            if is_number(value)
+                && let [(_, sign)] = inline_formulas(title).as_slice()
+            {
+                found.push(Found {
+                    left: Left::new(sign),
+                    value: value.to_string(),
+                });
+            }
+        }
+    }
+    found
 }
 
 /// The things that a step says the value of anywhere under its first result, also in words.

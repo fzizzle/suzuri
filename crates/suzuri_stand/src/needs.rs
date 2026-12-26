@@ -17,9 +17,10 @@ use suzuri_study::{Place, Row, Shown, Study, entries_of, read};
 use crate::{
     before::goes_on_from,
     results::{
-        Found, finds, formula_tells, inline_formulas, passes, results, says, sentence_at, tells,
+        Found, finds, formula_tells, inline_formulas, passes, results, says, sentence_at,
+        table_results, tells,
     },
-    statements::{Left, signs, starts_with_a_sign},
+    statements::{Left, is_same_value, signs, starts_with_a_sign},
     steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises},
 };
 
@@ -273,7 +274,13 @@ impl Need {
             || match &self.content {
                 NeedContent::Formula(latex) => formula_tells(latex, results),
                 NeedContent::Lines(lines) => lines.iter().any(|line| tells(line, results)),
-                NeedContent::Table(rows) => rows.iter().flatten().any(|cell| tells(cell, results)),
+                NeedContent::Table(rows) => {
+                    table_results(rows).iter().any(|cell| {
+                        results.iter().any(|result| {
+                            cell.left.is(&result.left) && is_same_value(&cell.value, &result.value)
+                        })
+                    }) || rows.iter().flatten().any(|cell| tells(cell, results))
+                }
                 // The file can say which formula the picture shows.
                 NeedContent::Picture(_) => match &self.key {
                     NeedKey::Formula(latex) => formula_tells(latex, results),

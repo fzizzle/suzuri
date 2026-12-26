@@ -509,3 +509,15 @@ fn incomplete_french_notes_still_open() {
         let _ = crate::needs::needs(&note, "{}", exercise, &Default::default());
     }
 }
+
+#[test]
+fn a_table_of_results_waits_for_the_key() {
+    let note = "## Question\n\nFind the reaction.\n\n### Step 1: Balance\n\nWe obtain $R = 31$ kN.\n\n| Load | $R$ |\n| --- | --- |\n| left | $31$ |";
+    let step = &exercises(note)[0].steps[0];
+    assert!(!texts(&step.say).join(" ").contains("31"), "{step:?}");
+    assert!(
+        step.worked
+            .iter()
+            .any(|piece| matches!(piece.kind, PieceKind::Table(_)))
+    );
+}
