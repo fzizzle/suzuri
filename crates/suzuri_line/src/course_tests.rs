@@ -414,3 +414,15 @@ fn test_a_key_in_six_hundred_notes() {
     // This is a slow build, and the answer is made beside the window.
     assert!(slowest.0 < Duration::from_millis(400), "{slowest:?}");
 }
+
+#[test]
+fn the_line_skips_the_numbers_in_a_formula_comment() {
+    let mut course = course();
+    course.put(note(
+        "Tests",
+        "Box",
+        "A box.\n\n$$\nP=31 % trial 7943\n+ 82\n$$\n",
+    ));
+    assert!(ask(&course, "7943 ").found.is_empty());
+    assert!(!ask(&course, "82 ").found.is_empty());
+}

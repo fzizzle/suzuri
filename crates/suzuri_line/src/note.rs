@@ -364,6 +364,8 @@ pub fn numbers_in_formula(latex: &str) -> Vec<String> {
     while let Some(next) = rest.chars().next() {
         if next == '\\' {
             rest = after_command(rest);
+        } else if next == '%' {
+            rest = rest.split_once('\n').map_or("", |(_, after)| after);
         } else if matches!(next, '^' | '_') {
             rest = after_argument(&rest[1..]);
         } else if next.is_ascii_digit() {
