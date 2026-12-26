@@ -2459,7 +2459,14 @@ impl Pane {
                     let answer_task = pane.update_in(cx, |pane, window, cx| {
                         if pane.save_modals_spawned.insert(item_id) {
                             pane.activate_item(item_ix, true, true, window, cx);
-                            let prompt = dirty_message_for(item.project_path(cx), path_style);
+                            let path = item.project_path(cx);
+                            let prompt = if path.is_none()
+                                && item.suggested_filename(cx).ends_with(".md")
+                            {
+                                "This note has unsaved changes. Do you want to save it?".to_string()
+                            } else {
+                                dirty_message_for(path, path_style)
+                            };
                             Some(window.prompt(
                                 PromptLevel::Warning,
                                 &prompt,

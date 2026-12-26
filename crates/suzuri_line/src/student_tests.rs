@@ -4,7 +4,7 @@ use editor::SelectionEffects;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use markdown_live_preview::lay_sheet;
 use multi_buffer::MultiBufferOffset;
-use workspace::{GoBack, NewFile};
+use workspace::{CloseActiveItem, GoBack, NewFile};
 
 use super::*;
 
@@ -243,4 +243,15 @@ async fn test_page_keys_move_by_a_screen_in_the_help(cx: &mut TestAppContext) {
     press("pageup", cx);
     wait(500, cx);
     assert!(chosen(cx) <= start, "{}", chosen(cx));
+}
+
+#[gpui::test]
+async fn test_the_question_about_a_new_note_speaks_of_a_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    begin_note(&desk, "Loose thought\n", cx);
+    cx.dispatch_action(CloseActiveItem::default());
+    wait(500, cx);
+    let (asked, _) = cx.pending_prompt().expect("it asks");
+    assert!(asked.starts_with("This note "), "{asked}");
 }
