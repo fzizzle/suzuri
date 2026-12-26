@@ -1494,8 +1494,9 @@ async fn a_cell_or_property_starts_again_with_the_words_from_another_view(cx: &m
             if cancel {
                 vault.cx.dispatch_action(editor::actions::Cancel);
             }
-            let expected = if cancel { "other" } else { "otherCD" };
-            assert_eq!(finished_note(&mut vault), note.replace(old, expected));
+            // What is typed next goes on from the other view's words. Escape takes back only that.
+            let kept = if cancel { "other" } else { "otherCD" };
+            assert_eq!(finished_note(&mut vault), note.replace(old, kept));
         }
     }
 }
