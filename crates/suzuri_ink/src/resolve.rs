@@ -98,9 +98,17 @@ fn might_need_resolve(svg: &str) -> bool {
 // drawing even when none of its colours has to change.
 fn needs_transform_units(style: &str) -> bool {
     style.contains("transform")
-        && ["deg", "rad", "turn", "px"]
-            .iter()
-            .any(|unit| style.contains(unit))
+        && [
+            "deg",
+            "rad",
+            "turn",
+            "px",
+            "transform-box",
+            "transform-origin",
+            "%",
+        ]
+        .iter()
+        .any(|unit| style.contains(unit))
 }
 
 fn needs_resolve(svg: &str, doc: &Document<'_>) -> bool {
@@ -385,12 +393,24 @@ fn walk_element(
         }
     }
 
-    if let Some((value, _, false)) = resolved_props.get_mut("transform") {
-        if let Some(converted) = svg_transform(value) {
+    // The renderer measures an origin in the view box. If the style asks for a
+    // different box or an unreadable origin, keep both original attributes.
+    let supported_box = resolved_props
+        .remove("transform-box")
+        .is_none_or(|(value, _, _)| value == "view-box");
+    let supported_origin = resolved_props
+        .get("transform-origin")
+        .is_none_or(|(value, _, _)| value.parse::<svgtypes::TransformOrigin>().is_ok());
+    let supported_transform = match resolved_props.get_mut("transform") {
+        Some((value, _, false)) => svg_transform(value).is_some_and(|converted| {
             *value = converted;
-        } else {
-            resolved_props.remove("transform");
-        }
+            true
+        }),
+        _ => true,
+    };
+    if !supported_box || !supported_origin || !supported_transform {
+        resolved_props.remove("transform");
+        resolved_props.remove("transform-origin");
     }
 
     // Determine effective `color` on this element for `currentColor`.
@@ -960,6 +980,7 @@ fn is_presentation_attr(name: &str) -> bool {
             | "text-rendering"
             | "transform"
             | "transform-origin"
+            | "transform-box"
             | "unicode-bidi"
             | "vector-effect"
             | "visibility"
@@ -1435,6 +1456,19 @@ path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"
                     "{style}: {got:?} {desired:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_unknown_origin_keeps_the_original_position() {
+        let original = r#"transform="translate(2 3)""#;
+        for style in [
+            "transform:scale(2);transform-origin:center;transform-box:fill-box",
+            "transform:rotate(30deg);transform-origin:calc(10px + 5%) 0",
+            "transform:translate(50%, 0) scale(2)",
+        ] {
+            let attr = format!(r#"{original} style="{style};fill:var(--ink,red)""#);
+            assert_eq!(position(&attr), position(original), "{style}");
         }
     }
 }
