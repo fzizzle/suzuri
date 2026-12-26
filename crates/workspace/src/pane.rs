@@ -4526,6 +4526,7 @@ impl Render for Pane {
             .contribute_context(&mut key_context, cx);
 
         let display_tab_bar = self.update_tab_bar_seen(window, cx); // SUZURI
+        let column_name = self.column_name(cx);
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };
@@ -4706,6 +4707,7 @@ impl Render for Pane {
             .when(display_tab_bar, |pane| {
                 pane.child((self.render_tab_bar.clone())(self, window, cx))
             })
+            .children(column_name)
             .child({
                 let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                 // main content

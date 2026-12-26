@@ -144,3 +144,56 @@ async fn test_chat_takes_the_keys_and_close_chat_leaves_the_note(cx: &mut TestAp
             .read_with(cx, |workspace, cx| workspace.active_item(cx).is_none())
     );
 }
+
+#[gpui::test]
+async fn test_the_other_side_and_one_column(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(r#"{"tab_bar":{"show":"when_several"}}"#, cx)
+                .result()
+                .expect("the tabs are hidden for one note");
+        });
+    });
+    let left = desk.open_note(cx).await;
+    assert!(cx.debug_bounds("the-active-column").is_none());
+    ask(&desk, "side by side", cx);
+    press("enter", cx);
+    wait(800, cx);
+    let right = active(&desk, cx);
+    assert_ne!(left, right);
+    let name = cx
+        .debug_bounds("the-active-column")
+        .expect("the right note is named");
+    let other = cx
+        .debug_bounds("the-other-column")
+        .expect("the left note is named");
+    assert!(name.center().x > other.center().x);
+    let words = ask(&desk, "?", cx);
+    assert!(words.iter().any(|word| word == "other side"));
+    assert!(words.iter().any(|word| word == "one column"));
+    close(cx);
+    ask(&desk, "other side", cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert_eq!(active(&desk, cx), left);
+    cx.update(|window, cx| assert!(left.focus_handle(cx).is_focused(window)));
+    assert!(
+        cx.debug_bounds("the-active-column")
+            .expect("the left note")
+            .center()
+            .x
+            < name.center().x
+    );
+    ask(&desk, "? one column", cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert_eq!(
+        desk.workspace
+            .read_with(cx, |workspace, _| workspace.panes().len()),
+        1
+    );
+    assert!(cx.debug_bounds("the-active-column").is_none());
+    assert!(cx.debug_bounds("the-other-column").is_none());
+}

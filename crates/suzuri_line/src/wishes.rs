@@ -380,6 +380,18 @@ pub static WISHES: &[Wish] = &[
         &["sync", "sync now", "synchronise", "synchronize"],
         &["synchroniser"],
     ),
+    wish(
+        Deed::Command("workspace::ActivateNextPane"),
+        "goes to the next column",
+        &["other side", "next column"],
+        &["autre cote"],
+    ),
+    wish(
+        Deed::Command("pane::JoinAll"),
+        "brings the notes into one column",
+        &["one column"],
+        &["une colonne"],
+    ),
     of_note(
         Deed::Command("pane::SplitRight"),
         "shows this note twice, side by side",
