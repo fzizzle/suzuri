@@ -192,10 +192,15 @@ impl<'a> TexRow<'a> {
 
     /// The signs of the list that stand here, as `(first, end, entry)`, the
     /// longest first. `marked` tells at which tokens a mark of the file begins.
-    pub fn signs(&self, list: &Shapes<'a>, marked: &[usize]) -> Vec<(usize, usize, usize)> {
+    pub fn signs(
+        &self,
+        list: &Shapes<'a>,
+        marked: &[usize],
+        operators: &[bool],
+    ) -> Vec<(usize, usize, usize)> {
         let mut found = Vec::new();
         for first in 0..self.said {
-            if !self.may_begin(first, marked) {
+            if !self.may_begin(first, marked, operators) {
                 continue;
             }
             let Some(shapes) = list.by_first.get(self.text(first)) else {
@@ -208,7 +213,11 @@ impl<'a> TexRow<'a> {
                         .iter()
                         .enumerate()
                         .all(|(offset, sign)| self.text(first + offset) == *sign);
-                if stands_here && self.is_run(first, end) {
+                // A diameter named d must not name the differential itself.
+                if stands_here
+                    && !(operators.get(first) == Some(&true) && end == first + 1)
+                    && self.is_run(first, end)
+                {
                     found.push((first, end, *entry));
                 }
             }
@@ -217,7 +226,7 @@ impl<'a> TexRow<'a> {
         found
     }
 
-    fn may_begin(&self, first: usize, marked: &[usize]) -> bool {
+    fn may_begin(&self, first: usize, marked: &[usize], operators: &[bool]) -> bool {
         let token = &self.tokens[first];
         let text = token.text;
         if token.role == Role::Hidden
@@ -236,7 +245,7 @@ impl<'a> TexRow<'a> {
         let Some(before) = first.checked_sub(1) else {
             return true;
         };
-        if self.follows_change(before) {
+        if self.follows_change(before) && operators.get(before) != Some(&true) {
             return false;
         }
         // A bare argument, as the `2` of `x^2`, can carry no name of its own,
@@ -268,6 +277,75 @@ impl<'a> TexRow<'a> {
                         .text(at)
                         .starts_with(|sign: char| sign.is_ascii_digit())
             })
+    }
+
+    /// Match the two differentials of a quotient. Its variables have their
+    /// own names. A lone differential or a change like Delta T still does not.
+    pub(super) fn differentials(&self) -> Vec<bool> {
+        // A differential can also be an upright d. Keep the token just
+        // before the variable, even when the d itself is inside braces.
+        let operator = |at: usize| match self.text(at) {
+            "d" => Some(("d", at)),
+            r"\partial" => Some((r"\partial", at)),
+            r"\mathrm"
+                if self.text(at + 1) == "{"
+                    && self.text(at + 2) == "d"
+                    && self.text(at + 3) == "}" =>
+            {
+                Some(("d", at + 3))
+            }
+            text if text
+                .strip_prefix(r"\text")
+                .is_some_and(|body| body.trim_start().starts_with("{d}")) =>
+            {
+                Some(("d", at))
+            }
+            _ => None,
+        };
+        let mut operators = vec![false; self.said];
+        for below in 2..self.said {
+            let end = match self.text(below - 1) {
+                "/" => below - 1,
+                "{" if self.text(below - 2) == "}" => below - 2,
+                _ => continue,
+            };
+            let Some((sign, last)) = operator(below) else {
+                continue;
+            };
+            if last + 1 >= self.said
+                || JOINTS.contains(&self.text(last + 1))
+                || RELATIONS.contains(&self.text(last + 1))
+                || !self
+                    .text(last + 1)
+                    .starts_with(|ch: char| ch.is_alphabetic() || ch == '\\')
+            {
+                continue;
+            }
+            let depth = self.depth(below);
+            let above = (0..end)
+                .rev()
+                .take_while(|&at| {
+                    let text = self.text(at);
+                    self.depth(at) >= depth
+                        && (self.depth(at) > depth
+                            || !matches!(text, "+" | "-" | "&")
+                                && !JOINTS.contains(&text)
+                                && !RELATIONS.contains(&text))
+                })
+                .filter(|&at| self.depth(at) == depth)
+                .find_map(|at| operator(at).filter(|(top, _)| *top == sign));
+            let Some((_, above)) = above.filter(|&(_, at)| at < end) else {
+                continue;
+            };
+            operators[above] = true;
+            operators[last] = true;
+            if self.text(above + 1) == "^"
+                && let Some(close) = (above + 3..end).find(|&at| self.depth(at) == depth)
+            {
+                operators[close] = true;
+            }
+        }
+        operators
     }
 
     /// Whether a `d` with a power begins a derivative: something like `dx` is below it then.

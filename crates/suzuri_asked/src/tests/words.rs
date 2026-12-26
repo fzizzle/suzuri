@@ -675,3 +675,35 @@ fn a_list_of_names_is_not_a_list_of_instructions_or_results() {
         assert_eq!(says(&reading, "P", "P = A"), None, "{sentence}");
     }
 }
+
+#[test]
+fn the_quantity_named_in_an_instruction_can_answer_for_a_function() {
+    let reading = Reading::new(
+        "1. Find the period and the angular velocity $v(t)$.\n\n## Motion\n\n$$v(t) = a t$$".into(),
+        None,
+    );
+    assert_eq!(
+        says(&reading, "v(t)", "## Motion").as_deref(),
+        Some("angular velocity")
+    );
+    let repeated = Reading::new(
+        "Find the speed $v$. $v$ is the speed.\n\n$$v = 5$$".into(),
+        None,
+    );
+    assert!(says(&repeated, "v", "$$").is_some());
+    let covered = Reading::new("$$v = a t$$\n\nFind the speed $v$.".into(), None);
+    let (asked, at) = sign(&covered, "v", "$$");
+    let edge = covered.text.find("Find").expect("the instruction");
+    assert_eq!(covered.above_sheet(&asked, at, edge), None);
+    for instruction in [
+        "Find the angular velocity $v(t) + c$.",
+        "Find the angular velocity $v(t)$ if the drive fails.",
+        "Is the angular velocity $v(t)$?",
+        "Find the angular velocity $v(t)$. Find the pressure $v(t)$.",
+        "Find the value of the angular velocity $v(t)$.",
+        "Find the angular velocity $v(t)$ measures.",
+    ] {
+        let reading = Reading::new(format!("{instruction}\n\n$$v(t) = a t$$"), None);
+        assert_eq!(says(&reading, "v(t)", "$$"), None, "{instruction}");
+    }
+}

@@ -118,7 +118,7 @@ impl NoteStudy {
                 .nothing
                 .as_ref()
                 .is_some_and(|nothing| nothing.can_ask && nothing.is_open());
-        if !window.is_window_active() || !is_offered || self.is_kept_from_view(cx) {
+        if !is_offered || self.is_kept_from_view(cx) {
             return false;
         }
         let Some(editor) = self.editor.upgrade() else {
@@ -232,7 +232,8 @@ impl NoteStudy {
                                     .on_click(cx.listener(
                                         |note, event: &gpui::ClickEvent, window, cx| {
                                             cx.stop_propagation();
-                                            if event.click_count() == 1
+                                            if !event.is_keyboard()
+                                                && event.click_count() == 1
                                                 && !event.modifiers().modified()
                                             {
                                                 note.ask_the_agent(window, cx);

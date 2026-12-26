@@ -13167,7 +13167,7 @@ impl ThreadView {
     ) -> Callout {
         Callout::new()
             .severity(Severity::Error)
-            .title("Authentication Required")
+            .title(title_signed_out(&self.agent_id, "Authentication Required"))
             .icon(IconName::XCircle)
             .description(error.clone())
             .actions_slot(

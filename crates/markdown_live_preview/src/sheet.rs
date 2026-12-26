@@ -14,8 +14,7 @@ use editor::{
     scroll::{Autoscroll, AutoscrollStrategy},
 };
 use gpui::{
-    App, Context, DispatchPhase, Entity, EntityId, Focusable as _, Global, SharedString,
-    Subscription, Window,
+    App, Context, DispatchPhase, Entity, EntityId, Global, SharedString, Subscription, Window,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
@@ -45,12 +44,10 @@ pub(crate) struct Sheet {
     is_lent: bool,
 }
 
-/// The words at the edge of a sheet that was just laid, or that came back with the note. They stay
-/// until a key is pressed in the note.
+/// The words at the edge of a sheet laid by the reader or brought back with the note.
 pub(crate) struct Hint {
     /// Whether the page was moved for them already.
     pub has_room: bool,
-    _until_key: Subscription,
 }
 
 /// The cursor as it was put on the last piece of a note when that was
@@ -302,29 +299,9 @@ pub(crate) fn toggle(
     }
 }
 
-fn show_hint(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
-    let note = cx.weak_entity();
-    let here = window.window_handle();
-    let until_key = cx.intercept_keystrokes(move |_, window, cx| {
-        if window.window_handle() != here {
-            return;
-        }
-        note.update(cx, |editor, cx| {
-            // A key for the note beside it, or on the way to this one, says nothing of these.
-            if editor.focus_handle(cx).contains_focused(window, cx)
-                && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-            {
-                addon.sheet_hint = None;
-                cx.notify();
-            }
-        })
-        .ok();
-    });
+fn show_hint(editor: &mut Editor) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.sheet_hint = Some(Hint {
-            has_room: false,
-            _until_key: until_key,
-        });
+        addon.sheet_hint = Some(Hint { has_room: false });
     }
 }
 
@@ -339,7 +316,7 @@ pub fn cover_below(
     lift_sheet(editor, window, cx);
     lay_sheet(editor, below, window, cx);
     if is_laid(editor) {
-        show_hint(editor, window, cx);
+        show_hint(editor);
     }
 }
 
@@ -375,6 +352,11 @@ fn lay(
         let from = sheet.from.to_offset(&snapshot).0;
         remember(editor, Some(&sheet), window, cx);
         set_sheet(editor, Some(sheet), None, cx);
+        // Closing the question can give the note its scroll position back.
+        let note = cx.entity();
+        window.defer(cx, move |window, cx| {
+            page_layer::prepare_for_study(&note, window, cx)
+        });
         keep_selections_before(editor, from, window, cx);
         // The edge of the sheet marks the place now.
         reading::let_go_of_row(editor, cx);
@@ -548,7 +530,7 @@ pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Contex
         .to_offset(&editor.buffer().read(cx).snapshot(cx))
         .0;
     set_sheet(editor, Some(aside), None, cx);
-    show_hint(editor, window, cx);
+    show_hint(editor);
     keep_selections_before(editor, from, window, cx);
 }
 
@@ -599,7 +581,11 @@ fn set_sheet(
     };
     let is_laid = sheet.is_some();
     addon.sheet = sheet;
-    addon.sheet_hint = None;
+    if !is_laid {
+        addon.sheet_hint = None;
+    } else if let Some(hint) = &mut addon.sheet_hint {
+        hint.has_room = false;
+    }
     addon.restoring_sheet = None;
     // Whoever lays or lifts one has the last word over what waits to come back.
     addon.sheet_aside = None;
@@ -891,7 +877,7 @@ fn bring_back(
         addon.sheet = Some(provisional);
         addon.restoring_sheet = partial;
     }
-    show_hint(editor, window, cx);
+    show_hint(editor);
     finish_restore(editor, cx);
     see_text(editor, cx);
     apply_decorations(editor, cx);

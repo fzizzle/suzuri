@@ -98,9 +98,9 @@ struct Paragraph {
 #[derive(Debug)]
 struct Said {
     key: String,
-    /// The clause, from the sign on.
+    /// The clause, including the sign.
     range: Range<usize>,
-    /// What comes after the sign.
+    /// The words that name the sign.
     words: String,
 }
 
@@ -425,8 +425,12 @@ impl Reading {
         let (here, elsewhere): (Vec<_>, Vec<_>) =
             of_sign.partition(|said| self.parts.is_about(said.range.start, at));
         let agree = |said: &[&Said]| {
+            // "Find the speed $v$" and "$v$ is the speed" agree.
+            fn name(said: &Said) -> &str {
+                said.words.strip_prefix("is the ").unwrap_or(&said.words)
+            }
             said.windows(2)
-                .all(|two| two[0].words.eq_ignore_ascii_case(&two[1].words))
+                .all(|two| name(two[0]).eq_ignore_ascii_case(name(two[1])))
         };
         let quote = |said: &Said| {
             Reply::Says(Answer {
@@ -1011,6 +1015,20 @@ impl Paragraph {
             if flat.contains(['[', ']', '`', '<', '\\', '?', '=']) || !is_statement(flat) {
                 continue;
             }
+            // An instruction may give the name just before the sign.
+            if let Some(name) = requested_quantity(flat) {
+                let end = sentence.start + flat.trim_end_matches('.').len();
+                let start = end - FORMULA.len_utf8() - 1 - name.len();
+                let index = self.flat[..start].matches(FORMULA).count();
+                if let Some(key) = only_sign(&text[self.formulas[index].clone()]) {
+                    said.push(Said {
+                        key,
+                        range: self.in_note(start..end),
+                        words: name.to_string(),
+                    });
+                }
+                continue;
+            }
             // A legend below a formula often leaves out every "is the".
             // Require parallel entries, so a sentence about one sign is not a name.
             if let Some(entries) = legend(flat) {
@@ -1138,6 +1156,19 @@ impl Paragraph {
         }
         hinted
     }
+}
+
+/// Only a direct request ending in a labelled sign, as in "Find the speed $v$."
+fn requested_quantity(sentence: &str) -> Option<&str> {
+    let before = sentence
+        .trim_end_matches('.')
+        .strip_prefix("Find the ")?
+        .strip_suffix(FORMULA)?
+        .strip_suffix(' ')?;
+    let name = before
+        .rsplit_once(" and the ")
+        .map_or(before, |(_, name)| name);
+    is_quantity(name).then_some(name)
 }
 
 /// Short labels in a list such as "$m$ mass, $v$ speed". A shared

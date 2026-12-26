@@ -1352,6 +1352,8 @@ async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext
         answered("J", "is the inertia of the silver wheel")
     );
     desk.keys("f7");
+    assert_eq!(desk.stage(), None);
+    desk.keys("? enter");
     assert_eq!(desk.stage(), Some(Stage::UnderSheet));
     desk.keys("f7");
     assert_eq!(desk.stage(), Some(Stage::Asking));
@@ -1714,4 +1716,127 @@ $\rho$ density, $h$ depth, $q$ mass per unit area (kg/m²), $v(r,t)$ angular vel
     assert_eq!(desk.answer(), answered("q", "mass per unit area (kg/m²)"));
     assert_eq!(claude.count(), 0);
     assert_eq!(desk.text(), source);
+}
+
+#[gpui::test]
+async fn each_picture_in_a_sentence_answers_for_its_own_sign(cx: &mut TestAppContext) {
+    let source =
+        "Read $x = 21$ on the first scale and $y = 34$ on the other. Compare with $z = 55$.\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    for (formula, sign, name) in [
+        ("mdlp-formula-x = 21", "x", "way of the first lever"),
+        ("mdlp-formula-y = 34", "y", "way of the second lever"),
+        ("mdlp-formula-z = 55", "z", "way of the third lever"),
+    ] {
+        let picture = desk.cx.debug_bounds(formula).expect("drawn");
+        let at = point(picture.left() + px(5.), picture.center().y);
+        if desk.chosen().is_none() {
+            desk.click(at);
+        }
+        desk.click(at);
+        assert_eq!(desk.answer(), answered(sign, name), "{formula}");
+    }
+}
+
+#[gpui::test]
+async fn the_top_of_a_fraction_in_a_list_is_not_its_denominator(cx: &mut TestAppContext) {
+    let source = "- Compare the ratios  \n  $x = \\frac{y}{z}$  \n  $z = \\frac{x}{y}$\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    let picture = desk
+        .cx
+        .debug_bounds(r"mdlp-formula-x = \frac{y}{z}")
+        .expect("the first fraction");
+    let at = |x, y| in_formula(picture, x, y);
+    desk.click_sign(at(0.1, 0.5));
+    assert_eq!(desk.answer(), answered("x", "way of the first lever"));
+    desk.click(at(0.8, 0.23));
+    assert_eq!(desk.answer(), answered("{y}", "way of the second lever"));
+    desk.click(at(0.8, 0.77));
+    assert_eq!(desk.answer(), answered("{z}", "way of the third lever"));
+}
+
+#[gpui::test]
+async fn signs_in_a_box_answer_in_the_sentence_and_on_their_own_row(cx: &mut TestAppContext) {
+    let source = "> [!note] Balance\n> 1. Take $x$ and $y$ together.  \n>    $y = 3x$\n>\n> $$z = x + y$$\n\nAfter the box.\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    for (selector, sign, name) in [
+        ("mdlp-formula-x", "x", "way of the first lever"),
+        ("mdlp-formula-y", "y", "way of the second lever"),
+        ("mdlp-formula-y = 3x", "y", "way of the second lever"),
+        ("mdlp-formula-z = x + y", "z", "way of the third lever"),
+    ] {
+        let picture = desk
+            .cx
+            .debug_bounds(selector)
+            .expect("a picture in the box");
+        let at = point(picture.left() + px(4.), picture.center().y);
+        if desk.chosen().is_none() {
+            desk.click(at);
+        }
+        desk.click(at);
+        assert_eq!(desk.answer(), answered(sign, name), "{selector}");
+    }
+}
+
+#[gpui::test]
+async fn opening_the_exam_closes_the_question_at_the_foot(cx: &mut TestAppContext) {
+    let note = NOTE
+        .replace("## Question", "## Question 1\n\nState how it moves.")
+        .replace("## Step 1", "### Step 1: Moments");
+    let mut desk = Desk::open(cx, &note).await;
+    desk.cx.simulate_resize(size(px(700.), px(900.)));
+    desk.draw();
+    let sign = desk.sign("J");
+    desk.click_sign(sign.center());
+    assert!(desk.is_shown("asked-question"));
+    desk.cx.deactivate_window();
+    desk.cx.dispatch_action(suzuri_clock::AnExam);
+    desk.draw();
+    assert!(desk.is_shown("exam-begin"));
+    desk.cx.update(|window, _| window.activate_window());
+    desk.draw();
+    assert!(desk.stage().is_none());
+    assert!(!desk.is_shown("asked-question"));
+}
+
+#[gpui::test]
+async fn opening_the_sheet_closes_the_question_at_the_foot(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let sign = desk.sign("J");
+    desk.click_sign(sign.center());
+    assert!(desk.is_shown("asked-question"));
+    desk.keys("f7");
+    assert!(desk.is_shown("sheet-lift"));
+    assert!(desk.stage().is_none());
+    assert!(!desk.is_shown("asked-question"));
+}
+
+#[gpui::test]
+async fn the_answer_leaves_with_its_line(cx: &mut TestAppContext) {
+    for width in [1280., 700.] {
+        let before = "Turn the handle.\n\n".repeat(50);
+        let source = format!("{before}$$x = y$$\n\nNow read $z$.\n");
+        let mut desk = Desk::open_with(cx, &source, LEVER_NAMES).await;
+        desk.cx.simulate_resize(size(px(width), px(600.)));
+        desk.cx.update(|_, cx| cx.set_reduce_motion(false));
+        for picture in ["mdlp-formula-x = y", "mdlp-formula-z"] {
+            desk.keys("end");
+            desk.wait(Duration::from_secs(1));
+            let bounds = desk.cx.debug_bounds(picture).expect("at the end");
+            desk.click_sign(point(bounds.left() + px(4.), bounds.center().y));
+            desk.wait(Duration::from_secs(1));
+            assert!(desk.is_shown("asked-answer"));
+            assert!(desk.scrolled() > 25.);
+            desk.note.update_in(desk.cx, |note, window, cx| {
+                note.set_scroll_position(point(0., 0.), window, cx);
+            });
+            desk.draw();
+            assert!(!desk.is_shown(picture));
+            assert!(!desk.is_shown("asked-answer"), "{picture}, {width}");
+            assert!(!desk.is_shown("asked-line"));
+            assert!(desk.has_keys());
+            assert!(desk.chosen().is_none());
+            assert_eq!(desk.scrolled(), 0.);
+        }
+    }
 }

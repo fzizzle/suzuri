@@ -872,7 +872,7 @@ async fn test_covered_formulas_stay_typeset(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_uncovering_scrolls_only_as_far_as_the_piece_needs(cx: &mut TestAppContext) {
+async fn test_uncovering_scrolls_only_as_far_as_the_piece_and_hint_need(cx: &mut TestAppContext) {
     let paragraph = "line\n".repeat(6);
     let derivation = format!(
         "$$\n\\begin{{aligned}}\n{}\\end{{aligned}}\n$$\n",
@@ -913,7 +913,16 @@ async fn test_uncovering_scrolls_only_as_far_as_the_piece_needs(cx: &mut TestApp
             )
         });
         assert!(visible > 7.0 && visible < 20.0, "{visible} lines show");
-        let needed = before.max(bottom - visible);
+        let hint = cx.cx.debug_bounds("sheet-hint");
+        assert_eq!(hint.is_some(), sheet(&mut cx).is_some());
+        let extra = cx.update_editor(|editor, window, cx| {
+            let line = editor
+                .style(cx)
+                .text
+                .line_height_in_pixels(window.rem_size());
+            hint.map_or(0., |hint| f64::from(hint.size.height / line))
+        });
+        let needed = before.max(bottom + extra - visible);
         assert!(
             (after - needed).abs() < 0.1,
             "scrolled from {before} to {after} instead of {needed}"

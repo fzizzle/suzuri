@@ -1298,7 +1298,9 @@ async fn the_words_lie_on_nothing_in_a_callout(cx: &mut TestAppContext) {
     desk.workspace.update_in(cx, |workspace, window, cx| {
         let (note, handle) = (desk.note.clone(), cx.entity());
         workspace.toggle_modal(window, cx, move |window, cx| {
-            Evening::new(note, line, handle, window, cx)
+            let evening = Evening::new(note, line, handle, window, cx);
+            evening.paper.settle_line();
+            evening
         });
     });
     frames(cx);
@@ -1348,4 +1350,143 @@ async fn the_evening_does_not_come_over_a_page_that_nobody_sees(cx: &mut TestApp
     draw(cx);
     assert!(desk.evening(cx).is_some());
     assert!(!is_open.get(), "what lay over the page is closed first");
+}
+
+/// The lit row and the field of the evening that is there.
+fn row_and_field(desk: &Desk, cx: &mut VisualTestContext) -> (String, Bounds<Pixels>) {
+    cx.update(|_, cx| {
+        let evening = desk.workspace.read(cx).active_modal::<Evening>(cx);
+        let evening = evening.expect("the evening comes").read(cx);
+        let line = evening.paper.line().expect("a row").range.clone();
+        let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+        let field = evening.input.read(cx).drawn_text().expect("the field");
+        let line = text.text_for_range(line).collect::<String>();
+        (line.trim().to_string(), field.bounds())
+    })
+}
+
+/// Moves the page so that `bounds` is where the eye is.
+fn bring_to_the_eye(note: &Entity<Editor>, bounds: Bounds<Pixels>, cx: &mut VisualTestContext) {
+    note.update_in(cx, |note, window, cx| {
+        let page = note.drawn_text().expect("a page").bounds();
+        let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
+        let eye = page.top() + page.size.height * 0.455;
+        let map = note.display_snapshot(cx);
+        let mut scroll = note.scroll_position(cx);
+        let by = f64::from((bounds.center().y - eye) / row);
+        scroll.y = map.row_after_visual_offset(scroll.y, by);
+        note.set_scroll_position(scroll, window, cx);
+    });
+    frames(cx);
+}
+
+/// No row is chosen, and the eye is on a formula that is part of a list item.
+#[gpui::test]
+async fn the_words_clear_the_line_after_a_formula_in_a_list(cx: &mut TestAppContext) {
+    let before = "Read the scale.\n\n".repeat(20);
+    let after = "Write it down.\n\n".repeat(20);
+    let source = format!(
+        "# Count\n\n{before}1. Take both sums:\n   $$x = 3$$\n   $$y = \\frac{{4}}{{5}}$$\n2. Compare them.\n\n{after}"
+    );
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    frames(cx);
+    let item = rows_of_far(&desk.note, "Take both sums:", cx);
+    bring_to_the_eye(&desk.note, item, cx);
+    let formulas = cx.update(|_, cx| formulas_on_page(&desk.note, cx));
+    bring_to_the_eye(&desk.note, formulas[1].picture, cx);
+
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    let (row, field) = row_and_field(&desk, cx);
+    assert_eq!(row, "$$y = \\frac{4}{5}$$");
+    let next = rows_of(&desk.note, "Compare them.", cx)[0];
+    assert!(field.bottom() <= next.top(), "{field:?} on {next:?}");
+    let formulas = cx.update(|_, cx| formulas_on_page(&desk.note, cx));
+    assert!(formulas[1].picture.bottom() <= field.top());
+}
+
+/// The first row of `words`, which need not be in sight yet.
+fn rows_of_far(note: &Entity<Editor>, words: &str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    note.update_in(cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let start = MultiBufferOffset(text.text().find(words).expect("it is in the note"));
+        let map = note.display_snapshot(cx);
+        let row = start.to_display_point(&map).row();
+        note.set_scroll_position(gpui::point(0., f64::from(row.0) - 3.), window, cx);
+    });
+    frames(cx);
+    rows_of(note, words, cx)[0]
+}
+
+/// Whoever says good night from a line that has pushed the page apart was reading what stood in
+/// the middle before.
+#[gpui::test]
+async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppContext) {
+    let source = (1..60)
+        .map(|row| format!("Row {row} of the count.\n\n"))
+        .collect::<String>();
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    frames(cx);
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    let (read, _) = row_and_field(&desk, cx);
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+
+    let opening = |rows: Option<f32>, cx: &mut App| {
+        desk.note.update(cx, |note, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let top = text.anchor_after(MultiBufferOffset(0));
+            note.set_opening(rows.map(|rows| (top, rows)), cx);
+        });
+    };
+    cx.update(|_, cx| opening(Some(6.), cx));
+    frames(cx);
+    // The page is not drawn between the two.
+    cx.update(|window, cx| {
+        opening(None, cx);
+        window.dispatch_action(Box::new(GoodNight), cx);
+    });
+    frames(cx);
+    assert_eq!(row_and_field(&desk, cx).0, read);
+}
+
+/// Under the field it says how to go on, and both can be clicked.
+#[gpui::test]
+async fn the_evening_says_how_to_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.at(2, cx);
+    for width in [900., 420.] {
+        cx.simulate_resize(size(px(width), px(650.)));
+        frames(cx);
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        let field = row_and_field(&desk, cx).1;
+        let end = cx.debug_bounds("evening-end").expect("it is said");
+        let back = cx.debug_bounds("evening-back").expect("it is said");
+        let next = rows_of(&desk.note, "Compare the two readings.", cx)[0];
+        assert!(field.bottom() <= end.top(), "{width}: {field:?} {end:?}");
+        assert!(end.bottom() <= next.top() && back.bottom() <= next.top());
+        assert!(back.right() <= px(width), "{width}: {back:?}");
+
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        frames(cx);
+        assert!(desk.evening(cx).is_none());
+        assert_eq!(desk.words(cx), None);
+        assert!(!has_room(&desk.note, cx));
+    }
+
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    cx.simulate_input("check the sum");
+    frames(cx);
+    let end = cx.debug_bounds("evening-end").expect("it is said");
+    let next = rows_of(&desk.note, "Compare the two readings.", cx);
+    cx.simulate_click(end.center(), gpui::Modifiers::default());
+    frames(cx);
+    assert_eq!(desk.words(cx).as_deref(), Some("check the sum"));
+    assert!(cx.debug_bounds("evening-end").is_none());
+    assert_eq!(rows_of(&desk.note, "Compare the two readings.", cx), next);
 }
