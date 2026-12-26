@@ -1782,3 +1782,322 @@ async fn a_returned_note_is_no_longer_reported_as_deleted(cx: &mut TestAppContex
     assert!(cx.debug_bounds("suzuri-kept").is_some());
     assert!(versions(&cx).await.iter().any(|text| text == NOTE));
 }
+
+#[gpui::test]
+async fn missing_page_without_draft_restore(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .session
+                    .get_or_insert_default()
+                    .restore_unsaved_buffers = Some(false);
+            })
+        })
+    });
+    delete_elsewhere(&fs, &cx).await;
+    let (workspace, editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    assert_eq!(
+        page(&editor, &cx),
+        NOTE,
+        "this page was saved, not an unsaved draft"
+    );
+    assert!(!fs.is_file(Path::new(PATH)).await);
+    let (_workspace, editor, cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    assert_eq!(page(&editor, &cx), NOTE);
+    assert!(!fs.is_file(Path::new(PATH)).await);
+}
+
+#[gpui::test]
+async fn missing_page_edited_after_restart_waits_for_permission(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    let (workspace, editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    write(&editor, "First.", "Last words.", &mut cx);
+    wait(SETTLED, &cx);
+    assert!(!fs.is_file(Path::new(PATH)).await);
+    assert!(is_told(&workspace, &editor, &cx));
+    let (workspace, editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    wait(SETTLED, &cx);
+    assert!(page(&editor, &cx).contains("Last words."));
+    assert!(!fs.is_file(Path::new(PATH)).await);
+    let close = close_tab(&workspace, &mut cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    close.await.unwrap();
+    assert!(has_tabs(&workspace, &cx));
+}
+
+#[gpui::test]
+async fn missing_page_kept_when_empty_file_returns(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let time = editor.read_with(&cx, |editor, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .unwrap()
+            .read(cx)
+            .saved_mtime()
+            .unwrap()
+            .timestamp_for_user()
+    });
+    delete_elsewhere(&fs, &cx).await;
+    let (workspace, editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |fs, cx| {
+            fs.set_next_mtime(time - Duration::from_nanos(100));
+            write_elsewhere(fs, "", cx).await
+        })
+        .await;
+    wait(SETTLED, &cx);
+    assert_eq!(file(&fs).await, "");
+    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
+    let (_workspace, _editor, cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
+}
+
+#[gpui::test]
+async fn missing_page_stays_open_when_disk_is_full(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    fs.set_full(true);
+    wait(SETTLED, &cx);
+    assert!(versions(&cx).await.is_empty());
+    let close = close_tab(&workspace, &mut cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Keep it");
+    cx.run_until_parked();
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("Cancel");
+    }
+    let _ = close.await;
+    assert!(has_tabs(&workspace, &cx));
+    assert_eq!(page(&editor, &cx), NOTE);
+}
+
+#[gpui::test]
+async fn missing_page_close_all_and_others_can_be_cancelled(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let second = workspace
+        .update_in(&mut cx, |workspace, window, cx| {
+            let worktree = workspace
+                .project()
+                .read(cx)
+                .worktrees(cx)
+                .next()
+                .unwrap()
+                .read(cx)
+                .id();
+            workspace.open_path((worktree, rel_path("data.txt")), None, true, window, cx)
+        })
+        .await
+        .unwrap();
+    delete_elsewhere(&fs, &cx).await;
+    for all in [false, true] {
+        let pane = workspace.read_with(&cx, |workspace, _| workspace.active_pane().clone());
+        let close = pane.update_in(&mut cx, |pane, window, cx| {
+            if all {
+                pane.close_all_items(&Default::default(), window, cx)
+            } else {
+                pane.close_other_items(&Default::default(), Some(second.item_id()), window, cx)
+            }
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        close.await.unwrap();
+        assert!(workspace.read_with(&cx, |workspace, cx| {
+            workspace
+                .items(cx)
+                .any(|item| item.item_id() == editor.entity_id())
+        }));
+    }
+}
+
+#[gpui::test]
+async fn missing_page_window_close_and_quit(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    prepare_to_close(CloseIntent::CloseWindow, &workspace, &mut cx).await;
+    let (workspace, editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    assert_eq!(page(&editor, &cx), NOTE);
+    prepare_to_close(CloseIntent::Quit, &workspace, &mut cx).await;
+    let (_workspace, editor, cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    assert_eq!(page(&editor, &cx), NOTE);
+    assert!(!fs.is_file(Path::new(PATH)).await);
+}
+
+#[gpui::test]
+async fn missing_page_deleted_here_closes_quietly(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
+    project
+        .update(&mut cx, |project, cx| {
+            let worktree = project.worktrees(cx).next().unwrap().read(cx).id();
+            project.delete_file((worktree, rel_path("note.md")).into(), cx)
+        })
+        .unwrap()
+        .await
+        .unwrap();
+    wait(SETTLED, &cx);
+    if !has_tabs(&workspace, &cx) {
+        return;
+    }
+    let (workspace, _editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    let close = close_tab(&workspace, &mut cx);
+    assert!(
+        !cx.has_pending_prompt(),
+        "the student deleted the file here"
+    );
+    close.await.unwrap();
+    assert!(!fs.is_file(Path::new(PATH)).await);
+}
+
+#[gpui::test]
+async fn missing_page_non_notes_and_new_pages_close_quietly(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    for name in ["data.txt", "fresh.md"] {
+        let (workspace, _editor, mut cx) =
+            open_window(fs.clone(), path!("/notes").as_ref(), name, cx).await;
+        if name == "data.txt" {
+            fs.remove_file(Path::new(path!("/notes/data.txt")), Default::default())
+                .await
+                .unwrap();
+        }
+        wait(SETTLED, &cx);
+        let close = close_tab(&workspace, &mut cx);
+        assert!(!cx.has_pending_prompt(), "{name}");
+        close.await.unwrap();
+    }
+}
+
+#[gpui::test]
+async fn missing_page_waits_when_the_folder_goes_away(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    fs.insert_tree(
+        path!("/notes/week"),
+        json!({"note.md":NOTE,"note.study":"{}"}),
+    )
+    .await;
+    let (workspace, editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "week/note.md", cx).await;
+    fs.remove_dir(
+        Path::new(path!("/notes/week")),
+        fs::RemoveOptions {
+            recursive: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), NOTE);
+    let (workspace, editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    assert_eq!(page(&editor, &cx), NOTE);
+    assert!(!fs.is_dir(Path::new(path!("/notes/week"))).await);
+    fs.insert_tree(
+        path!("/notes/week"),
+        json!({"note.md":"Another page.","note.study":"{}"}),
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), "Another page.");
+    let close = close_tab(&workspace, &mut cx);
+    assert!(!cx.has_pending_prompt());
+    close.await.unwrap();
+}
+
+#[gpui::test]
+async fn missing_page_same_time_return_while_open(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    for text in [NOTE, "Another version.\n"] {
+        let time = editor.read_with(&cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .unwrap()
+                .read(cx)
+                .saved_mtime()
+                .unwrap()
+                .timestamp_for_user()
+        });
+        delete_elsewhere(&fs, &cx).await;
+        wait(SETTLED, &cx);
+        fs.set_next_mtime(time - Duration::from_nanos(100));
+        write_elsewhere(&fs, text, &cx).await;
+        wait(SETTLED, &cx);
+        assert_eq!(page(&editor, &cx), text);
+        assert_eq!(file(&fs).await, text);
+    }
+    let close = close_tab(&workspace, &mut cx);
+    assert!(!cx.has_pending_prompt());
+    close.await.unwrap();
+}
+
+#[gpui::test]
+async fn missing_page_two_windows_retain_different_words(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut first) = open_note(NOTE, cx).await;
+    let (other, second, mut next) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    delete_elsewhere(&fs, &first).await;
+    write(&editor, "First.", "Here.", &mut first);
+    write(&second, "First.", "There.", &mut next);
+    wait(SETTLED, &first);
+    for (workspace, editor, cx, words) in [
+        (workspace, editor, &mut first, "Here."),
+        (other, second, &mut next, "There."),
+    ] {
+        let close = close_tab(&workspace, cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        close.await.unwrap();
+        assert!(has_tabs(&workspace, cx));
+        assert!(page(&editor, cx).contains(words));
+    }
+    assert!(!fs.is_file(Path::new(PATH)).await);
+}
+
+#[gpui::test]
+async fn missing_page_folder_rename_follows_the_student(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    fs.insert_tree(
+        path!("/notes/week"),
+        json!({"note.md":NOTE,"note.study":"{}"}),
+    )
+    .await;
+    let (workspace, editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "week/note.md", cx).await;
+    fs.rename(
+        Path::new(path!("/notes/week")),
+        Path::new(path!("/notes/next")),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), NOTE);
+    write(&editor, "First.", "After the move.", &mut cx);
+    wait(SETTLED, &cx);
+    assert!(!fs.is_dir(Path::new(path!("/notes/week"))).await);
+    assert!(
+        fs.load(Path::new(path!("/notes/next/note.md")))
+            .await
+            .unwrap()
+            .contains("After the move.")
+    );
+    assert!(fs.is_file(Path::new(path!("/notes/next/note.study"))).await);
+    let close = close_tab(&workspace, &mut cx);
+    assert!(!cx.has_pending_prompt());
+    close.await.unwrap();
+}

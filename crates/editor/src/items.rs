@@ -1411,9 +1411,19 @@ impl SerializableItem for Editor {
             .context("Failed to query editor state")
         {
             Ok(Some(serialized_editor)) => {
-                if ProjectSettings::get_global(cx)
-                    .session
-                    .restore_unsaved_buffers
+                // The last saved page of a missing note is not a draft.
+                let saved_page = serialized_editor.mtime.is_some()
+                    && serialized_editor
+                        .abs_path
+                        .as_deref()
+                        .is_some_and(suzuri_kept::is_note)
+                    && serialized_editor.contents.as_deref().is_some_and(|text| {
+                        is_missing_page(text, serialized_editor.base_digest.as_deref())
+                    });
+                if saved_page
+                    || ProjectSettings::get_global(cx)
+                        .session
+                        .restore_unsaved_buffers
                 {
                     serialized_editor
                 } else {
@@ -1628,10 +1638,6 @@ impl SerializableItem for Editor {
             BufferSerialization::NonDirtyBuffers => false,
         };
 
-        if closing && !serialize_dirty_buffers {
-            return None;
-        }
-
         let workspace_id = workspace.database_id()?;
 
         let buffer = self.buffer().read(cx).as_singleton()?;
@@ -1666,6 +1672,9 @@ impl SerializableItem for Editor {
                     language::DiskState::Deleted | language::DiskState::New
                 )
             });
+        if closing && !serialize_dirty_buffers && !missing {
+            return None;
+        }
         // Another restart must not turn a still disputed base into a known one.
         let base =
             (!buffer.read(cx).has_conflict()).then(|| buffer.read(cx).saved_version().clone());
@@ -1684,7 +1693,7 @@ impl SerializableItem for Editor {
             if let Some(place) = place {
                 place.await.log_err();
             }
-            let (contents, language) = if serialize_dirty_buffers && (is_dirty || missing) {
+            let (contents, language) = if (serialize_dirty_buffers && is_dirty) || missing {
                 let contents = snapshot.text();
                 let language = snapshot.language().and_then(|language| {
                     if content_language_detection_enabled && *language == *PLAIN_TEXT {
@@ -2586,6 +2595,10 @@ fn has_newer_file(buffer: &Buffer) -> bool {
 
 /// Distinguish a clean copy of a missing note from a draft. Like the base
 /// of a draft, the mark only applies to this exact text.
+fn is_missing_page(contents: &str, mark: Option<&str>) -> bool {
+    mark.is_some_and(|mark| mark.starts_with("missing/") && mark == missing_page(contents))
+}
+
 fn missing_page(contents: &str) -> String {
     format!("missing/{}", suzuri_kept::base_digest(contents))
 }
@@ -2613,11 +2626,7 @@ async fn restore_draft(
         if disk == contents {
             return Ok(());
         }
-        if mtime.is_some()
-            && base_digest
-                .as_deref()
-                .is_some_and(|mark| mark.starts_with("missing/") && mark == missing_page(&contents))
-        {
+        if mtime.is_some() && is_missing_page(&contents, base_digest.as_deref()) {
             if disk_mtime.is_some()
                 || !disk.is_empty()
                 || buffer.read_with(cx, |buffer, _| buffer.is_dirty())
