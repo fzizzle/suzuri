@@ -20,6 +20,7 @@ use markdown_live_preview::{
     reading::{is_reading, selected_on_page},
 };
 use multi_buffer::{MultiBufferRow, ToPoint as _};
+use suzuri_study::outgoing;
 use suzuri_voice::{
     context::{
         Figure, MAX_PICTURES, NoteSource, OtherNote, Rows, Selected, Situation, picture,
@@ -105,8 +106,12 @@ fn rows_kept_in(editor: &Editor, cx: &App) -> Vec<Rows> {
 /// The open note with its figures and the notes it links to. Files are found the
 /// way a click finds them.
 pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
-    let NoteView { text, situation } = editor.update(cx, |editor, cx| note_view(editor, None, cx));
-    let on_screen = situation.on_screen;
+    let (text, on_screen) = editor.update(cx, |editor, cx| {
+        let text = editor.buffer().read(cx).snapshot(cx).text();
+        let covered = covered_from(editor, cx).map(|start| start.row);
+        let kept = rows_kept_from_view(editor, cx.entity_id(), cx);
+        (text, rows_on_screen(editor, covered, &kept, cx))
+    });
     let (title, own_path, fs) = {
         let editor = editor.read(cx);
         let buffer = editor.buffer().read(cx).as_singleton();
@@ -125,7 +130,7 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
         let (text, found) = cx
             .background_spawn(async move {
                 let found = scan(&text);
-                (text, found)
+                (outgoing::for_talk(&text), found)
             })
             .await;
 
@@ -261,7 +266,7 @@ async fn read_notes(
         if is_wanted && let Some(text) = fs.load(&path).await.log_err() {
             notes.push(OtherNote {
                 path,
-                text: text.replace("\r\n", "\n").into(),
+                text: outgoing::for_talk(&text.replace("\r\n", "\n")).into(),
             });
         }
     }
@@ -938,12 +943,8 @@ mod tests {
             indoc! {"
                 Open note, \"Beam\":
 
-                1| ---
-                2| lang: en
-                3| ---
                 4| # Beam
-                6| ![[beam.png]]
-                8| It bends as in [[Method]], tried in [the lab](Lab.md).
+                8| It bends as in Method, tried in the lab.
                 The figure on line 6:
                 #60x30
                 Linked note \"Method\":
@@ -969,7 +970,44 @@ mod tests {
         };
         assert_eq!(
             text(&context.question(&now, &situation, &question).parts),
-            "[On screen: lines 1 to 8. Selected on line 8: \"bends\".]\nWhat does this mean?"
+            "[On screen: lines 4 to 8. Selected on line 8: \"bends\".]\nWhat does this mean?"
         );
+    }
+
+    #[gpui::test]
+    async fn private_voice_material_stays_here(cx: &mut TestAppContext) {
+        let note = "---\ntags: secret\n---\n# Beam\n\n%%secret%%\n\n$$\nx = 2 % secret\n$$\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n[method](Other.md)\n\n![[plot.png]]\n";
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", note.as_bytes()),
+                ("Other.md", b"Steel. <!--secret--> /srv/secret/a"),
+                ("plot.png", &png(60, 30)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let (_, opening) = TalkContext::open(vault.gather().await, None);
+        let mut text = String::new();
+        let mut pictures = 0;
+        for part in opening.message.parts {
+            match part {
+                MessagePart::Text(words) => text.push_str(&words),
+                MessagePart::Picture(_) => pictures += 1,
+            }
+        }
+        assert!(!text.contains("secret"), "{text}");
+        for wanted in [
+            "4| # Beam",
+            "9| x = 2",
+            "| A | B |",
+            "| 1 | 2 |",
+            "Steel.",
+            "method",
+            "line 18",
+        ] {
+            assert!(text.contains(wanted), "{wanted} missing in {text}");
+        }
+        assert_eq!(pictures, 1);
     }
 }

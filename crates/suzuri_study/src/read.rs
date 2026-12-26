@@ -5,6 +5,7 @@
 
 mod kept;
 mod note;
+pub mod outgoing;
 mod tex;
 mod uses;
 

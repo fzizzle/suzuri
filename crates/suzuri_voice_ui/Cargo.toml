@@ -33,6 +33,7 @@ project.workspace = true
 settings.workspace = true
 smol.workspace = true
 suzuri_clock.workspace = true
+suzuri_study.workspace = true
 suzuri_voice.workspace = true
 suzuri_voice_helper.workspace = true
 text.workspace = true

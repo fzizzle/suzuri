@@ -26,6 +26,7 @@ pub use look::{
     hold_row, let_go_of_row, line_for_study, places_in,
     unknown::{BEFORE_YES, on_ask_row},
 };
+pub use read::outgoing;
 pub use read::{
     Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, entries_of,
     kept_on, one_line, read, rows_with, shortened, which_of,
