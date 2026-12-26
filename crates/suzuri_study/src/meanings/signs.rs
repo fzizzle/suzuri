@@ -7,7 +7,7 @@ use std::{collections::HashMap, ops::Range};
 
 /// A sign where it is written.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Written {
+pub struct Written {
     /// In the text that was given.
     pub range: Range<usize>,
     pub key: String,
@@ -18,7 +18,7 @@ pub(crate) struct Written {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum SignKind {
+pub enum SignKind {
     #[default]
     Plain,
     /// The whole of one, such as `\frac{dw}{dx}`. Its letters are signs too.
@@ -517,15 +517,56 @@ fn push(key: &mut String, token: &str) {
 }
 
 /// A sign in one way of writing it, so that two that are the same are equal.
-pub(crate) fn key(sign: &str) -> String {
+pub fn key(sign: &str) -> String {
     let tokens = Tokens::new(sign);
     tokens.key_of(0..tokens.len())
+}
+
+/// The letter and what stands in the brackets after it, of the key of a function: `M` and `x`.
+pub(super) fn function(key: &str) -> Option<(&str, impl Iterator<Item = &str>)> {
+    let (letter, arguments) = key.strip_suffix(')')?.split_once('(')?;
+    (!letter.is_empty() && !arguments.is_empty()).then(|| (letter, arguments.split(',')))
+}
+
+/// Whether the letter is one along which others change, as `x` and the time.
+pub(super) fn is_variable(key: &str) -> bool {
+    const VARIABLES: &[&str] = &[
+        "x", "y", "z", "t", "r", "s", r"\xi", r"\eta", r"\zeta", r"\theta", r"\varphi", r"\phi",
+    ];
+    VARIABLES.contains(&key)
+}
+
+/// Where a letter is a constant in an exponential, as in e^{-i t}.
+/// A current or a thickness elsewhere in the row keeps its name.
+pub(super) fn constants_in(row: &str) -> Vec<usize> {
+    let mut constants = Vec::new();
+    if !row.contains('^') || !row.contains('e') {
+        return constants;
+    }
+    let tokens = Tokens::new(row);
+    for at in 0..tokens.len() {
+        if tokens.at(at) != "e" || tokens.at(at + 1) != "^" {
+            continue;
+        }
+        let (power, _) = tokens.argument(at + 2);
+        let first = power.start + usize::from(matches!(tokens.at(power.start), "+" | "-"));
+        let phase = first < power.end
+            && tokens.at(first) == "i"
+            && !matches!(tokens.at(first + 1), "_" | "^" | "(");
+        if phase {
+            constants.push(tokens.places[first].start);
+        }
+        if phase || tokens.is_exponential(at) {
+            constants.push(tokens.places[at].start);
+        }
+    }
+    constants
 }
 
 /// The signs of a row, in the order they are written in. `named` are the signs
 /// that have a name or a sentence of their own, as [`key`] writes them: they are
 /// found also where they are made of several.
-pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
+pub fn signs(row: &str, named: &[String]) -> Vec<Written> {
     let tokens = Tokens::new(row);
     let mut derivatives: Vec<Derivative> = Vec::new();
     // What is told already by the derivative it is in: where it ends, and whether it is a sign.
@@ -626,7 +667,13 @@ pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
             let end = pieces[last].0.end;
             let is_derivative = derivatives.iter().any(|it| it.whole == (start..end));
             // That one has a name without taking those of its letters away.
-            if is_derivative || !tokens.is_whole(start..end) {
+            // A name for the letter d cannot make a differential a diameter.
+            if told
+                .get(&start)
+                .is_some_and(|(after, is_letter)| !is_letter && end == *after)
+                || is_derivative
+                || !tokens.is_whole(start..end)
+            {
                 return None;
             }
             let key = tokens.key_of(start..end);
@@ -682,7 +729,7 @@ pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
 }
 
 /// What a derivative is whatever it is of. It says no more than its letters do.
-pub(crate) fn in_general(derivative: &str) -> Option<String> {
+pub fn in_general(derivative: &str) -> Option<String> {
     let tokens = Tokens::new(derivative);
     let found = tokens
         .derivative_at(0)
@@ -729,7 +776,7 @@ pub(crate) fn in_general(derivative: &str) -> Option<String> {
 
 /// How a sign can be typed, without what only TeX needs: `sigma_max` for
 /// `\sigma_{\text{max}}`. Dashes, brackets and indices stay.
-pub(crate) fn typed(sign: &str) -> String {
+pub fn typed(sign: &str) -> String {
     let mut text = String::new();
     for character in sign.trim().chars() {
         match character {

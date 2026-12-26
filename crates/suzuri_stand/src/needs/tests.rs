@@ -824,3 +824,30 @@ fn a_given_at_one_end_is_not_the_function_to_find() {
 }
 
 mod review;
+
+#[test]
+fn the_name_of_a_given_does_not_say_the_next_result() {
+    let note = "## Question\n\nFind the length.\n\n### Step 1: Divide\n\n$$x = F \\cdot 12$$\n\n### Step 2: Finish\n\n$$L = 783$$\n";
+    let exercise = exercises(note).remove(0);
+    for name in ["load", "load giving $L=783$", "load giving a length of 783"] {
+        let file = json!({"list":[format!("F  {name}  value: $12$")]});
+        let found = needs(note, &file.to_string(), &exercise, &Default::default());
+        assert!(
+            if name == "load" {
+                found[0].iter().any(|need| need.caption == "load")
+            } else {
+                !found[0].iter().any(|need| need.caption.contains("783"))
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_stand_does_not_restore_a_rejected_name_and_value() {
+    let note = "## Question\n\nHere $F$ is the frequency of the signal.\n\n### Step 1: Divide\n\n$$x = F \\cdot 12$$\n";
+    let exercise = exercises(note).remove(0);
+    let file = json!({"list":["F  load on the wall  value: $93$"]});
+    let found = needs(note, &file.to_string(), &exercise, &Default::default());
+    assert!(!found[0].iter().any(|need|need.caption.contains("load") || matches!(&need.content,NeedContent::Lines(lines) if lines.iter().any(|line|line.contains("93")))), "{found:?}");
+}
