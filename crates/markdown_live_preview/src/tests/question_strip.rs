@@ -2220,3 +2220,34 @@ async fn test_a_pin_follows_an_edit_to_what_is_asked_before_the_timer(cx: &mut T
     });
     assert_eq!(drawn.as_deref(), Some("Find the forces."));
 }
+
+#[gpui::test]
+async fn test_clicking_a_pinned_question_just_after_typing_above_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let note = format!("Before thˇis.\n\n{}", exercise().replace('ˇ', ""));
+    cx.set_state(&note);
+    draw_frame(&mut cx);
+    cx.cx.simulate_input("é");
+    cx.executor().run_until_parked();
+    cx.cx.simulate_input("雨");
+    cx.executor().run_until_parked();
+    assert!(cx.update_editor(|editor, _, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .quiet_letters
+            .is_waiting()
+    }));
+    strip_after_scrolling_to(40., &mut cx).expect("a question");
+    click_debug_element(&mut cx, STRIP);
+    draw_frame(&mut cx);
+    let cursor = cx.update_editor(|editor, _, cx| {
+        editor
+            .selections
+            .newest::<Point>(&editor.display_snapshot(cx))
+            .head()
+    });
+    assert_eq!(cx.buffer_text(), note.replace('ˇ', "é雨"));
+    assert_eq!(cursor, Point::new(2, 0));
+}

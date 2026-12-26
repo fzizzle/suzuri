@@ -84,6 +84,8 @@ pub(crate) struct QuestionStrip {
     /// In the order they are worked on. A question whose parts are worked on
     /// under headings of their own is here once for each.
     pub(crate) questions: Vec<Question>,
+    /// Length of the note when the byte offsets above were last updated.
+    note_len: usize,
     /// Where work can start after a question in a run of separate boxes.
     after_boxes: HashMap<usize, usize>,
     /// Shown in place of a pinned question.
@@ -99,6 +101,34 @@ pub(crate) struct QuestionStrip {
 }
 
 impl QuestionStrip {
+    /// All changes since the last pass are inside one paragraph outside the questions.
+    /// Move the later byte offsets by just the change since the preceding letter.
+    pub(crate) fn follow_words(&mut self, start: usize, note_len: usize) {
+        if self.questions.is_empty() || note_len == self.note_len {
+            return;
+        }
+        let change = note_len as isize - self.note_len as isize;
+        self.note_len = note_len;
+        let moved = |offset: usize| {
+            if offset > start {
+                offset.saturating_add_signed(change)
+            } else {
+                offset
+            }
+        };
+        for question in &mut self.questions {
+            question.source = moved(question.source.start)..moved(question.source.end);
+            question.scope_end = moved(question.scope_end);
+        }
+        if !self.after_boxes.is_empty() {
+            self.after_boxes = self
+                .after_boxes
+                .drain()
+                .map(|(question, work)| (moved(question), moved(work)))
+                .collect();
+        }
+    }
+
     /// How much of the top of the page is under a pinned question.
     pub(crate) fn covered(&self) -> Pixels {
         self.covered
@@ -171,6 +201,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     let strip = &addon.question_strip;
     let mut after_boxes = HashMap::default();
+    let mut note_len = 0;
     let questions = if addon.markers.is_some() && addon.callout.is_none() && strip.is_pinned(cx) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let hidden = addon
@@ -179,6 +210,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             .map(|markers| markers.hidden_offsets(&snapshot))
             .unwrap_or_default();
         let source = snapshot.text();
+        note_len = source.len();
         let text = comments::blank_ranges(&source, &hidden);
         let mut questions = questions(&text);
         for question in &questions {
@@ -206,6 +238,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.question_strip.questions = questions;
+        addon.question_strip.note_len = note_len;
         addon.question_strip.after_boxes = after_boxes;
         addon.question_strip.words = words;
     }

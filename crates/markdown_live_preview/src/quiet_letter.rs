@@ -47,7 +47,7 @@ pub(crate) fn note_was_read(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Whether all that was typed since the note was read as a whole is letters in one paragraph that
 /// change no mark. The note is then read again once typing rests.
 pub(crate) fn can_wait(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
-    if !is_quiet(editor, cx) {
+    if !prepare_quiet_edit(editor, cx) {
         return false;
     }
     let rest = cx.spawn(async move |editor, cx| {
@@ -61,7 +61,7 @@ pub(crate) fn can_wait(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
     true
 }
 
-fn is_quiet(editor: &Editor, cx: &Context<Editor>) -> bool {
+fn prepare_quiet_edit(editor: &mut Editor, cx: &Context<Editor>) -> bool {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return false;
     };
@@ -97,10 +97,16 @@ fn is_quiet(editor: &Editor, cx: &Context<Editor>) -> bool {
         return false;
     }
     let snapshot = multibuffer.snapshot(cx);
-    !is_at_a_mark(markers, |range| {
+    if is_at_a_mark(markers, |range| {
         range.start.to_offset(&snapshot).0 <= edit.new.end
             && edit.new.start <= range.end.to_offset(&snapshot).0
-    })
+    }) {
+        return false;
+    }
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.question_strip.follow_words(edit.new.start, now.len());
+    }
+    true
 }
 
 /// Whether the note shows a section of its own once more, `![[#Heading]]`, which follows each letter.
