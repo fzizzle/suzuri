@@ -116,7 +116,7 @@ impl Desk {
                 buffer.set_language(languages.first().cloned(), cx);
             });
         });
-        let mut desk = Self {
+        let desk = Self {
             fs,
             workspace,
             editor,

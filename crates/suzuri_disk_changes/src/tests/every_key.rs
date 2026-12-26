@@ -498,3 +498,184 @@ async fn undo_in_a_question_keeps_what_was_asked(cx: &mut TestAppContext) {
     desk.one_key("ctrl-z");
     assert_eq!(desk.look().field.unwrap().0, "why");
 }
+
+const NOTE: &str = r"---
+title: Rods
+---
+
+# Rods
+
+A rod is long.
+
+$$
+\begin{aligned}
+q &= k T \\
+  &= 4
+\end{aligned}
+$$
+
+| a | b |
+| --- | --- |
+| 1 | 2 |
+
+## Question 1
+
+State the law.
+
+### Answer
+
+It is $q = k T$ of course.
+
+### Step 1: The strain
+
+Each part stretches alike:
+
+$$
+\varepsilon = \frac{u}{L}
+$$
+
+### Step 2: The force
+
+The law gives it:
+
+$$
+N = E A \varepsilon
+$$
+
+";
+
+/// Fails where other keys than those of `nothing` do nothing after `enter`.
+async fn check(enter: fn(&mut Desk), nothing: &[&str], cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = format!("{NOTE}{}", many_lines());
+    let place = note.find("rod is").unwrap();
+    let mut found = Vec::new();
+    for key in KEYS {
+        // Else a sheet of the last window is there again.
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let mut desk = open(&note, cx).await;
+        desk.select(&[place..place]);
+        let before = desk.look();
+        enter(&mut desk);
+        let there = desk.look();
+        assert_ne!(before, there);
+        desk.one_key(key);
+        if desk.look() == there {
+            found.push(*key);
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert_eq!(found, nothing);
+}
+
+/// Each way to be in a note, with the keys that have nothing to do there.
+macro_rules! nothing_is_done_by {
+    ($($(#[$why:meta])* $name:ident($enter:expr): [$($key:literal)*];)*) => {
+        $($(#[$why])*
+        #[gpui::test]
+        async fn $name(cx: &mut TestAppContext) {
+            check($enter, &[$($key),*], cx).await;
+        })*
+    };
+}
+
+fn covered(desk: &mut Desk) {
+    desk.does(ToggleReadingMode);
+    desk.one_key("f7");
+    desk.pause(500);
+}
+
+nothing_is_done_by! {
+    /// Nothing is written here, no row can be looked at, and the note is at its start.
+    reading(|desk| desk.does(ToggleReadingMode)): [
+        "tab" "shift-tab" "enter" "escape" "backspace" "delete" "left" "right" "up" "home"
+        "pageup" "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
+    ];
+    covered_writing(|desk| desk.one_key("f7")): [];
+    /// What shows of the note is less than a page. Down uncovers more, and Escape all.
+    covered_reading(covered): [
+        "tab" "shift-tab" "enter" "space" "backspace" "delete" "left" "right" "up" "home" "end"
+        "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
+    ];
+    /// Tab stays on the paper. The cursor is at the end of the line.
+    a_worked_line(|desk| { covered(desk); desk.one_key("q"); }): [
+        "tab" "shift-tab" "delete" "right" "end" "ctrl-y"
+    ];
+    a_worked_line_while_writing(|desk| {
+        desk.one_key("f7");
+        desk.pause(300);
+        desk.one_key("q");
+    }): ["tab" "shift-tab" "delete" "right" "end" "ctrl-y"];
+    /// As in reading, but Tab lays the sheet again.
+    a_lifted_sheet(|desk| {
+        covered(desk);
+        desk.one_key("q");
+        desk.pause(300);
+        desk.one_key("escape");
+    }): [
+        "shift-tab" "enter" "escape" "backspace" "delete" "left" "right" "up" "home" "pageup"
+        "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
+    ];
+    /// Space, Backspace, Up and Tab are keys of the stand, which shows its steps by itself.
+    the_stand(|desk| {
+        desk.does(ToggleReadingMode);
+        desk.one_key("f9");
+        desk.pause(300);
+    }): [
+        "tab" "shift-tab" "enter" "space" "backspace" "delete" "left" "right" "up" "home"
+        "pageup" "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
+    ];
+    /// Its one question fits the page. What Space and Tab do shows only over the note.
+    an_exam(|desk| {
+        desk.does(ToggleReadingMode);
+        desk.does(suzuri_clock::AnExam);
+        desk.one_key("enter");
+        desk.pause(1000);
+    }): [
+        "tab" "shift-tab" "enter" "space" "escape" "backspace" "delete" "left" "right" "up"
+        "down" "home" "end" "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-z" "ctrl-y"
+        "ctrl-c" "ctrl-x" "ctrl-v"
+    ];
+    /// Tab and the arrows choose another sign, and there is one.
+    a_question(|desk| {
+        desk.does(ToggleReadingMode);
+        desk.one_key("?");
+        desk.pause(100);
+        desk.one_key("b");
+    }): ["tab" "shift-tab" "space" "left" "right" "ctrl-y" "ctrl-c"];
+    /// One line of text, with the cursor at its end.
+    a_question_for_later(|desk| {
+        desk.one_key("shift-f7");
+        desk.pause(300);
+        desk.cx.simulate_input("why");
+    }): [
+        "delete" "right" "up" "down" "end" "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-y"
+        "ctrl-f"
+    ];
+    /// Nothing is typed in it, and it has one row.
+    the_line(|desk| {
+        desk.one_key("ctrl-p");
+        desk.pause(1000);
+    }): [
+        "tab" "shift-tab" "enter" "backspace" "delete" "left" "right" "up" "down" "home" "end"
+        "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-z" "ctrl-y" "ctrl-a" "ctrl-f"
+    ];
+    /// The cursor is at the end of the only line, and nothing was typed yet.
+    a_cell(|desk| desk.click("mdlp-cell-0-0")): [
+        "delete" "right" "end" "pagedown" "ctrl-end" "ctrl-z" "ctrl-y"
+    ];
+    a_property(property): ["delete" "right" "end" "ctrl-z" "ctrl-y"];
+    /// Nothing was written yet.
+    an_open_row(|desk| {
+        let at = page(&desk.editor, &desk.cx).find("&= k").unwrap() + 4;
+        desk.select(&[at..at]);
+    }): ["ctrl-z" "ctrl-y"];
+    /// As in reading, but Escape takes the paper away.
+    a_step_under_paper(|desk| {
+        desk.does(ToggleReadingMode);
+        desk.does(suzuri_paper::CoverThisStep);
+    }): [
+        "tab" "shift-tab" "enter" "backspace" "delete" "left" "right" "up" "home" "pageup"
+        "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
+    ];
+}
