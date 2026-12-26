@@ -851,3 +851,30 @@ async fn line_file_trash_does_not_apply_to_a_later_save(cx: &mut TestAppContext)
     assert!(fs.is_file(path).await);
     assert!(fs.load(path).await.unwrap().contains("New words."));
 }
+
+#[gpui::test]
+async fn line_file_rename_before_the_file_list_is_ready(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    rename_to("Bridge", cx);
+    assert_eq!(text(&note, cx), NOTE);
+}
+
+#[gpui::test]
+#[cfg(unix)]
+async fn line_file_rename_in_a_relative_folder(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    rename_to("Week/Beam: shear", cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert_eq!(
+        fs.load(Path::new("/folder/Week/Beam: shear.md"))
+            .await
+            .unwrap(),
+        NOTE
+    );
+    assert_eq!(text(&note, cx), NOTE);
+}

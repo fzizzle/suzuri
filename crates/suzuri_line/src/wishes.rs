@@ -891,6 +891,9 @@ pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static s
         }
         _ if deed == RENAME || deed == DELETE => {
             let project = workspace.project().read(cx);
+            if workspace.panel::<project_panel::ProjectPanel>(cx).is_none() {
+                return Some("The file list is not ready yet.");
+            }
             let place = workspace.active_item(cx)?.project_path(cx);
             if let Some(place) = &place
                 && deed == RENAME
