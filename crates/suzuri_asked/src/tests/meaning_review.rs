@@ -80,3 +80,11 @@ fn a_future_definition_cannot_win_over_a_conflicting_list() {
     let note = read(text, &["k  stiffness of the handle"]);
     assert_eq!(answer(&note, "k", 0), "");
 }
+
+#[test]
+fn an_example_has_its_own_meaning() {
+    let text = "Here $m$ is the mass of the shell.\n\n> [!example] A line\n> Here $m$ is the slope of the line.\n> $$y=m x$$\n\n$$P=m g$$";
+    let note = read(text, &["m  mass of the shell"]);
+    assert!(!answer(&note, "m", 2).contains("mass"));
+    assert_eq!(answer(&note, "m", 3), "mass of the shell");
+}

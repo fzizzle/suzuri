@@ -52,12 +52,17 @@ pub(super) struct Said {
 }
 
 /// The paragraphs of a note, and what it is divided into.
-pub(super) fn split(text: &str, formulas: &[Formula]) -> Vec<Paragraph> {
+pub(super) fn split(
+    text: &str,
+    formulas: &[Formula],
+    examples: &mut Vec<Range<usize>>,
+) -> Vec<Paragraph> {
     let mut paragraphs = Vec::new();
     let mut open: Vec<Range<usize>> = Vec::new();
     // What is said under a heading or in a callout about mistakes is one.
     let mut is_mistaken = false;
     let mut is_warned = false;
+    let mut example: Option<(usize, usize)> = None;
     let displays = formulas
         .iter()
         .filter(|formula| formula.display)
@@ -92,6 +97,20 @@ pub(super) fn split(text: &str, formulas: &[Formula]) -> Vec<Paragraph> {
             close(&mut open, &mut above, is_item);
             continue;
         };
+        // An example can give the same letter another meaning of its own.
+        let depth = line[..quoted].matches('>').count();
+        if let Some((start, _)) = example.take_if(|&mut (_, level)| depth < level) {
+            examples.push(start..at);
+            close(&mut open, &mut above, is_item);
+            above = None;
+        }
+        if depth > 0
+            && written
+                .split_once(']')
+                .is_some_and(|(kind, _)| kind.eq_ignore_ascii_case("[!example"))
+        {
+            example.get_or_insert((at, depth));
+        }
         // They are in the order of the note.
         let next = displays.partition_point(|display| display.end <= at);
         let drawn = displays.get(next);
@@ -137,6 +156,9 @@ pub(super) fn split(text: &str, formulas: &[Formula]) -> Vec<Paragraph> {
         open.push(first..at + line.len());
     }
     close(&mut open, &mut above, is_item);
+    if let Some((start, _)) = example {
+        examples.push(start..text.len());
+    }
     paragraphs
 }
 
@@ -154,7 +176,6 @@ fn is_warning(line: &str) -> bool {
         "question",
         "help",
         "faq",
-        "example",
     ];
     let kind = line
         .strip_prefix("[!")

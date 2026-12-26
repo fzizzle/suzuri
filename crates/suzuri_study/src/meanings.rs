@@ -27,6 +27,7 @@ pub struct Meanings {
     /// so.
     named: HashMap<String, Vec<(usize, String)>>,
     paragraphs: Vec<Paragraph>,
+    examples: Vec<Range<usize>>,
     said: Vec<Said>,
     /// Where a sign may get another meaning in words that are not plain enough
     /// to be quoted.
@@ -95,7 +96,8 @@ impl Meanings {
                 known.push((entry, name.means.clone()));
             }
         }
-        let paragraphs = split(text, formulas);
+        let mut examples = Vec::new();
+        let paragraphs = split(text, formulas, &mut examples);
         let of_all = |read: fn(&Paragraph, &str) -> Vec<Said>| {
             let paragraphs = paragraphs.iter();
             paragraphs
@@ -111,6 +113,7 @@ impl Meanings {
                 .flat_map(|paragraph| paragraph.signs_alone(text))
                 .collect(),
             paragraphs,
+            examples,
             parts: Parts::new(text),
             ..Self::default()
         }
@@ -206,16 +209,30 @@ impl Meanings {
         meaning
     }
 
-    fn said_of(&self, key: &str, end: usize) -> Vec<&Said> {
+    fn example_at(&self, at: usize) -> Option<usize> {
+        let index = self.examples.partition_point(|example| example.end <= at);
+        self.examples
+            .get(index)
+            .filter(|example| example.contains(&at))
+            .map(|_| index)
+    }
+
+    fn said_of(&self, key: &str, at: usize, end: usize) -> Vec<&Said> {
         let said = self.said.iter();
-        said.filter(|said| said.key == key && said.range.end <= end)
-            .collect()
+        let example = self.example_at(at);
+        said.filter(|said| {
+            said.key == key && said.range.end <= end && self.example_at(said.range.start) == example
+        })
+        .collect()
     }
 
     /// What the sentences of the note say of the sign for a place.
     fn nearest(&self, key: &str, at: usize, end: usize) -> Nearest<'_> {
-        let is_here = |said: &Said| self.parts.is_about(said.range.start, at);
-        let said = self.said_of(key, end);
+        let is_here = |said: &Said| {
+            self.parts.is_about(said.range.start, at)
+                && self.example_at(said.range.start) == self.example_at(at)
+        };
+        let said = self.said_of(key, at, end);
         let here = said.iter().copied().filter(|said| is_here(said));
         let here = here.collect::<Vec<_>>();
         let Some(first) = here.first() else {
@@ -261,6 +278,7 @@ impl Meanings {
             other.key == key
                 && other.range.end <= end
                 && other.may_count_from <= at
+                && self.example_at(other.range.start) == self.example_at(at)
                 && self.parts.is_same_exercise(other.range.start, at)
         };
         let mut said = self.said.iter().filter(comes_before);
@@ -295,6 +313,7 @@ impl Meanings {
         let is_of_sign = |value: &&Said| {
             value.key == key
                 && value.range.end <= end
+                && self.example_at(value.range.start) == self.example_at(at)
                 && self.parts.is_same_exercise(value.range.start, at)
         };
         let of_sign = self.values.iter().filter(is_of_sign);
