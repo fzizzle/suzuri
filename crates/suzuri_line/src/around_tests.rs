@@ -193,6 +193,27 @@ async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_recent_with_notes_opened_alone(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with_opened(PATH, cx, |_| {}).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    desk.workspace
+        .update_in(cx, |workspace, window, cx| {
+            let options = OpenOptions {
+                visible: Some(workspace::OpenVisible::All),
+                ..OpenOptions::default()
+            };
+            workspace.open_abs_path(PathBuf::from(VESSELS), options, window, cx)
+        })
+        .await
+        .expect("it opens");
+    wait(3000, cx);
+    desk.open_note(cx).await;
+    wait(1000, cx);
+    let found = ask(&desk, "recent", cx);
+    assert_eq!(found, ["Vessels"], "{}", desk.foot(cx));
+}
+
+#[gpui::test]
 async fn test_a_word_that_would_do_nothing_says_why(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let kiln = desk.open_note(cx).await;
