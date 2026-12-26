@@ -340,3 +340,12 @@ fn the_coil_does_not_inherit_the_length_of_a_bar() {
     );
     assert!(!answer(&note, "L", 3).contains("length"));
 }
+
+#[test]
+fn the_name_of_a_quantity_does_not_borrow_its_next_value() {
+    let note = read(
+        "$$Q=m x$$\n\nMuch later the test ends.\n\nThe mass $m=83$ kg remains.",
+        &[],
+    );
+    assert!(!answer(&note, "m", 0).contains("83"));
+}

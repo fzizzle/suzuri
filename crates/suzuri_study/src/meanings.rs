@@ -253,7 +253,7 @@ impl Meanings {
     /// The words of the note, and the number that belongs to them. A bare name has it from another
     /// sentence too.
     fn with_number(&self, said: &Said, at: usize, end: usize) -> Meaning {
-        let number = said.number.clone().or_else(|| {
+        let number = said.number.clone().filter(|_| said.from <= at).or_else(|| {
             if !said.is_label || self.is_counted_along(&said.key) {
                 return None;
             }
