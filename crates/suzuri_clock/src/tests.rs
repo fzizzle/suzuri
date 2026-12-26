@@ -3921,3 +3921,340 @@ fn test_points_are_not_an_exam() {
         assert!(find(&text).is_empty(), "{title}");
     }
 }
+
+fn copy_page(cx: &mut VisualTestContext) -> String {
+    let (select, copy) = if cfg!(target_os = "macos") {
+        ("cmd-a", "cmd-c")
+    } else {
+        ("ctrl-a", "ctrl-c")
+    };
+    tap(select, cx);
+    tap(copy, cx);
+    cx.read_from_clipboard()
+        .and_then(|item| item.text())
+        .expect("copied text")
+}
+
+#[gpui::test]
+async fn copy_only_the_exam_page(cx: &mut TestAppContext) {
+    let text = HEADINGS.replace("heat", "heat $Q = m c T$");
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    assert_eq!(copy_page(cx), text);
+    begin(cx);
+    assert!(!selected(&note, cx).contains("namely"));
+    let first = copy_page(cx);
+    assert!(
+        first.contains("heat $Q = m c T$")
+            && !first.contains("namely")
+            && !first.contains("Compute"),
+        "{first}"
+    );
+    tap("down", cx);
+    let second = copy_page(cx);
+    assert!(
+        second.contains("Compute")
+            && second.contains("| Conductivity | 390 |")
+            && !second.contains("heat")
+            && !second.contains("namely"),
+        "{second}"
+    );
+    // Clear the selection, then ask to end and confirm.
+    tap("escape", cx);
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(copy_page(cx), text);
+}
+
+#[gpui::test]
+async fn copy_only_the_exam_page_in_an_existing_split(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let second = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<Editor>(cx)
+            .find(|view| *view != first)
+            .expect("a split")
+    });
+    activate_column(&desk, &second, cx);
+    assert_eq!(copy_page(cx), HEADINGS);
+    activate_column(&desk, &first, cx);
+    begin(cx);
+    tap("down", cx);
+    activate_column(&desk, &second, cx);
+    assert!(takes_exam(&second, cx));
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if let Some(primary) = cx
+        .update(|_, cx| cx.read_from_primary())
+        .and_then(|i| i.text())
+    {
+        assert!(
+            !primary.contains("namely") && !primary.contains("State"),
+            "{primary}"
+        );
+    }
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+    cx.dispatch_action(editor::actions::Copy);
+    let old = cx
+        .read_from_clipboard()
+        .and_then(|i| i.text())
+        .expect("clipboard");
+    assert!(!old.contains("namely") && !old.contains("State"), "{old}");
+    cx.dispatch_action(ToggleReadingMode);
+    draw(cx);
+    let copied = copy_page(cx);
+    assert!(
+        copied.contains("Compute") && !copied.contains("namely") && !copied.contains("State"),
+        "{copied}"
+    );
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        let primary = cx
+            .update(|_, cx| cx.read_from_primary())
+            .and_then(|i| i.text())
+            .expect("primary");
+        assert!(
+            primary.contains("Compute")
+                && !primary.contains("namely")
+                && !primary.contains("State"),
+            "{primary}"
+        );
+    }
+    cx.dispatch_action(editor::actions::Cut);
+    draw(cx);
+    assert_eq!(second.read_with(cx, |note, cx| note.text(cx)), HEADINGS);
+    assert!(
+        !cx.read_from_clipboard()
+            .and_then(|i| i.text())
+            .expect("clipboard")
+            .contains("namely")
+    );
+}
+
+#[gpui::test]
+async fn copy_only_the_exam_page_after_reopening(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    copy_page(cx);
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+    draw(cx);
+    let copied = copy_page(cx);
+    assert!(
+        copied.contains("Compute") && !copied.contains("namely") && !copied.contains("State"),
+        "{copied}"
+    );
+    tap("space", cx);
+    tap("space", cx);
+    let answer = copy_page(cx);
+    assert!(
+        answer.contains("namely the flow") && !answer.contains("namely large"),
+        "{answer}"
+    );
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    let covered = copy_page(cx);
+    assert!(
+        covered.contains("State") && !covered.contains("namely"),
+        "{covered}"
+    );
+}
+
+#[gpui::test]
+async fn copy_only_the_exam_page_when_paper_covers_the_answer(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    let shown = copy_page(cx);
+    assert!(shown.contains("namely the flow"));
+    tap("tab", cx);
+    let remaining = selected(&note, cx);
+    assert!(!remaining.contains("namely"), "{remaining}");
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if let Some(primary) = cx
+        .update(|_, cx| cx.read_from_primary())
+        .and_then(|i| i.text())
+    {
+        assert!(!primary.contains("namely"), "{primary}");
+    }
+    assert!(is_drawn(PAPER, cx));
+    let covered = copy_page(cx);
+    assert!(!covered.contains("namely the flow"), "{covered}");
+}
+
+fn selected(note: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+    note.update(cx, |note, cx| {
+        let map = note.display_snapshot(cx);
+        note.selections
+            .all::<multi_buffer::MultiBufferOffset>(&map)
+            .into_iter()
+            .map(|selection| {
+                map.buffer_snapshot()
+                    .text_for_range(selection.range())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+#[gpui::test]
+async fn copy_only_the_exam_page_during_a_drag(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let text = LIST.replace("Compute", "Compute $v = s/t$");
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    let owner = note;
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let note = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<Editor>(cx)
+            .find(|view| *view != owner)
+            .expect("a split")
+    });
+    let shown = page(&note, cx);
+    assert!(
+        shown.contains("ground") && shown.contains("Compute"),
+        "{shown}"
+    );
+    let at = |word: &str, cx: &mut VisualTestContext| {
+        note.update_in(cx, |note, window, cx| {
+            let from = text.find(word).expect("a word");
+            let bounds = *note.last_bounds().expect("a page");
+            let map = note.display_snapshot(cx);
+            let anchor = map
+                .buffer_snapshot()
+                .anchor_after(multi_buffer::MultiBufferOffset(from));
+            let y = note
+                .window_y_of_text(anchor, &map, window, cx)
+                .expect("line");
+            let x = if word.starts_with("A ball") {
+                bounds.left() + px(25.)
+            } else {
+                bounds.right() - px(25.)
+            };
+            point(x, (y.start + y.end) / 2.)
+        })
+    };
+    let from = at("A ball leaves", cx);
+    let to = at("how far", cx);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    for held in [true, false] {
+        if !held {
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            draw(cx);
+        }
+        let text = selected(&note, cx);
+        assert!(
+            text.contains("ground")
+                && text.contains("Compute $v = s/t$")
+                && !text.contains("flies")
+                && !text.contains("namely"),
+            "{held}: {text:?}"
+        );
+        cx.dispatch_action(editor::actions::Copy);
+        let copied = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("copy");
+        assert!(
+            copied.contains("ground")
+                && copied.contains("Compute $v = s/t$")
+                && !copied.contains("flies")
+                && !copied.contains("namely"),
+            "{held}: {copied:?}"
+        );
+    }
+    right_click(point(from.x + px(100.), from.y), cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+    click_words("MENU_ITEM-Copy", cx);
+    let menu = cx
+        .read_from_clipboard()
+        .and_then(|i| i.text())
+        .expect("copy");
+    assert!(
+        menu.contains("ground")
+            && menu.contains("Compute")
+            && !menu.contains("flies")
+            && !menu.contains("namely"),
+        "{menu}"
+    );
+}
+
+#[gpui::test]
+async fn copy_only_the_exam_page_with_shift(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    copy_page(cx);
+    for _ in 0..12 {
+        tap("shift-down", cx);
+    }
+    let text = selected(&note, cx);
+    assert!(
+        !text.is_empty() && !text.contains("namely") && !text.contains("Compute"),
+        "{text}"
+    );
+    assert!(note.read_with(cx, |note, _| note.is_page()));
+    assert!(cx.update(|_, cx| suzuri_study::help_is_blocked(&note, cx)));
+}
+
+#[gpui::test]
+async fn copy_only_the_exam_page_after_selecting_cells(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let text = "## Question 1\n\nFind the speed.\n\n### Answer\n\n| A | B |\n| --- | --- |\n| 827 | 982 |\n| 563 | 227 |\n";
+    let (desk, owner) = Desk::new(&[("note.md", text)], cx).await;
+    desk.read("note.md", owner).await;
+    let mut app = owner.cx.clone();
+    let (other, cx) = Desk::window(files(&desk, owner), &mut app).await;
+    let follower = other.open("note.md", cx).await;
+    assert!(!follower.read_with(cx, |note, _| is_reading(note)));
+    let from = cx
+        .debug_bounds("mdlp-cell-0-0")
+        .expect("first cell")
+        .center();
+    let to = cx
+        .debug_bounds("mdlp-cell-1-1")
+        .expect("last cell")
+        .center();
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    draw(cx);
+    cx.dispatch_action(editor::actions::Copy);
+    let before = cx
+        .read_from_clipboard()
+        .and_then(|i| i.text())
+        .expect("copied cells");
+    assert!(before.contains("827"), "{before}");
+    begin(owner);
+    draw(cx);
+    assert!(takes_exam(&follower, cx) && follower.read_with(cx, |editor, _| editor.is_page()));
+    assert!(!page(&follower, cx).contains("827"));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into()));
+    cx.dispatch_action(editor::actions::Copy);
+    let after = cx
+        .read_from_clipboard()
+        .and_then(|i| i.text())
+        .expect("clipboard");
+    assert!(!after.contains("827"), "{after}");
+}
