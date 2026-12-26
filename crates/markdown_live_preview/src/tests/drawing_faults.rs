@@ -205,14 +205,19 @@ async fn test_equal_signs_in_formulas_mark_no_words(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: the backslash of an escaped sign stays on the page in reading"]
 async fn test_reading_shows_an_escaped_sign_without_its_backslash(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
-    show(r"It is \$5, 5\% and 2\*3.", &mut cx);
+    show(r"It is \$5, 5\% and 2\*3. Code: `\*`.", &mut cx);
+    let source = cx.buffer_text();
+    assert!(cx.display_text().contains(r"\$5"));
     cx.dispatch_action(crate::reading::ToggleReadingMode);
     cx.executor().run_until_parked();
     let page = cx.display_text();
-    assert!(page.contains("It is $5, 5% and 2*3."), "{page:?}");
+    assert!(
+        page.contains(r"It is $5, 5% and 2*3. Code: \*."),
+        "{page:?}"
+    );
+    assert_eq!(cx.buffer_text(), source);
 }
 
 #[gpui::test]

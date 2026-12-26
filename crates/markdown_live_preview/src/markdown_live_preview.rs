@@ -1770,7 +1770,7 @@ impl InlineMarker {
     /// the rest of the line rendered.
     fn reveal_span(&self) -> &Range<Anchor> {
         match &self.kind {
-            InlineKind::Hide { reveal_span } | InlineKind::LineBreak { reveal_span, .. } => {
+            InlineKind::Hide { reveal_span, .. } | InlineKind::LineBreak { reveal_span, .. } => {
                 reveal_span
             }
             // Math reveals when the selection touches the formula, so putting
@@ -1794,6 +1794,8 @@ enum InlineKind {
         /// The whole construct (e.g. `**bold**` including delimiters); the
         /// marker reveals when the selection touches this span.
         reveal_span: Range<Anchor>,
+        /// Leave escapes visible while writing, including unmatched math delimiters.
+        reading_only: bool,
     },
     /// `<br>` and the space after it, which ends its row. See `line_break`.
     LineBreak {
@@ -3167,6 +3169,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 shows_source: false,
             });
         }
+        if !is_reading
+            && matches!(
+                marker.kind,
+                InlineKind::Hide {
+                    reading_only: true,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
         // Where a footnote starts, the file shows as it is while it is written.
         if !is_reading
             && matches!(
@@ -3216,6 +3229,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let marker = InlineMarker {
             range: marker_range,
             kind: InlineKind::Hide {
+                reading_only: false,
                 reveal_span: block.range.clone(),
             },
         };
@@ -13408,6 +13422,7 @@ impl Extraction<'_> {
             self.inline.push(InlineMarker {
                 range: self.anchor_range(range),
                 kind: InlineKind::Hide {
+                    reading_only: false,
                     reveal_span: self.anchor_range(reveal_span),
                 },
             });
@@ -14219,6 +14234,16 @@ impl Extraction<'_> {
                 "latex_block" => {
                     self.latex(node);
                 }
+                "backslash_escape" => {
+                    let start = node.start_byte();
+                    self.inline.push(InlineMarker {
+                        range: self.anchor_range(start..start + 1),
+                        kind: InlineKind::Hide {
+                            reveal_span: self.anchor_range(node.byte_range()),
+                            reading_only: true,
+                        },
+                    });
+                }
                 "html_tag" => self.line_break(node),
                 "code_span" => {
                     self.code_spans.push(node.byte_range());
@@ -14500,7 +14525,7 @@ impl Extraction<'_> {
         };
         links.retain(|text| !is_within(text));
         inline.retain(|marker| {
-            let InlineKind::Hide { reveal_span } = &marker.kind else {
+            let InlineKind::Hide { reveal_span, .. } = &marker.kind else {
                 return true;
             };
             let starts_with_bracket = self
