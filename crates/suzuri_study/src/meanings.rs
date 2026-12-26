@@ -182,7 +182,8 @@ impl Meanings {
     /// Whether a sentence that ends behind `from` tells what the sign is.
     pub fn is_said_below(&self, key: &str, from: usize) -> bool {
         let key = self.told_as(key);
-        let mut said = self.said.iter();
+        let drawn = self.drawn.iter().map(|drawn| &drawn.said);
+        let mut said = self.said.iter().chain(&self.values).chain(drawn);
         said.any(|said| said.key == key && said.range.end > from)
     }
 
@@ -370,6 +371,9 @@ impl Meanings {
             .filter(|(nearness, _)| *nearness == nearest)
             .map(|(_, value)| *value);
         let first = near.next()?;
+        if first.from > at {
+            return None;
+        }
         if !near.all(|value| value.words == first.words) {
             return None;
         }

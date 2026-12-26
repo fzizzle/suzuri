@@ -213,3 +213,10 @@ fn the_value_in_an_example_is_not_a_given_outside_it() {
     let note = read("> [!example] A line\n> $$k = 83$$\n\n$$P=k x$$", &[]);
     assert_eq!(answer(&note, "k", 1), "");
 }
+
+#[test]
+fn a_future_result_in_a_sentence_is_not_an_earlier_value() {
+    let text = "$$Q=P x$$\n\nThe valve opens.\n\nHere $P=83$.";
+    let note = read(text, &[]);
+    assert_eq!(answer(&note, "P", 0), "");
+}
