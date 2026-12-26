@@ -142,3 +142,11 @@ fn the_sign_and_the_value_of_a_result_can_stand_side_by_side() {
         assert!(all[0].steps[0].say.is_empty(), "{all:?}");
     }
 }
+
+#[test]
+fn a_warning_about_a_later_question_waits() {
+    let note = "## Question 1\n\nFind the speed.\n\n### Step 1: Speed\n\n> [!warning] Later\n> Check $T = 593$.\n\n$$\nv = 23\n$$\n\n## Question 2\n\nFind the period.\n\n### Step 1: Time\n\n$$\nT = 593\n$$";
+    let all = exercises(note);
+    assert_eq!(all.len(), 2);
+    assert!(all[0].steps[0].clue.is_none(), "{:?}", all[0]);
+}

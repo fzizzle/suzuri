@@ -137,14 +137,19 @@ pub fn exercises(note: &str) -> Vec<Exercise> {
         .collect::<Vec<_>>();
     let parts = Parts::new(note);
     let mut before = 0;
-    groups
+    let mut exercises = groups
         .iter()
         .map(|group| {
             let exercise = read_exercise(&blocks, group, &starts, before, &questions, &parts);
             before = exercise.steps.last().map_or(before, |step| step.range.end);
             exercise
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let mut later = Vec::new();
+    for exercise in exercises.iter_mut().rev() {
+        keep_back(exercise, &mut later);
+    }
+    exercises
 }
 
 // --- Openings ---
@@ -480,27 +485,6 @@ fn read_exercise(
             )
         })
         .collect();
-    // A title can be shared by several tasks. An early hint or sentence can also
-    // give away what the student is still to find in a later step.
-    let mut later = Vec::new();
-    for step in steps.iter_mut().rev() {
-        let own = results(&step.worked);
-        later.retain(|result| !own.contains(result));
-        if !later.is_empty() {
-            step.title = without_results(&step.title, &later);
-            let safe = |piece: &Piece| match &piece.kind {
-                PieceKind::Text(text) => !tells(text, &later),
-                PieceKind::Formula(latex) => !formula_tells(latex, &later),
-                PieceKind::Table(rows) => !table_tells(rows, &later),
-                _ => true,
-            };
-            step.say.retain(safe);
-            step.worked.retain(|piece| !is_text(piece) || safe(piece));
-            step.clue
-                .take_if(|clue| tells(&clue.title, &later) || !clue.body.iter().all(safe));
-        }
-        later.extend(own);
-    }
     // A question may say what is to be shown, and other words above the steps may not.
     if asked.is_none() && task.is_none() {
         let found = steps.iter().flat_map(|step| results(&step.worked));
@@ -521,6 +505,28 @@ fn read_exercise(
             start..start
         },
         steps,
+    }
+}
+fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
+    // A title can be shared by several tasks. An early hint or sentence can also
+    // give away what the student is still to find in a later step.
+    for step in exercise.steps.iter_mut().rev() {
+        let own = results(&step.worked);
+        later.retain(|result| !own.contains(result));
+        if !later.is_empty() {
+            step.title = without_results(&step.title, later);
+            let safe = |piece: &Piece| match &piece.kind {
+                PieceKind::Text(text) => !tells(text, later),
+                PieceKind::Formula(latex) => !formula_tells(latex, later),
+                PieceKind::Table(rows) => !table_tells(rows, later),
+                _ => true,
+            };
+            step.say.retain(safe);
+            step.worked.retain(|piece| !is_text(piece) || safe(piece));
+            step.clue
+                .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
+        }
+        later.extend(own);
     }
 }
 
