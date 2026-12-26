@@ -48,6 +48,13 @@ pub(crate) struct SourceForCommand {
     landed_on: Option<HashSet<CustomBlockId>>,
 }
 
+impl SourceForCommand {
+    /// Whether a pass has something to put back.
+    pub(crate) fn is_on_the_page(&self) -> bool {
+        !self.taken_off.is_empty() || !self.shown.is_empty() || self.are_concealments_changed
+    }
+}
+
 /// How far from the selections a command can work.
 enum Reach {
     /// These rows and what is hidden between them.

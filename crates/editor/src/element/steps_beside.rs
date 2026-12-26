@@ -53,6 +53,16 @@ pub(super) fn parts(
                 && has_all(&pair[1])
         })
     };
+    // A formula can go up into the empty line before its reason.
+    let below_empty_line = |row: DisplayRow| {
+        let first_drawn = layout.visible_display_row_range.start;
+        let line = position_map
+            .line_layouts
+            .get(row.0.checked_sub(first_drawn.0)? as usize)?;
+        steps
+            .iter()
+            .find(|step| line.len == 0 && step.lines.start == row.next_row())
+    };
 
     let new_part = |start_y: Pixels| HighlightedRange {
         start_y,
@@ -83,7 +93,12 @@ pub(super) fn parts(
             }
             Some(_) => continue,
             None if is_between(row) => (left, right(line.end_x)),
-            None => (line.start_x, line.end_x),
+            None => {
+                let own = below_empty_line(row)
+                    .filter(|step| !has_block(step))
+                    .and_then(|step| left_of_lines(step, step.lines.start));
+                (own.unwrap_or(line.start_x), line.end_x)
+            }
         };
         let line = HighlightedRangeLine {
             line_height: y - top,

@@ -2533,7 +2533,8 @@ impl BufferSnapshot {
         } else if anchor.is_max() {
             D::from_text_summary(&self.visible_text.summary())
         } else {
-            self.text_summary_for_range(0..self.offset_for_anchor(anchor))
+            let offset = self.offset_for_anchor(anchor);
+            D::from_offset(offset).unwrap_or_else(|| self.text_summary_for_range(0..offset))
         }
     }
 

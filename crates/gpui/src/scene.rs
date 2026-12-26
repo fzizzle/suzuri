@@ -1310,6 +1310,24 @@ impl PaintedPath {
         self.bounds
     }
 
+    /// Counts the edges to the left of `place`. A curve counts as the straight line between its ends.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_filled_at(&self, place: Point<ScaledPixels>) -> bool {
+        let mut edges: Vec<&PathCurve> = Vec::new();
+        for curve in self.tiles.curves() {
+            let (top, bottom) = (curve.p0.y.min(curve.p1.y), curve.p0.y.max(curve.p1.y));
+            // Each tile lists the curves near it, so one can be here more than once.
+            if !(top..bottom).contains(&place.y.0) || edges.contains(&curve) {
+                continue;
+            }
+            let share = (place.y.0 - curve.p0.y) / (curve.p1.y - curve.p0.y);
+            if curve.p0.x + (curve.p1.x - curve.p0.x) * share < place.x.0 {
+                edges.push(curve);
+            }
+        }
+        edges.len() % 2 == 1
+    }
+
     pub fn append_to(
         &self,
         paints: &mut Vec<PathPaint>,

@@ -9,7 +9,7 @@ use multi_buffer::ToOffset as _;
 
 use crate::Extraction;
 
-fn has_no_width(sign: char) -> bool {
+pub(crate) fn has_no_width(sign: char) -> bool {
     matches!(
         sign,
         '\u{ad}'

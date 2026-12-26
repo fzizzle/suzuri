@@ -91,8 +91,25 @@ impl Editor {
         map: &DisplaySnapshot,
     ) -> Vec<LinesBesideBlock> {
         let buffer = map.buffer_snapshot();
+        let lines = &self.line_indents.lines;
+        let row_of = |line: &Anchor| line.to_point(buffer).row;
+        let top = DisplayPoint::new(rows.start, 0).to_point(map).row;
+        let mut first = lines.partition_point(|(_, line, _)| row_of(line) < top);
+        // A block in view can belong to lines above, and what is between it and the one before it
+        // is painted as well.
+        for _ in 0..2 {
+            first = first.saturating_sub(1);
+            while let Some((_, line, _)) = lines.get(first)
+                && let Some(before) = first.checked_sub(1)
+                && lines
+                    .get(before)
+                    .is_some_and(|(_, above, _)| row_of(above) + 1 == row_of(line))
+            {
+                first = before;
+            }
+        }
         let mut found: Vec<LinesBesideBlock> = Vec::new();
-        for (_, line, spaces) in &self.line_indents.lines {
+        for (_, line, spaces) in lines.iter().skip(first) {
             let start = line.to_point(buffer);
             let end = Point::new(start.row, buffer.line_len(MultiBufferRow(start.row)));
             let start = start.to_display_point(map).row();
@@ -111,8 +128,6 @@ impl Editor {
                 }),
             }
         }
-        let in_view = found.iter().position(|step| step.lines.end > rows.start);
-        found.drain(..in_view.unwrap_or(found.len()).saturating_sub(2));
         let is_blank = |row: u32| map.line_len(DisplayRow(row)) == 0;
         found.retain_mut(|step| {
             let after = step.lines.end;

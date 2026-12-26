@@ -1417,6 +1417,38 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
     found
 }
 
+/// Where another part of the note begins after an exercise with a title of the highest level, which
+/// no heading above it ends. The work on it is then under deeper headings. Without those it can be
+/// under more headings of that level, as everywhere.
+fn end_of_top_exercise(candidate: &Candidate, headings: &[Heading]) -> Option<usize> {
+    if candidate.last_level > 0 {
+        return None;
+    }
+    let names_part = |heading: &Heading| {
+        part_name(heading.title)
+            .is_some_and(|name| candidate.statement.part_at([&name].into_iter()).is_some())
+    };
+    let is_under_title = headings
+        .iter()
+        .any(|heading| heading.level == 1 && heading.start <= candidate.source.start);
+    let mut after = headings
+        .iter()
+        .skip_while(|heading| heading.start < candidate.source.end)
+        .peekable();
+    if !is_under_title || after.peek().is_none_or(|heading| heading.level == 1) {
+        return None;
+    }
+    let mut has_named_part = false;
+    for heading in after {
+        let is_work = names_solution(heading.title) || (!has_named_part && names_part(heading));
+        if heading.level == 1 && !is_work {
+            return Some(heading.start);
+        }
+        has_named_part |= names_part(heading);
+    }
+    None
+}
+
 /// The note's questions, in order. One is here once for each of its parts that
 /// a heading below it names, and these follow each other.
 pub fn questions(text: &str) -> Vec<Question> {
@@ -1431,6 +1463,8 @@ pub fn questions(text: &str) -> Vec<Question> {
         let next_question = candidates
             .get(index + 1)
             .map_or(text.len(), |next| next.source.start);
+        let next_question = end_of_top_exercise(candidate, &headings)
+            .map_or(next_question, |end| end.min(next_question));
         let work: Vec<&Heading> = headings
             .iter()
             .skip_while(|heading| heading.start < candidate.source.end)

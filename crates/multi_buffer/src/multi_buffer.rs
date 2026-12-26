@@ -4909,6 +4909,26 @@ impl MultiBufferSnapshot {
         summary
     }
 
+    /// SUZURI: The anchor in its buffer, when that buffer is all there is and nothing of a diff is
+    /// between its lines, so that a place in it is the same place here.
+    fn anchor_in_whole_buffer(&self, anchor: &Anchor) -> Option<(&BufferSnapshot, text::Anchor)> {
+        let Anchor::Excerpt(anchor) = anchor else {
+            return None;
+        };
+        if !self.singleton || anchor.diff_base_anchor.is_some() {
+            return None;
+        }
+        let excerpt = self.excerpts.first()?;
+        let shows_deleted_text =
+            self.diff_transforms.summary().output.len.0 != self.excerpts.summary().text.len.0;
+        let is_whole = excerpt.range.context.start.is_min() && excerpt.range.context.end.is_max();
+        (is_whole
+            && !shows_deleted_text
+            && excerpt.path_key_index == anchor.path
+            && excerpt.buffer_id == anchor.text_anchor.buffer_id)
+            .then(|| (excerpt.buffer_snapshot(self), anchor.text_anchor))
+    }
+
     pub fn summary_for_anchor<MBD>(&self, anchor: &Anchor) -> MBD
     where
         MBD: MultiBufferDimension
@@ -4919,6 +4939,13 @@ impl MultiBufferSnapshot {
             + Add<MBD::TextDimension, Output = MBD>,
         MBD::TextDimension: Sub<Output = MBD::TextDimension> + Ord,
     {
+        // SUZURI: Marks of a long note are looked up by the thousand for every letter.
+        if let Some((buffer, text_anchor)) = self.anchor_in_whole_buffer(anchor) {
+            let mut position = MBD::default();
+            position += buffer.summary_for_anchor(&text_anchor);
+            return position;
+        }
+
         let target = anchor.seek_target(self);
         let anchor = match anchor {
             Anchor::Min => {

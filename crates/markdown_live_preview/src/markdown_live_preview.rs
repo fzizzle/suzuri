@@ -126,6 +126,7 @@ const MARKDOWN: &str = "Markdown";
 const MARKDOWN_INLINE: &str = "Markdown-Inline";
 
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
+use quiet_letter::QuietLetters;
 use sheet::{LastPiece, Sheet, UncoveredPiece};
 use still_page::{FormulaDrawing, LastDrawing, RevealSignature, reveal_signature};
 use title_press::DrawnTitle;
@@ -430,7 +431,11 @@ fn attach_live_preview(
     }
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
-            EditorEvent::Reparsed(_) => recompute(editor, cx),
+            EditorEvent::Reparsed(_) => {
+                if !quiet_letter::can_wait(editor, cx) {
+                    recompute(editor, cx);
+                }
+            }
             EditorEvent::SelectionsChanged { .. } => {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                     let resizing = addon
@@ -1019,6 +1024,7 @@ fn attach_live_preview(
         uncovered_piece: None,
         concealments: Vec::new(),
         source_for_command: Default::default(),
+        quiet_letters: Default::default(),
         image_cache,
         drawing_cache,
         image_files: Default::default(),
@@ -1242,6 +1248,7 @@ struct LivePreviewAddon {
     /// What the last pass concealed.
     concealments: Vec<Concealment>,
     source_for_command: SourceForCommand,
+    quiet_letters: QuietLetters,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -2586,6 +2593,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     apply_decorations(editor, cx);
     ask_again::refresh(editor, cx);
     reading::mark_matches(editor, cx);
+    quiet_letter::note_was_read(editor, cx);
 }
 
 /// Namespaces within `HighlightKey::MarkdownLivePreview`, one per decoration
@@ -16769,6 +16777,7 @@ mod page;
 mod page_layer;
 mod pdf_page;
 mod question_strip;
+mod quiet_letter;
 /// How the question strip reads a note, for others that look for its questions.
 pub mod question_text {
     pub use crate::question_strip::{
