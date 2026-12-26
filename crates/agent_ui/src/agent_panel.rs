@@ -14795,6 +14795,34 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn esc_in_a_chat_that_stopped_knows_who_wrote_the_words(cx: &mut TestAppContext) {
+        let mut computer = FreshComputer::new(None, cx).await;
+        let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
+        have_a_note(&workspace, &mut computer.cx);
+        computer.press_a();
+        computer.answer(Some(&list_with_claude()));
+        computer.have_it_start();
+        for typed in [false, true] {
+            if typed {
+                computer.press_a();
+                computer.cx.simulate_input("Why?");
+            }
+            let thread = panel.read_with(&computer.cx, |panel, cx| {
+                panel.active_agent_thread(cx).expect("a chat is open")
+            });
+            thread.update(&mut computer.cx, |thread, cx| {
+                thread.handle_connection_lost(cx)
+            });
+            computer.cx.run_until_parked();
+            computer.cx.simulate_keystrokes("escape");
+            assert_eq!(
+                chat_and_note(&workspace, &panel, &mut computer.cx),
+                (typed, true)
+            );
+        }
+    }
+
+    #[gpui::test]
     async fn esc_leaves_a_chat_about_a_note(cx: &mut TestAppContext) {
         let mut computer = FreshComputer::new(None, cx).await;
         let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());

@@ -1018,6 +1018,7 @@ enum ServerState {
 /// SUZURI: see `ConversationView::last_seen`.
 struct LastSeen {
     had_messages: bool,
+    reader_wrote: bool,
     unsent: Vec<acp_v2::ContentBlock>,
 }
 
@@ -1250,6 +1251,7 @@ impl ConversationView {
             let view = view.read(cx);
             self.last_seen = Some(LastSeen {
                 had_messages: view.has_messages(cx),
+                reader_wrote: self.has_words_of_the_reader(cx),
                 unsent: view.unsent_content(cx),
             });
         }
@@ -1364,8 +1366,11 @@ impl ConversationView {
             return self.has_words(cx);
         }
         let Some(view) = self.root_thread_view() else {
-            // There was no field yet, or something was written in it.
-            return self.has_words(cx) && self.filled_in.is_empty();
+            // Once the field is gone its contents may just be the note we put there.
+            return self
+                .last_seen
+                .as_ref()
+                .is_some_and(|last| last.reader_wrote);
         };
         let view = view.read(cx);
         view.has_messages(cx)
