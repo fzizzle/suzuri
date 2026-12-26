@@ -219,6 +219,23 @@ impl<'a> Desk<'a> {
         self.click(at);
     }
 
+    /// Where a sign of the first formula is on the page.
+    fn sign(&mut self, text: &str) -> Bounds<Pixels> {
+        let note = self.note.clone();
+        let drawn = self.cx.read(|cx| formulas_on_page(&note, cx).remove(0));
+        let start = drawn.source.find(text).expect("a sign of the formula");
+        let signs = math_render::sign_places(&drawn.source, math_render::MathStyle::Display);
+        let mut signs = signs.into_iter().flatten();
+        let sign = signs.find(|sign| sign.source.start == start);
+        let sign = sign.expect("it is drawn");
+        let em = drawn.picture.size.width / drawn.width_em;
+        let at = |x: f32, y: f32| drawn.picture.origin + point(em * x, em * y);
+        Bounds::from_corners(
+            at(sign.left_em, sign.top_em),
+            at(sign.right_em, sign.bottom_em),
+        )
+    }
+
     /// What the chosen row says.
     fn chosen(&mut self) -> Option<String> {
         self.note.read_with(self.cx, |note, cx| {
@@ -362,6 +379,63 @@ async fn a_click_on_a_sign_asks_and_one_beside_does_not(cx: &mut TestAppContext)
     assert_eq!(desk.answer(), answered("b", "arm of the push"));
     desk.keys("escape");
     assert!(desk.has_keys());
+}
+
+/// A small letter is hard to hit, so a click a little off asks about it too, but not between two
+/// signs, on a sign that nothing is asked about, or in the empty space beside the row.
+#[gpui::test]
+async fn a_click_a_little_off_takes_the_nearest_sign(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    let [inertia, drag, equals, arm] = ["J", "c ", "=", "b"].map(|sign| desk.sign(sign));
+    for (at, answer) in [
+        (
+            point(drag.left() - px(4.), drag.center().y),
+            answered("c", "is the drag of the hinge"),
+        ),
+        (
+            point(inertia.left() - px(5.), inertia.center().y),
+            answered("J", "is the inertia of the gate"),
+        ),
+        (
+            point(arm.center().x, arm.top() - px(4.)),
+            answered("b", "arm of the push"),
+        ),
+        (
+            point(arm.right() + px(5.), arm.center().y),
+            answered("b", "arm of the push"),
+        ),
+    ] {
+        // The first click only chooses the row, and Escape lets go of it.
+        desk.click_sign(at);
+        assert_eq!(desk.answer(), answer, "{at:?}");
+        desk.keys("escape");
+        assert!(!desk.is_shown("asked-question"));
+    }
+    desk.click(formula.center());
+    for at in [
+        point(inertia.left() - px(9.), inertia.center().y),
+        point(arm.right() + px(9.), arm.center().y),
+        equals.center(),
+        // Here the dot of the rate is about as near.
+        point(drag.center().x, drag.top() - px(5.)),
+    ] {
+        desk.click(at);
+        assert!(!desk.is_shown("asked-question"), "{at:?}");
+        assert!(desk.chosen().is_some(), "{at:?}");
+    }
+}
+
+/// A bracket is as near to a letter as a click that is a little off.
+#[gpui::test]
+async fn a_click_on_a_bracket_does_not_take_the_letter_beside_it(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &NOTE.replace("= P b", "= (P) b")).await;
+    let bracket = desk.sign(")").center();
+    desk.click_sign(bracket);
+    assert!(!desk.is_shown("asked-question") && desk.chosen().is_some());
+    let push = desk.sign("P").center();
+    desk.click(push);
+    assert_eq!(desk.answer(), answered("P", "push of the hand"));
 }
 
 #[gpui::test]
