@@ -20,6 +20,7 @@ use theme::ActiveTheme as _;
 use theme_settings::{
     ThemeSelection, ThemeSettings, adjust_buffer_font_size, reset_buffer_font_size,
 };
+use workspace::Workspace;
 
 use crate::words::{root_key, words_of};
 
@@ -891,7 +892,14 @@ pub fn is_possible(
             Some(note) => {
                 window.is_action_available_in(action.as_ref(), &note.focus_handle(cx), cx)
             }
-            None => window.is_action_available(action.as_ref(), cx),
+            // The line is no part of the pane that knows the way back.
+            None => match Workspace::for_window(window, cx) {
+                Some(workspace) => {
+                    let pane = workspace.read(cx).active_pane().focus_handle(cx);
+                    window.is_action_available_in(action.as_ref(), &pane, cx)
+                }
+                None => window.is_action_available(action.as_ref(), cx),
+            },
         }),
         _ => true,
     }

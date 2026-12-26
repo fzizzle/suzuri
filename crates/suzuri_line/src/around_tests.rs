@@ -91,6 +91,28 @@ async fn test_a_covered_note_gets_no_open_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_back_with_every_note_closed(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let mut faults = Vec::new();
+    for word in ["reopen", "back"] {
+        desk.open_note(cx).await;
+        cx.dispatch_action(CloseActiveItem::default());
+        wait(500, cx);
+        ask(&desk, word, cx);
+        let foot = desk.foot(cx);
+        press("enter", cx);
+        wait(1500, cx);
+        if desk
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.active_item(cx).is_none())
+        {
+            faults.push(format!("{word}: {foot}"));
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+#[gpui::test]
 async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let note = desk.open_note(cx).await;

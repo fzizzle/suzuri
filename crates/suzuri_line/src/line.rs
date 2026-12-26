@@ -1024,8 +1024,14 @@ impl TheLine {
             return;
         };
         let workspace = self.workspace.clone();
+        let has_page = self.page.is_some();
         self.end(window, cx);
         window.defer(cx, move |window, cx| {
+            // Without a note the keys may be at the side, where nobody knows the way back.
+            if !has_page && let Some(workspace) = workspace.upgrade() {
+                let pane = workspace.read(cx).active_pane().focus_handle(cx);
+                pane.focus(window, cx);
+            }
             // Toggle closes only a focused chat. Do not open it or close a neighbouring panel.
             if deed == Deed::Command("agent::Toggle") {
                 let Some(workspace) = workspace.upgrade() else {
