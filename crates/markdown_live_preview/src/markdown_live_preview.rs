@@ -951,6 +951,7 @@ fn attach_live_preview(
     }));
     if callout.is_none() {
         subscriptions.push(question_strip::attach(editor, cx));
+        editor.set_wheel_stops_at_end(true);
     }
     if callout.is_none() {
         page_layer::remember_note_editor(cx.weak_entity(), cx);
