@@ -1766,3 +1766,41 @@ async fn the_strip_ignores_a_folded_example(cx: &mut TestAppContext) {
         cx.dispatch_action(crate::reading::ToggleReadingMode);
     }
 }
+
+fn question_on_page(vault: &mut super::note_files::Vault) -> Option<String> {
+    super::reading_behaviour::active(vault).read_with(vault.cx, |editor, _| {
+        let strip = &editor
+            .addon::<LivePreviewAddon>()
+            .expect("a note")
+            .question_strip;
+        (strip.covered() > gpui::px(0.))
+            .then(|| strip.drawn.clone())
+            .flatten()
+    })
+}
+
+#[gpui::test]
+async fn the_strip_stays_on_a_short_last_page(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{frames, line_of, press, read, switch};
+    let mut note = String::from("## Problem statement\n\nFind the rate.\n\n## Solution\n\n");
+    note += &"Working steadily.\n".repeat(44);
+    note += "Last step.\n\n";
+    let mut vault = read(cx, &[("Test.md", &note)], "Test.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(680.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    for _ in 0..8 {
+        press(&mut vault, "pagedown");
+        assert_eq!(
+            question_on_page(&mut vault).as_deref(),
+            Some("Find the rate.")
+        );
+        if line_of(&mut vault, "Last step.").end <= 680. {
+            return;
+        }
+    }
+    panic!("did not reach the last step");
+}

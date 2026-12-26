@@ -521,7 +521,9 @@ fn strip_at(
     let under_strip = written_under_strip(&snapshot, top_row);
     let question = match under_strip
         .max(near_the_top(&snapshot, top_row, through))
-        .filter(|next| *next > offset)
+        // Below the last line the map points at the end of the buffer,
+        // outside every question. There is no new work there.
+        .filter(|next| *next > offset && *next < buffer.len().0)
     {
         Some(offset) => question_at(&strip.questions, offset).filter(has_gone)?,
         None => question,
