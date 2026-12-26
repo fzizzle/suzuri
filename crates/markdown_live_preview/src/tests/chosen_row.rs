@@ -1054,6 +1054,32 @@ async fn test_tab_chooses_either_end_of_the_visible_rows(cx: &mut TestAppContext
     assert_chosen(&mut vault, Some("u = v"));
 }
 
+/// After Esc a row can be asked about again until the page moves, or a sheet lies on it.
+#[gpui::test]
+async fn test_a_row_let_go_is_forgotten_when_the_page_moves(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    let last = |vault: &mut Vault| {
+        let note = active(vault);
+        vault.cx.update(|window, cx| {
+            crate::reading::row_for_study(&note, window, cx).map(|meant| meant.by)
+        })
+    };
+    click(&mut vault, "p = q");
+    press(&mut vault, "escape");
+    assert!(last(&mut vault).is_some());
+    wheel(&mut vault, -1.);
+    assert!(
+        seen(&mut vault, "p = q").is_some(),
+        "it is still on the page"
+    );
+    assert!(last(&mut vault).is_none());
+
+    click(&mut vault, "p = q");
+    press(&mut vault, "escape");
+    lay_below(&mut vault, "Plain words.");
+    assert!(last(&mut vault).is_none(), "it is covered");
+}
+
 #[gpui::test]
 async fn test_tab_where_there_is_little_to_choose(cx: &mut TestAppContext) {
     let plain = "Only words.\n\nAnd more of them.\n";
