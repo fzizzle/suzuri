@@ -651,3 +651,62 @@ fn a_line_of_the_list_does_not_count_for_another_of_the_same_kind() {
         assert_eq!(told_by_space(&reading, "a"), ["", ""], "{text}");
     }
 }
+
+#[test]
+fn a_definition_counts_beside_a_link_and_without_its_small_words() {
+    check(&[
+        Note {
+            text: "Here $s$ is the pull on the cord, half of the whole (see [[Cords|the cords]]), \
+                   and $n$ is the number of turns.\n\n$$n s = 3$$",
+            list: &[],
+            sign: "s",
+            told: &["is the pull on the cord, half of the whole"; 2],
+        },
+        Note {
+            text: "Here $s$ is the pull on the cord, half of the whole (see [[Cords|the cords]]), \
+                   and $n$ is the number of turns.\n\n$$n s = 3$$",
+            list: &[],
+            sign: "n",
+            told: &["is the number of turns"; 2],
+        },
+        Note {
+            text: "$n$ is the number of turns and $s$ the pull on the cord.\n\n$$n s = 3$$",
+            list: &[],
+            sign: "s",
+            told: &["the pull on the cord"; 2],
+        },
+        Note {
+            text: "$n$ is the number of turns and $s$ the pull on the cord.\n\n$$n s = 3$$",
+            list: &[],
+            sign: "n",
+            told: &["is the number of turns"; 2],
+        },
+        Note {
+            text: "We take small turns, where $s$ is distance along the cord and $w$ is axial \
+                   displacement.\n\n$$w = 2 s$$",
+            list: &[],
+            sign: "s",
+            told: &["is distance along the cord"; 2],
+        },
+        Note {
+            text: "We take small turns, where $s$ is distance along the cord and $w$ is axial \
+                   displacement.\n\n$$w = 2 s$$",
+            list: &[],
+            sign: "w",
+            told: &["is axial displacement"; 2],
+        },
+        // These tell how it is, or are about something else.
+        Note {
+            text: "We take small turns, where $s$ is time independent.\n\n$$w = 2 s$$",
+            list: &[],
+            sign: "s",
+            told: &["", ""],
+        },
+        Note {
+            text: "$d$ is the way between $r$ and $s$ the cord spans.\n\n$$w = 2 s$$",
+            list: &[],
+            sign: "s",
+            told: &["", ""],
+        },
+    ]);
+}

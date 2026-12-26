@@ -189,6 +189,26 @@ pub(super) fn is_quantity(word: &str) -> bool {
     QUANTITIES.iter().any(|words| words.contains(&word))
 }
 
+/// Whether a quantity comes first without an article: "distance along the bar", but not "time
+/// independent".
+pub(super) fn begins_with_quantity(words: &str) -> bool {
+    const LEADS_ON: &[&str] = &[
+        "of", "in", "on", "at", "along", "from", "per", "to", "between", "across", "through", "and",
+    ];
+    let mut words = words
+        .split(' ')
+        .skip_while(|word| BEFORE.contains(word))
+        .map(|word| (word, word.trim_end_matches([',', ';', '.', ')'])));
+    let Some((written, noun)) = words.next() else {
+        return false;
+    };
+    let ends = written != noun
+        || words
+            .next()
+            .is_none_or(|(_, next)| LEADS_ON.contains(&next));
+    is_quantity(noun) && ends
+}
+
 /// A word, and where it begins in the text.
 type Word<'a> = (usize, &'a str);
 

@@ -373,7 +373,8 @@ impl Paragraph {
     pub(super) fn said(&self, text: &str) -> Vec<Said> {
         let mut said = Vec::new();
         for sentence in self.sentences() {
-            let flat = &self.flat[sentence.clone()];
+            let flat = without_asides(&self.flat[sentence.clone()]);
+            let flat = flat.as_str();
             // Links, code and the like are not plain words, and a question or a
             // condition says nothing.
             if flat.contains(['[', ']', '`', '<', '\\', '?', '=']) || !is_statement(flat) {
@@ -418,7 +419,12 @@ impl Paragraph {
                         is_list = true;
                         true
                     }
-                    Link::Next => is_list,
+                    Link::Next => {
+                        is_list
+                            || clauses
+                                .last()
+                                .is_some_and(|(last, _)| goes_on_after(&before[*last..]))
+                    }
                     Link::None => false,
                 };
                 let is_with = matches!(link, Link::With | Link::Next);
@@ -432,6 +438,7 @@ impl Paragraph {
             for (start, end) in clauses {
                 let clause = flat[start..end].trim_end_matches(['.', ',', ';', ':', ' ', '!']);
                 let clause = clause.split("; ").next().unwrap_or(clause);
+                let clause = clause.split(ASIDE).next().unwrap_or(clause).trim_end();
                 let opened = clause.matches('(').count() < clause.matches(')').count();
                 let clause = if opened {
                     clause.trim_end_matches([')', '.'])
@@ -917,7 +924,7 @@ pub(super) fn meaning(words: &str) -> String {
         .unwrap_or(words);
     let words = words.trim_start_matches([' ', ',', '(']).to_lowercase();
     let mut rest = words.as_str();
-    for lead in [VERBS, &["be ", "means "], ARTICLES] {
+    for lead in [VERBS, &["be ", "means ", "is "], ARTICLES] {
         rest = lead
             .iter()
             .find_map(|lead| rest.strip_prefix(lead))
@@ -984,6 +991,38 @@ fn link_before(before: &str) -> Link {
         _ if before.ends_with([',', ';']) => Link::Next,
         _ => Link::None,
     }
+}
+
+/// Stands for each byte of what is left out of a sentence.
+const ASIDE: char = '\u{1}';
+
+/// The sentence without "(see [[Another note]])", which says nothing about the signs. All else
+/// keeps its place.
+fn without_asides(sentence: &str) -> String {
+    let mut plain = sentence.to_string();
+    let mut from = 0;
+    while let Some(start) = sentence[from..].find('(').map(|at| from + at) {
+        let Some(end) = sentence[start..].find(')').map(|at| start + at + 1) else {
+            break;
+        };
+        let aside = &sentence[start..end];
+        if aside.contains("[[") && !aside.contains(FORMULA) {
+            plain.replace_range(start..end, &ASIDE.to_string().repeat(aside.len()));
+        }
+        from = end;
+    }
+    plain
+}
+
+/// Whether "and" after what is said of one sign begins the next one: "`$N$` is the number of turns
+/// and `$F$` the pull". What lies between two things does not end there.
+fn goes_on_after(clause: &str) -> bool {
+    let said = [" and", " et"]
+        .iter()
+        .find_map(|and| clause.strip_suffix(and));
+    said.is_some_and(|said| {
+        !said.ends_with(FORMULA) && !said.contains(" between ") && !said.contains(" entre ")
+    })
 }
 
 /// What comes before the word that leads on to the next in a list.
@@ -1089,6 +1128,12 @@ fn says_what(after: &str, needs_no_verb: bool) -> bool {
     let Some(after) = after.strip_prefix(' ') else {
         return false;
     };
+    if after
+        .strip_prefix("is ")
+        .is_some_and(labels::begins_with_quantity)
+    {
+        return true;
+    }
     let starts = |words: &[&str]| words.iter().find_map(|word| after.strip_prefix(word));
     let rest = starts(VERBS).or_else(|| needs_no_verb.then(|| starts(ARTICLES)).flatten());
     let Some(rest) = rest else {
