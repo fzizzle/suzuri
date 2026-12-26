@@ -14535,7 +14535,13 @@ impl Extraction<'_> {
                 "latex_block" => {
                     self.latex(node);
                 }
-                "backslash_escape" => {
+                // Two spaces that end a line are not seen, but a backslash is.
+                "backslash_escape" | "hard_line_break"
+                    if self
+                        .text
+                        .get(node.byte_range())
+                        .is_some_and(|sign| sign.starts_with('\\')) =>
+                {
                     let start = node.start_byte();
                     self.inline.push(InlineMarker {
                         range: self.anchor_range(start..start + 1),

@@ -380,3 +380,17 @@ async fn links_in_a_drawing_before_code_stay_in_the_drawing(cx: &mut TestAppCont
         assert_eq!(labels, ["outside"]);
     });
 }
+
+#[gpui::test]
+async fn the_backslash_that_ends_a_line_is_not_read(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show("One\\\ntwo \\* three", &mut cx);
+    assert!(cx.display_text().contains("One\\\ntwo \\* three"));
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.executor().run_until_parked();
+    assert!(
+        cx.display_text().contains("One\ntwo * three"),
+        "{}",
+        cx.display_text()
+    );
+}
