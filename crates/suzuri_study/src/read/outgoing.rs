@@ -183,8 +183,9 @@ fn omissions(
             at += length;
             continue;
         }
-        let starts_word = !text[..at].ends_with(|before: char| before.is_alphanumeric());
-        if starts_word && let Some(length) = length_of_address(rest) {
+        if may_begin_address(text, at)
+            && let Some(length) = length_of_address(rest)
+        {
             changes.push((at..at + length, String::new()));
             at += length;
             continue;
@@ -293,7 +294,7 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
                 continue;
             }
             Some(line.len())
-        } else if at == range.start || !text[..at].ends_with(char::is_alphanumeric) {
+        } else if at == range.start || may_begin_address(text, at) {
             length_of_address(rest)
         } else {
             None
@@ -399,6 +400,12 @@ fn length_of_reference(rest: &str) -> Option<usize> {
     let after = after.trim();
     let is_title = after.is_empty() || after.starts_with(['"', '\'', '(']);
     (!target.is_empty() && is_title).then_some(line.len())
+}
+
+/// Not in the middle of a word. A slash after a bracket or a formula means "over".
+fn may_begin_address(text: &str, at: usize) -> bool {
+    !text[..at].ends_with(char::is_alphanumeric)
+        && !(text[at..].starts_with('/') && text[..at].ends_with([')', ']', '}', '$']))
 }
 
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
@@ -544,4 +551,100 @@ fn end_of_address(address: &str) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// As a question sends it.
+    fn asked(text: &str) -> String {
+        let read = super::super::read(text, "");
+        written(text, &changes(text, &read.formulas, &[]), 0..text.len())
+    }
+
+    #[test]
+    fn an_ordinary_note_goes_to_a_talk_as_it_is() {
+        let note = "\
+# Poutre à l'été, 20 % de plus
+
+L'effort « tranchant » vaut $V = \\frac{q L}{2}$, soit 5 kN/m ou 3 m/s.
+
+> [!note] À retenir
+> Le moment est nul aux appuis[^1].
+
+| Acier | $E$ | Prix |
+| ----- | --- | ---- |
+| S235  | 210 | 5 €  |
+
+- [ ] Load
+    - A steel bar, and/or 1/2/3
+        1. Deeper
+
+$$
+\\begin{aligned}
+    M &= q x \\\\
+    V &= 100 \\% \\cdot (a/b)/c
+\\end{aligned}
+$$
+
+Is 1 < 2 and 3 > 2, a ~ b, f[a], 7 % 3 and *so* on?
+
+[^1]: See above.
+";
+        assert_eq!(for_talk(note), note);
+        assert_eq!(asked(note), note.trim_end());
+    }
+
+    #[test]
+    fn a_fraction_after_a_bracket_is_no_path() {
+        for line in [
+            r"$\frac{q L^4}{8}/E/I$",
+            "$(q L^4)/E/I$",
+            "The slope is (q + p)/E/I here.",
+            "The slope is $q$/E/I here.",
+        ] {
+            assert_eq!(for_talk(line), line);
+            assert_eq!(asked(line), line);
+        }
+        for line in [
+            "(/srv/secret/a)",
+            "$\\text{/srv/secret/a}$",
+            "\"/srv/secret/a\"",
+        ] {
+            assert!(!for_talk(line).contains("secret"), "{line}");
+        }
+    }
+
+    #[test]
+    fn every_line_keeps_its_number_in_a_talk() {
+        let notes = [
+            "---\na: b\n---\nx",
+            "a %%b\n\nc%% d\ne",
+            "a <!--b\nc--> d\ne",
+            "[a\nb](c.md) d\ne",
+            "[a %%b](c.md)\nd%% e\nf",
+            "[1]: /a/b.md \"c\"\nd",
+            "`a\nb` c\nd",
+            "- ```\n  a\n\n  b\n  ```\nc",
+            "> ```\n> a\n> ```\n> b",
+            "```\na",
+            "$$\na % b\nc %% 7\n$$\nd",
+            "$a % b\n+ c$ d\ne",
+            "<svg\nwidth=\"1\">\n<a/>\n</svg>\nb",
+            "\ta\n\n\tb\n\nc",
+            "%%\n\n    a\n\n%%\nb",
+            "%% ``` %%\na",
+            "a\n%%\n```\n%%\nb",
+        ];
+        for note in notes {
+            for sent in [for_talk(note), for_local_lookup(note)] {
+                let breaks = |text: &str| text.matches('\n').count();
+                assert_eq!(breaks(&sent), breaks(note), "{note:?} => {sent:?}");
+            }
+        }
+        assert_eq!(for_talk(notes[notes.len() - 1]), "a\n\n\n\nb");
+    }
 }
