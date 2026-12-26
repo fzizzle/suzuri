@@ -653,6 +653,13 @@ fn is_text(piece: &Piece) -> bool {
 /// One task of a step: what it says, and what it finds.
 fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: usize) -> Step {
     let clue_end = |clue: &Clue| clue.body.last().map_or(0, last_place);
+    // What the note warns of after a result is about that result.
+    let found_at = main.iter().find(|piece| is_result(piece));
+    let found_at = found_at.map(|piece| piece.range.start);
+    let warnings = asides.extract_if(.., |aside| {
+        is_warning(&aside.kind) && found_at.is_some_and(|found| aside.starts > found)
+    });
+    let warnings = warnings.collect::<Vec<_>>();
     let mut clue = asides
         .iter()
         .position(|aside| is_clue(&aside.kind))
@@ -673,6 +680,16 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
             .filter(|aside| !is_clue(&aside.kind))
             .flat_map(|aside| aside.clue.body)
             .collect();
+    }
+    for Aside { starts, clue, .. } in warnings {
+        let title = clue.title.replace("**", "");
+        let title = (!title.is_empty()).then(|| Piece {
+            range: starts..starts + 1,
+            kind: PieceKind::Text(format!("**{title}**")),
+        });
+        let after = worked.iter().position(|piece| piece.range.start > starts);
+        let place = after.unwrap_or(worked.len());
+        worked.splice(place..place, title.into_iter().chain(clue.body));
     }
     // Words before the result, or a clue, that say it wait for it as well.
     let found = results(&worked);
@@ -751,10 +768,11 @@ pub(crate) fn callout(text: &str) -> Option<(String, &str, &str)> {
 }
 
 fn is_clue(kind: &str) -> bool {
-    matches!(
-        kind,
-        "tip" | "hint" | "clue" | "indice" | "astuce" | "warning" | "caution" | "attention"
-    )
+    matches!(kind, "tip" | "hint" | "clue" | "indice" | "astuce") || is_warning(kind)
+}
+
+fn is_warning(kind: &str) -> bool {
+    matches!(kind, "warning" | "caution" | "attention")
 }
 
 // --- Blocks ---

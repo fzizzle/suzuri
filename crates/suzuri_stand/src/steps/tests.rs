@@ -264,13 +264,48 @@ fn test_what_shows_before_the_result() {
     };
     assert_eq!(picture(&cut.figure).as_deref(), Some("cut.svg"));
     assert_eq!(texts(&cut.say), ["Cut through both bars:"]);
-    assert_eq!(texts(&cut.worked), ["2 N = F", "table"]);
-    let clue = cut.clue.as_ref().expect("a clue");
-    assert_eq!(clue.title, "Look at the signs");
-    assert_eq!(texts(&clue.body), ["A pull is positive."]);
+    // What it warns of stands under the formula, so it comes with that.
+    assert_eq!(
+        texts(&cut.worked),
+        [
+            "2 N = F",
+            "**Look at the signs**",
+            "A pull is positive.",
+            "table"
+        ]
+    );
+    assert_eq!(cut.clue, None);
     // The drawing is the result, so holding Space must not show it.
     assert_eq!(draw.figure, None);
     assert_eq!(texts(&draw.worked), ["figure"]);
+}
+
+#[test]
+fn test_a_warning_is_a_clue_only_before_the_result() {
+    let note = |before: &str, after: &str| {
+        format!(
+            "## Question\n\nFind the speed.\n\n### Step 1: Divide\n\nWay over time:\n\n\
+             {before}$$\nv = 6 / 2 = 3\n$$\n\n{after}"
+        )
+    };
+    let warning = "> [!warning] Not twice as fast\n> At three it is slow.\n\n";
+    let before = &exercises(&note(warning, ""))[0].steps[0];
+    let clue = before.clue.as_ref().expect("a clue");
+    assert_eq!(texts(&clue.body), ["At three it is slow."]);
+    assert_eq!(texts(&before.worked), ["v = 6 / 2 = 3"]);
+    let after = &exercises(&note("", warning))[0].steps[0];
+    assert_eq!(after.clue, None);
+    assert_eq!(
+        texts(&after.worked),
+        [
+            "v = 6 / 2 = 3",
+            "**Not twice as fast**",
+            "At three it is slow."
+        ]
+    );
+    // A tip helps to find it, wherever it stands.
+    let tip = warning.replace("warning", "tip");
+    assert!(exercises(&note("", &tip))[0].steps[0].clue.is_some());
 }
 
 #[test]
