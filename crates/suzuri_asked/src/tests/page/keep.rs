@@ -438,6 +438,7 @@ async fn an_answer_is_kept_where_files_cannot_change_places(cx: &mut TestAppCont
     assert_eq!(desk.is_kept(), (false, true));
     let file = desk.second_file().await.expect("the second file");
     assert_eq!(entries(&file).len(), 1);
+    desk.keys("escape");
     desk.undo();
     assert_eq!(desk.second_file().await.as_deref(), Some(NAMES));
 }
@@ -483,6 +484,7 @@ async fn a_second_file_that_was_made_can_be_taken_back(cx: &mut TestAppContext) 
     desk.have_answered(&claude);
     desk.keys("enter");
     assert!(desk.second_file().await.is_some());
+    desk.keys("escape");
     desk.undo();
     assert_eq!(desk.second_file().await, None);
     assert_eq!(desk.fs.load(&saved).await.expect("it stays"), "Of another");
