@@ -427,3 +427,47 @@ async fn a_move_for_the_words_is_cancelled_by_scrolling(cx: &mut TestAppContext)
         assert_eq!(note.scroll_position(cx), before);
     });
 }
+
+#[gpui::test]
+async fn escape_does_not_clear_another_windows_draft(cx: &mut TestAppContext) {
+    let mut app = cx.clone();
+    let (a, first) = Desk::new(cx).await;
+    let (b, second) = Desk::window(a.fs.clone(), &mut app).await;
+    write_words(&a, first);
+    draw(first);
+    write_words(&b, second);
+    second.simulate_input(" again");
+    draw(second);
+    let draft = |cx: &mut VisualTestContext| {
+        b.note
+            .read_with(cx, |note, cx| note.note_work(cx).draft.map(|d| d.words))
+    };
+    assert_eq!(draft(second).as_deref(), Some("check the sum again"));
+    first.update(|window, _| window.activate_window());
+    draw(first);
+    first.simulate_keystrokes("escape");
+    draw(first);
+    assert!(a.evening(first).is_none());
+    assert_eq!(draft(second).as_deref(), Some("check the sum again"));
+}
+
+#[gpui::test]
+async fn draft_without_restoring_the_page(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.restore_on_file_reopen = Some(false)
+            })
+        })
+    });
+    write_words(&desk, cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    assert_eq!(
+        note.read_with(cx, |note, cx| note.evening_place(cx).1)
+            .as_deref(),
+        Some("check the sum")
+    );
+}
