@@ -2205,6 +2205,7 @@ impl TableStructure {
 
 /// The single-line editor mounted over a table cell.
 struct ActiveTableCell {
+    bars: Rc<cell_bars::OriginalBars>,
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
     /// What the field said when it was opened or last written into the note.
@@ -6885,6 +6886,11 @@ fn start_cell_edit(
         editor
     });
 
+    let bars = Rc::new(cell_bars::OriginalBars::new(
+        text.trim(),
+        cell_editor.read(cx),
+        cx,
+    ));
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
         // A click elsewhere that brings the window back takes the keys before
@@ -6893,6 +6899,7 @@ fn start_cell_edit(
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
             commit_active_cell(editor, cx);
         }));
+        let bars = bars.clone();
         // Ask for a finished formula while the cell still has the keys.
         // On leaving it, the table can draw it on the very first frame.
         let formulas = Rc::new(std::cell::RefCell::new(PieceFormulas::new(
@@ -6914,7 +6921,7 @@ fn start_cell_edit(
                 if matches!(event, EditorEvent::BufferEdited) {
                     let field = blurred.read(cx).text(cx);
                     let keys = if field.contains('$') || field.contains(r"\)") {
-                        let text = spell_out_norms(&field).replace(r"\|", "|");
+                        let text = bars.write(blurred.read(cx), &field, cx).replace(r"\|", "|");
                         cell_math_ranges(&text)
                             .into_iter()
                             .map(|(_, source)| MathKey {
@@ -7007,6 +7014,7 @@ fn start_cell_edit(
             addon.selected_table_unit = None;
             addon.selected_cells = None;
             addon.active_cell = Some(ActiveTableCell {
+                bars,
                 cell_range,
                 written: cell_editor.read(cx).text(cx),
                 editor: cell_editor,
@@ -7586,35 +7594,6 @@ fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
-/// In a formula entered in the field, paired \| signs denote a norm.
-/// Spell them out so the table reader cannot take them for single bars.
-fn spell_out_norms(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains(r"\|") {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let mut written = String::new();
-    let mut from = 0;
-    for (_, range) in cell_math_ranges(text) {
-        let bars = text[range.clone()]
-            .match_indices(r"\|")
-            .map(|(index, _)| range.start + index)
-            .filter(|&at| text[..at].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0)
-            .collect::<Vec<_>>();
-        for pair in bars.chunks_exact(2) {
-            for &at in pair {
-                written.push_str(&text[from..at]);
-                written.push_str(r"\Vert");
-                from = at + 2;
-                if text[from..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-                    written.push(' ');
-                }
-            }
-        }
-    }
-    written.push_str(&text[from..]);
-    std::borrow::Cow::Owned(written)
-}
-
 fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(active) = editor
         .addon::<LivePreviewAddon>()
@@ -7634,20 +7613,18 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
     let current: String = snapshot.text_for_range(start..end).collect();
-    let text = spell_out_norms(text.trim());
-    let pipes = unescaped_table_pipes(&text);
-    let mut replacement = String::from(" ");
-    let mut start_of_part = 0;
-    for pipe in pipes {
-        replacement.push_str(&text[start_of_part..pipe]);
-        replacement.push('\\');
-        start_of_part = pipe;
-    }
-    replacement.push_str(&text[start_of_part..]);
-    if current.trim() == replacement.trim() {
+    let encoded = active.bars.write(active.editor.read(cx), &text, cx);
+    let value = encoded.trim();
+    if current.trim() == value {
         return;
     }
-    replacement.push(' ');
+    let mut replacement = if current.trim().is_empty() {
+        format!(" {value} ")
+    } else {
+        let leading = &current[..current.len() - current.trim_start().len()];
+        let trailing = &current[current.trim_end().len()..];
+        format!("{leading}{value}{trailing}")
+    };
     let bar = bar_before_empty_cell(&snapshot, start, &replacement);
     let written = start + bar.len()..start + bar.len() + replacement.len();
     replacement.insert_str(0, bar);
@@ -16598,6 +16575,7 @@ mod before_edit;
 mod beside;
 mod book_picture;
 mod callout_title;
+mod cell_bars;
 mod cell_text;
 mod column;
 mod comments;

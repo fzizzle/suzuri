@@ -117,7 +117,6 @@ async fn tab_with_no_edit_preserves_every_bar(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: appending a letter changes existing backslashes"]
 async fn typing_one_letter_keeps_the_other_signs_of_a_cell(cx: &mut TestAppContext) {
     let mut wrong = Vec::new();
     for &value in CELLS {
@@ -542,4 +541,18 @@ async fn enter_after_a_non_link_and_a_multibyte_letter(cx: &mut TestAppContext) 
         };
         assert_eq!(saved(&mut vault).await, expected);
     }
+}
+
+#[gpui::test]
+async fn only_new_norms_are_spelled_out(cx: &mut TestAppContext) {
+    let source = table(r"  $\\|x\\|$ and $||b||$   ");
+    let mut vault = open(cx, &source).await;
+    cell(&mut vault);
+    key(&mut vault, "end");
+    key(&mut vault, r" $||a||$ and $\|b\|$");
+    key(&mut vault, "enter");
+    let expected = table(r"  $\\|x\\|$ and $||b||$ $\Vert a\Vert$ and $\Vert b\Vert$   ");
+    assert_eq!(saved(&mut vault).await, expected);
+    key(&mut vault, "undo");
+    assert_eq!(saved(&mut vault).await, source);
 }
