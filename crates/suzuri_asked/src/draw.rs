@@ -12,7 +12,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, chosen_row, drawn_beside,
-    formulas_on_page, text_column, text_font,
+    foot_below_line, formulas_on_page, line_cut_at, text_column, text_font,
 };
 use theme::ActiveTheme as _;
 
@@ -313,7 +313,9 @@ impl NoteAsked {
                 );
             } else {
                 let words = self.words(question, &pen, now, window, cx);
-                foot = Some(
+                let top = room.bottom() - self.foot_height.get();
+                let cut = line_cut_at(editor, top, cx);
+                foot = Some(foot_below_line(
                     self.with_keys(words, is_open, cx)
                         .w_full()
                         .bg(page_color)
@@ -325,7 +327,10 @@ impl NoteAsked {
                         .pb(px(16.))
                         .opacity(shows)
                         .into_any_element(),
-                );
+                    self.foot_height.clone(),
+                    cut,
+                    cx,
+                ));
             }
         }
         taken.extend(box_at);

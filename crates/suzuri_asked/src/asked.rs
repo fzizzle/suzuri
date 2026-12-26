@@ -453,6 +453,7 @@ pub(crate) struct NoteAsked {
     pub line_height: Pixels,
     /// The question stands at the foot of the page, and not beside it.
     pub is_at_foot: bool,
+    pub foot_height: markdown_live_preview::FootHeight,
     _subscriptions: Vec<Subscription>,
     watching: Vec<Subscription>,
     /// Set once a question was open: keys that come back to one that is closed
@@ -533,6 +534,7 @@ impl NoteAsked {
             window: None,
             line_height: px(24.),
             is_at_foot: false,
+            foot_height: Default::default(),
             _subscriptions: subscriptions,
             watching: Vec::new(),
             returning: None,
