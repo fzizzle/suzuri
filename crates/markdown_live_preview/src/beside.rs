@@ -458,7 +458,7 @@ fn room_at(
         {
             Some(Room {
                 at: end,
-                lines: "\n\n".into(),
+                lines: "\n".into(),
                 is_before: false,
             })
         }

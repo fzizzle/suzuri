@@ -164,7 +164,7 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
     let properties = "---\ntitle: One\n---";
     set_note(&mut vault, &format!("{properties}\n\nend\n"));
     type_text(&mut vault, "xy");
-    assert_eq!(text(&mut vault), format!("{properties}\n\nxy\n\nend\n"));
+    assert_eq!(text(&mut vault), format!("{properties}\nxy\n\nend\n"));
 }
 
 /// A table is drawn from its second line on, while the rest of it is still being typed.
