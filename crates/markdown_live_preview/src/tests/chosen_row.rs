@@ -1053,7 +1053,7 @@ async fn test_a_row_broken_by_br_is_chosen_whole(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_the_sheet_explains_itself_until_the_next_key(cx: &mut TestAppContext) {
+async fn test_the_sheet_explains_itself_until_it_is_lifted(cx: &mut TestAppContext) {
     let mut vault = open(cx).await;
     click(&mut vault, "So $x");
     press(&mut vault, "f7");
@@ -1064,7 +1064,7 @@ async fn test_the_sheet_explains_itself_until_the_next_key(cx: &mut TestAppConte
         .expect("the edge of the sheet");
     assert!(hint.top() >= row(&mut vault, "So $x").bottom());
     press(&mut vault, "up");
-    assert!(vault.cx.debug_bounds("sheet-hint").is_none());
+    assert!(vault.cx.debug_bounds("sheet-hint").is_some());
     assert!(has_sheet(&mut vault));
     press(&mut vault, "escape");
     assert!(!has_sheet(&mut vault));
@@ -1166,7 +1166,7 @@ async fn test_the_words_of_the_sheet_come_back_with_the_note(cx: &mut TestAppCon
     let mut vault = open(cx).await;
     click(&mut vault, "So $x");
     press(&mut vault, "f7 up");
-    assert!(has_sheet(&mut vault) && hint(&mut vault).is_none());
+    assert!(has_sheet(&mut vault) && hint(&mut vault).is_some());
     vault
         .workspace
         .update_in(vault.cx, |workspace, window, cx| {
@@ -1189,7 +1189,7 @@ async fn test_the_words_of_the_sheet_come_back_with_the_note(cx: &mut TestAppCon
     let hint_there = hint(&mut vault).expect("the words");
     assert!(hint_there.bottom() <= page_seen(&mut vault).bottom());
     press(&mut vault, "up");
-    assert!(hint(&mut vault).is_none());
+    assert!(hint(&mut vault).is_some());
 }
 
 /// After Esc a row can be asked about again until the page moves, or a sheet lies on it.
@@ -1304,7 +1304,7 @@ async fn a_click_on_the_sheet_only_uncovers_one_piece(cx: &mut TestAppContext) {
     assert!(!shown(&mut vault).contains("Plain words."));
     click_at(&mut vault, at);
     assert!(shown(&mut vault).contains("Plain words.") && !shown(&mut vault).contains("Heading"));
-    assert!(hint(&mut vault).is_none());
+    assert!(hint(&mut vault).is_some());
     click_at(&mut vault, at);
     assert!(shown(&mut vault).contains("Heading") && !shown(&mut vault).contains("p = q"));
     assert_eq!(
@@ -1398,4 +1398,21 @@ async fn the_menu_of_the_sheet_does_not_copy_the_covered_formula(cx: &mut TestAp
         click_at(&mut vault, lift.center());
         assert!(!has_sheet(&mut vault));
     }
+}
+
+#[gpui::test]
+async fn the_sheet_keeps_its_hint_after_a_click_and_a_key(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[0]);
+    press(&mut vault, "f7");
+    let next = vault.cx.debug_bounds("sheet-next").expect("show more");
+    click_at(&mut vault, next.center());
+    assert_covered_from(&mut vault, ROWS[2]);
+    assert!(hint(&mut vault).is_some());
+    press(&mut vault, "down");
+    assert_covered_from(&mut vault, ROWS[3]);
+    let lift = vault.cx.debug_bounds("sheet-lift").expect("still there");
+    assert!(lift.top() >= row(&mut vault, ROWS[2]).bottom() - px(1.));
+    click_at(&mut vault, lift.center());
+    assert!(!has_sheet(&mut vault) && hint(&mut vault).is_none());
 }
