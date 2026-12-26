@@ -295,3 +295,15 @@ fn a_new_name_for_another_object_counts_even_if_both_are_lengths() {
     let note = read(text, &[]);
     assert!(!answer(&note, "L", 3).contains("cord"));
 }
+
+#[test]
+fn spacing_in_a_covered_result_cannot_uncover_it() {
+    let text = "$$Q=P x$$\n\n## Result\n\n$$P = r + z$$";
+    let note = read(text, &["P  pressure of the gate, $P=r+z$"]);
+    let from = text.find("##").unwrap();
+    let sign = at(&note, "P", 0);
+    let shown = note.above_sheet(sign, sign.range.start, from);
+    let question = sent::question(&note, None, sign.range.start, &[from..text.len()]);
+    assert!(!question.context.contains("r+z"), "{}", question.context);
+    assert!(!matches!(shown,Some(Reply::Says(answer)) if answer.words.contains("r+z")));
+}

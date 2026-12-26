@@ -179,8 +179,13 @@ impl SheetWords {
         formulas.any(|formula| {
             let formula = plain(formula);
             let formula = formula.trim();
+            // The same formula may be spaced differently on the page.
+            let compact = |text: &str| text.split_whitespace().collect::<String>();
+            let written = compact(formula);
             !formula.is_empty()
-                && (hidden(formula)
+                && (compact(&self.below).contains(&written)
+                    && !compact(&self.above).contains(&written)
+                    || hidden(formula)
                     || formula
                         .split_once('=')
                         .is_some_and(|(_, value)| hidden(value.trim())))
