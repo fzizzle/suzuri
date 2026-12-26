@@ -10,6 +10,11 @@ use super::*;
 
 const GAUGES: &str = path!("/course/Gauges.md");
 
+const VESSELS: &str = path!("/course/Vessels.md");
+
+const THREE_HEADINGS: &str = "# Vessels\n\nA thin wall.\n\n## Hoop\n\nTwice the other.\n\n\
+    ## Axial\n\nHalf of the hoop.\n";
+
 /// A note long enough that what is found at its end is far from its top.
 fn long_note() -> String {
     let mut text = "# Gauges\n\n".to_string();
@@ -254,4 +259,68 @@ async fn test_the_question_about_a_new_note_speaks_of_a_note(cx: &mut TestAppCon
     wait(500, cx);
     let (asked, _) = cx.pending_prompt().expect("it asks");
     assert!(asked.starts_with("This note "), "{asked}");
+}
+
+#[gpui::test]
+async fn test_the_line_shows_the_contents_itself(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    let vessels = open_at(&desk, VESSELS, cx).await;
+
+    ask(&desk, "contents", cx);
+    let line = desk.line(cx).expect("the line is open");
+    assert_eq!(line.read_with(cx, |line, _| line.rows.len()), 3);
+    press("down down enter", cx);
+    wait(2000, cx);
+    assert!(desk.line(cx).is_none());
+    assert!(from_cursor(&vessels, cx).starts_with("## Axial"));
+
+    // And from the list of what the line can do.
+    ask(&desk, "? contents", cx);
+    press("enter", cx);
+    wait(1500, cx);
+    let line = desk.line(cx).expect("it stays");
+    assert_eq!(line.read_with(cx, |line, _| line.rows.len()), 3);
+}
+
+#[gpui::test]
+async fn test_contents_uses_live_headings_and_leaves_out_covered_ones(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    let note = begin_note(&desk, THREE_HEADINGS, cx);
+    ask(&desk, "contents", cx);
+    press("down secondary-enter", cx);
+    wait(1000, cx);
+    let beside = active(&desk, cx);
+    assert_ne!(beside, note);
+    assert!(from_cursor(&beside, cx).starts_with("## Hoop"));
+
+    note.update_in(cx, |note, window, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let start = THREE_HEADINGS.find("## Hoop").expect("the second heading");
+        lay_sheet(
+            note,
+            snapshot.anchor_before(MultiBufferOffset(start)),
+            window,
+            cx,
+        );
+    });
+    // The sheet starts below Hoop. Only Axial is hidden, in both views.
+    assert_eq!(ask(&desk, "contents", cx), ["# Vessels", "## Hoop"]);
+}
+
+#[gpui::test]
+async fn test_the_line_shows_the_recent_notes_itself(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    let vessels = open_at(&desk, VESSELS, cx).await;
+    wait(3000, cx);
+    desk.open_note(cx).await;
+    wait(3000, cx);
+
+    ask(&desk, "recent", cx);
+    press("enter", cx);
+    wait(2000, cx);
+    assert!(desk.line(cx).is_none());
+    assert_eq!(active(&desk, cx), vessels);
 }

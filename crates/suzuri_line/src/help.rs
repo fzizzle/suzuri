@@ -8,7 +8,7 @@ use gpui::{
 use markdown_live_preview::reading::is_reading;
 
 use crate::{
-    wishes::{self, Deed, Light, Step, WISHES, Wish},
+    wishes::{self, Deed, Light, List, Step, WISHES, Wish},
     words::words_of,
 };
 
@@ -134,8 +134,8 @@ const fn hint(hint: &'static Hint, group: Group) -> Row {
 static TABLE: &[Row] = &[
     // Read
     first(Deed::Read(true), Group::Read),
-    first(Deed::Command("outline::Toggle"), Group::Read),
-    first(Deed::Command("projects::OpenRecentFile"), Group::Read),
+    first(Deed::List(List::Contents), Group::Read),
+    first(Deed::List(List::Recent), Group::Read),
     first(Deed::Command("pane::GoBack"), Group::Read),
     first(Deed::Command("pane::SplitRight"), Group::Read),
     later(Deed::Command("pane::GoForward"), Group::Read),

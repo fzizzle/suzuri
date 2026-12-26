@@ -36,6 +36,7 @@ pub enum RowKey {
     Found(Arc<Path>, FoundPlace, usize),
     File(Arc<Path>),
     Visited(Arc<Path>),
+    Heading(usize),
     Unsaved(EntityId),
     Help(usize),
     NewNote,
@@ -52,6 +53,10 @@ pub enum Target {
     File {
         path: Arc<Path>,
         place: Option<TypedPlace>,
+    },
+    Heading {
+        start: usize,
+        source: String,
     },
     Unsaved(EntityId),
     Help(help::Item),
@@ -205,6 +210,20 @@ fn shortened(name: &str) -> String {
 /// Without the marks of bold and of formulas.
 fn heading_text(heading: &str) -> String {
     heading.replace(['*', '$', '`'], "")
+}
+
+pub fn heading_row(start: usize, title: &str, source: &str) -> Row {
+    Row {
+        key: RowKey::Heading(start),
+        target: Target::Heading {
+            start,
+            source: source.to_string(),
+        },
+        piece: FoundPiece::new(title, &Lights::NONE),
+        whence: Whence::default(),
+        is_way: true,
+        file: None,
+    }
 }
 
 pub fn unsaved_row(editor: EntityId, name: &str) -> Row {

@@ -60,6 +60,17 @@ pub struct Note {
 /// More of one paragraph than anybody reads in a list.
 const LONGEST_PIECE: usize = 4000;
 
+pub fn headings(text: &str) -> Vec<Heading> {
+    let mut reader = Reader {
+        text,
+        pieces: Vec::new(),
+        headings: Vec::new(),
+        is_open: false,
+    };
+    reader.read();
+    reader.headings
+}
+
 impl Note {
     /// `folder` is where the note is in the folder that is open.
     pub fn read(path: Arc<Path>, folder: String, text: Arc<str>) -> Self {
@@ -148,18 +159,11 @@ impl Note {
         text: &str,
         covered: &[Range<usize>],
     ) -> Self {
-        let mut reader = Reader {
-            text,
-            pieces: Vec::new(),
-            headings: Vec::new(),
-            is_open: false,
-        };
-        reader.read();
         let mut left = text
             .bytes()
             .map(|byte| if byte == b'\n' { b'\n' } else { b' ' })
             .collect::<Vec<_>>();
-        for heading in reader.headings {
+        for heading in headings(text) {
             let range = heading.range;
             let is_covered = covered
                 .iter()

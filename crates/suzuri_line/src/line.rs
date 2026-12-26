@@ -47,7 +47,7 @@ use crate::{
     reader::{CourseReader, open_file, path_of, reader_of},
     reply::Reply,
     row::{Foot, Row, RowKey, Target, help_row, said, visited_row, with_keys, words},
-    wishes::{self, Deed, Granted, Outcome, Wish},
+    wishes::{self, Deed, Granted, List, Outcome, Wish},
     words::words_of,
 };
 
@@ -186,6 +186,7 @@ pub struct TheLine {
     /// What was chosen is being opened.
     going: Option<Task<()>>,
     wish: Option<ShownWish>,
+    list: Option<List>,
     granted: Option<(Deed, Granted)>,
     /// What `? xyz` asked for when no entry matched it.
     help_missing: Option<String>,
@@ -299,6 +300,7 @@ impl TheLine {
             asking: None,
             going: None,
             wish: None,
+            list: None,
             granted: None,
             help_missing: None,
             help_notice: None,
@@ -359,6 +361,7 @@ impl TheLine {
         if self.is_new_note(self.chosen) {
             self.chosen = 0;
         }
+        self.list = None;
         self.read_wish(window, cx);
         self.ask(window, cx);
         self.tick_soon(window, cx);
@@ -392,6 +395,16 @@ impl TheLine {
             });
             return;
         };
+        if let Deed::List(list) = read.wish.deed
+            && read.rest.is_empty()
+        {
+            self.take_back(window, cx);
+            self.wish = None;
+            self.list = Some(list);
+            self.chosen = 0;
+            self.first = 0;
+            return;
+        }
         if let Some(shown) = &mut self.wish
             && std::ptr::eq(shown.wish, read.wish)
         {
@@ -471,6 +484,19 @@ impl TheLine {
         }
         self.help_missing = None;
         self.help_notice = None;
+        if let Some(list) = self.list {
+            self.asking = None;
+            self.is_asking = false;
+            self.waiting = None;
+            self.said = None;
+            self.asked = Arc::default();
+            self.kept_here = self.here_covered(cx);
+            match list {
+                List::Recent => self.show_last_places(cx),
+                List::Contents => self.show_contents(cx),
+            }
+            return;
+        }
         if typed.trim().is_empty() {
             self.asking = None;
             self.is_asking = false;
@@ -694,6 +720,33 @@ impl TheLine {
         self.formulas.show(pieces, cx);
     }
 
+    fn show_contents(&mut self, cx: &mut Context<Self>) {
+        self.kept_off = notes_kept_off(cx);
+        let Some(page) = &self.page else {
+            return;
+        };
+        let text = page.note.read(cx).buffer().read(cx).snapshot(cx).text();
+        let covered = self.kept_here.as_deref().unwrap_or_default();
+        let rows = crate::note::headings(&text)
+            .into_iter()
+            .filter_map(|heading| {
+                let range = heading.range;
+                if covered
+                    .iter()
+                    .any(|kept| kept.start < range.end && range.start < kept.end)
+                {
+                    return None;
+                }
+                Some(crate::row::heading_row(
+                    range.start,
+                    text.get(heading.title)?,
+                    text.get(range)?,
+                ))
+            })
+            .collect();
+        self.set_rows(rows, cx);
+    }
+
     /// With nothing asked, the way back is there.
     fn show_last_places(&mut self, cx: &mut Context<Self>) {
         let now = SystemTime::now()
@@ -703,6 +756,7 @@ impl TheLine {
         self.kept_off = notes_kept_off(cx);
         let reader = self.reader.read(cx);
         let files = reader.files();
+        let recent = self.list == Some(List::Recent);
         let rows = reader
             .visited()
             .iter()
@@ -710,9 +764,9 @@ impl TheLine {
             .filter(|visited| !self.kept_off.paths.contains(&visited.path))
             .filter_map(|visited| {
                 let file = files.get(&visited.path)?;
-                Some(visited_row(visited, &file.name, now))
+                (!recent || file.is_note).then(|| visited_row(visited, &file.name, now))
             })
-            .take(LAST_PLACES)
+            .take(if recent { usize::MAX } else { LAST_PLACES })
             .collect();
         self.said = None;
         self.set_rows(rows, cx);
@@ -902,6 +956,10 @@ impl TheLine {
                 }
             }
             self.leave(window, cx);
+        } else if matches!(deed, Deed::List(_)) {
+            let word = shown.wish.phrases.first().copied().unwrap_or_default();
+            self.input
+                .update(cx, |input, cx| input.set_text(word, window, cx));
         } else if wishes::is_seen(deed) {
             // Shown now, and kept by the next Enter.
             self.grant(window, cx);
@@ -983,39 +1041,56 @@ impl TheLine {
             self.do_item(item, window, cx);
             return;
         }
-        if let Target::Unsaved(id) = row.target {
+        // A heading, like an unsaved note, belongs to an open buffer. It may have no path.
+        let opens = if matches!(row.target, Target::Heading { .. }) && self.kept_here.is_some() {
+            // A fresh view would have no cover.
+            Opens::Here
+        } else {
+            opens
+        };
+        let open_note = match &row.target {
+            Target::Unsaved(id) => Some((*id, None)),
+            Target::Heading { start, source } if opens == Opens::Beside => self
+                .page
+                .as_ref()
+                .map(|page| (page.note.entity_id(), Some((*start, source.clone())))),
+            _ => None,
+        };
+        if let Some((id, heading)) = open_note {
             self.end(window, cx);
             self.workspace
                 .update(cx, |workspace, cx| {
                     let note = workspace
                         .items_of_type::<Editor>(cx)
                         .find(|note| note.entity_id() == id);
-                    if let Some(note) = note {
-                        if opens == Opens::Beside {
-                            let buffer = note.read(cx).buffer().read(cx).as_singleton();
-                            if let Some(buffer) = buffer {
-                                let project = workspace.project().clone();
-                                let copy = cx.new(|cx| {
-                                    Editor::for_buffer(buffer, Some(project), window, cx)
-                                });
-                                workspace.split_item(
-                                    workspace::SplitDirection::Right,
-                                    Box::new(copy),
-                                    window,
-                                    cx,
-                                );
-                            }
-                        } else {
-                            workspace.activate_item(&note, true, true, window, cx);
-                        }
+                    let Some(note) = note else { return };
+                    if opens == Opens::Here {
+                        workspace.activate_item(&note, true, true, window, cx);
+                        return;
+                    }
+                    let Some(buffer) = note.read(cx).buffer().read(cx).as_singleton() else {
+                        return;
+                    };
+                    let project = workspace.project().clone();
+                    let copy = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+                    workspace.split_item(
+                        workspace::SplitDirection::Right,
+                        Box::new(copy.clone()),
+                        window,
+                        cx,
+                    );
+                    if let Some((start, source)) = heading {
+                        go_to(&copy, &source, start, false, window, cx);
+                        copy.update(cx, |note, cx| {
+                            note.request_autoscroll(Autoscroll::center(), cx)
+                        });
                     }
                 })
                 .log_err();
             return;
         }
         if opens == Opens::Beside {
-            let target = row.target.clone();
-            self.go_beside(target, window, cx);
+            self.go_beside(row.target.clone(), window, cx);
             return;
         }
         let row_y = self
@@ -1038,6 +1113,12 @@ impl TheLine {
             .upgrade()
             .and_then(|workspace| workspace.read(cx).active_item_as::<Editor>(cx));
         let opened = match &target {
+            Target::Heading { start, source } => {
+                if let Some(page) = &self.page {
+                    self.arrive(page.note.clone(), index, source, *start, y, window, cx);
+                }
+                return;
+            }
             Target::Place { path, .. } | Target::File { path, .. } => {
                 let path = path.to_path_buf();
                 self.workspace.update(cx, |workspace, cx| {
@@ -1109,7 +1190,7 @@ impl TheLine {
                 workspace.split_abs_path(path.to_path_buf(), true, window, cx)
             }
             Target::NewNote(name) => new_note(workspace, name, Opens::Beside, window, cx),
-            Target::Help(_) | Target::Unsaved(_) => unreachable!(),
+            Target::Help(_) | Target::Heading { .. } | Target::Unsaved(_) => unreachable!(),
         });
         let Some(opened) = opened.log_err() else {
             return;
@@ -1135,6 +1216,7 @@ impl TheLine {
                     } => go_to_line(&text, place, false, window, cx),
                     Target::File { place: None, .. }
                     | Target::NewNote(_)
+                    | Target::Heading { .. }
                     | Target::Unsaved(_)
                     | Target::Help(_) => {}
                 })
@@ -1166,7 +1248,10 @@ impl TheLine {
             return;
         };
         let deed = wish.deed;
-        if wishes::is_seen(deed) {
+        if matches!(deed, Deed::List(_)) {
+            self.input
+                .update(cx, |input, cx| input.set_text(item.word, window, cx));
+        } else if wishes::is_seen(deed) {
             self.wish = Some(ShownWish {
                 wish,
                 rest: String::new(),
@@ -2003,6 +2088,15 @@ impl TheLine {
                 help::Entry::Wish(_) => with_keys("**Enter** does it."),
             });
         }
+        if self.rows.is_empty()
+            && let Some(list) = self.list
+        {
+            return Some(words(match list {
+                List::Contents if self.kept_here.is_some() => "A part of this note is covered.",
+                List::Contents => "This note has no headings.",
+                List::Recent => "No other notes were open lately.",
+            }));
+        }
         let has_rows = self
             .rows
             .first()
@@ -2043,6 +2137,9 @@ impl TheLine {
 
     /// Whether something of the note on the page was found.
     fn has_row_of_page(&self, cx: &App) -> bool {
+        if self.list == Some(List::Contents) && !self.rows.is_empty() {
+            return true;
+        }
         let page = self.page.as_ref();
         let Some(own) = page.and_then(|page| path_of(&page.note, cx)) else {
             return false;

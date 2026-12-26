@@ -167,6 +167,7 @@ impl Desk {
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
+                Target::Heading { source, .. } => source.clone(),
                 Target::Unsaved(_) => row.file.as_ref().expect("a name").name.to_string(),
                 Target::Help(item) => item.word.to_string(),
                 Target::NewNote(name) => format!("new: {name}"),
@@ -1091,8 +1092,8 @@ async fn test_enter_in_the_help_does_it(cx: &mut TestAppContext) {
     wait(60, cx);
     press("enter", cx);
     wait(200, cx);
-    assert!(desk.line(cx).is_none());
-    assert_eq!(outline_calls.get(), 1);
+    assert_eq!(desk.found(cx), ["# Kiln"]);
+    assert_eq!(outline_calls.get(), 0);
 }
 
 #[gpui::test]
