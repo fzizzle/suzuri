@@ -7,7 +7,7 @@ use std::{collections::HashMap, ops::Range};
 
 /// A sign where it is written.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Written {
+pub struct Written {
     /// In the text that was given.
     pub range: Range<usize>,
     pub key: String,
@@ -18,7 +18,7 @@ pub(crate) struct Written {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum SignKind {
+pub enum SignKind {
     #[default]
     Plain,
     /// The whole of one, such as `\frac{dw}{dx}`. Its letters are signs too.
@@ -517,7 +517,7 @@ fn push(key: &mut String, token: &str) {
 }
 
 /// A sign in one way of writing it, so that two that are the same are equal.
-pub(crate) fn key(sign: &str) -> String {
+pub fn key(sign: &str) -> String {
     let tokens = Tokens::new(sign);
     tokens.key_of(0..tokens.len())
 }
@@ -525,7 +525,7 @@ pub(crate) fn key(sign: &str) -> String {
 /// The signs of a row, in the order they are written in. `named` are the signs
 /// that have a name or a sentence of their own, as [`key`] writes them: they are
 /// found also where they are made of several.
-pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
+pub fn signs(row: &str, named: &[String]) -> Vec<Written> {
     let tokens = Tokens::new(row);
     let mut derivatives: Vec<Derivative> = Vec::new();
     // What is told already by the derivative it is in: where it ends, and whether it is a sign.
@@ -682,7 +682,7 @@ pub(crate) fn signs(row: &str, named: &[String]) -> Vec<Written> {
 }
 
 /// What a derivative is whatever it is of. It says no more than its letters do.
-pub(crate) fn in_general(derivative: &str) -> Option<String> {
+pub fn in_general(derivative: &str) -> Option<String> {
     let tokens = Tokens::new(derivative);
     let found = tokens
         .derivative_at(0)
@@ -729,7 +729,7 @@ pub(crate) fn in_general(derivative: &str) -> Option<String> {
 
 /// How a sign can be typed, without what only TeX needs: `sigma_max` for
 /// `\sigma_{\text{max}}`. Dashes, brackets and indices stay.
-pub(crate) fn typed(sign: &str) -> String {
+pub fn typed(sign: &str) -> String {
     let mut text = String::new();
     for character in sign.trim().chars() {
         match character {

@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::signs;
+use super::signs;
 
 /// Before or after a formula, these say where something holds and not what a sign is.
 const PLACES: &[&str] = &[
@@ -20,13 +20,13 @@ const UNITS: &[&str] = &[
 
 /// `a` and `1/\sqrt{2}`, as they are written.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Given<'a> {
+pub(super) struct Given<'a> {
     pub key: String,
     pub value: &'a str,
 }
 
 /// The values that a formula in the text gives, each to one sign alone.
-pub(crate) fn given(formula: &str) -> Vec<Given<'_>> {
+pub(super) fn given(formula: &str) -> Vec<Given<'_>> {
     let mut found = Vec::new();
     let mut rest = Some(formula);
     while let Some(formula) = rest {
@@ -52,8 +52,99 @@ pub(crate) fn given(formula: &str) -> Vec<Given<'_>> {
     found
 }
 
+/// The values that a formula on its own lines gives, and where each begins in it.
+pub(super) fn drawn(formula: &str) -> Vec<(usize, Given<'_>)> {
+    let begins = |before: &str| {
+        // Only space may stand between it and what parts it from the formula before.
+        let mut before = before.trim_end();
+        while !before.ends_with(r"\\")
+            && let Some(rest) = [r"\", r"\,", r"\;", r"\:"]
+                .iter()
+                .find_map(|space| before.strip_suffix(space))
+        {
+            before = rest.trim_end();
+        }
+        let is_in_last = |start: &str, end: char| {
+            before.rfind(start).is_some_and(|start| {
+                before[start..].find(end) == Some(before.len() - start - end.len_utf8())
+            })
+        };
+        before.is_empty()
+            || [",", ";", "&", "=", r"\\", r"\quad", r"\qquad"]
+                .iter()
+                .any(|end| before.ends_with(end))
+            || is_in_last(r"\begin{", '}')
+            || is_in_last(r"\\[", ']')
+    };
+    let signs = signs::signs(formula, &[]).into_iter();
+    let given = signs.filter_map(|sign| {
+        let after = formula[sign.range.end..].trim_start_matches(['&', ' ', '\n']);
+        let value = side(after.strip_prefix('=')?);
+        let value = value.trim_matches(['&', ' ', '\n']);
+        let holds_itself = signs::signs(value, &[])
+            .iter()
+            .any(|other| other.key == sign.key);
+        // "`0 \text{ at } x = L`" holds at one place only.
+        let is_place = value.split(r"\text{").skip(1).any(|words| {
+            let word = words.split_whitespace().next().unwrap_or("");
+            PLACES.contains(&word.trim_end_matches('}').to_lowercase().as_str())
+        });
+        let is_value = !value.is_empty() && !holds_itself && !is_place;
+        (is_value && begins(&formula[..sign.range.start])).then_some((
+            sign.range.start,
+            Given {
+                key: sign.key,
+                value,
+            },
+        ))
+    });
+    given.collect()
+}
+
+/// The start of a formula up to where another one begins, with all that is equal in it.
+fn side(formula: &str) -> &str {
+    const ENDS: &[&str] = &[
+        r"\\",
+        r"\quad",
+        r"\qquad",
+        r"\end",
+        r"\Rightarrow",
+        r"\implies",
+        "&&",
+        "; ",
+        ", ",
+        ",\\",
+        ",&",
+    ];
+    let mut depth = 0i32;
+    let mut is_escaped = false;
+    let end = formula.char_indices().find_map(|(at, character)| {
+        if std::mem::take(&mut is_escaped) {
+            return None;
+        }
+        if depth == 0 && ENDS.iter().any(|end| formula[at..].starts_with(end)) {
+            return Some(at);
+        }
+        match character {
+            '\\' => is_escaped = true,
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+        (depth < 0).then_some(at)
+    });
+    &formula[..end.unwrap_or(formula.len())]
+}
+
+/// Whether two values can be the same one: a side of the one is a side of the other.
+pub(super) fn is_same(one: &str, other: &str) -> bool {
+    let others = other.split('=').map(signs::key).collect::<Vec<_>>();
+    one.split('=')
+        .any(|side| others.contains(&signs::key(side)))
+}
+
 /// The unit that a number has behind its formula.
-pub(crate) fn unit(value: &str, after: &str) -> Option<Range<usize>> {
+pub(super) fn unit(value: &str, after: &str) -> Option<Range<usize>> {
     let is_number = |character: char| character.is_ascii_digit() || " .,-{}".contains(character);
     if !value.chars().all(is_number) {
         return None;
@@ -65,7 +156,7 @@ pub(crate) fn unit(value: &str, after: &str) -> Option<Range<usize>> {
 }
 
 /// Whether the words around a formula make it a place: "at `$x = 3$`".
-pub(crate) fn is_a_place(before: &str, after: &str) -> bool {
+pub(super) fn is_a_place(before: &str, after: &str) -> bool {
     let is_place = |word: Option<&str>| {
         let word = word.unwrap_or_default().trim_matches(['(', ',']);
         PLACES.contains(&word.to_lowercase().as_str())
@@ -76,7 +167,7 @@ pub(crate) fn is_a_place(before: &str, after: &str) -> bool {
 
 /// Whether nothing but these stand between a formula and the one before it: what is said of that
 /// one counts for this one too.
-pub(crate) fn goes_on(between: &str) -> bool {
+pub(super) fn goes_on(between: &str) -> bool {
     matches!(
         between.trim(),
         "" | "," | "and" | ", and" | "or" | "et" | "ou"
@@ -85,7 +176,7 @@ pub(crate) fn goes_on(between: &str) -> bool {
 
 /// Whether the note counts along this sign, takes its changes or a function of it. Then it has no
 /// value of its own, and what it is set to is a place.
-pub(crate) fn is_counted_along(key: &str, others: &str) -> bool {
+pub(super) fn is_counted_along(key: &str, others: &str) -> bool {
     let changes = [format!("d{key}"), format!("({key})")];
     let partial = r"\partial";
     let changed = if key.starts_with('\\') {
