@@ -6,6 +6,7 @@ use db::{
     AppDatabase, query,
     sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
     sqlez_macros::sql,
+    uuid::Uuid,
 };
 use gpui::App;
 use markdown_live_preview::LineMark;
@@ -21,6 +22,7 @@ pub(crate) struct Differed {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ExamUnderWay {
+    pub id: Option<Uuid>,
     pub started_at: i64,
     pub seconds: i64,
     pub question: i64,
@@ -31,23 +33,27 @@ pub(crate) struct ExamsDb(ThreadSafeConnection);
 impl Domain for ExamsDb {
     const NAME: &str = "SuzuriExamsDb";
 
-    const MIGRATIONS: &[&str] = &[sql!(
-        CREATE TABLE suzuri_exam_under_way(
-            abs_path TEXT PRIMARY KEY,
-            started_at INTEGER NOT NULL,
-            seconds INTEGER NOT NULL,
-            question INTEGER NOT NULL
-        ) STRICT;
-        CREATE TABLE suzuri_exam_differed(
-            id INTEGER PRIMARY KEY,
-            abs_path TEXT NOT NULL,
-            line TEXT NOT NULL,
-            previous_line TEXT NOT NULL,
-            heading TEXT NOT NULL,
-            row INTEGER NOT NULL,
-            due_at INTEGER NOT NULL
-        ) STRICT;
-    )];
+    const MIGRATIONS: &[&str] = &[
+        sql!(
+            CREATE TABLE suzuri_exam_under_way(
+                abs_path TEXT PRIMARY KEY,
+                started_at INTEGER NOT NULL,
+                seconds INTEGER NOT NULL,
+                question INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE suzuri_exam_differed(
+                id INTEGER PRIMARY KEY,
+                abs_path TEXT NOT NULL,
+                line TEXT NOT NULL,
+                previous_line TEXT NOT NULL,
+                heading TEXT NOT NULL,
+                row INTEGER NOT NULL,
+                due_at INTEGER NOT NULL
+            ) STRICT;
+        ),
+        // A note can have one older exam with no id. IS also matches those nulls.
+        sql!(ALTER TABLE suzuri_exam_under_way ADD COLUMN exam_id BLOB;),
+    ];
 }
 
 db::static_connection!(ExamsDb, []);
@@ -61,7 +67,8 @@ impl ExamsDb {
 
     pub(crate) fn under_way(&self, abs_path: String) -> Result<Option<ExamUnderWay>> {
         let row = self.under_way_row(abs_path)?;
-        Ok(row.map(|(started_at, seconds, question)| ExamUnderWay {
+        Ok(row.map(|(id, started_at, seconds, question)| ExamUnderWay {
+            id,
             started_at,
             seconds,
             question,
@@ -120,8 +127,8 @@ impl ExamsDb {
     }
 
     query! {
-        fn under_way_row(abs_path: String) -> Result<Option<(i64, i64, i64)>> {
-            SELECT started_at, seconds, question
+        fn under_way_row(abs_path: String) -> Result<Option<(Option<Uuid>, i64, i64, i64)>> {
+            SELECT exam_id, started_at, seconds, question
             FROM suzuri_exam_under_way
             WHERE abs_path = ?
         }
@@ -130,18 +137,24 @@ impl ExamsDb {
     query! {
         pub(crate) async fn save_under_way(
             abs_path: String,
+            id: Uuid,
             started_at: i64,
-            seconds: i64,
-            question: i64
+            seconds: i64
         ) -> Result<()> {
-            INSERT OR REPLACE INTO suzuri_exam_under_way(abs_path, started_at, seconds, question)
-            VALUES (?, ?, ?, ?)
+            INSERT OR REPLACE INTO suzuri_exam_under_way(abs_path, exam_id, started_at, seconds, question)
+            VALUES (?, ?, ?, ?, 0)
         }
     }
 
     query! {
-        pub(crate) async fn end(abs_path: String) -> Result<()> {
-            DELETE FROM suzuri_exam_under_way WHERE abs_path = ?
+        pub(crate) async fn keep_place(question: i64, abs_path: String, id: Option<Uuid>) -> Result<()> {
+            UPDATE suzuri_exam_under_way SET question = ? WHERE abs_path = ? AND exam_id IS ?
+        }
+    }
+
+    query! {
+        pub(crate) async fn end(abs_path: String, id: Option<Uuid>) -> Result<()> {
+            DELETE FROM suzuri_exam_under_way WHERE abs_path = ? AND exam_id IS ?
         }
     }
 
@@ -158,4 +171,35 @@ impl ExamsDb {
             DELETE FROM suzuri_exam_differed WHERE id = ?
         }
     }
+}
+
+#[gpui::test]
+async fn test_an_exam_saved_before_exams_had_ids(_cx: &mut gpui::TestAppContext) {
+    use db::sqlez::domain::Migrator as _;
+
+    let database = ExamsDb(db::open_test_db::<()>("exam-before-ids").await);
+    database
+        .write(|connection| {
+            connection.migrate(ExamsDb::NAME, &ExamsDb::MIGRATIONS[..1], &mut |_, _, _| {
+                false
+            })?;
+            let insert = "INSERT INTO suzuri_exam_under_way VALUES ('heat.md', 120, 1800, 1)";
+            connection.exec(insert)?()?;
+            ExamsDb::migrate(connection)
+        })
+        .await
+        .expect("add ids to the old table");
+    let saved = database
+        .under_way("heat.md".into())
+        .expect("read the exam")
+        .expect("still under way");
+    assert_eq!(saved.question, 1);
+    database
+        .end("heat.md".into(), saved.id)
+        .await
+        .expect("end the exam");
+    assert_eq!(
+        database.under_way("heat.md".into()).expect("read again"),
+        None
+    );
 }

@@ -115,6 +115,11 @@ fn editors(vault: &mut Vault) -> Vec<Entity<Editor>> {
 
 /// Where the line of `text` is on the screen, wherever it is drawn.
 pub(super) fn y_of(vault: &mut Vault, text: &str) -> f32 {
+    line_of(vault, text).start
+}
+
+/// From where to where that line goes.
+pub(super) fn line_of(vault: &mut Vault, text: &str) -> Range<f32> {
     editors(vault)
         .into_iter()
         .find_map(|editor| {
@@ -125,7 +130,7 @@ pub(super) fn y_of(vault: &mut Vault, text: &str) -> f32 {
                     .buffer_snapshot()
                     .anchor_after(MultiBufferOffset(offset));
                 let y = editor.window_y_of_text(position, &map, window, cx)?;
-                Some(f32::from(y.start))
+                Some(f32::from(y.start)..f32::from(y.end))
             })
         })
         .unwrap_or_else(|| panic!("{text} is drawn"))

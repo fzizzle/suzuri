@@ -35,6 +35,11 @@ const MACOS: System = System {
     keymap: "keymaps/default-macos.json",
     finds: "cmd-p",
 };
+const WINDOWS: System = System {
+    folder: "windows",
+    keymap: "keymaps/default-windows.json",
+    finds: "ctrl-p",
+};
 const SYSTEMS: [System; 2] = [LINUX, MACOS];
 
 const NOTE: &str = "# Kiln\n\nThe wall has two layers.\n\nOne is of brick.\n";
@@ -292,6 +297,19 @@ async fn in_a_folder_of_code_the_key_finds_files(cx: &mut TestAppContext) {
         assert!(desk.line(cx) && !desk.finder(cx), "a note, {system:?}");
         key(system.finds, cx);
         assert!(!desk.line(cx), "{system:?}");
+    }
+}
+
+#[gpui::test]
+async fn the_key_opens_the_line_over_the_file_finder(cx: &mut TestAppContext) {
+    for system in [LINUX, MACOS, WINDOWS] {
+        let (desk, cx) = Desk::new(system, None, notes(), cx).await;
+        desk.open("Kiln.md", cx).await;
+        cx.dispatch_action(workspace::ToggleFileFinder::default());
+        draw(cx);
+        assert!(desk.finder(cx), "{system:?}");
+        key(system.finds, cx);
+        assert!(desk.line(cx) && !desk.finder(cx), "{system:?}");
     }
 }
 

@@ -727,6 +727,7 @@ fn attach_live_preview(
         subscriptions.extend(sheet::register(editor, window, cx));
         subscriptions.extend(frames_page::register(editor, cx));
         subscriptions.extend(reading::register(editor, window, cx));
+        subscriptions.extend(reading::register_page_keys(editor, cx));
         subscriptions.extend(reading::register_row(editor, cx));
     }
 

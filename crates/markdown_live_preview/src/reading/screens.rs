@@ -11,23 +11,24 @@ use editor::{
     DisplayPoint, Editor,
     display_map::{Block, DisplayRow, DisplaySnapshot, RowsId, ToDisplayPoint as _},
 };
-use gpui::{Context, Window};
+use gpui::{Context, Pixels, Window};
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToPoint as _};
 use text::Point;
 
 use super::{
+    behaviour::scrolled,
     book,
     journey::Spot,
     page::room_above,
     place::{is_blank, line_height},
 };
-use crate::{BlockRenderKind, LivePreviewAddon, MarkerSet, page_layer, question_strip};
+use crate::{BlockRenderKind, LivePreviewAddon, MarkerSet, page::Page, page_layer, question_strip};
 
 /// What stays free above the first line of a screen, and below the last one.
 pub(super) const ABOVE: f64 = 1.6;
 const BELOW: f64 = 0.75;
 /// What two parts of a widget have in common, so that a line cut on one is whole on the next.
-const PARTS_SHARE: f64 = 2.;
+pub(super) const PARTS_SHARE: f64 = 2.;
 /// How much of a screen the first part of a widget takes, so that what leads to it fits as well.
 const FIRST_PART: f64 = 0.7;
 /// For two places to be the same.
@@ -35,17 +36,17 @@ pub(super) const NEAR: f64 = 0.05;
 
 /// Something that is not cut: a line of text, a widget, or a part of one that is too high.
 #[derive(Clone, Debug, Default)]
-struct Row {
+pub(super) struct Row {
     /// On the page, and the line of the note it belongs to.
-    row: u32,
+    pub(super) row: u32,
     line: u32,
     /// Where it is in the note, unless it is the rest of a wrapped line. To know that of every row
     /// would take most of the time.
     at: Option<Point>,
-    top: f64,
-    bottom: f64,
+    pub(super) top: f64,
+    pub(super) bottom: f64,
     /// What a question pinned to the top covers of a screen that begins here.
-    covered: f64,
+    pub(super) covered: f64,
     kind: Kind,
     /// No screen should end with it.
     stays_with_next: bool,
@@ -57,6 +58,20 @@ impl Row {
     fn at(&self, map: &DisplaySnapshot) -> Point {
         self.at
             .unwrap_or_else(|| DisplayPoint::new(DisplayRow(self.row), 0).to_point(map))
+    }
+
+    /// `y`, which goes with it.
+    pub(super) fn spot(&self, y: f64, map: &DisplaySnapshot) -> Spot {
+        Spot::beside(map.buffer_snapshot().anchor_before(self.at(map)), y, map)
+    }
+
+    pub(super) fn is_text(&self) -> bool {
+        matches!(self.kind, Kind::Text(_) | Kind::Heading | Kind::Chapter)
+    }
+
+    /// Of a widget that is higher than a page, and not its beginning.
+    pub(super) fn is_further_part(&self) -> bool {
+        self.kind == Kind::FurtherPart
     }
 }
 
@@ -107,6 +122,8 @@ pub(super) struct Screen {
     last: Anchor,
     /// How far into that it begins, for a further part of a widget.
     into: f64,
+    /// From there to the line in the widget that it begins with, once that is known.
+    moved: f64,
     /// Where its first line is, from the top of the note.
     top: f64,
     #[cfg(test)]
@@ -119,6 +136,16 @@ pub(super) struct Screen {
 }
 
 impl Screen {
+    fn move_beginning(&mut self, moved: f64) {
+        let by = moved - self.moved;
+        self.moved = moved;
+        self.top += by;
+        self.scroll += by;
+        if let Some(begins) = &mut self.own.0 {
+            *begins += by;
+        }
+    }
+
     pub(super) fn spot(&self, map: &DisplaySnapshot) -> Spot {
         Spot::beside(self.start, self.scroll, map)
     }
@@ -130,6 +157,14 @@ impl Screen {
     pub(super) fn ends(&self, map: &DisplaySnapshot) -> Option<Spot> {
         Some(Spot::beside(self.last, self.own.1?, map))
     }
+}
+
+/// The line that a further part of a widget begins with. Only the widget itself knows its lines, and
+/// only while it is drawn, so this is found when the page is turned to that part, and kept.
+pub(super) struct BeginsWith {
+    start: Anchor,
+    into: f64,
+    moved: f64,
 }
 
 /// The screens of a note, for one way it was laid out.
@@ -189,7 +224,7 @@ pub(super) fn screens<'a>(
     let screens = match known {
         Some(known) if known.rows == rows_id => known,
         known => {
-            let rows = rows(editor, &map, &room, line_height, cx);
+            let rows = rows(editor, &map, &room, f64::MIN..f64::MAX, line_height, cx);
             let kept = known.map_or(Vec::new(), |known| kept(&known, y, &rows, &map));
             Screens {
                 rows: rows_id,
@@ -212,7 +247,105 @@ pub(super) fn screens<'a>(
         }
     };
     let edge = &mut editor.addon_mut::<LivePreviewAddon>()?.reading.edge;
-    Some(edge.screens.insert(screens))
+    let screens = edge.screens.insert(screens);
+    if !edge.begin_with.is_empty() {
+        for screen in screens.list.iter_mut().filter(|screen| screen.into > NEAR) {
+            let known = edge
+                .begin_with
+                .iter()
+                .find(|part| part.start == screen.start && (part.into - screen.into).abs() < NEAR);
+            if let Some(known) = known {
+                screen.move_beginning(known.moved);
+            }
+        }
+    }
+    Some(screens)
+}
+
+/// Has the screen with this number begin with a whole line, if it is a further part of a widget.
+/// The page stands on the screen before, which shows that line too.
+pub(super) fn begin_with_line(
+    editor: &mut Editor,
+    index: usize,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) {
+    if let Some(part) = line_to_begin_with(editor, index, window, cx)
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        let edge = &mut addon.reading.edge;
+        if let Some(screens) = &mut edge.screens {
+            screens.list[index].move_beginning(part.moved);
+        }
+        edge.begin_with
+            .retain(|known| known.start != part.start || (known.into - part.into).abs() >= NEAR);
+        edge.begin_with.push(part);
+    }
+}
+
+fn line_to_begin_with(
+    editor: &mut Editor,
+    index: usize,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<BeginsWith> {
+    let line_height = line_height(editor, window, cx);
+    let scrolled = scrolled(editor, cx);
+    let window_top = editor.last_bounds()?.top();
+    let screens = editor
+        .addon::<LivePreviewAddon>()?
+        .reading
+        .edge
+        .screens
+        .as_ref()?;
+    let screen = screens
+        .list
+        .get(index)
+        .filter(|screen| screen.into > NEAR)?;
+    let foot = scrolled + screens.room.height;
+    let before = &screens.list[index.checked_sub(1)?];
+    let seen_until = before.own.1.map_or(foot, |ends| ends.min(foot));
+
+    let top = screen.top - screen.moved;
+    let line = Page::of(cx.entity_id(), editor, cx)?
+        .line_at(window_top + line_height * (top - scrolled) as f32)?;
+    let in_lines = |y: Pixels| scrolled + f64::from((y - window_top) / line_height);
+    let (begins, ends) = (in_lines(line.start), in_lines(line.end));
+    let moved = if ends <= seen_until + NEAR {
+        // It has been seen, and the next one has not been missed.
+        ends - top
+    } else if top - begins <= PARTS_SHARE {
+        begins - top
+    } else {
+        0.
+    };
+    Some(BeginsWith {
+        start: screen.start,
+        into: screen.into,
+        moved,
+    })
+}
+
+/// What a note that is written has on its pages, which are `height` lines high and leave nothing
+/// free above and below. Only what is near a page that is scrolled to `near`, or all of it.
+pub(super) fn rows_to_turn(
+    editor: &mut Editor,
+    near: Option<f64>,
+    height: f64,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Vec<Row> {
+    let line_height = line_height(editor, window, cx);
+    let map = editor.display_snapshot(cx);
+    let room = Room {
+        height,
+        above: 0.,
+        below: 0.,
+    };
+    let within = near.map_or(f64::MIN..f64::MAX, |top| {
+        top - height * 2.0..top + height * 3.
+    });
+    rows(editor, &map, &room, within, line_height, cx)
 }
 
 /// The first rows of the screens up to the one the page stands on, or nothing when it stands on
@@ -235,7 +368,7 @@ fn kept(known: &Screens, y: f64, rows: &[Row], map: &DisplaySnapshot) -> Vec<usi
         };
         starts.push(start);
         // Heights above may have changed as well, so the page is found by the line at its top.
-        if (rows[start].top - screen.top + screen.scroll - y).abs() < NEAR {
+        if (rows[start].top + screen.moved - screen.top + screen.scroll - y).abs() < NEAR {
             return starts;
         }
     }
@@ -275,6 +408,7 @@ fn screen(rows: &[Row], range: Range<usize>, room: &Room, map: &DisplaySnapshot)
         start: snapshot.anchor_before(first.at(map)),
         last: snapshot.anchor_before(last.at(map)),
         into: first.top - begins,
+        moved: 0.,
         top: first.top,
         #[cfg(test)]
         bottom: last.bottom,
@@ -368,11 +502,12 @@ fn cut(rows: &[Row], kept: &[usize], room: &Room) -> Vec<Range<usize>> {
     screens
 }
 
-/// All that is on the page, from its top to its end.
+/// All that is on the page, from its top to its end, or what of it is `within` these heights.
 fn rows(
     editor: &mut Editor,
     map: &DisplaySnapshot,
     room: &Room,
+    within: Range<f64>,
     line_height: gpui::Pixels,
     cx: &mut Context<Editor>,
 ) -> Vec<Row> {
@@ -456,15 +591,25 @@ fn rows(
     };
 
     let mut rows: Vec<Row> = Vec::new();
-    let mut infos = map.row_infos(DisplayRow(0));
-    let mut infos_from = 0;
+    let last = map.max_point().row().0;
+    let row_at = |y: f64| (map.row_for_visual_y(y.max(0.)) as u32).min(last);
+    let mut row = if within.start > 0. {
+        row_at(within.start)
+    } else {
+        0
+    };
+    let end = if within.end < map.visual_y_for_row(f64::from(last)) {
+        row_at(within.end) + 1
+    } else {
+        last + 1
+    };
+    let mut infos = map.row_infos(DisplayRow(row));
+    let mut infos_from = row;
     let mut paragraphs = 0;
     let mut follows_blank = true;
-    let mut row = 0;
-    let end = map.max_point().row().0 + 1;
     let y = |row: u32| map.visual_y_for_row(f64::from(row));
     let mut blocks = map
-        .blocks_in_range(DisplayRow(0)..DisplayRow(end))
+        .blocks_in_range(DisplayRow(row)..DisplayRow(end))
         .filter(|(_, block)| block.height() > 0)
         .peekable();
     while row < end {
