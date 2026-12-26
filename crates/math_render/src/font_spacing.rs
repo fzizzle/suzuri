@@ -107,7 +107,7 @@ fn operator_class(node: &ParseNode) -> Option<&'static str> {
 }
 
 /// The parts of `node` that can hold a font command.
-fn children(node: &mut ParseNode) -> Vec<&mut ParseNode> {
+pub(crate) fn children(node: &mut ParseNode) -> Vec<&mut ParseNode> {
     match node {
         ParseNode::OrdGroup { body, .. }
         | ParseNode::Color { body, .. }

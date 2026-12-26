@@ -19,7 +19,7 @@ use ratex_types::{Color, DisplayItem, PathCommand, display_item::DisplayList};
 use crate::{
     MathStyle, RowPlace,
     cover_rows::{Token, Tokens},
-    equation_numbers, font_spacing, lay_out_boxes, literal_text,
+    lay_out_boxes, literal_text,
     row_places::row_places,
 };
 
@@ -195,16 +195,14 @@ fn parse_apart(source: &str) -> Option<Vec<Node>> {
     let text = format!("{}{source}", " ".repeat(SPACE_BEFORE));
     let mut nodes = literal_text::parse_in_place(&text).ok()?;
     // As in the drawing, or everything after an operator would be found too far to the left.
-    font_spacing::space_operators_in_fonts(&mut nodes);
-    equation_numbers::set_apart(&mut nodes);
+    crate::prepare(&mut nodes);
     Some(nodes)
 }
 
 fn read_apart(source: &str) -> Option<literal_text::Read> {
     let text = format!("{}{source}", " ".repeat(SPACE_BEFORE));
     let mut read = literal_text::read_in_place(&text).ok()?;
-    font_spacing::space_operators_in_fonts(&mut read.nodes);
-    equation_numbers::set_apart(&mut read.nodes);
+    crate::prepare(&mut read.nodes);
     Some(read)
 }
 

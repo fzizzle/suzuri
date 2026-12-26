@@ -2,6 +2,7 @@
 //! of them.
 
 use ratex_layout::{LayoutBox, layout_box::BoxContent};
+use ratex_parser::{ParseNode, parse_node::Measurement};
 use ratex_types::display_item::{DisplayItem, DisplayList};
 
 use crate::{cover_rows::blank_rows_of_only_environment, sign_places::extent};
@@ -37,6 +38,54 @@ impl RowPlace {
             right_em: self.right_em + by,
             ink_top_em: self.ink_top_em + by,
             ink_bottom_em: self.ink_bottom_em + by,
+        }
+    }
+}
+
+/// Make room before the final layout, so that a brace or a box grows with its rows.
+pub(crate) fn space_rows(node: &mut ParseNode) {
+    for child in crate::font_spacing::children(node) {
+        space_rows(child);
+    }
+    if !matches!(node, ParseNode::Array { body, .. } if body.len() > 1) {
+        return;
+    }
+    let options = ratex_layout::LayoutOptions::default();
+    let measured = ratex_layout::layout(std::slice::from_ref(node), &options);
+    let mut grid = &measured;
+    while let BoxContent::HBox(children) = &grid.content {
+        let [only] = children.as_slice() else { return };
+        grid = only;
+    }
+    let BoxContent::Array {
+        cells, row_depths, ..
+    } = &grid.content
+    else {
+        return;
+    };
+    let ParseNode::Array {
+        row_gaps,
+        arraystretch,
+        ..
+    } = node
+    else {
+        return;
+    };
+    // RaTeX measures a row gap from the depth of its normal 12pt strut.
+    let strut = 12. * *arraystretch / options.metrics().pt_per_em;
+    // A row being edited is drawn alone with a blank row after it. Its
+    // depth must not depend on what the next row happens to contain.
+    for (index, row) in cells.iter().take(cells.len().saturating_sub(1)).enumerate() {
+        let below = row.iter().map(|cell| cell.depth).fold(0., f64::max);
+        let needed = below + 0.5;
+        if below > 0.3 * strut && needed > row_depths[index] {
+            if index >= row_gaps.len() {
+                row_gaps.resize(index + 1, None);
+            }
+            row_gaps[index] = Some(Measurement {
+                number: needed - 0.3 * strut,
+                unit: "em".into(),
+            });
         }
     }
 }
@@ -225,6 +274,53 @@ mod tests {
         let rendered = typeset(source);
         assert_eq!(rendered.rows.len(), 2);
         assert_in_order(source, &rendered);
+    }
+
+    #[test]
+    fn neighbouring_fractions_leave_room_between_their_ink() {
+        for source in [
+            r"\begin{cases} \dfrac{TW}{J} & x<0 \\ \dfrac{PQ}{K} & x>0 \end{cases}",
+            r"\begin{aligned} A &= \frac{g}{p} \\ &= \frac{Q}{B} \end{aligned}",
+        ] {
+            let rows = typeset(source).rows;
+            assert_eq!(rows.len(), 2);
+            let gap = rows[1].ink_top_em - rows[0].ink_bottom_em;
+            assert!(gap >= 0.39, "{source} leaves {gap} em: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn fractions_in_an_array_leave_room_too() {
+        let source = r"\begin{array}{c} \dfrac{F}{g} \\ \dfrac{Q}{h} \end{array}";
+        let drawing =
+            crate::sign_places::draw_signs(source, crate::MathStyle::Display).expect("array");
+        let letter = |name| {
+            drawing
+                .signs
+                .iter()
+                .find(|sign| &source[sign.source.clone()] == name)
+                .expect("letter")
+        };
+        assert!(letter("Q").top - letter("g").bottom >= 0.39);
+    }
+
+    #[test]
+    fn low_rows_keep_their_spacing() {
+        for source in [
+            r"\begin{aligned} a &= x \\ &= y \end{aligned}",
+            r"\begin{cases} a & x<0 \\ b & x>0 \end{cases}",
+        ] {
+            let nodes = crate::literal_text::read(source).expect("formula").nodes;
+            let options = ratex_layout::LayoutOptions::default();
+            let plain = ratex_layout::layout(&nodes, &options);
+            let drawn = typeset(source);
+            assert!(
+                (drawn.height_em + drawn.depth_em
+                    - (plain.height + plain.depth + 2. * crate::EDGE_EM) as f32)
+                    .abs()
+                    < 0.001
+            );
+        }
     }
 
     #[test]

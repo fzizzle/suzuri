@@ -1431,7 +1431,14 @@ impl Bench<'_> {
         } else {
             self.row.bottom()
         };
+        // The line beside a chosen row spans its full height, including
+        // the space below a fraction. Turn outside it as the names fade.
         let edge = row_end + direction * 3. * unit;
+        let edge = if is_above {
+            edge.min(self.side.row.top())
+        } else {
+            edge.max(self.side.row.bottom())
+        };
 
         // In the order in which the hairlines come out of the row. A name without one goes under
         // its sign.

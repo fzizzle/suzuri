@@ -224,9 +224,17 @@ fn read_to_draw(source: &str) -> Result<literal_text::Read> {
     let mut read = literal_text::read(source)
         .map_err(|error| anyhow::anyhow!("{}", error.message))
         .context("parsing LaTeX math")?;
-    font_spacing::space_operators_in_fonts(&mut read.nodes);
-    equation_numbers::set_apart(&mut read.nodes);
+    prepare(&mut read.nodes);
     Ok(read)
+}
+
+/// The drawing and the copy that finds the places of signs must agree.
+fn prepare(nodes: &mut Vec<ParseNode>) {
+    font_spacing::space_operators_in_fonts(nodes);
+    equation_numbers::set_apart(nodes);
+    for node in nodes {
+        row_places::space_rows(node);
+    }
 }
 
 pub(crate) fn lay_out_boxes(nodes: &[ParseNode], options: &LayoutOptions) -> LayoutBox {
