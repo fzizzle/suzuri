@@ -135,7 +135,8 @@ impl NoteAsked {
             Some((About::Sign { tex }, row)) => (Some(tex), row),
             Some((About::Row, row)) => (None, row),
             // What was typed belongs to no line.
-            None => (Some(question.tex()), String::new()),
+            None if question.at().is_none() => (Some(question.tex()), String::new()),
+            None => return self.go_home(window, cx),
         };
         let about = ChatAbout {
             note: PathBuf::new(),

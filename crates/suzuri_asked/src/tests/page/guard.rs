@@ -249,3 +249,16 @@ async fn the_sheet_in_another_view_covers_what_would_be_sent(cx: &mut TestAppCon
     let (asked, _) = claude.waiting();
     assert!(!asked.context.contains("stay."), "{asked:?}");
 }
+
+#[gpui::test]
+async fn a_sign_itself_cannot_be_taken_from_under_a_sheet(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let _claude = StandIn::new(&mut desk);
+    desk.ask_the_note();
+    let asked = desk.asked();
+    desk.cx.read(|cx| {
+        let question = asked.read(cx).question.as_ref().expect("offered");
+        let range = question.asked.as_ref().expect("a sign").range.clone();
+        assert!(question.question_for_agent(&[range]).is_none());
+    });
+}

@@ -1937,10 +1937,19 @@ impl Question {
 
     pub(crate) fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
         let reading = self.reading.as_ref()?;
+        let at = self.at()?;
+        if covered.iter().any(|range| {
+            range.contains(&at)
+                || self.asked.as_ref().is_some_and(|sign| {
+                    range.start < sign.range.end && range.end > sign.range.start
+                })
+        }) {
+            return None;
+        }
         Some(sent::question(
             reading,
             (!self.is_about_row).then(|| self.tex()),
-            self.at()?,
+            at,
             covered,
         ))
     }
