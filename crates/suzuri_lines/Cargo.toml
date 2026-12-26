@@ -25,6 +25,8 @@ util.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
+command_palette_hooks.workspace = true
+suzuri_asked.workspace = true
 anyhow.workspace = true
 assets.workspace = true
 editor = { workspace = true, features = ["test-support"] }

@@ -576,9 +576,11 @@ impl Note<'_> {
         let marked = self
             .marked_answer(&(found.range.start..body.end))
             .filter(|start| *start > found.range.start);
+        // A solution inside a later section says nothing about whether
+        // the work before that heading is part of the question.
         let below = match marked {
-            Some(_) => Below::Marked,
-            None => Below::Unmarked,
+            Some(start) if start <= first_heading => Below::Marked,
+            _ => Below::Unmarked,
         };
 
         // Parts that are each answered right where they are asked.

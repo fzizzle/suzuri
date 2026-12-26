@@ -4,7 +4,7 @@ use super::reading_page::{assert_near, place_of};
 use super::*;
 use crate::reading::ToggleReadingMode;
 use editor::display_map::DisplayRow;
-use gpui::{Pixels, Point};
+use gpui::{EntityInputHandler as _, Pixels, Point};
 
 /// A note with the cursor on its first line, wrapped as a note is.
 async fn written(note: &str, cx: &mut TestAppContext) -> EditorTestContext {
@@ -359,5 +359,176 @@ async fn test_br_before_only_a_comment_or_an_id_leaves_no_empty_row(cx: &mut Tes
             assert_near(apart, room, &format!("{view}: {above} to {below}"));
         }
         read_it(&mut cx);
+    }
+}
+
+/// A proportional font whose space is narrower than its digits, as in a serif face.
+struct NarrowSpaceTextSystem(gpui::NoopTextSystem);
+
+impl gpui::PlatformTextSystem for NarrowSpaceTextSystem {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
+        self.0.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &gpui::Font) -> anyhow::Result<gpui::FontId> {
+        self.0.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        self.0.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> anyhow::Result<gpui::Bounds<f32>> {
+        self.0.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> anyhow::Result<gpui::Size<f32>> {
+        self.0.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        self.0.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(
+        &self,
+        params: &gpui::RenderGlyphParams,
+    ) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
+        self.0.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        raster_bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(
+        &self,
+        text: &str,
+        font_size: gpui::Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        let mut layout = self.0.layout_line(text, font_size, runs);
+        let width = layout.width;
+        let mut shift = px(0.);
+        for run in &mut layout.runs {
+            let glyphs = run.glyphs.iter().cloned().collect::<Vec<_>>();
+            let mut shaped = gpui::ShapedGlyphs::default();
+            for (index, glyph) in glyphs.iter().enumerate() {
+                let end = glyphs.get(index + 1).map_or(width, |next| next.position.x);
+                let mut moved = glyph.clone();
+                moved.position.x += shift;
+                shaped.push(moved);
+                if text.as_bytes().get(glyph.index) == Some(&b' ') {
+                    shift -= (end - glyph.position.x) * 0.5;
+                }
+            }
+            run.glyphs = shaped;
+        }
+        layout.width += shift;
+        layout
+    }
+
+    fn recommended_rendering_mode(
+        &self,
+        font_id: gpui::FontId,
+        font_size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        self.0.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+#[test]
+fn test_line_after_br_in_numbered_item_aligns_in_writing_view() {
+    let cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        Arc::new(NarrowSpaceTextSystem(gpui::NoopTextSystem)),
+    );
+    let mut test_cx = cx.clone();
+    cx.foreground_executor().clone().block_test(async move {
+        let note = "top\n\n\
+            1. First item.<br>Inline continuation.\n\
+            2. Second item,<br>\n   next line continuation.\n\
+            3. Third item.";
+        let mut cx = written(note, &mut test_cx).await;
+        assert_under("First", "Inline", &mut cx);
+        assert_under("Second", "next", &mut cx);
+    });
+}
+
+/// Where `text` was last drawn from the left.
+fn drawn_left(text: &str, cx: &mut EditorTestContext) -> f32 {
+    cx.update_editor(|editor, window, cx| {
+        let offset = editor.text(cx).find(text).expect("in the note");
+        let bounds = *editor.last_bounds().expect("the editor is drawn");
+        let place = editor
+            .bounds_for_range(offset..offset + 1, bounds, window, cx)
+            .expect("the text is on the screen");
+        f32::from(place.left())
+    })
+}
+
+/// Each line begins with a formula, whose place is that of the drawing itself.
+#[gpui::test]
+async fn test_the_cursor_does_not_move_the_lines_of_an_item(cx: &mut TestAppContext) {
+    let note = "top\n\n10. $a$ ten<br>\n   $b$ short<br>\n     $c$ long\n\n\
+        - [ ] $d$ task<br>\n  $e$ under\n\n\
+        1. $f$ outer\n   - $g$ inner<br>\n    $h$ below\n\n   $i$ after\n\nend";
+    let mut cx = written(note, cx).await;
+    let pairs = [("a", "b"), ("a", "c"), ("d", "e"), ("g", "h"), ("f", "i")];
+    let mut wrong = Vec::new();
+    // The last place makes sure that a line the cursor has left is right as well.
+    for cursor in [
+        "top", "en<br>", "hort", "ong", "ask", "nder", "nner", "elow", "fter", "end",
+    ] {
+        move_to(cursor, &mut cx);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let mut left = |formula: &str| {
+            let selector = format!("mdlp-formula-{formula}").leak();
+            let bounds = cx.cx.debug_bounds(selector).expect("the formula is drawn");
+            f32::from(bounds.left())
+        };
+        for (words, line) in pairs {
+            let (words_left, line_left) = (left(words), left(line));
+            if (words_left - line_left).abs() >= 1. {
+                wrong.push(format!(
+                    "cursor at {cursor}: {line} at {line_left}, {words} at {words_left}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+async fn test_code_in_a_list_keeps_its_indentation_in_writing(cx: &mut TestAppContext) {
+    let note = "top\n\n- item\n\n      for x in y:\n          show(x)\n\nend";
+    let mut cx = written(note, cx).await;
+    for cursor in ["top", "show"] {
+        move_to(cursor, &mut cx);
+        let (outer, inner) = (drawn_left("for", &mut cx), drawn_left("show", &mut cx));
+        assert!(
+            inner > outer + 20.,
+            "cursor at {cursor}: show at {inner}, for at {outer}"
+        );
     }
 }

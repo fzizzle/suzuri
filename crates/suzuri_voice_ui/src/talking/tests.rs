@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod place;
+mod privacy;
 mod speech;
 
 use speech::SpeechStandIn;
@@ -828,13 +829,14 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
                 heard: None,
             },
         },
-        Output::StopPartner,
-        Output::Open,
+        // Only a session that has received a question knows the line numbers.
         Output::MoveLine(At {
             note: None,
             line: "5".parse().expect("the label of a line"),
             area: None,
         }),
+        Output::StopPartner,
+        Output::Open,
         Output::Show(Show::Question("Why?".into())),
         Output::Show(Show::Sentence(sentence.clone())),
         Output::Show(Show::Cut(sentence.clone())),
@@ -1313,19 +1315,8 @@ fn row_of(text: &str) -> u32 {
     before.matches('\n').count() as u32
 }
 
-/// Asks, and returns what was sent. Then has the line pointed at what is kept, which it must not.
-fn ask_about_what_is_kept(desk: &mut Desk, kept: &str) -> String {
-    desk.write("And now?");
-    let (_, message) = desk.asked().pop().expect("it was asked");
-    let row = row_of(kept);
-    desk.answer(&format!("@at {}\nIt is kept from you.\n", row + 1));
-    let beside = desk.beside();
-    assert!(!beside.contains(kept), "it points at {beside:?}");
-    message
-}
-
 #[gpui::test]
-async fn test_what_an_exam_keeps_is_covered_for_the_partner(cx: &mut TestAppContext) {
+async fn test_an_exam_keeps_the_question_from_the_partner(cx: &mut TestAppContext) {
     let mut desk = talk_about_the_beam(cx).await;
     desk.cx.dispatch_action(suzuri_clock::AnExam);
     draw(desk.cx);
@@ -1355,12 +1346,14 @@ async fn test_what_an_exam_keeps_is_covered_for_the_partner(cx: &mut TestAppCont
         !is_kept(*on_screen.start()) && !is_kept(*on_screen.end()),
         "{on_screen:?}"
     );
-    let message = ask_about_what_is_kept(&mut desk, "namely-1");
-    assert!(message.contains("Covered: "), "{message}");
+    desk.ask_for(UserRequest::End);
+    desk.write("And now?");
+    assert_eq!(desk.sessions(), 1);
+    assert_eq!(desk.questions(), 1);
 }
 
 #[gpui::test]
-async fn test_what_the_covers_of_a_sheet_keep_is_covered_for_the_partner(cx: &mut TestAppContext) {
+async fn a_paper_cover_stops_a_follow_up(cx: &mut TestAppContext) {
     let mut desk = talk_about_the_beam(cx).await;
     desk.put_cursor("Step 1");
     desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
@@ -1375,6 +1368,37 @@ async fn test_what_the_covers_of_a_sheet_keep_is_covered_for_the_partner(cx: &mu
         ),
         "a cover lies there"
     );
-    let message = ask_about_what_is_kept(&mut desk, "namely-2");
-    assert!(message.contains("Covered: line"), "{message}");
+    desk.write("And now?");
+    assert_eq!(desk.questions(), 1);
+    assert_eq!(desk.sessions(), 1);
+}
+
+#[gpui::test]
+async fn an_exam_blocks_an_existing_talk(cx: &mut TestAppContext) {
+    let mut desk = talk_about_the_beam(cx).await;
+    desk.cx.dispatch_action(suzuri_clock::AnExam);
+    draw(desk.cx);
+    desk.cx.simulate_keystrokes("enter");
+    draw(desk.cx);
+    assert!(
+        desk.note
+            .read_with(desk.cx, |note, _| suzuri_clock::is_under_way(note))
+    );
+    desk.write("What is the answer?");
+    assert_eq!(desk.questions(), 1);
+    assert_eq!(desk.sessions(), 1);
+}
+
+#[gpui::test]
+async fn a_voice_edit_is_filtered_before_the_next_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.change("slowly", "quickly %%secret%% /srv/secret/a");
+    desk.write("And now?");
+    let (_, question) = desk.asked().pop().expect("another question");
+    assert!(
+        question.contains("quickly") && !question.contains("secret"),
+        "{question}"
+    );
 }

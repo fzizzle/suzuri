@@ -39,12 +39,12 @@ use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
     course::{Asked, Course, Said},
-    files::TypedPlace,
+    files::{Named, TypedPlace},
     glide::Glide,
     help,
     note::{Note, Part, parts},
     page::{OpenPage, go_to},
-    reader::{CourseReader, open_file, path_of, reader_of},
+    reader::{CourseReader, is_note, open_file, path_of, reader_of},
     reply::Reply,
     row::{Foot, Row, RowKey, Target, help_row, said, visited_row, with_keys, words},
     wishes::{self, Deed, Granted, List, Outcome, Wish},
@@ -154,6 +154,8 @@ pub struct TheLine {
     workspace: WeakEntity<Workspace>,
     fs: Arc<dyn Fs>,
     page: Option<OpenPage>,
+    /// What had the keys, if it was a pane at the side, such as the chat.
+    side: Option<FocusHandle>,
     /// The file that is open, a note or not.
     here: Option<Arc<Path>>,
     input: Entity<Editor>,
@@ -252,8 +254,15 @@ pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let reader = reader_of(workspace.project(), cx);
     let fs = workspace.app_state().fs.clone();
     let weak_workspace = cx.weak_entity();
+    let is_at_side = workspace.all_docks().into_iter().any(|dock| {
+        let panel = dock.read(cx).visible_panel();
+        panel.is_some_and(|panel| panel.panel_focus_handle(cx).contains_focused(window, cx))
+    });
+    let side = window.focused(cx).filter(|_| is_at_side);
     workspace.toggle_modal(window, cx, |window, cx| {
-        TheLine::new(weak_workspace, note, here, reader, fs, window, cx)
+        let mut line = TheLine::new(weak_workspace, note, here, reader, fs, window, cx);
+        line.side = side;
+        line
     });
 }
 
@@ -308,6 +317,7 @@ impl TheLine {
         let mut this = Self {
             workspace,
             fs,
+            side: None,
             here,
             input,
             reader,
@@ -401,17 +411,28 @@ impl TheLine {
         if help::asked(&typed).is_some() {
             self.take_back(window, cx);
             self.wish = None;
+            // The row that the shorter word began at was not chosen by hand.
+            self.chosen = 0;
+            self.first = 0;
             return;
         }
         let kept_off = notes_kept_off(cx);
         let kept_here = self.here_covered(cx);
         let course = self.searchable_course(&kept_off.paths, kept_here.as_deref(), cx);
         let files = self.reader.read(cx).files().clone();
+        let unsaved = self.unsaved_names(&kept_off, cx);
         let note = self.page.as_ref().map(|page| page.note.clone());
         let read = wishes::read(
             &typed,
             note.is_some(),
-            |start| course.has_word_beginning(start) || files.has_word_beginning(start),
+            |start| {
+                course.has_word_beginning(start)
+                    || files.has_word_beginning(start)
+                    || unsaved.iter().any(|(_, name)| {
+                        let mut words = words_of(name).into_iter();
+                        words.any(|(_, word)| word.starts_with(start))
+                    })
+            },
             |deed| wishes::is_possible(deed, note.as_ref(), window, cx),
         );
         let Some(read) = read else {
@@ -443,7 +464,7 @@ impl TheLine {
         self.wish = Some(ShownWish {
             wish: read.wish,
             rest: read.rest,
-            nothing: None,
+            nothing: wishes::hindrance(read.wish.deed, window, cx),
         });
         if wishes::is_quick(read.wish.deed) {
             self.grant(window, cx);
@@ -493,7 +514,12 @@ impl TheLine {
                 self.waiting = None;
                 self.said = None;
                 self.help_missing = None;
-                let rows = items.into_iter().map(help_row).collect();
+                let mut rows = if help::is_question(&typed) {
+                    Vec::new()
+                } else {
+                    self.files_called(&typed, cx)
+                };
+                rows.extend(items.into_iter().map(help_row));
                 self.set_rows(rows, cx);
                 return;
             }
@@ -553,7 +579,10 @@ impl TheLine {
                         reply.answer.said = None;
                         reply.answer.is_open = false;
                         rows.retain(|row| row.key != RowKey::NewNote);
-                        rows.splice(..0, unsaved);
+                        // A note that has just this name is meant before one that begins so.
+                        let named = rows.iter().take_while(|row| is_called(row, &typed));
+                        let named = named.count();
+                        rows.splice(named..named, unsaved);
                     }
                     (reply, rows)
                 })
@@ -582,20 +611,36 @@ impl TheLine {
     }
 
     fn unsaved_notes(&self, typed: &str, cx: &App) -> Vec<Row> {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return Vec::new();
-        };
         let query = words_of(typed);
         if query.is_empty() {
             return Vec::new();
         }
+        self.unsaved_names(&self.kept_off, cx)
+            .into_iter()
+            .filter(|(_, name)| {
+                let words = words_of(name);
+                query
+                    .iter()
+                    .all(|(_, part)| words.iter().any(|(_, word)| word.starts_with(part)))
+            })
+            .map(|(note, name)| crate::row::unsaved_row(note, &name))
+            .collect()
+    }
+
+    /// The open notes that are not saved yet, each once and by its first words. Of two views the
+    /// one in this column is meant.
+    fn unsaved_names(&self, kept_off: &KeptOff, cx: &App) -> Vec<(EntityId, String)> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
         let mut seen = HashSet::default();
-        workspace
-            .read(cx)
-            .items_of_type::<Editor>(cx)
+        let pane = workspace.active_pane().read(cx);
+        pane.items_of_type::<Editor>()
+            .chain(workspace.items_of_type::<Editor>(cx))
             .filter_map(|editor| {
                 let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-                if self.kept_off.unsaved.contains(&buffer.entity_id())
+                if kept_off.unsaved.contains(&buffer.entity_id())
                     || !seen.insert(buffer.entity_id())
                 {
                     return None;
@@ -611,11 +656,7 @@ impl TheLine {
                     .take(500)
                     .collect::<String>();
                 let name = suzuri_notes::name_from_line(&first)?;
-                let words = words_of(&name);
-                query
-                    .iter()
-                    .all(|(_, part)| words.iter().any(|(_, word)| word.starts_with(part)))
-                    .then(|| crate::row::unsaved_row(editor.entity_id(), &name))
+                Some((editor.entity_id(), name))
             })
             .collect()
     }
@@ -659,12 +700,23 @@ impl TheLine {
         let chosen = chosen
             .filter(|_| self.chosen > 0)
             .and_then(|chosen| rows.iter().position(|row| row.key == *chosen));
-        // The help begins at the first thing that can be done now.
+        // The help begins at the first thing that can be done now, and a list at its own first row.
+        let typed = self.text(cx);
+        let typed = help::asked(&typed).unwrap_or_default();
+        let is_list = self.list.is_some()
+            || rows
+                .last()
+                .is_some_and(|row| matches!(row.target, Target::Help(_)));
         let first_choice = || {
             rows.iter()
-                .position(
-                    |row| !matches!(&row.target, Target::Help(item) if item.why_not.is_some()),
-                )
+                .position(|row| match (&row.target, &row.key) {
+                    // A word typed whole is meant, and says itself why it cannot be done.
+                    (Target::Help(item), _) => {
+                        item.why_not.is_none() || typed.eq_ignore_ascii_case(item.word)
+                    }
+                    (_, RowKey::File(_)) => !is_list,
+                    _ => true,
+                })
                 .unwrap_or(0)
         };
         self.chosen = chosen.unwrap_or_else(first_choice);
@@ -755,24 +807,36 @@ impl TheLine {
         };
         let text = page.note.read(cx).buffer().read(cx).snapshot(cx).text();
         let covered = self.kept_here.as_deref().unwrap_or_default();
-        let rows = crate::note::headings(&text)
-            .into_iter()
-            .filter_map(|heading| {
-                let range = heading.range;
-                if covered
-                    .iter()
-                    .any(|kept| kept.start < range.end && range.start < kept.end)
-                {
-                    return None;
-                }
-                Some(crate::row::heading_row(
-                    range.start,
-                    text.get(heading.title)?,
-                    text.get(range)?,
-                ))
-            })
-            .collect();
+        let mut rows = self.files_called(&self.text(cx), cx);
+        let headings = crate::note::headings(&text);
+        rows.extend(headings.into_iter().filter_map(|heading| {
+            let range = heading.range;
+            if covered
+                .iter()
+                .any(|kept| kept.start < range.end && range.start < kept.end)
+            {
+                return None;
+            }
+            Some(crate::row::heading_row(
+                range.start,
+                text.get(heading.title)?,
+                text.get(range)?,
+            ))
+        }));
         self.set_rows(rows, cx);
+    }
+
+    /// The notes that are called as a list of the line is. They stand over it, one Up away.
+    fn files_called(&self, typed: &str, cx: &App) -> Vec<Row> {
+        let known = self.reader.read(cx).known();
+        let named = Named::new(typed);
+        let found = known.files.find(&named, true, &known.recent);
+        found
+            .iter()
+            .filter(|found| found.is_note && Some(&found.path) != self.here.as_ref())
+            .map(|found| crate::row::file_row(found, &named))
+            .filter(|row| is_called(row, typed))
+            .collect()
     }
 
     /// With nothing asked, the way back is there.
@@ -785,7 +849,11 @@ impl TheLine {
         let reader = self.reader.read(cx);
         let files = reader.files();
         let recent = self.list == Some(List::Recent);
-        let rows = reader
+        let mut rows = Vec::new();
+        if recent {
+            rows = self.files_called(&self.text(cx), cx);
+        }
+        let visited = reader
             .visited()
             .iter()
             .filter(|visited| Some(&visited.path) != self.here.as_ref())
@@ -794,8 +862,8 @@ impl TheLine {
                 let file = files.get(&visited.path)?;
                 (!recent || file.is_note).then(|| visited_row(visited, &file.name, now))
             })
-            .take(if recent { usize::MAX } else { LAST_PLACES })
-            .collect();
+            .take(if recent { usize::MAX } else { LAST_PLACES });
+        rows.extend(visited);
         self.said = None;
         self.set_rows(rows, cx);
     }
@@ -908,6 +976,10 @@ impl TheLine {
     fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.take_back(window, cx);
         self.leave(window, cx);
+        // Nothing was chosen, so what is typed next is for whoever had the keys.
+        if let Some(side) = &self.side {
+            side.focus(window, cx);
+        }
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -1010,8 +1082,14 @@ impl TheLine {
             return;
         };
         let workspace = self.workspace.clone();
+        let has_page = self.page.is_some();
         self.end(window, cx);
         window.defer(cx, move |window, cx| {
+            // Without a note the keys may be at the side, where nobody knows the way back.
+            if !has_page && let Some(workspace) = workspace.upgrade() {
+                let pane = workspace.read(cx).active_pane().focus_handle(cx);
+                pane.focus(window, cx);
+            }
             // Toggle closes only a focused chat. Do not open it or close a neighbouring panel.
             if deed == Deed::Command("agent::Toggle") {
                 let Some(workspace) = workspace.upgrade() else {
@@ -1085,7 +1163,52 @@ impl TheLine {
         }
     }
 
+    /// Goes to a row whose file is still there. One that was deleted a moment ago can be in the
+    /// list, and opening it would make an empty note of its name.
     fn go(&mut self, index: usize, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let path = match &row.target {
+            Target::Place { path, .. } | Target::File { path, .. } => path.clone(),
+            _ => return self.go_to_row(index, opens, window, cx),
+        };
+        let key = row.key.clone();
+        let fs = self.fs.clone();
+        self.going = Some(cx.spawn_in(window, async move |this, cx| {
+            let is_there = fs.is_file(&path).await;
+            this.update_in(cx, |this, window, cx| {
+                // What is still open has its text, and can be gone to.
+                if !is_there && !this.is_open(&path, cx) {
+                    this.going = None;
+                    this.help_notice = Some(if is_note(&path) {
+                        "This note is no longer there."
+                    } else {
+                        "This file is no longer there."
+                    });
+                    cx.notify();
+                } else if this.rows.get(index).is_some_and(|row| row.key == key) {
+                    this.go_to_row(index, opens, window, cx);
+                }
+            })
+            .log_err();
+        }));
+    }
+
+    fn is_open(&self, path: &Path, cx: &App) -> bool {
+        self.workspace.upgrade().is_some_and(|workspace| {
+            let mut notes = workspace.read(cx).items_of_type::<Editor>(cx);
+            notes.any(|note| path_of(&note, cx).as_deref() == Some(path))
+        })
+    }
+
+    fn go_to_row(
+        &mut self,
+        index: usize,
+        opens: Opens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.ask_anew_if_kept_off_changed(window, cx) {
             return;
         }
@@ -1104,6 +1227,29 @@ impl TheLine {
         } else {
             opens
         };
+        // The same of a whole note that is covered: it is shown where its cover is.
+        let covered = match &row.target {
+            Target::Place { path, .. } | Target::File { path, .. }
+                if self.kept_off.paths.contains(path) =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        };
+        let opens = if covered.is_some() {
+            Opens::Here
+        } else {
+            opens
+        };
+        if let Some(view) = covered.and_then(|path| self.view_in_other_column(&path, cx)) {
+            self.end(window, cx);
+            self.workspace
+                .update(cx, |workspace, cx| {
+                    workspace.activate_item(&view, true, true, window, cx)
+                })
+                .log_err();
+            return;
+        }
         let open_note = match &row.target {
             Target::Unsaved(id) => Some((*id, None)),
             Target::Heading { start, source } if opens == Opens::Beside => self
@@ -1232,6 +1378,23 @@ impl TheLine {
             })
             .log_err();
         }));
+    }
+
+    /// The covered view of the note at `path`, unless this column has a view of it.
+    fn view_in_other_column(&self, path: &Path, cx: &mut App) -> Option<Entity<Editor>> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        let is_of_note = |view: &Entity<Editor>| path_of(view, cx).as_deref() == Some(path);
+        let pane = workspace.active_pane().read(cx);
+        let is_in_column = pane.items_of_type::<Editor>().any(|view| is_of_note(&view));
+        if is_in_column {
+            return None;
+        }
+        let views = workspace.items_of_type::<Editor>(cx);
+        let views = views.filter(is_of_note).collect::<Vec<_>>();
+        views
+            .into_iter()
+            .find(|view| is_partly_off_page(view.read(cx)) || under_sheet(view, cx).is_some())
     }
 
     /// The page closes first, while it is as wide as it was when it opened. What is found has no way
@@ -1646,7 +1809,12 @@ impl TheLine {
             });
         div()
             .debug_selector(|| QUESTION.into())
-            .key_context("TheLine")
+            // The same key closes an empty line. Once there are words, keep them until Escape.
+            .key_context(if self.input.read(cx).is_empty(cx) {
+                "TheLine"
+            } else {
+                "TheLine StudyDraft"
+            })
             .relative()
             .occlude()
             .w(column.width)
@@ -2159,6 +2327,7 @@ impl TheLine {
         let is_short = matches!(self.said, Some(Said::Missing(_) | Said::NotTogether));
         // Nothing of this note may mean that it is under the cover, and no more than that is said.
         if self.kept_here.is_some()
+            && self.list != Some(List::Recent)
             && !self.text(cx).trim().is_empty()
             && (is_short || !self.has_row_of_page(cx))
         {
@@ -2249,6 +2418,10 @@ fn notes_kept_off(cx: &mut App) -> KeptOff {
     for note in note_editors(cx) {
         if is_partly_off_page(note.read(cx)) || under_sheet(&note, cx).is_some() {
             if let Some(path) = path_of(&note, cx) {
+                let project = note.read(cx).project();
+                kept_off
+                    .paths
+                    .insert(markdown_live_preview::note_path(&path, project, cx).into());
                 kept_off.paths.insert(path);
             } else if let Some(buffer) = note.read(cx).buffer().read(cx).as_singleton()
                 && buffer.read(cx).file().is_none()
@@ -2257,6 +2430,7 @@ fn notes_kept_off(cx: &mut App) -> KeptOff {
             }
         }
     }
+    crate::reader::include_other_names(&mut kept_off.paths, cx);
     kept_off
 }
 
@@ -2271,7 +2445,7 @@ fn under_sheet(note: &Entity<Editor>, cx: &mut App) -> Option<Range<usize>> {
 
 /// The byte ranges kept from view in `note` (and any other open view of the same buffer).
 /// `None` when nothing in the note is kept from view.
-fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
+pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
     let buffer = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
     let own = buffer(note, cx);
     let mut views = vec![note.clone()];
@@ -2310,6 +2484,17 @@ fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>
     }
     ranges.sort_by_key(|range| (range.start, range.end));
     Some(ranges)
+}
+
+/// Whether the row is a file that has this name, and not one that begins so.
+fn is_called(row: &Row, typed: &str) -> bool {
+    let words = |text: &str| words_of(text).into_iter().map(|(_, word)| word);
+    let Target::File { path, .. } = &row.target else {
+        return false;
+    };
+    path.file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| words(name).eq(words(typed)))
 }
 
 /// Whether `typed` is how a heading of `text` begins, or all of it.

@@ -528,6 +528,9 @@ mod tests {
         r"\si",
         r"\unit",
         r"\SI",
+        r"\numrange",
+        r"\SIrange",
+        r"\qtyrange",
         r"\qty",
         r"\dv",
         r"\pdv",
@@ -606,4 +609,190 @@ mod tests {
         r"\displaylimits",
         r"\break",
     ];
+
+    /// The formulas that are not drawn as the same formula written out.
+    fn drawn_otherwise(formulas: &[(&str, &str)]) -> Vec<String> {
+        formulas
+            .iter()
+            .filter(|(written, long)| {
+                let long = drawn(long);
+                render_to_svg(written, MathStyle::Display, &MathTheme::default())
+                    .map_or(true, |rendered| rendered.svg != long)
+            })
+            .map(|(written, _)| written.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_power_of_ten_of_a_number_is_drawn() {
+        let formulas = [
+            (r"\num{1.5e-3}", r"1.5\times 10^{-3}"),
+            (r"\num{-1.5E+3}", r"-1.5\times 10^{3}"),
+            (r"\num{1e6}", r"1\times 10^{6}"),
+            (r"\num{1,2e-3}", r"1{,}2\times 10^{-3}"),
+            (r"\num 5", "5"),
+            (r"\num{e5}", r"10^{5}"),
+            (r"\num{1.2(3)e-4}", r"1.2(3)\times 10^{-4}"),
+            (r"\num{1,23(12)E5}", r"1{,}23(12)\times 10^{5}"),
+            (r"\num{1.2(x)e-4}", r"{1.2(x)e-4}"),
+            (r"\num{3e8}", r"3\times 10^{8}"),
+            (r"\num{12 345}", r"12\,345"),
+            (r"\num{12 345 678}", r"12\,345\,678"),
+            (r"\num{ 12 345 e3 }", r"12\,345\times 10^{3}"),
+            (r"\num{10 +- 0.5}", r"10\pm 0.5"),
+            (r"\num{10 \pm 0.5}", r"10\pm 0.5"),
+            (r"\num{a + b}", r"{a + b}"),
+            (r"\num{1.5e}", r"{1.5e}"),
+        ];
+        assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_power_of_ten_of_a_quantity_is_drawn() {
+        let formulas = [
+            (r"\SI{3e8}{m/s}", r"\SI{3\times 10^{8}}{m/s}"),
+            (r"\qty{3e8}{m/s}", r"\qty{3\times 10^{8}}{m/s}"),
+            (r"\qty{1.5e-3}{kg}", r"\qty{1.5\times 10^{-3}}{kg}"),
+            (r"\SI{10 +- 0.5}{mm}", r"\SI{10\pm 0.5}{mm}"),
+        ];
+        assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_starred_command_keeps_its_sign() {
+        let pairs = [
+            (r"m\vb*{a}", r"m\vb{a}"),
+            (r"m\va*{a}", r"m\va{a}"),
+            (r"\vu*{n}", r"\vu{n}"),
+            (r"\abs*{x-y}", r"\abs{x-y}"),
+            (r"\norm*{x-y}", r"\norm{x-y}"),
+            (r"\norm*{x}", r"\norm{x}"),
+            (r"\eval*{x^2}_0^1", r"\eval{x^2}_0^1"),
+            (r"\vb a*b", r"\mathbf{a} * b"),
+            (r"\vb{a} * b", r"\mathbf{a} * b"),
+            (r"\vb* a*b", r"\mathbf{a} * b"),
+            (r"\abs x", r"\left\lvert x\right\rvert"),
+            (
+                r"\abs*{\vb*{x}+\num{3e2}}",
+                r"\left\lvert \mathbf{x}+{3\times 10^{2}}\right\rvert",
+            ),
+            (r"\vb{*}", r"\mathbf{*}"),
+        ];
+        assert_eq!(drawn_otherwise(&pairs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_square_unit_is_a_power() {
+        let formulas = [
+            (r"\si{\square\mathrm{m}}", r"\mathrm{\mathrm{m}^{2}}"),
+            (r"\si{\cubic\text{cm}}", r"\mathrm{\text{cm}^{3}}"),
+            (r"\si{\square{\metre}}", r"\mathrm{{\metre}^{2}}"),
+            (r"\si{\square}", r"\mathrm{\Box}"),
+            (r"\si{\square\per\metre}", r"\mathrm{\Box/\metre}"),
+            (
+                r"\SI{1e-3}{\kilo\gram\per\square\metre}",
+                r"{1\times 10^{-3}}\,\mathrm{\kilo\gram/\metre^{2}}",
+            ),
+            (r"\si{\square\metre}", r"\si{\metre\squared}"),
+            (r"\si{\cubic\metre}", r"\si{\metre\cubed}"),
+            (r"\si{\square\centi\metre}", r"\si{\centi\metre\squared}"),
+            (r"\SI{4}{\square\metre}", r"\SI{4}{\metre\squared}"),
+            (r"\qty{2}{\cubic\metre}", r"\qty{2}{\metre\cubed}"),
+            (r"\si{kg.m^2}", r"\mathrm{kg.m^2}"),
+            (r"\si{\metre\squared}", r"\mathrm{\mathrm{m}^{2}}"),
+            (
+                r"\square + \si{\square\metre}",
+                r"\square + \si{\metre\squared}",
+            ),
+        ];
+        assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
+        // Outside a unit, `\square` stays the box symbol of the engine.
+        assert_eq!(drawn(r"\square"), drawn(r"\Box"));
+    }
+
+    #[test]
+    fn a_range_keeps_its_two_numbers_apart() {
+        for (written, long) in [
+            (r"\numrange{1}{5}", r"{1}\text{ to }{5}"),
+            (
+                r"\SIrange{10}{20}{\celsius}",
+                r"{10}\text{ to }{20}\,\mathrm{\celsius}",
+            ),
+            (
+                r"\qtyrange{1e-3}{5e-3}{\square\metre}",
+                r"{1\times 10^{-3}}\text{ to }{5\times 10^{-3}}\,\mathrm{\metre^{2}}",
+            ),
+        ] {
+            let formula = rendered(written);
+            assert!(formula.unknown.is_empty(), "{written}");
+            assert_eq!(formula.svg, drawn(long), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_rewritten_sign_leads_to_its_original() {
+        for (source, token) in [
+            (r"\num{3e2}", "e"),
+            (r"\numrange{1e3}{4e5}", "}{"),
+            (r"\qtyrange{1}{5}{\cubic\metre}", r"\metre"),
+            (r"\SI{3+-1}{m}", "+-"),
+            (r"\si{\square m}", r"\square"),
+            (r"\qtyrange{1}{5}{\cubic\metre}", r"\cubic"),
+            (r"\abs*{\vb*{x}+\num{3e2}}", "x"),
+            (r"\SI{1e-3}{\kilo\gram\per\square\metre}", r"\metre"),
+        ] {
+            let places = crate::sign_places(source, MathStyle::Display).expect("drawn");
+            let place = places
+                .iter()
+                .find(|place| &source[place.source.clone()] == token)
+                .unwrap_or_else(|| panic!("{token} in {source}: {places:?}"));
+            let x = place.left_em + (place.right_em - place.left_em) * 0.25;
+            let y = (place.top_em + place.bottom_em) * 0.5;
+            assert_eq!(
+                crate::source_position(source, MathStyle::Display, x, y),
+                Some(place.source.start),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn options_and_spaces_do_not_hide_the_unit() {
+        let pairs = [
+            (r"\qty[per-mode=symbol]{3e5}{\metre}", r"\SI{3e5}{\metre}"),
+            (r"\qty{3e5} {\metre}", r"\SI{3e5}{\metre}"),
+            (r"\qty[1,2)", r"[1,2)"),
+            (r"\qty(1,2]", r"(1,2]"),
+            (r"\qty[x=y]", r"[x=y]"),
+            (r"\qty[{x+y}^2]", r"[{x+y}^2]"),
+            (r"\qty[x+y]", r"[x+y]"),
+            (r"\qty[x+y]{a}", r"[x+y]{a}"),
+            (r"\SI[per-mode=symbol]{3}{\metre}", r"\SI{3}{\metre}"),
+            (r"\num[round-precision=2]{1.23}", r"1.23"),
+            (
+                r"\numrange[round-precision=2]{1.23}{2.34}",
+                r"{1.23}\text{ to }{2.34}",
+            ),
+        ];
+        assert_eq!(drawn_otherwise(&pairs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_unfinished_command_does_not_disappear() {
+        for command in [
+            r"\qty",
+            r"\num",
+            r"\vb",
+            r"\vb*",
+            r"\abs*",
+            r"\numrange{1}",
+            r"\SI{2}",
+        ] {
+            let source = format!("x + {command}");
+            assert!(
+                render_to_svg(&source, MathStyle::Display, &MathTheme::default()).is_err(),
+                "{source}"
+            );
+        }
+    }
 }

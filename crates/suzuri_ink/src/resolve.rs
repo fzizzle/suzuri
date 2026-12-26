@@ -94,6 +94,23 @@ fn might_need_resolve(svg: &str) -> bool {
         || contains_ascii_ignore_case(svg, "style=")
 }
 
+// The renderer reads SVG numbers, not CSS units. Keep the converted
+// drawing even when none of its colours has to change.
+fn needs_transform_units(style: &str) -> bool {
+    style.contains("transform")
+        && [
+            "deg",
+            "rad",
+            "turn",
+            "px",
+            "transform-box",
+            "transform-origin",
+            "%",
+        ]
+        .iter()
+        .any(|unit| style.contains(unit))
+}
+
 fn needs_resolve(svg: &str, doc: &Document<'_>) -> bool {
     if contains_ascii_ignore_case(svg, "var(")
         || contains_ascii_ignore_case(svg, "@media")
@@ -110,13 +127,13 @@ fn needs_resolve(svg: &str, doc: &Document<'_>) -> bool {
         }
         if is_css_style_element(node) {
             if let Some(text) = node.text() {
-                if text.contains("--") {
+                if text.contains("--") || needs_transform_units(text) {
                     return true;
                 }
             }
         }
         if let Some(style_attr) = node.attribute("style") {
-            if style_attr.contains("--") {
+            if style_attr.contains("--") || needs_transform_units(style_attr) {
                 return true;
             }
         }
@@ -374,6 +391,26 @@ fn walk_element(
                 }
             }
         }
+    }
+
+    // The renderer measures an origin in the view box. If the style asks for a
+    // different box or an unreadable origin, keep both original attributes.
+    let supported_box = resolved_props
+        .remove("transform-box")
+        .is_none_or(|(value, _, _)| value == "view-box");
+    let supported_origin = resolved_props
+        .get("transform-origin")
+        .is_none_or(|(value, _, _)| value.parse::<svgtypes::TransformOrigin>().is_ok());
+    let supported_transform = match resolved_props.get_mut("transform") {
+        Some((value, _, false)) => svg_transform(value).is_some_and(|converted| {
+            *value = converted;
+            true
+        }),
+        _ => true,
+    };
+    if !supported_box || !supported_origin || !supported_transform {
+        resolved_props.remove("transform");
+        resolved_props.remove("transform-origin");
     }
 
     // Determine effective `color` on this element for `currentColor`.
@@ -840,6 +877,49 @@ fn is_marker_longhand(name: &str) -> bool {
     matches!(name, "marker-start" | "marker-mid" | "marker-end")
 }
 
+/// Convert the whole list or leave the original placement alone. A partial
+/// list can turn a rotation about a point into one about the page corner.
+fn svg_transform(value: &str) -> Option<String> {
+    if value == "none" {
+        return Some("matrix(1 0 0 1 0 0)".to_string());
+    }
+    if value.parse::<svgtypes::Transform>().is_ok() {
+        return Some(value.to_string());
+    }
+    let mut list = Vec::new();
+    let mut rest = value.trim();
+    while !rest.is_empty() {
+        let (function, after) = rest.split_once(')')?;
+        let (name, args) = function.split_once('(')?;
+        let converted = match name {
+            "rotate" | "skewX" | "skewY" => {
+                let angle = args.trim().parse::<svgtypes::Angle>().ok()?;
+                format!("{name}({})", angle.to_degrees())
+            }
+            "translate" => {
+                let mut values = Vec::new();
+                for arg in args.split(',') {
+                    let length = arg.trim().parse::<svgtypes::Length>().ok()?;
+                    if !matches!(
+                        length.unit,
+                        svgtypes::LengthUnit::Px | svgtypes::LengthUnit::None
+                    ) {
+                        return None;
+                    }
+                    values.push(length.number.to_string());
+                }
+                format!("translate({})", values.join(","))
+            }
+            _ => format!("{function})"),
+        };
+        list.push(converted);
+        rest = after.trim_start();
+    }
+    let result = list.join(" ");
+    result.parse::<svgtypes::Transform>().ok()?;
+    Some(result)
+}
+
 fn is_presentation_attr(name: &str) -> bool {
     matches!(
         name,
@@ -879,6 +959,7 @@ fn is_presentation_attr(name: &str) -> bool {
             | "marker-mid"
             | "marker-start"
             | "mask"
+            | "mask-type"
             | "mix-blend-mode"
             | "opacity"
             | "overflow"
@@ -897,9 +978,13 @@ fn is_presentation_attr(name: &str) -> bool {
             | "text-anchor"
             | "text-decoration"
             | "text-rendering"
+            | "transform"
+            | "transform-origin"
+            | "transform-box"
             | "unicode-bidi"
             | "vector-effect"
             | "visibility"
+            | "white-space"
             | "word-spacing"
             | "writing-mode"
     )
@@ -1264,5 +1349,126 @@ path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"
         );
         assert_eq!(resolve(&deep, &dark_page()), None);
         assert!(cascade_for_fit(&deep, &dark_page()).is_none());
+    }
+
+    #[test]
+    fn a_transform_in_a_style_stays() {
+        for svg in [
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<g style="transform:scale(1,-1);transform-origin:50% 50%;stroke:var(--ink,#123456)"><path d="M0 0L10 10"/></g>
+</svg>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>.curve{transform:scale(1,-1);stroke:var(--ink,#123456)}</style>
+<g class="curve"><path d="M0 0L10 10"/></g>
+</svg>"##,
+        ] {
+            let out = resolve(svg, &light_page()).expect("should resolve");
+            let doc = Document::parse(&out).expect("valid XML");
+            let group = doc
+                .descendants()
+                .find(|node| node.has_tag_name("g"))
+                .expect("group");
+            assert_eq!(group.attribute("transform"), Some("scale(1,-1)"), "{out}");
+        }
+
+        // Plain `<style>` without dynamic rules is left alone by `resolve`, and keeps its
+        // transform when `cascade_for_fit` expands it for colour fitting.
+        let plain_class = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>.curve{transform:scale(1,-1);stroke:#123456}</style>
+<g class="curve"><path d="M0 0L10 10"/></g>
+</svg>"##;
+        assert_eq!(resolve(plain_class, &light_page()), None);
+        let (expanded, had_dynamic) =
+            cascade_for_fit(plain_class, &light_page()).expect("should expand");
+        assert!(!had_dynamic);
+        let doc = Document::parse(&expanded).expect("valid XML");
+        let group = doc
+            .descendants()
+            .find(|node| node.has_tag_name("g"))
+            .expect("group");
+        assert_eq!(
+            group.attribute("transform"),
+            Some("scale(1,-1)"),
+            "{expanded}"
+        );
+
+        // When both the XML attribute and the style set `transform`, the style wins without
+        // leaving duplicate attributes.
+        let both = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<g transform="translate(10,0)" style="transform:scale(1,-1);stroke:var(--ink,#123456)"><path d="M0 0L10 10"/></g>
+</svg>"##;
+        let out = resolve(both, &light_page()).expect("should resolve");
+        let doc = Document::parse(&out).expect("valid XML");
+        let group = doc
+            .descendants()
+            .find(|node| node.has_tag_name("g"))
+            .expect("group");
+        assert_eq!(group.attribute("transform"), Some("scale(1,-1)"), "{out}");
+        assert!(!out.contains("translate(10,0)"), "{out}");
+
+        // A drawing with no `<style>`, `style=` or `var(` is untouched.
+        let without_style = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<g transform="scale(1,-1)" stroke="#123456"><path d="M0 0L10 10"/></g>
+</svg>"##;
+        assert_eq!(resolve(without_style, &light_page()), None);
+        assert_eq!(
+            cascade_for_fit(without_style, &light_page()),
+            Some((without_style.to_string(), false))
+        );
+    }
+
+    fn position(attribute: &str) -> usvg::Rect {
+        let input = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><rect id="p" x="10" y="20" width="6" height="4" {attribute}/></svg>"#
+        );
+        let svg = resolve(&input, &light_page()).unwrap_or(input);
+        let tree = usvg::Tree::from_str(&svg, &gpui::usvg_options_without_files()).expect("svg");
+        tree.node_by_id("p").expect("visible").abs_bounding_box()
+    }
+
+    #[test]
+    fn css_angles_and_lengths_move_the_drawing_as_svg_numbers_do() {
+        for (style, expected) in [
+            ("rotate(30deg)", "rotate(30)"),
+            ("translate(10px, 5px)", "translate(10,5)"),
+            (
+                "translate(10px, 5px) rotate(30deg)",
+                "translate(10,5) rotate(30)",
+            ),
+            ("rotate(30deg);transform-origin:50% 50%", "rotate(30 50 40)"),
+            (
+                "scale(1,-1);transform-origin:50% 50%",
+                "translate(0 80) scale(1,-1)",
+            ),
+            (
+                "rotate(30deg);transform-origin:20px 10px",
+                "rotate(30 20 10)",
+            ),
+        ] {
+            let desired = position(&format!(r#"transform="{expected}""#));
+            for fill in ["red", "var(--ink,red)"] {
+                let got = position(&format!(r#"style="transform:{style};fill:{fill}""#));
+                assert!(
+                    (got.x() - desired.x()).abs() < 0.001
+                        && (got.y() - desired.y()).abs() < 0.001
+                        && (got.width() - desired.width()).abs() < 0.001
+                        && (got.height() - desired.height()).abs() < 0.001,
+                    "{style}: {got:?} {desired:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_origin_keeps_the_original_position() {
+        let original = r#"transform="translate(2 3)""#;
+        for style in [
+            "transform:scale(2);transform-origin:center;transform-box:fill-box",
+            "transform:rotate(30deg);transform-origin:calc(10px + 5%) 0",
+            "transform:translate(50%, 0) scale(2)",
+        ] {
+            let attr = format!(r#"{original} style="{style};fill:var(--ink,red)""#);
+            assert_eq!(position(&attr), position(original), "{style}");
+        }
     }
 }

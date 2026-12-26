@@ -195,7 +195,7 @@ impl Paper {
         window: &mut Window,
         cx: &mut gpui::Context<Editor>,
     ) {
-        if self.tried_scroll.get().is_some() {
+        if self.tried_scroll.get().is_some() || room::has_moved(cx.entity_id(), cx) {
             note.set_scroll_position(self.original_scroll, window, cx);
         }
     }
@@ -350,6 +350,11 @@ impl Paper {
 }
 
 impl PageLayer for Paper {
+    // At dawn the words can stay, but the sheet no longer hides the page.
+    fn keeps_from_view(&self, _: &Editor) -> bool {
+        self.active.get()
+    }
+
     fn draw(
         &self,
         page: &TextOverlayContext,

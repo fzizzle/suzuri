@@ -71,6 +71,37 @@ fn opens_chat(note: &Editor, cx: &App) -> Option<OpenChat> {
     (!is_off).then_some(open)
 }
 
+// A project chat can read other notes in the folder, including those
+// whose text did not appear in the question.
+fn project_is_covered(editor: &Editor, cx: &App) -> bool {
+    markdown_live_preview::note_editors(cx)
+        .into_iter()
+        .any(|other| {
+            let other = other.read(cx);
+            if !markdown_live_preview::sheet_is_laid(other)
+                && !markdown_live_preview::is_partly_off_page(other)
+            {
+                return false;
+            }
+            if other.project() == editor.project() {
+                return true;
+            }
+            // Another window can open this folder as a separate project.
+            let Some(buffer) = other.buffer().read(cx).as_singleton() else {
+                return false;
+            };
+            let Some(file) = buffer.read(cx).file().and_then(|file| file.as_local()) else {
+                return false;
+            };
+            editor.project().is_some_and(|project| {
+                project
+                    .read(cx)
+                    .find_worktree(&file.abs_path(cx), cx)
+                    .is_some()
+            })
+        })
+}
+
 impl NoteAsked {
     /// Whether a chat about this note can be opened at all.
     pub(crate) fn has_chat(&self, cx: &App) -> bool {
@@ -107,7 +138,11 @@ impl NoteAsked {
         let (Some(editor), Some(question)) = (self.editor.upgrade(), &self.question) else {
             return;
         };
+        let note = editor.downgrade();
         let editor = editor.read(cx);
+        if project_is_covered(editor, cx) {
+            return self.go_home(window, cx);
+        }
         let buffer = editor.buffer().read(cx).as_singleton();
         let name = buffer.and_then(|buffer| {
             let path = buffer.read(cx).file()?.path().clone();
@@ -157,6 +192,13 @@ impl NoteAsked {
             answer: answer.clone(),
         };
         self.go_home(window, cx);
-        window.defer(cx, move |window, cx| open(about, window, cx));
+        window.defer(cx, move |window, cx| {
+            if let Some(editor) = note.upgrade()
+                && !suzuri_study::exam_in_progress(cx)
+                && !project_is_covered(editor.read(cx), cx)
+            {
+                open(about, window, cx);
+            }
+        });
     }
 }

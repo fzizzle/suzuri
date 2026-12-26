@@ -35,6 +35,11 @@ const MACOS: System = System {
     keymap: "keymaps/default-macos.json",
     finds: "cmd-p",
 };
+const WINDOWS: System = System {
+    folder: "windows",
+    keymap: "keymaps/default-windows.json",
+    finds: "ctrl-p",
+};
 const SYSTEMS: [System; 2] = [LINUX, MACOS];
 
 const NOTE: &str = "# Kiln\n\nThe wall has two layers.\n\nOne is of brick.\n";
@@ -296,6 +301,19 @@ async fn in_a_folder_of_code_the_key_finds_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_key_opens_the_line_over_the_file_finder(cx: &mut TestAppContext) {
+    for system in [LINUX, MACOS, WINDOWS] {
+        let (desk, cx) = Desk::new(system, None, notes(), cx).await;
+        desk.open("Kiln.md", cx).await;
+        cx.dispatch_action(workspace::ToggleFileFinder::default());
+        draw(cx);
+        assert!(desk.finder(cx), "{system:?}");
+        key(system.finds, cx);
+        assert!(desk.line(cx) && !desk.finder(cx), "{system:?}");
+    }
+}
+
+#[gpui::test]
 async fn in_emacs_mode_ctrl_p_still_moves_up(cx: &mut TestAppContext) {
     for system in SYSTEMS {
         let (desk, cx) = Desk::new(system, Some("emacs"), notes(), cx).await;
@@ -484,5 +502,40 @@ async fn test_help_tells_the_keys_that_are_set(cx: &mut TestAppContext) {
         draw(cx);
         assert_eq!(key_of("stand", cx).as_deref(), Some("F10"), "{system:?}");
         key("escape", cx);
+    }
+}
+
+#[gpui::test]
+async fn study_keys_keep_a_query_until_it_is_dismissed(cx: &mut TestAppContext) {
+    let windows = System {
+        folder: "windows",
+        keymap: "keymaps/default-windows.json",
+        finds: "ctrl-p",
+    };
+    for system in [LINUX, windows, MACOS] {
+        let (desk, cx) = Desk::new(system, None, notes(), cx).await;
+        desk.open("Kiln.md", cx).await;
+        key(system.finds, cx);
+        key("a b", cx);
+        let keys = if system.finds == "cmd-p" {
+            ["cmd-e", "cmd-n", "cmd-w", "ctrl-tab", "f9", "cmd-p"]
+        } else {
+            ["ctrl-e", "ctrl-n", "ctrl-w", "ctrl-tab", "f9", "ctrl-p"]
+        };
+        for press in keys {
+            key(press, cx);
+            assert!(desk.line(cx) && !desk.finder(cx), "{system:?} {press}");
+        }
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.dispatch_action(editor::actions::Copy);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("ab"),
+            "{system:?}"
+        );
+        key("escape", cx);
+        assert!(!desk.line(cx));
     }
 }

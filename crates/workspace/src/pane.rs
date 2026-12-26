@@ -2047,6 +2047,7 @@ impl Pane {
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = true;
+                let mut discard_after_error = false;
                 if save_intent == SaveIntent::Close {
                     workspace.update(cx, |workspace, cx| {
                         if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
@@ -2055,6 +2056,12 @@ impl Pane {
                     })?;
                 }
 
+                // The tab still takes input while the save or a prompt is pending.
+                let closing = cx.update(|_, cx| {
+                    let buffer = item_to_close.read_only_toggle_buffer(cx)?;
+                    let version = buffer.read(cx).version();
+                    Some((buffer, version))
+                })?;
                 if should_save {
                     let Some(pane_handle) = pane.upgrade() else {
                         return Ok(());
@@ -2074,37 +2081,29 @@ impl Pane {
                             }
                         }
                         Err(err) => {
-                            let answer = pane.update_in(cx, |_, window, cx| {
-                                let detail = Self::file_names_for_prompt(
-                                    &mut [&item_to_close].into_iter(),
-                                    cx,
-                                );
-                                // SUZURI: Enter keeps what was written.
-                                window.prompt(
-                                    PromptLevel::Warning,
-                                    "This could not be saved. Closed now, what was written last \
-                                    is lost.",
-                                    Some(&format!("{detail}\n\n{err}")),
-                                    &["Cancel", "Close Without Saving"],
-                                    cx,
-                                )
-                            })?;
-                            should_close = matches!(answer.await, Ok(1));
+                            should_close =
+                                Self::ask_to_lose(item_to_close.as_ref(), &err, cx).await?;
                             // SUZURI
-                            if should_close {
-                                cx.update(|_window, cx| item_to_close.give_up_unsaved(false, cx))?;
-                            }
+                            discard_after_error = should_close;
                         }
                     }
                 }
 
                 // Remove the item from the pane.
                 if should_close {
-                    // SUZURI: what is not saved here is in another tab.
-                    if !should_save {
-                        cx.update(|_window, cx| item_to_close.give_up_unsaved(false, cx))?;
-                    }
                     pane.update_in(cx, |pane, window, cx| {
+                        // Who was told what is lost, and closes, is not asked again.
+                        if let Some((buffer, version)) = &closing
+                            && !discard_after_error
+                        {
+                            let buffer = buffer.read(cx);
+                            if buffer.version() != *version && buffer.is_dirty() {
+                                return;
+                            }
+                        }
+                        if !should_save || discard_after_error {
+                            item_to_close.give_up_unsaved(false, cx);
+                        }
                         pane.remove_item(item_to_close.item_id(), false, true, window, cx);
                     })
                     .ok();
@@ -2114,6 +2113,27 @@ impl Pane {
             pane.update(cx, |_, cx| cx.notify()).ok();
             Ok(())
         })
+    }
+
+    // SUZURI
+    /// Says that something cannot be saved, and resolves to whether it is to go all the same.
+    pub(crate) async fn ask_to_lose(
+        item: &dyn ItemHandle,
+        error: &anyhow::Error,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let answer = cx.update(|window, cx| {
+            let detail = Self::file_names_for_prompt(&mut [&item.boxed_clone()].into_iter(), cx);
+            // Enter keeps what was written.
+            window.prompt(
+                PromptLevel::Warning,
+                "This could not be saved. Closed now, what was written last is lost.",
+                Some(&format!("{detail}\n\n{error}")),
+                &["Cancel", "Close Without Saving"],
+                cx,
+            )
+        })?;
+        Ok(matches!(answer.await, Ok(1)))
     }
 
     pub fn take_active_item(
@@ -2576,26 +2596,46 @@ impl Pane {
                         })
                         .ok()
                 });
-                let save_task = if let Some(project_path) = project_path {
-                    let (worktree, path) = project_path.await?;
-                    let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
-                    let new_path = ProjectPath { worktree_id, path };
-
-                    pane.update_in(cx, |pane, window, cx| {
-                        // SUZURI: a note saved under its own name stays open.
-                        if let Some(replaced) = pane.item_for_path(new_path.clone(), cx)
-                            && replaced.item_id() != item.item_id()
-                        {
-                            pane.remove_item(replaced.item_id(), false, false, window, cx);
-                        }
-
-                        item.save_as(project.clone(), new_path, window, cx)
-                    })?
-                } else {
+                let Some(project_path) = project_path else {
                     return Ok(false);
                 };
-
-                save_task.await?;
+                let (worktree, path) = project_path.await?;
+                let worktree_id = worktree.read_with(cx, |worktree, _| worktree.id());
+                let new_path = ProjectPath { worktree_id, path };
+                let destination =
+                    crate::note_ending::keep_destination(item, &project, &new_path, cx).await?;
+                let replaced = pane.read_with(cx, |pane, cx| {
+                    let tab = pane.item_for_path(new_path.clone(), cx)?;
+                    (tab.item_id() != item.item_id()).then_some(tab)
+                });
+                pane.update_in(cx, |_, window, cx| {
+                    item.save_as(project.clone(), new_path.clone(), window, cx)
+                })?
+                .await?;
+                pane.update_in(cx, |pane, window, cx| {
+                    if let Some((buffer, version)) = &destination
+                        && buffer.read(cx).version() != *version
+                        && buffer.read(cx).is_dirty()
+                    {
+                        buffer.update(cx, |buffer, cx| {
+                            buffer.set_conflict();
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    if let Some(tab) = replaced
+                        && tab.project_path(cx) == Some(new_path)
+                        && (!tab.is_dirty(cx)
+                            || destination.is_some_and(|(buffer, _)| {
+                                tab.read_only_toggle_buffer(cx) == Some(buffer)
+                            }))
+                    {
+                        // This exact page is now in a kept version. Its old database row
+                        // must not report the same draft again on the next start.
+                        tab.give_up_unsaved(false, cx);
+                        pane.remove_item(tab.item_id(), false, false, window, cx);
+                    }
+                })?;
                 if should_format {
                     pane.update_in(cx, |pane, window, cx| {
                         pane.unpreview_item_if_preview(item.item_id());
@@ -4748,7 +4788,10 @@ impl Render for Pane {
                             if has_worktrees || !self.should_display_welcome_page {
                                 let message = self.render_empty.and_then(|render| {
                                     let workspace = self.workspace.upgrade()?;
-                                    render(workspace.read(cx), window, cx)
+                                    let workspace = workspace.read(cx);
+                                    // A pane at the side, such as that of the terminal, has no notes.
+                                    let has_notes = workspace.panes().contains(&cx.entity());
+                                    has_notes.then(|| render(workspace, window, cx))?
                                 });
                                 placeholder.children(message)
                             } else {

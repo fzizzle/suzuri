@@ -168,6 +168,7 @@ impl QuestionField {
             .child(
                 div()
                     .debug_selector(|| FIELD.into())
+                    .key_context("StudyDraft")
                     .w(column.width + overhang)
                     .h_full()
                     .pl(overhang)
@@ -285,6 +286,31 @@ mod tests {
 
     fn write(question: &str) -> UserRequest {
         UserRequest::Write(question.to_string().into())
+    }
+
+    #[gpui::test]
+    async fn study_keys_keep_the_written_question(cx: &mut TestAppContext) {
+        let (desk, note, cx) = desk(cx).await;
+        desk.start(&note, cx);
+        open_field(cx);
+        press("a b", cx);
+        for system in ["linux", "windows", "macos"] {
+            cx.update(|_, cx| {
+                let path = format!("keymaps/default-{system}.json");
+                let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                    .expect("the shipped keys");
+                cx.clear_key_bindings();
+                cx.bind_keys(keys);
+            });
+            let keys = if system == "macos" {
+                "cmd-e cmd-n cmd-w ctrl-tab f9 cmd-p"
+            } else {
+                "ctrl-e ctrl-n ctrl-w ctrl-tab f9 ctrl-p"
+            };
+            press(keys, cx);
+            assert_eq!(text_in_field(&desk, cx).as_deref(), Some("ab"), "{system}");
+            assert_eq!(desk.requests(), []);
+        }
     }
 
     #[gpui::test]

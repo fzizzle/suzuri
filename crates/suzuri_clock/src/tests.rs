@@ -587,6 +587,13 @@ impl Desk {
                 .insert_file(path, text.as_bytes().to_vec())
                 .await;
         }
+        Self::window(file_system, cx).await
+    }
+
+    async fn window(
+        file_system: Arc<dyn fs::Fs>,
+        cx: &mut TestAppContext,
+    ) -> (Self, &mut VisualTestContext) {
         let project = Project::test(file_system, [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             let formulas = LanguageConfig {
@@ -1875,7 +1882,140 @@ async fn test_a_list_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
     );
 }
 
-// --- Faults that are not mended yet ---
+#[gpui::test]
+async fn test_exam_space_waits_for_its_own_release(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    tap("space", cx);
+    key_down("left", cx);
+    key_down("space", cx);
+    key_up("left", cx);
+    wait(HOLD, cx);
+    assert!(!page(&note, cx).contains("namely"));
+    assert!(is_drawn(WORDS, cx));
+    key_up("space", cx);
+    assert!(!page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_exam_when_a_marked_answer_disappears(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    tap("space", cx);
+    tap("space", cx);
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    note.update(cx, |note, cx| {
+        let buffer = note.buffer().read(cx).as_singleton().expect("one note");
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_text("Gone.", cx);
+            buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+        });
+    });
+    draw(cx);
+    assert!(takes_exam(&note, cx));
+    assert!(!is_drawn(PAPER, cx));
+    tap("tab", cx);
+    tap("space", cx);
+    tap("space", cx);
+    assert!(takes_exam(&note, cx));
+}
+
+#[gpui::test]
+async fn test_exam_with_an_edit_in_another_view(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    let change = |text: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one note");
+            buffer.update(cx, |buffer, cx| buffer.set_text(text, cx));
+        });
+        draw(cx);
+    };
+    change("It is namely large.", cx);
+    assert!(!page(&note, cx).contains("namely"));
+    assert!(takes_exam(&note, cx));
+    change(HEADINGS, cx);
+    let another =
+        "## Question 3\n\nWhat are the units?\n\n### Answer\n\nThey are namely metres.\n\n";
+    change(
+        &HEADINGS.replace("## Question 2", &format!("{another}## Question 2")),
+        cx,
+    );
+    assert!(page(&note, cx).contains("Compute"));
+    assert!(!page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_exam_in_another_window_outlives_the_previous_answers(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    assert!(page(&first, cx).contains("namely"));
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    set_clock(MINUTE, other);
+    let note = second.read("note.md", other).await;
+    begin(other);
+    tap("space", other);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx));
+    assert!(takes_exam(&note, other));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(takes_exam(&note, other));
+    assert!(page(&note, other).contains("Compute"));
+    assert!(!page(&note, other).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_exam_in_an_older_window_cannot_replace_the_newer_place(cx: &mut TestAppContext) {
+    separate_exams(MINUTE, cx).await;
+}
+
+#[gpui::test]
+async fn test_exams_started_in_the_same_second_are_still_separate(cx: &mut TestAppContext) {
+    separate_exams(0, cx).await;
+}
+
+async fn separate_exams(delay: u64, cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    let note = second.read("note.md", other).await;
+    begin(cx);
+    set_clock(delay, other);
+    begin(other);
+    tap("space", other);
+    tap("down", cx);
+    tap("up", cx);
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(takes_exam(&note, other));
+    assert!(page(&note, other).contains("Compute"));
+    assert!(!page(&note, other).contains("namely"));
+}
+
+// --- Answers and restarts ---
 
 /// What of these questions shows although it is the answer. Every answer says "namely".
 fn told_too_early<'a>(notes: &[(&'a str, &str)]) -> Vec<&'a str> {
@@ -2118,4 +2258,208 @@ async fn test_a_second_view_shows_no_answer_and_ends_with_the_exam(cx: &mut Test
     tap("escape", cx);
     let after = [takes_exam(&first, cx), takes_exam(&second, cx)];
     assert_eq!((both, after), ([true, true], [false, false]));
+}
+
+#[test]
+fn values_for_the_quantities_asked_for_stay_covered() {
+    for body in [
+        "Find the pressure.\n\n| Pressure | Unit |\n| --- | --- |\n| 35 | bar |",
+        "Find the pressure.\n\n| Property | Result |\n| --- | --- |\n| Pressure | 35 bar |",
+        "Find $p$.\n\n| $p$ | Unit |\n| --- | --- |\n| 35 | bar |",
+        "Find $p$ and $q$.\n\n- p: 35 bar\n- q: 21 bar",
+        "Find the pressure.\n\n- pressure: 35 bar\n- flow: 21 l/s",
+    ] {
+        let questions = asked(&format!("## Question 1\n\n{body}\n"));
+        assert!(!questions[0].shown.contains("35"), "{body}");
+        assert!(questions[0].answer.contains("35"), "{body}");
+    }
+}
+
+#[test]
+fn a_new_request_after_an_answer_is_still_asked() {
+    for body in [
+        "Find the weight. It is 3 N. Compute the force. It is 4 N.",
+        "Find the weight.\n\nIt is 3 N.\n\nCompute the force.\n\nIt is 4 N.",
+    ] {
+        let questions = asked(&format!("## Question 1\n\n{body}\n"));
+        let shown = &questions[0].shown;
+        assert!(
+            shown.contains("Compute the force") && !shown.contains(" N."),
+            "{shown}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_second_restart_keeps_an_unseen_answer_covered(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    assert!(page(&note, cx).contains("namely"));
+    let file_system = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    desk.close(note, cx);
+    let path = Path::new(path!("/notes/note.md")).to_path_buf();
+    file_system
+        .atomic_write(
+            path,
+            HEADINGS
+                .replace("## Question 1", "## Question 8")
+                .replace("State the equation", "Explain the law"),
+        )
+        .await
+        .expect("change the question");
+    for restart in 1..=2 {
+        let note = desk.open("note.md", cx).await;
+        let shown = page(&note, cx);
+        assert!(
+            takes_exam(&note, cx) && !shown.contains("namely"),
+            "restart {restart}: {shown}"
+        );
+        desk.close(note, cx);
+    }
+}
+
+#[gpui::test]
+async fn an_older_window_cannot_mark_the_new_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    let note = second.read("note.md", other).await;
+    begin(cx);
+    begin(other);
+    for _ in 0..4 {
+        tap("space", cx);
+        tap("space", other);
+    }
+    assert!(page(&first, cx).contains("second zero"));
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(page(&note, other).contains("second zero"));
+    assert!(!is_drawn(PAPER, other), "only the first exam was marked");
+}
+
+#[gpui::test]
+async fn putting_the_clock_back_cannot_restart_a_finished_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    set_clock(46 * MINUTE, cx);
+    wait(Duration::from_secs(30), cx);
+    assert!(is_drawn(LINE, cx));
+    desk.close(note, cx);
+    set_clock(10 * MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(
+        takes_exam(&note, cx) && is_drawn(LINE, cx),
+        "time was already up"
+    );
+    tap("space", cx);
+    assert!(page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn study_keys_keep_the_proposed_time(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    desk.read("note.md", cx).await;
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    cx.simulate_keystrokes("4 5");
+    draw(cx);
+    for system in ["linux", "windows", "macos"] {
+        cx.update(|_, cx| {
+            let path = format!("keymaps/default-{system}.json");
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                .expect("the shipped keys");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        let keys = if system == "macos" {
+            "cmd-e cmd-n cmd-w ctrl-tab f9 cmd-p"
+        } else {
+            "ctrl-e ctrl-n ctrl-w ctrl-tab f9 ctrl-p"
+        };
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+        let text = desk.workspace.read_with(cx, |workspace, cx| {
+            let prompt = workspace.active_modal::<crate::prompt::Prompt>(cx)?;
+            Some(prompt.read(cx).input().read(cx).text(cx))
+        });
+        assert_eq!(text.as_deref(), Some("45"), "{system}");
+    }
+}
+
+async fn two_columns(
+    cx: &mut TestAppContext,
+) -> (Desk, Entity<Editor>, Entity<Editor>, &mut VisualTestContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let second = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<Editor>(cx)
+            .find(|view| *view != first)
+            .expect("second view")
+    });
+    assert!(!page(&second, cx).contains("namely"));
+    (desk, first, second, cx)
+}
+
+#[gpui::test]
+async fn writing_in_the_second_column_cannot_expose_an_answer(cx: &mut TestAppContext) {
+    let (_desk, first, second, cx) = two_columns(cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    for _ in 0..6 {
+        draw(cx);
+    }
+    for note in [&first, &second] {
+        let shown = page(note, cx);
+        assert!(!shown.contains("namely"), "{shown}");
+    }
+}
+
+#[test]
+fn a_solution_in_another_section_does_not_expose_the_first_answer() {
+    let text = "## Question 1\n\nHow warm is the bar?\n\n**Step 1, balance.** It is namely hot.\n\n## More\n\nIs it long?\n\n> [!success]- Solution\n> Yes.\n";
+    let questions = asked(text);
+    assert!(
+        !questions[0].shown.contains("namely"),
+        "{}",
+        questions[0].shown
+    );
+}
+
+#[gpui::test]
+async fn closing_a_column_releases_its_exam_even_if_history_keeps_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    draw(cx);
+    desk.close(first.clone(), cx);
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert!(page(&second, cx).contains("namely"));
+    assert!(
+        !takes_exam(&second, cx),
+        "the old view can no longer receive Escape"
+    );
 }

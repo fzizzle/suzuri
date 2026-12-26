@@ -29,6 +29,7 @@ project.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 suzuri_claude.workspace = true
+suzuri_kept.workspace = true
 suzuri_study.workspace = true
 text.workspace = true
 theme.workspace = true
@@ -52,6 +53,7 @@ pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }
 suzuri_clock.workspace = true
+suzuri_evening.workspace = true
 suzuri_paper.workspace = true
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true

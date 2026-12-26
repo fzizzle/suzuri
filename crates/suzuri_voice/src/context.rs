@@ -135,9 +135,9 @@ impl TalkContext {
         let mut lines = NoteLines::new(&text);
         let note = show_note(&mut lines, on_screen);
         let note = if note.is_empty() {
-            format!("The open note, \"{title}\", is empty.")
+            "The open note is empty.".to_string()
         } else {
-            format!("Open note, \"{title}\":\n\n{note}")
+            format!("Open note:\n\n{note}")
         };
         let mut note_bytes = note.len();
         let mut parts = vec![MessagePart::Text(note)];
@@ -166,8 +166,7 @@ impl TalkContext {
                 pictures += 1;
             } else {
                 parts.push(MessagePart::Text(format!(
-                    "The figure on {lines}, {}, could not be read.",
-                    figure.name
+                    "The figure on {lines} could not be read."
                 )));
             }
         }
@@ -184,22 +183,21 @@ impl TalkContext {
         }
 
         let mut notes = Vec::new();
-        let mut not_sent = Vec::new();
+        let mut not_sent = 0;
         for note in linked {
             let title = note.title();
-            let text = format!("Linked note \"{title}\":\n{}", unnumbered(&note.text));
+            let text = format!("Linked note:\n{}", unnumbered(&note.text));
             if note_bytes + text.len() <= FULL_TEXT_LIMIT {
                 note_bytes += text.len();
                 parts.push(MessagePart::Text(text));
                 notes.push(title);
             } else {
-                not_sent.push(title);
+                not_sent += 1;
             }
         }
-        if !not_sent.is_empty() {
+        if not_sent > 0 {
             parts.push(MessagePart::Text(format!(
-                "(Linked but not sent: {}.)",
-                not_sent.join(", ")
+                "(Linked but not sent: {not_sent}.)"
             )));
         }
 
@@ -611,12 +609,12 @@ mod tests {
         assert_eq!(
             parts(&opening.message),
             [
-                "Open note, \"Beam deflection\":\n\n\
+                "Open note:\n\n\
                  1| ---\n2| lang: en\n3| ---\n5| ![[beam.png]]\n6| It bends.",
                 "The figure on line 5:",
                 "#4",
-                "Linked note \"Method\":\nFirst cut.\n\nThen sum.",
-                "Linked note \"Lab\":\nSteel.",
+                "Linked note:\nFirst cut.\n\nThen sum.",
+                "Linked note:\nSteel.",
                 LAST_PART,
             ]
         );
@@ -650,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn a_figure_that_cannot_be_read_is_named() {
+    fn a_figure_that_cannot_be_read_is_located_by_line() {
         let (context, parts) = opened(NoteSource {
             figures: vec![Figure {
                 picture: None,
@@ -658,10 +656,7 @@ mod tests {
             }],
             ..note(&numbered_lines(20, 2))
         });
-        assert_eq!(
-            parts[1],
-            "The figure on line 12, plot.png, could not be read."
-        );
+        assert_eq!(parts[1], "The figure on line 12 could not be read.");
         assert_eq!(parts.len(), 3);
         assert_eq!(context.summary().pictures, 0);
     }
@@ -731,9 +726,9 @@ mod tests {
         );
         let parts = parts(&opening.message);
         assert_eq!(context.summary().notes, ["Near", "Far"]);
-        assert!(parts[1].starts_with("Linked note \"Near\":\nabcdefg\n"));
-        assert!(parts[2].starts_with("Linked note \"Far\":\nabcdefg\n"));
-        assert_eq!(parts[3], "(Linked but not sent: Method, Lab.)");
+        assert!(parts[1].starts_with("Linked note:\nabcdefg\n"));
+        assert!(parts[2].starts_with("Linked note:\nabcdefg\n"));
+        assert_eq!(parts[3], "(Linked but not sent: 2.)");
         assert_eq!(parts.len(), 5);
         assert_eq!(
             opening.note_bytes,
@@ -747,13 +742,13 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_note_that_does_not_fit_is_named() {
+    fn a_linked_note_that_does_not_fit_is_counted() {
         let (context, parts) = opened(NoteSource {
             linked: vec![other("Method", "First cut."), other("Lab", "Steel.")],
             ..note(&numbered_lines(500, 100))
         });
         assert_eq!(parts.len(), 3);
-        assert_eq!(parts[1], "(Linked but not sent: Method, Lab.)");
+        assert_eq!(parts[1], "(Linked but not sent: 2.)");
         assert!(!parts.concat().contains("Steel"));
         assert_eq!(context.summary().notes, Vec::<String>::new());
     }
@@ -782,14 +777,14 @@ mod tests {
         });
         assert_eq!(
             parts[1],
-            "Linked note \"Method\":\n| a | b |\n\n![](data:image/png;base64,...)\n12| x"
+            "Linked note:\n| a | b |\n\n![](data:image/png;base64,...)\n12| x"
         );
     }
 
     #[test]
     fn a_note_with_nothing_beside_it_is_enough() {
         let (_, parts) = opened(note("It bends."));
-        assert_eq!(parts, ["Open note, \"Beam\":\n\n1| It bends.", LAST_PART]);
+        assert_eq!(parts, ["Open note:\n\n1| It bends.", LAST_PART]);
     }
 
     #[test]
@@ -799,7 +794,7 @@ mod tests {
                 title: "Untitled".into(),
                 ..note(text)
             });
-            assert_eq!(parts, ["The open note, \"Untitled\", is empty.", LAST_PART]);
+            assert_eq!(parts, ["The open note is empty.", LAST_PART]);
             assert_eq!(ask(&mut context, text, &Situation::default()), "Why?");
             let question = ask(&mut context, "It bends.", &Situation::default());
             assert!(question.contains("1| It bends."), "{question}");
@@ -1066,7 +1061,7 @@ mod tests {
     #[test]
     fn a_very_long_note_is_sent_from_its_start_without_a_screen() {
         let (_, parts) = opened(note(&numbered_lines(10_000, 60)));
-        assert!(parts[0].starts_with("Open note, \"Beam\":\n\n1| 1 "));
+        assert!(parts[0].starts_with("Open note:\n\n1| 1 "));
         assert!(parts[0].len() > MAX_NOTE_BYTES - 1024);
         let (_, parts) = opened(NoteSource {
             on_screen: Some(9990..=9999),

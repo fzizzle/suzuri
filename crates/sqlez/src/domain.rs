@@ -4,6 +4,12 @@ pub trait Domain: 'static {
     const NAME: &str;
     const MIGRATIONS: &[&str];
 
+    /// Normally the same for every database. A domain with two released
+    /// histories may need to keep the order in which the user received them.
+    fn migrations(_connection: &Connection) -> anyhow::Result<&'static [&'static str]> {
+        Ok(Self::MIGRATIONS)
+    }
+
     fn should_allow_migration_change(_index: usize, _old: &str, _new: &str) -> bool {
         false
     }
@@ -23,7 +29,7 @@ impl<D: Domain> Migrator for D {
     fn migrate(connection: &Connection) -> anyhow::Result<()> {
         connection.migrate(
             Self::NAME,
-            Self::MIGRATIONS,
+            Self::migrations(connection)?,
             &mut Self::should_allow_migration_change,
         )
     }

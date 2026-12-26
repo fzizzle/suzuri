@@ -8,13 +8,13 @@ use std::{
 };
 
 use editor::{Editor, FoldPlaceholder};
-use gpui::{AnyElement, App, Hsla, MouseButton, SharedString, WeakEntity, px, svg};
+use gpui::{App, MouseButton, SharedString, WeakEntity, svg};
 use multi_buffer::Anchor;
-use ui::{Checkbox, prelude::*};
+use ui::prelude::*;
 
 use super::{
     measures::Measures,
-    page::{Look, is_seen, space_width},
+    page::{Look, space_width},
 };
 use crate::{LivePreviewFoldTag, at_editor_font_size, toggle_task_marker};
 
@@ -129,37 +129,4 @@ fn task_box(checked: bool, measures: &Measures, cx: &App) -> gpui::Div {
                 this.border_color(colors.text_muted)
             }
         })
-}
-
-/// The box of `ui::Checkbox`, which takes its frame from the theme's border colour, with a frame
-/// that is seen where the theme hides its borders.
-pub(crate) fn with_visible_frame(checkbox: AnyElement, cx: &App) -> AnyElement {
-    let colors = cx.theme().colors();
-    if is_seen(colors.border) {
-        return checkbox;
-    }
-    let frame: Hsla = colors.text_muted;
-    div()
-        .relative()
-        .child(checkbox)
-        .child(
-            h_flex()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size(Checkbox::container_size())
-                .justify_center()
-                .child(
-                    // The checkbox keeps this much room for its box. The box itself grows with the
-                    // text, into the words after it.
-                    div()
-                        .debug_selector(|| "mdlp-task-frame".into())
-                        .flex_none()
-                        .size(px(16.))
-                        .rounded_xs()
-                        .border_1()
-                        .border_color(frame),
-                ),
-        )
-        .into_any_element()
 }

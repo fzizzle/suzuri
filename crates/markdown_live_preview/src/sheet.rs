@@ -14,7 +14,8 @@ use editor::{
     scroll::{Autoscroll, AutoscrollStrategy},
 };
 use gpui::{
-    App, Context, DispatchPhase, Entity, EntityId, Global, SharedString, Subscription, Window,
+    App, Context, DispatchPhase, Entity, EntityId, Focusable as _, Global, SharedString,
+    Subscription, Window,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
@@ -42,6 +43,14 @@ pub(crate) struct Sheet {
     conservative: bool,
     /// Laid by another, such as an exam, and so not kept with the note as the reader's own.
     is_lent: bool,
+}
+
+/// The words at the edge of a sheet that was just laid, or that came back with the note. They stay
+/// until a key is pressed in the note.
+pub(crate) struct Hint {
+    /// Whether the page was moved for them already.
+    pub has_room: bool,
+    _until_key: Subscription,
 }
 
 /// The cursor as it was put on the last piece of a note when that was
@@ -291,23 +300,34 @@ pub(crate) fn toggle(
         let cursor = editor.selections.newest_anchor().head();
         lay_sheet(editor, cursor, window, cx);
         if reading::is_reading(editor) && is_laid(editor) {
-            let note = cx.weak_entity();
-            let here = window.window_handle();
-            let hint = cx.intercept_keystrokes(move |_, window, cx| {
-                if window.window_handle() == here {
-                    note.update(cx, |editor, cx| {
-                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                            addon.sheet_hint = None;
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }
-            });
-            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                addon.sheet_hint = Some(hint);
-            }
+            show_hint(editor, window, cx);
         }
+    }
+}
+
+fn show_hint(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    let note = cx.weak_entity();
+    let here = window.window_handle();
+    let until_key = cx.intercept_keystrokes(move |_, window, cx| {
+        if window.window_handle() != here {
+            return;
+        }
+        note.update(cx, |editor, cx| {
+            // A key for the note beside it, or on the way to this one, says nothing of these.
+            if editor.focus_handle(cx).contains_focused(window, cx)
+                && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+            {
+                addon.sheet_hint = None;
+                cx.notify();
+            }
+        })
+        .ok();
+    });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.sheet_hint = Some(Hint {
+            has_room: false,
+            _until_key: until_key,
+        });
     }
 }
 
@@ -528,6 +548,9 @@ pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Contex
         .to_offset(&editor.buffer().read(cx).snapshot(cx))
         .0;
     set_sheet(editor, Some(aside), None, cx);
+    if reading::is_reading(editor) {
+        show_hint(editor, window, cx);
+    }
     keep_selections_before(editor, from, window, cx);
 }
 
@@ -563,7 +586,7 @@ fn sheet(editor: &Editor) -> Option<Sheet> {
     editor.addon::<LivePreviewAddon>()?.sheet.clone()
 }
 
-fn markers(editor: &Editor) -> Option<Arc<MarkerSet>> {
+pub(crate) fn markers(editor: &Editor) -> Option<Arc<MarkerSet>> {
     editor.addon::<LivePreviewAddon>()?.markers.clone()
 }
 
@@ -698,7 +721,7 @@ fn carry_sheet(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
 
 /// Where the sheet that began at `from` of `old` begins in `new`, and how many rows show of the
 /// formula above it. Nothing that was covered is left above.
-fn boundary_in(
+pub(crate) fn boundary_in(
     old: &str,
     from: usize,
     shown_rows: Option<usize>,
@@ -779,15 +802,8 @@ fn remember(editor: &mut Editor, sheet: Option<&Sheet>, window: &Window, cx: &mu
     }
     let saved = sheet.map(|sheet| {
         let text = editor.buffer().read(cx).snapshot(cx);
-        let before_formula = sheet.shown_rows.and_then(|_| {
-            let from = sheet.from.to_offset(&text).0;
-            let markers = markers(editor)?;
-            let formula = markers.blocks.iter().find(|marker| {
-                matches!(marker.kind, BlockRenderKind::Math { .. })
-                    && marker.range.end.to_offset(&text).0 == from
-            })?;
-            Some(Spot::new(formula.range.start.to_point(&text), &text))
-        });
+        let before_formula = formula_shown_in_part(sheet, markers(editor).as_deref(), &text)
+            .map(|formula| Spot::new(formula.to_point(&text), &text));
         SavedSheet {
             from: Spot::new(sheet.from.to_point(&text), &text),
             shown_rows: sheet.shown_rows,
@@ -842,30 +858,144 @@ pub(crate) fn restore(editor: &mut Editor, window: &mut Window, cx: &mut Context
     }) else {
         return;
     };
+    bring_back(
+        editor,
+        conservative_sheet(from, &text),
+        partial,
+        &text,
+        window,
+        cx,
+    );
+}
+
+/// Lays `provisional` until it is known that `partial`, which shows the first rows of the formula
+/// it comes with, can be drawn.
+fn bring_back(
+    editor: &mut Editor,
+    provisional: Sheet,
+    partial: Option<(Anchor, Sheet)>,
+    text: &MultiBufferSnapshot,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     // What a layer keeps off the page is covered already, and the keys are the
     // layer's. The sheet waits for it to end.
     if page_layer::is_partly_off_page(editor) {
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             let sheet = partial.map(|(_, sheet)| sheet);
-            addon.sheet_aside = sheet.or_else(|| Some(conservative_sheet(from, &text)));
+            addon.sheet_aside = sheet.or(Some(provisional));
         }
         see_text(editor, cx);
         return;
     }
+    let from = provisional.first_covered(text);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.sheet = Some(conservative_sheet(from, &text));
+        addon.sheet = Some(provisional);
         addon.restoring_sheet = partial;
     }
+    show_hint(editor, window, cx);
     finish_restore(editor, cx);
     see_text(editor, cx);
     apply_decorations(editor, cx);
-    let through = sheet(editor).map_or(from, |sheet| sheet.first_covered(&text));
+    let through = sheet(editor).map_or(from, |sheet| sheet.first_covered(text));
     if editor
         .addon::<LivePreviewAddon>()
         .is_some_and(|addon| addon.restoring_sheet.is_none())
     {
         keep_selections_before(editor, through, window, cx);
     }
+}
+
+/// Lays a sheet on a view that was only just made where the most covering one lies in `views`, or
+/// is aside in them. Returns whether there is one.
+pub(crate) fn lay_like_in(
+    editor: &mut Editor,
+    views: &[Entity<Editor>],
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let text = editor.buffer().read(cx).snapshot(cx);
+    let sheets = views.iter().filter_map(|view| {
+        let view = view.read(cx);
+        let addon = view.addon::<LivePreviewAddon>()?;
+        let theirs = view.buffer().read(cx).snapshot(cx);
+        let (formula, sheet) = match &addon.restoring_sheet {
+            Some((formula, sheet)) => (Some(*formula), sheet),
+            None => {
+                let sheet = addon.sheet.as_ref().or(addon.sheet_aside.as_ref())?;
+                (
+                    formula_shown_in_part(sheet, addon.markers.as_deref(), &theirs),
+                    sheet,
+                )
+            }
+        };
+        let laid = sheet.first_covered(&theirs);
+        let (old, new) = (theirs.text(), text.text());
+        let (from, shown_rows) = if old == new {
+            (laid, sheet.shown_rows)
+        } else {
+            boundary_in(&old, laid, sheet.shown_rows, &new)
+        };
+        // The same formula, which ends where the sheet begins.
+        let formula = formula
+            .filter(|_| shown_rows.is_some())
+            .map(|formula| from.saturating_sub(laid - formula.to_offset(&theirs).0));
+        let is_formula_lost = shown_rows.is_some() && formula.is_none();
+        let from = match is_formula_lost {
+            true => first_piece_end(&new).unwrap_or(from),
+            false => from,
+        };
+        let sheet = Sheet {
+            from: text.anchor_after(MultiBufferOffset(from)),
+            shown_rows: shown_rows.filter(|_| !is_formula_lost),
+            ..sheet.clone()
+        };
+        Some((formula.unwrap_or(from), formula, sheet))
+    });
+    let Some((_, formula, sheet)) = sheets.min_by_key(|(from, ..)| *from) else {
+        return false;
+    };
+    let Some(formula) = formula else {
+        bring_back(editor, sheet, None, &text, window, cx);
+        return true;
+    };
+    // As in `restore`, the first character shows of a formula at the very top.
+    let from = match formula {
+        0 => text
+            .chars_at(MultiBufferOffset(0))
+            .next()
+            .map_or(0, char::len_utf8),
+        from => from,
+    };
+    let provisional = Sheet {
+        is_lent: sheet.is_lent,
+        ..conservative_sheet(from, &text)
+    };
+    let formula = text.anchor_before(MultiBufferOffset(formula));
+    bring_back(
+        editor,
+        provisional,
+        Some((formula, sheet)),
+        &text,
+        window,
+        cx,
+    );
+    true
+}
+
+/// Where the formula begins of which `sheet` shows only the first rows.
+fn formula_shown_in_part(
+    sheet: &Sheet,
+    markers: Option<&MarkerSet>,
+    text: &MultiBufferSnapshot,
+) -> Option<Anchor> {
+    sheet.shown_rows?;
+    let from = sheet.first_covered(text);
+    let formula = markers?.blocks.iter().find(|marker| {
+        matches!(marker.kind, BlockRenderKind::Math { .. })
+            && marker.range.end.to_offset(text).0 == from
+    })?;
+    Some(formula.range.start)
 }
 
 fn conservative_sheet(from: usize, text: &MultiBufferSnapshot) -> Sheet {

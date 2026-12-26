@@ -553,6 +553,12 @@ async fn test_steps_in_a_callout_are_taken_off_the_page(cx: &mut TestAppContext)
     assert_eq!(desk.page(cx), before);
 }
 
+/// What is covered in it would be covered in the next window with the same note as well.
+fn close_window(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 async fn test_a_cover_lies_over_all_of_the_working(cx: &mut TestAppContext) {
     // Its second step is a formula of two rows, and its last lines are a formula too.
@@ -585,6 +591,7 @@ async fn test_a_cover_lies_over_all_of_the_working(cx: &mut TestAppContext) {
                 next - cover.bottom()
             );
         }
+        close_window(cx);
     }
 }
 
@@ -662,6 +669,7 @@ async fn test_a_covered_step_keeps_its_room_whatever_it_ends_with(cx: &mut TestA
                     }
                 }
             }
+            close_window(cx);
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
@@ -1120,4 +1128,24 @@ async fn test_text_from_elsewhere_leaves_the_covers_on_their_exercise(cx: &mut T
         kept.contains("namely-2") && kept.contains("namely-3"),
         "{kept}"
     );
+}
+
+#[gpui::test]
+async fn an_edit_in_another_view_keeps_both_exercises_covered(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the first", cx);
+    desk.lay(&[true], cx);
+    go_to(&desk, "How long is the second", cx);
+    desk.lay(&[true; 2], cx);
+    desk.note.update(cx, |note, cx| {
+        let buffer = note.buffer().read(cx).as_singleton().expect("shared note");
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(2..5, "Both")], None, cx);
+        });
+    });
+    draw(cx);
+    let kept = kept_from_view(&desk, cx);
+    for answer in ["namely-1", "namely-2", "namely-3"] {
+        assert!(kept.contains(answer), "{answer} is visible: {kept}");
+    }
 }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Context as _;
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use editor::{DisplayPoint, Editor, display_map::DisplayRow};
 use fs::Fs;
 use futures::{FutureExt as _, StreamExt as _, stream};
@@ -20,6 +20,7 @@ use markdown_live_preview::{
     reading::{is_reading, selected_on_page},
 };
 use multi_buffer::{MultiBufferRow, ToPoint as _};
+use suzuri_study::outgoing;
 use suzuri_voice::{
     context::{
         Figure, MAX_PICTURES, NoteSource, OtherNote, Rows, Selected, Situation, picture,
@@ -41,16 +42,75 @@ pub struct NoteView {
     pub situation: Situation,
 }
 
+// A sheet in an already open column can stand higher than this one.
+pub(crate) fn sheet_row(editor: &Editor, cx: &mut Context<Editor>) -> Option<u32> {
+    let mut edge = covered_from(editor, cx).map(|start| start.row);
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return edge;
+    };
+    for other in note_editors(cx) {
+        if other.entity_id() != cx.entity_id()
+            && markdown_live_preview::sheet_is_laid(other.read(cx))
+            && other.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
+            && let Some(from) = other.update(cx, |other, cx| covered_from(other, cx))
+        {
+            edge = Some(edge.map_or(from.row, |row| row.min(from.row)));
+        }
+    }
+    edge
+}
+
+// A caption can begin above the sheet and have its first words below
+// it. Do not let shortening a link lift these words onto a visible line.
+fn changes_above_sheet(text: &str, edge: Option<u32>) -> Vec<outgoing::Change> {
+    let mut changes = outgoing::talk_changes(text);
+    if let Some(row) = edge {
+        let start = line_start(text, row);
+        for (range, instead) in &mut changes {
+            if range.start < start && start < range.end {
+                instead.clear();
+            }
+        }
+    }
+    changes
+}
+
+fn line_start(text: &str, row: u32) -> usize {
+    text.split_inclusive('\n')
+        .take(row as usize)
+        .map(str::len)
+        .sum()
+}
+
+pub(crate) fn for_talk(text: &str, edge: Option<u32>) -> String {
+    let changes = changes_above_sheet(text, edge);
+    above_sheet(outgoing::keeping_lines(text, &changes), edge)
+}
+
+/// A covered formula may start partway through a line. Leave the entire
+/// line out, and give the partner a place for the cover instruction.
+fn above_sheet(mut text: String, edge: Option<u32>) -> String {
+    if let Some(row) = edge {
+        let start = line_start(&text, row);
+        text.truncate(start);
+        text.push_str("[Covered]");
+    }
+    text
+}
+
 /// Copies the whole text, so only for a question.
 pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Editor>) -> NoteView {
-    let covered_from = covered_from(editor, cx).map(|start| start.row);
+    let covered_from = sheet_row(editor, cx);
     let kept_from_view = rows_kept_from_view(editor, cx.entity_id(), cx);
+    let text = editor.buffer().read(cx).snapshot(cx).text();
+    let changes = changes_above_sheet(&text, covered_from);
     NoteView {
-        text: editor.buffer().read(cx).snapshot(cx).text(),
+        text: above_sheet(outgoing::keeping_lines(&text, &changes), covered_from),
         situation: Situation {
             on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,
-            selected: selected(editor, cx),
+            selected: selected(editor, &changes, cx)
+                .filter(|selection| covered_from.is_none_or(|from| *selection.rows.end() < from)),
             covered_from,
             kept_from_view,
         },
@@ -105,8 +165,12 @@ fn rows_kept_in(editor: &Editor, cx: &App) -> Vec<Rows> {
 /// The open note with its figures and the notes it links to. Files are found the
 /// way a click finds them.
 pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
-    let NoteView { text, situation } = editor.update(cx, |editor, cx| note_view(editor, None, cx));
-    let on_screen = situation.on_screen;
+    let (text, on_screen, covered) = editor.update(cx, |editor, cx| {
+        let text = editor.buffer().read(cx).snapshot(cx).text();
+        let covered = sheet_row(editor, cx);
+        let kept = rows_kept_from_view(editor, cx.entity_id(), cx);
+        (text, rows_on_screen(editor, covered, &kept, cx), covered)
+    });
     let (title, own_path, fs) = {
         let editor = editor.read(cx);
         let buffer = editor.buffer().read(cx).as_singleton();
@@ -124,8 +188,8 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
     cx.spawn(async move |cx| {
         let (text, found) = cx
             .background_spawn(async move {
-                let found = scan(&text);
-                (text, found)
+                let found = scan(&above_sheet(outgoing::for_local_lookup(&text), covered));
+                (for_talk(&text, covered), found)
             })
             .await;
 
@@ -203,9 +267,12 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
                     .collect::<Vec<_>>(),
             )
         });
-        let linked = match fs {
+        let linked = match fs.filter(|_| !linked.is_empty()) {
             Some(fs) => {
-                cx.background_spawn(async move { read_notes(linked, own_path, fs).await })
+                let edits = cx.update(|cx| unsaved_notes(cx));
+                let mut skip = cx.update(|cx| covered_paths(cx));
+                skip.extend(own_path);
+                cx.background_spawn(async move { read_notes(linked, skip, fs, edits).await })
                     .await
             }
             None => Vec::new(),
@@ -225,7 +292,7 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
     })
 }
 
-fn title(file_name: &str) -> String {
+pub(crate) fn title(file_name: &str) -> String {
     file_name
         .rsplit_once('.')
         .filter(|(_, extension)| is_note_extension(extension))
@@ -233,14 +300,62 @@ fn title(file_name: &str) -> String {
         .to_string()
 }
 
+// A linked note may be open in a different window. Take cheap snapshots
+// here and only copy text for links we actually follow.
+fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
+    let mut seen = HashSet::default();
+    note_editors(cx)
+        .into_iter()
+        .filter_map(|editor| {
+            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
+            if !seen.insert(buffer.entity_id()) {
+                return None;
+            }
+            let buffer = buffer.read(cx);
+            if !buffer.is_dirty() {
+                return None;
+            }
+            Some((buffer.file()?.as_local()?.abs_path(cx), buffer.snapshot()))
+        })
+        .collect()
+}
+
+/// A link must not restore a note that a sheet hides. Resolve aliases
+/// together with the other paths, off the drawing thread.
+pub(crate) fn covered_paths(cx: &App) -> HashSet<PathBuf> {
+    note_editors(cx)
+        .into_iter()
+        .filter_map(|note| {
+            let editor = note.read(cx);
+            if !markdown_live_preview::is_partly_off_page(editor)
+                && !markdown_live_preview::sheet_is_laid(editor)
+            {
+                return None;
+            }
+            let buffer = editor.buffer().read(cx).as_singleton()?;
+            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+        })
+        .collect()
+}
+
 /// In the order given, each once and without the open note.
 async fn read_notes(
     paths: Vec<PathBuf>,
-    own_path: Option<PathBuf>,
+    skip: HashSet<PathBuf>,
     fs: Arc<dyn Fs>,
+    edits: Vec<(PathBuf, language::BufferSnapshot)>,
 ) -> Vec<OtherNote> {
+    let mut current = HashMap::default();
+    for (path, snapshot) in edits {
+        let path = fs.canonicalize(&path).await.unwrap_or(path);
+        // Where two windows disagree there is no safe version to send.
+        current
+            .entry(path)
+            .and_modify(|copy| *copy = None)
+            .or_insert(Some(snapshot));
+    }
     let mut seen = HashSet::default();
-    if let Some(own_path) = own_path {
+    for own_path in skip {
         // A new note has a path before it has a file.
         seen.insert(fs.canonicalize(&own_path).await.unwrap_or(own_path));
     }
@@ -249,7 +364,7 @@ async fn read_notes(
         let Some(real_path) = fs.canonicalize(&path).await.log_err() else {
             continue;
         };
-        if !seen.insert(real_path) || is_drawing(&path) {
+        if !seen.insert(real_path.clone()) || is_drawing(&path) {
             continue;
         }
         let is_wanted = fs
@@ -258,10 +373,20 @@ async fn read_notes(
             .log_err()
             .flatten()
             .is_some_and(|file| !file.is_dir && !file.is_fifo && file.len <= MAX_LINKED_NOTE_BYTES);
-        if is_wanted && let Some(text) = fs.load(&path).await.log_err() {
+        if !is_wanted {
+            continue;
+        }
+        let text = match current.remove(&real_path) {
+            Some(Some(snapshot)) if snapshot.len() as u64 <= MAX_LINKED_NOTE_BYTES => {
+                Some(snapshot.text())
+            }
+            Some(_) => None,
+            None => fs.load(&path).await.log_err(),
+        };
+        if let Some(text) = text {
             notes.push(OtherNote {
                 path,
-                text: text.replace("\r\n", "\n").into(),
+                text: outgoing::for_talk(&text.replace("\r\n", "\n")).into(),
             });
         }
     }
@@ -324,7 +449,11 @@ fn rows_on_screen(
     (first <= last).then_some(first..=last)
 }
 
-fn selected(editor: &Editor, cx: &mut Context<Editor>) -> Option<Selected> {
+fn selected(
+    editor: &Editor,
+    changes: &[outgoing::Change],
+    cx: &mut Context<Editor>,
+) -> Option<Selected> {
     let snapshot = editor.display_snapshot(cx);
     let selection = if is_reading(editor) {
         selected_on_page(editor, cx)?
@@ -351,9 +480,16 @@ fn selected(editor: &Editor, cx: &mut Context<Editor>) -> Option<Selected> {
     }
     let is_whole_lines =
         start.column == 0 && end.column == buffer.line_len(MultiBufferRow(end.row));
+    // A selection may begin and end inside a comment or link destination.
+    // Its own text need not contain the marks that make it private.
+    let first = buffer.point_to_offset(start).0;
+    let last = buffer.point_to_offset(end).0;
+    let private = changes
+        .iter()
+        .any(|(range, _)| range.start < last && first < range.end);
     Some(Selected {
         rows: start.row..=end.row,
-        text: (!is_whole_lines).then(|| buffer.text_for_range(start..end).collect()),
+        text: (!is_whole_lines && !private).then(|| buffer.text_for_range(start..end).collect()),
     })
 }
 
@@ -936,22 +1072,19 @@ mod tests {
         assert_eq!(
             text(&opening.message.parts),
             indoc! {"
-                Open note, \"Beam\":
+                Open note:
 
-                1| ---
-                2| lang: en
-                3| ---
                 4| # Beam
-                6| ![[beam.png]]
-                8| It bends as in [[Method]], tried in [the lab](Lab.md).
+                6| [Embedded item]
+                8| It bends as in Method, tried in the lab.
                 The figure on line 6:
                 #60x30
-                Linked note \"Method\":
+                Linked note:
                 # Method
 
                 Cut, then sum.
 
-                Linked note \"Lab\":
+                Linked note:
                 Steel.
                 The student has not said anything yet. Just say: ok"}
         );
@@ -969,7 +1102,249 @@ mod tests {
         };
         assert_eq!(
             text(&context.question(&now, &situation, &question).parts),
-            "[On screen: lines 1 to 8. Selected on line 8: \"bends\".]\nWhat does this mean?"
+            "[On screen: lines 4 to 8. Selected on line 8: \"bends\".]\nWhat does this mean?"
+        );
+    }
+
+    #[gpui::test]
+    async fn private_voice_material_stays_here(cx: &mut TestAppContext) {
+        let note = "---\ntags: secret\n---\n# Beam\n\n%%secret%%\n\n$$\nx = 2 % secret\n$$\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n[method](Other.md)\n\n![[plot.png]]\n";
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", note.as_bytes()),
+                ("Other.md", b"Steel. <!--secret--> /srv/secret/a"),
+                ("plot.png", &png(60, 30)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let (_, opening) = TalkContext::open(vault.gather().await, None);
+        let mut text = String::new();
+        let mut pictures = 0;
+        for part in opening.message.parts {
+            match part {
+                MessagePart::Text(words) => text.push_str(&words),
+                MessagePart::Picture(_) => pictures += 1,
+            }
+        }
+        assert!(!text.contains("secret"), "{text}");
+        for wanted in [
+            "4| # Beam",
+            "9| x = 2",
+            "| A | B |",
+            "| 1 | 2 |",
+            "Steel.",
+            "method",
+            "line 18",
+        ] {
+            assert!(text.contains(wanted), "{wanted} missing in {text}");
+        }
+        assert_eq!(pictures, 1);
+    }
+
+    #[gpui::test]
+    async fn private_voice_links_are_not_followed(cx: &mut TestAppContext) {
+        let note = b"%% [[Other]] ![[hidden.png]] %%\n\nSee [[Visible]].";
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", note),
+                ("Other.md", b"secret"),
+                ("Visible.md", b"shown"),
+                ("hidden.png", &png(5, 5)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let source = vault.gather().await;
+        assert!(
+            source.figures.is_empty()
+                && source.linked.len() == 1
+                && source.linked[0].text.as_ref() == "shown",
+            "{source:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn private_voice_selection_has_no_words_from_inside_a_comment(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(cx, &[("Beam.md", b"start %%secret%% end")], "Beam.md").await;
+        vault.select((0, 8), (0, 14));
+        assert!(
+            vault
+                .view()
+                .situation
+                .selected
+                .and_then(|selected| selected.text)
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    async fn private_voice_file_names_stay_here(cx: &mut TestAppContext) {
+        let note = b"# Beam\n\n[the proof](secret-link.md)\n\n![figure](secret-figure.png)";
+        let mut vault = Vault::open(
+            cx,
+            &[("secret-title.md", note), ("secret-link.md", b"Steel.")],
+            "secret-title.md",
+        )
+        .await;
+        let (_, opening) = TalkContext::open(vault.gather().await, None);
+        for part in opening.message.parts {
+            if let MessagePart::Text(text) = part {
+                assert!(!text.contains("secret"), "{text}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn private_voice_linked_notes_use_unsaved_edits(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[("Beam.md", b"[[Method]]"), ("Method.md", b"old words")],
+            "Method.md",
+        )
+        .await;
+        vault.select((0, 0), (0, 9));
+        vault.note.update_in(vault.cx, |note, window, cx| {
+            note.insert("new words %%secret%%", window, cx)
+        });
+        let _edited = vault.note.clone();
+        vault.note = vault
+            .workspace
+            .update_in(vault.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    vault.folder.join("Beam.md"),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open the first note")
+            .downcast::<Editor>()
+            .expect("a note");
+        vault.draw();
+        let source = vault.gather().await;
+        assert_eq!(source.linked.len(), 1);
+        assert_eq!(source.linked[0].text.trim(), "new words");
+    }
+
+    #[gpui::test]
+    async fn private_voice_indented_code_stays_here(cx: &mut TestAppContext) {
+        let note = "# Beam\n\n    secret = 5\n    print(secret)\n\n- Load\n    - A steel bar\n\n$$\n    F = k x\n$$\n\n`secret`\n\n~~~rust\nsecret\n~~~";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        let source = vault.gather().await;
+        assert!(!source.text.contains("secret"), "{source:?}");
+        assert!(
+            source.text.contains("F = k x") && source.text.contains("A steel bar"),
+            "{source:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn removing_a_comment_does_not_make_a_figure(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", b"!%%not an embed%%[[plot.png]]"),
+                ("plot.png", &png(5, 5)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let source = vault.gather().await;
+        assert!(source.figures.is_empty(), "{source:?}");
+    }
+
+    #[gpui::test]
+    async fn private_voice_a_covered_picture_keeps_its_line(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", b"Beam\n\n![[plot.png]]"),
+                ("plot.png", &png(5, 5)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let (mut context, opening) = TalkContext::open(vault.gather().await, None);
+        assert!(
+            opening
+                .message
+                .parts
+                .iter()
+                .any(|part| matches!(part, MessagePart::Picture(_)))
+        );
+        let mut view = vault.view();
+        view.situation.covered_from = Some(2);
+        let question = Question {
+            text: "Why?".into(),
+            typed: false,
+            replaces: false,
+            heard: None,
+        };
+        let sent = context.question(&view.text, &view.situation, &question);
+        assert!(
+            sent.parts.iter().any(
+                |part| matches!(part,MessagePart::Text(text) if text.contains("Covered: line 3."))
+            ),
+            "{sent:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn privacy_of_a_caption_crossing_the_sheet(cx: &mut TestAppContext) {
+        let note = "# Beam [\nSecret](Method.md)\n\nEnd.";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        vault.cx.dispatch_action(ToggleSheet);
+        vault.draw();
+        let now = vault.view();
+        assert_eq!(now.situation.covered_from, Some(1));
+        let source = vault.gather().await;
+        assert!(!source.text.contains("Secret"), "{}", source.text);
+        assert!(!now.text.contains("Secret"), "{}", now.text);
+    }
+
+    #[gpui::test]
+    async fn privacy_of_a_link_under_a_sheet(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", b"[[Method]]"),
+                ("Method.md", b"Visible\n\nSecret answer."),
+            ],
+            "Method.md",
+        )
+        .await;
+        let method = vault.note.clone();
+        vault.note = vault
+            .workspace
+            .update_in(vault.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    vault.folder.join("Beam.md"),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open the first note")
+            .downcast::<Editor>()
+            .expect("a note");
+        method.update_in(vault.cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let start = text.text().find("Visible").expect("the first line");
+            let anchor = text.anchor_before(multi_buffer::MultiBufferOffset(start));
+            markdown_live_preview::lay_sheet(note, anchor, window, cx);
+            assert!(covered_from(note, cx).is_some());
+        });
+        let source = vault.gather().await;
+        assert!(
+            source
+                .linked
+                .iter()
+                .all(|note| !note.text.contains("Secret"))
         );
     }
 }

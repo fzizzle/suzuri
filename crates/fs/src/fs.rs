@@ -178,6 +178,15 @@ pub trait Fs: Send + Sync {
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
     /// Writes over a file that is there, and flushes it to the disk.
     async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime>;
+    /// The same, but only while the file has `old`. None if it has something else by now, which then
+    /// stays there. It is read right before it is written, so no more than a moment is left in which
+    /// another program could come in between.
+    async fn overwrite_if(
+        &self,
+        path: &Path,
+        old: &[u8],
+        content: &[u8],
+    ) -> io::Result<Option<MTime>>;
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)>;
     // SUZURI: end
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
@@ -1230,6 +1239,16 @@ impl Fs for RealFs {
         smol::unblock(move || change_places::overwrite(&path, &content)).await
     }
 
+    async fn overwrite_if(
+        &self,
+        path: &Path,
+        old: &[u8],
+        content: &[u8],
+    ) -> io::Result<Option<MTime>> {
+        let (path, old, content) = (path.to_owned(), old.to_owned(), content.to_owned());
+        smol::unblock(move || change_places::overwrite_if(&path, &old, &content)).await
+    }
+
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {
         let path = path.to_owned();
         smol::unblock(move || change_places::read_with_mtime(&path)).await
@@ -1680,9 +1699,11 @@ struct FakeFsState {
     // rather than its path: a file created in place of a removed one is unlocked.
     file_locks: std::collections::HashMap<u64, FakeFileLockHolders>,
     file_lock_waiters: Vec<futures::channel::oneshot::Sender<()>>,
-    cannot_change_places: bool, // SUZURI
-    is_full: bool,              // SUZURI
-    flushing_takes: Duration,   // SUZURI
+    cannot_change_places: bool,      // SUZURI
+    is_full: bool,                   // SUZURI
+    flushing_takes: Duration,        // SUZURI
+    read_only_path: Option<PathBuf>, // SUZURI
+    stops_halfway: bool,             // SUZURI
 }
 
 #[cfg(feature = "test-support")]
@@ -2194,6 +2215,8 @@ impl FakeFs {
             cannot_change_places: false,    // SUZURI
             is_full: false,                 // SUZURI
             flushing_takes: Duration::ZERO, // SUZURI
+            read_only_path: None,           // SUZURI
+            stops_halfway: false,           // SUZURI
         }));
         let native_watcher = fs_watcher::OsWatcher::with_backend(
             fs_watcher::OsWatcherKind::Native,
@@ -2358,7 +2381,27 @@ impl FakeFs {
         self.state.lock().flushing_takes = flushing_takes;
     }
 
+    /// The next file that is written over gets a part of its new text, and then the disk is gone for
+    /// a moment.
+    pub fn set_stops_halfway(&self) {
+        self.state.lock().stops_halfway = true;
+    }
+
+    /// Simulate a file or folder on a read-only volume.
+    pub fn set_read_only_path(&self, path: &Path) {
+        self.state.lock().read_only_path = Some(normalize_path(path));
+    }
+
     fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
+        if self
+            .state
+            .lock()
+            .read_only_path
+            .as_ref()
+            .is_some_and(|root| path.starts_with(root))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if self.state.lock().is_full {
             return Err(io::ErrorKind::StorageFull.into());
         }
@@ -3625,6 +3668,15 @@ impl Fs for FakeFs {
     }
 
     async fn remove_file(&self, path: &Path, options: RemoveOptions) -> Result<()> {
+        if self
+            .state
+            .lock()
+            .read_only_path
+            .as_ref()
+            .is_some_and(|root| path.starts_with(root))
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
         self.remove_file_inner(path, options).await.map(|_| ())
     }
 
@@ -3720,14 +3772,11 @@ impl Fs for FakeFs {
     async fn write_beside(
         &self,
         path: &Path,
-        like: Option<&Path>,
+        _like: Option<&Path>,
         content: &[u8],
     ) -> io::Result<Option<MTime>> {
         self.simulate_random_delay().await;
         let path = normalize_path(path);
-        if like.is_some() && self.state.lock().cannot_change_places {
-            return Ok(None);
-        }
         if self.path_exists(&path) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
@@ -3763,6 +3812,29 @@ impl Fs for FakeFs {
         self.mtime_of(&path)?;
         self.write_unless_full(&path, content)?;
         self.mtime_of(&path)
+    }
+
+    async fn overwrite_if(
+        &self,
+        path: &Path,
+        old: &[u8],
+        content: &[u8],
+    ) -> io::Result<Option<MTime>> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        if self.read_file_sync(&path).map_err(not_found)? != old {
+            return Ok(None);
+        }
+        if std::mem::take(&mut self.state.lock().stops_halfway) {
+            let mut part = old.to_vec();
+            let length = old.len().min(content.len()) * 3 / 4;
+            part[..length].copy_from_slice(&content[..length]);
+            self.write_unless_full(&path, &part)?;
+            smol::future::yield_now().await;
+            return Err(io::Error::other("the disk is gone"));
+        }
+        self.write_unless_full(&path, content)?;
+        self.mtime_of(&path).map(Some)
     }
 
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {
@@ -3805,6 +3877,10 @@ impl Fs for FakeFs {
         let path = normalize_path(path);
         let mut state = self.state.lock();
         state.metadata_call_count += 1;
+        let is_writable = !state
+            .read_only_path
+            .as_ref()
+            .is_some_and(|root| path.starts_with(root));
         if let Some((mut entry, _)) = state.try_entry(&path, false) {
             let is_symlink = entry.is_symlink();
             if is_symlink {
@@ -3826,7 +3902,7 @@ impl Fs for FakeFs {
                     is_symlink,
                     is_fifo: false,
                     is_executable: false,
-                    is_writable: true,
+                    is_writable,
                 },
                 FakeFsEntry::Dir {
                     inode, mtime, len, ..
@@ -3838,7 +3914,7 @@ impl Fs for FakeFs {
                     is_symlink,
                     is_fifo: false,
                     is_executable: false,
-                    is_writable: true,
+                    is_writable,
                 },
                 FakeFsEntry::Symlink { .. } => unreachable!(),
             }))

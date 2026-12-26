@@ -54,6 +54,8 @@ impl<'a> Desk<'a> {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
+            command_palette_hooks::init(cx);
+            suzuri_asked::init(cx);
             crate::init(cx);
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
@@ -513,4 +515,141 @@ async fn test_there_is_room_for_the_line(cx: &mut TestAppContext) {
     assert!(!has_room(&mut desk));
     desk.press("a");
     assert!(has_room(&mut desk));
+}
+
+#[gpui::test]
+async fn undo_on_the_next_formula_stays_with_that_formula(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.press("f7");
+    desk.type_line("w = g");
+    assert_eq!(desk.typed().as_deref(), Some("w = g"));
+    desk.press("enter");
+    desk.press("enter");
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.type_line("T");
+    desk.press("enter");
+    desk.press("enter");
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.type_line("r");
+    desk.press("up");
+    assert_eq!(desk.typed().as_deref(), Some("T"));
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.press("enter");
+    desk.press("enter");
+    assert_eq!(desk.typed().as_deref(), Some("r"));
+    desk.press("up");
+    desk.press(redo);
+    assert_eq!(desk.typed().as_deref(), Some("T"));
+}
+
+#[gpui::test]
+async fn study_keys_type_on_the_paper_in_reading(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.rest();
+    desk.press("f7");
+    desk.press("x");
+    assert_eq!(desk.typed().as_deref(), Some("x"));
+    let mut expected = String::from("x");
+    for path in [
+        "keymaps/default-linux.json",
+        "keymaps/default-windows.json",
+        "keymaps/default-macos.json",
+    ] {
+        desk.cx.update(|_, cx| {
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(path, cx)
+                .expect("the shipped keymap");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        desk.press("? a shift-a space b + = /");
+        expected.push_str("?aA b+=/");
+        assert_eq!(desk.typed(), Some(expected.clone()), "{path}");
+        assert!(desk.cx.debug_bounds("asked-question").is_none());
+    }
+}
+
+#[gpui::test]
+async fn closing_the_note_keeps_the_attempt(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.rest();
+    desk.press("f7");
+    desk.press("a b");
+    for system in ["linux", "windows", "macos"] {
+        desk.cx.update(|_, cx| {
+            let path = format!("keymaps/default-{system}.json");
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                .expect("the shipped keys");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        // Closing the note would throw the attempt away.
+        let close = if system == "macos" { "cmd-w" } else { "ctrl-w" };
+        desk.press(close);
+        assert_eq!(desk.typed().as_deref(), Some("ab"), "{system}");
+        desk.press("c");
+        assert_eq!(desk.typed().as_deref(), Some("abc"), "{system}");
+        desk.press("backspace");
+    }
+}
+
+/// What was typed on the paper is there again, so going somewhere else loses nothing.
+#[gpui::test]
+async fn a_worked_line_lets_the_page_be_written(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let read = if cfg!(target_os = "macos") {
+        "cmd-e"
+    } else {
+        "ctrl-e"
+    };
+    desk.press("f7");
+    desk.type_line("w = g");
+    let editor = desk.editor.clone();
+    let is_reading = |desk: &Desk| {
+        editor.read_with(desk.cx, |editor, _| {
+            markdown_live_preview::reading::is_reading(editor)
+        })
+    };
+    for is_read in [true, false] {
+        desk.press(read);
+        assert_eq!(is_reading(&desk), is_read);
+        assert_eq!(desk.typed().as_deref(), Some("w = g"));
+    }
+}
+
+/// A long session goes past hundreds of rows. Only those where something was typed need a line.
+#[gpui::test]
+async fn a_row_without_an_attempt_keeps_no_line(cx: &mut TestAppContext) {
+    let formulas = (0..40).map(|at| format!("$$\nx_{{{at}}} = {at}\n$$\n\nAnd on.\n\n"));
+    let note = format!(
+        "# Rows\n\nThe first line.\n\n{}",
+        formulas.collect::<String>()
+    );
+    let mut desk = Desk::open(cx, &note).await;
+    desk.press("f7");
+    desk.type_line("a");
+    for _ in 0..30 {
+        desk.press("enter");
+    }
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    let kept = desk.lines.read_with(desk.cx, |lines, _| lines.kept.len());
+    assert!(kept <= 2, "{kept} lines are kept");
+    let far = desk.typed();
+    for _ in 0..60 {
+        desk.press("up");
+    }
+    assert_eq!(
+        (far.as_deref(), desk.typed().as_deref()),
+        (Some(""), Some("a"))
+    );
 }

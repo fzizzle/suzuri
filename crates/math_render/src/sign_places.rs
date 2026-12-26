@@ -652,9 +652,24 @@ impl<'a> Signs<'a> {
     /// first one before the next sign that has a place.
     fn command_of(&mut self, count: fn(&mut Unplaced) -> &mut usize) -> Option<Range<usize>> {
         let next_symbol = self.symbols.get(self.passed).copied();
-        let next_symbol = next_symbol.unwrap_or(usize::MAX);
+        // A prefix power is written before the unit but drawn after it. The
+        // engine can keep the place of the power and lose that of the unit.
+        let power = next_symbol.filter(|&start| {
+            self.source
+                .get(start..)
+                .is_some_and(|tail| tail.starts_with(r"\square") || tail.starts_with(r"\cubic"))
+        });
+        let next_symbol = if power.is_some() {
+            self.symbols.get(self.passed + 1).copied()
+        } else {
+            next_symbol
+        }
+        .unwrap_or(usize::MAX);
         let position = self.position;
         self.commands.iter_mut().find_map(|command| {
+            if Some(command.range.start) == power {
+                return None;
+            }
             let is_here = (position..next_symbol).contains(&command.range.start);
             let count = count(&mut command.unplaced);
             if *count == 0 || !(command.is_begun || is_here) {

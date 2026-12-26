@@ -208,7 +208,11 @@ impl MarkdownElement {
         }
 
         let colors = self.style.effective_theme(cx).colors();
-        let border_color = colors.border;
+        // Themes that hide UI borders leave HTML tables without grid lines.
+        let border_color = [colors.border, colors.border_variant]
+            .into_iter()
+            .find(|color| color.a > 0.1)
+            .unwrap_or_else(|| colors.text_muted.opacity(0.25));
         let header_background = colors.title_bar_background;
         let alternating_row_background = colors.panel_background;
         let total_rows = table.header.len() + table.body.len();
