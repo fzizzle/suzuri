@@ -195,6 +195,29 @@ async fn a_note_gets_another_encoding(cx: &mut TestAppContext) {
     }
 }
 
+/// An agent writes a paragraph word by word into the file, and the page follows.
+#[gpui::test]
+async fn a_paragraph_that_grows_is_not_kept_again_and_again(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+    let store = Store::new(STORE.into());
+    let mut page = OLD.to_string();
+    for _ in 0..50 {
+        let new = format!("{} more\n", page.trim_end());
+        let kept = store.keep_before(fs, note, &page, &new, Why::GaveWay);
+        assert_eq!(kept.await.unwrap(), None);
+        store.take_in(fs, note, &new).await.unwrap();
+        page = new;
+    }
+    assert_eq!(kept_texts(fs).len(), 0);
+    // Of a number that is written on, the first one is something else.
+    let short = page.replace("First.", "Turns = 1");
+    let long = page.replace("First.", "Turns = 10");
+    let kept = store.keep_before(fs, note, &short, &long, Why::GaveWay);
+    kept.await.unwrap();
+    assert_eq!(kept_texts(fs), [short]);
+}
+
 #[gpui::test]
 async fn bytes_that_are_no_text_are_kept_as_they_are(cx: &mut TestAppContext) {
     let fs = disk(cx, OLD).await;

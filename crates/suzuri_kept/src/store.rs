@@ -412,7 +412,11 @@ impl Store {
         why: Why,
     ) -> Result<Option<Kept>> {
         let missing = join::gives_way(old, new);
-        if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
+        // An agent can write a paragraph word by word, and each time the page follows.
+        if missing.is_empty()
+            || join::only_extended(old, new, &missing)
+            || self.is_from_here(fs, note, old, new).await
+        {
             return Ok(None);
         }
         let texts = [old, new];
