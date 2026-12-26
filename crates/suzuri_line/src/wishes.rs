@@ -38,7 +38,14 @@ pub enum Light {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Contents,
+    Recent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deed {
+    List(List),
     Letters(Step),
     Width(Step),
     Light(Light),
@@ -272,7 +279,7 @@ pub static WISHES: &[Wish] = &[
         &["avancer"],
     ),
     wish(
-        Deed::Command("projects::OpenRecentFile"),
+        Deed::List(List::Recent),
         "shows the notes that were open lately",
         &["recent", "recent notes", "history"],
         &["recents", "notes recentes", "historique"],
@@ -338,7 +345,7 @@ pub static WISHES: &[Wish] = &[
         &["remplacer"],
     ),
     of_note(
-        Deed::Command("outline::Toggle"),
+        Deed::List(List::Contents),
         "shows the headings of this note",
         &["contents", "outline", "headings"],
         &["sommaire", "table matieres", "titres"],
@@ -442,7 +449,7 @@ pub fn read(
                 .iter()
                 .zip(&words)
                 .all(|(known, word)| match wish.deed {
-                    Deed::Command(_) => known == word,
+                    Deed::List(_) | Deed::Command(_) => known == word,
                     _ => root_key(known) == root_key(word),
                 })
     };
@@ -501,12 +508,13 @@ pub fn is_wish_or_prefix(typed: &str) -> bool {
             };
             if ends_space {
                 match wish.deed {
-                    Deed::Command(_) => word == last,
+                    Deed::List(_) | Deed::Command(_) => word == last,
                     _ => root_key(word) == root_key(last),
                 }
             } else {
                 word.starts_with(last.as_str())
-                    || (!matches!(wish.deed, Deed::Command(_)) && root_key(word) == root_key(last))
+                    || (!matches!(wish.deed, Deed::List(_) | Deed::Command(_))
+                        && root_key(word) == root_key(last))
             }
         })
     })
@@ -700,7 +708,7 @@ pub fn grant(
                 Some(true) => granted(Before::Cover(before)),
             }
         }
-        Deed::Uncover | Deed::Read(_) | Deed::Command(_) => Outcome::Nothing(""),
+        Deed::Uncover | Deed::Read(_) | Deed::List(_) | Deed::Command(_) => Outcome::Nothing(""),
     }
 }
 
