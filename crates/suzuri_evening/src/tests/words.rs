@@ -413,3 +413,17 @@ async fn words_stay_where_notes_open_at_their_top(cx: &mut TestAppContext) {
     assert!(!has_room(&note, cx));
     assert_eq!(note.update(cx, |note, cx| note.scroll_position(cx).y), 0.);
 }
+
+#[gpui::test]
+async fn a_move_for_the_words_is_cancelled_by_scrolling(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n\n".repeat(80);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 70.), window, cx);
+        assert!(!note.is_as_opened(cx));
+        let before = note.scroll_position(cx);
+        // Space for the words is made a frame after the line was measured.
+        crate::room::Moves::AsOpened.go_down(5., note, window, cx);
+        assert_eq!(note.scroll_position(cx), before);
+    });
+}
