@@ -49,11 +49,24 @@ gpui_platform = { workspace = true, features = ["test-support", "bench-support"]
 grammars.workspace = true
 imara-diff.workspace = true
 language = { workspace = true, features = ["test-support"] }
+markdown_export.workspace = true
+markdown_writing.workspace = true
 menu.workspace = true
 project = { workspace = true, features = ["test-support"] }
+search = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+suzuri_asked.workspace = true
+suzuri_clock.workspace = true
+suzuri_evening.workspace = true
+suzuri_lamp.workspace = true
 suzuri_line.workspace = true
+suzuri_lines.workspace = true
+suzuri_paper.workspace = true
+suzuri_recent_files.workspace = true
+suzuri_stand.workspace = true
+suzuri_study.workspace = true
+suzuri_voice_ui.workspace = true
 tempfile.workspace = true
 theme = { workspace = true, features = ["test-support"] }
 theme_settings.workspace = true
