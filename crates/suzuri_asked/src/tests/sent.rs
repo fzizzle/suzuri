@@ -439,6 +439,7 @@ fn a_percent_sign_of_a_number_or_of_words_is_sent() {
         r"$x = 20% \cdot y$ here.",
         r"$x = \text{20% acid} + y$ here.",
         r"$x = 20\% + y$ here.",
+        r"$x = 20\,%$ and $y = \SI{20}{%}$ here.",
         "It costs $5 at 20 % less in 2026, see $x$ and 7 % more.",
         "It costs \\$5, or 20 % less, with $x$.",
         "It costs $5, 20 % less, or $4.\nWith $x$ it is $3.",
@@ -554,7 +555,7 @@ fn a_path_of_code_and_an_address_without_its_scheme_stay_here() {
 fn code_in_a_sentence_is_sent_without_its_paths() {
     let line = "The function `len(xs)` counts, `x % 2 == 0` tests, `a[1](x)` calls and \
                 `/srv/secret/a.py`, `cd ~/secret`, `open(\"/srv/secret/b\")` and \
-                `secret/b.py` run, with $x$.";
+                `secret/b.py` run, `$HOME/secret/c` too, with $x$.";
     let note = format!("{line}\n\nAs in:\n\n```python\nsecret = 1\n```\n\nThat is all.");
     let context = asked(&note, "x$", &[]).context;
     for wanted in [

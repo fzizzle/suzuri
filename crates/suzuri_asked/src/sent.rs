@@ -489,7 +489,10 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
             let is_of_number = text[range.start..at]
                 .trim_end_matches(' ')
                 .ends_with(|c: char| c.is_ascii_digit());
-            if is_of_words || (is_of_number && !has_words(&line[1..])) {
+            // Nothing stands behind it, as in `20\,%` and `\SI{20}{%}`.
+            let after = &line[1..];
+            let is_last = after.trim().is_empty() || (after.starts_with('}') && !braces.is_empty());
+            if is_of_words || is_last || (is_of_number && !has_words(after)) {
                 at += 1;
                 continue;
             }
@@ -683,7 +686,7 @@ fn begins_word(text: &str, at: usize) -> bool {
 /// `/srv/a.pdf` or `C:\a.pdf`. What ends the sentence is not part of it.
 fn length_of_address(rest: &str) -> Option<usize> {
     let first = rest.chars().next()?;
-    if !first.is_alphanumeric() && !matches!(first, '/' | '~' | '.' | '_') {
+    if !first.is_alphanumeric() && !matches!(first, '/' | '~' | '.' | '_' | '$') {
         return None;
     }
     let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
@@ -696,6 +699,7 @@ fn length_of_address(rest: &str) -> Option<usize> {
         || scheme.is_some_and(|end| word[end..].starts_with("://"))
         || word.strip_prefix("www.").is_some_and(has_name)
         || word.strip_prefix("~/").is_some_and(has_name)
+        || word.strip_prefix("$HOME/").is_some_and(has_name)
         // One slash alone may be meant as "over", and so may two before units.
         || word.strip_prefix('/').is_some_and(|path| {
             path.split_once('/').is_some_and(|(folder, name)| has_name(folder) && has_name(name))
