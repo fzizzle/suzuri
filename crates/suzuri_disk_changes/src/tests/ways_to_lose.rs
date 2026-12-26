@@ -1728,3 +1728,57 @@ async fn a_deleted_note_put_back_during_the_question_is_left_alone(cx: &mut Test
     assert_eq!(file(&fs).await, "Returned.\n");
     assert!(versions(&cx).await.iter().any(|text| text == NOTE));
 }
+
+#[gpui::test]
+async fn a_kept_notice_for_another_note_can_be_dismissed(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write_elsewhere(&fs, "Shorter.\n", &cx).await;
+    wait(SETTLED, &cx);
+    let worktree_id = workspace.read_with(&cx, |workspace, cx| {
+        workspace
+            .project()
+            .read(cx)
+            .worktrees(cx)
+            .next()
+            .unwrap()
+            .read(cx)
+            .id()
+    });
+    workspace
+        .update_in(&mut cx, |workspace, window, cx| {
+            workspace.open_path((worktree_id, rel_path("data.txt")), None, true, window, cx)
+        })
+        .await
+        .unwrap();
+    draw(&mut cx);
+    assert!(cx.debug_bounds("suzuri-kept").is_some());
+    let dismiss = cx
+        .debug_bounds("dismiss-kept")
+        .expect("a way to put the line away");
+    cx.simulate_click(dismiss.center(), gpui::Modifiers::none());
+    draw(&mut cx);
+    assert!(cx.debug_bounds("suzuri-kept").is_none());
+    assert!(is_kept(fs.as_ref(), NOTE, &cx).await);
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        assert!(workspace.activate_item(&editor, true, true, window, cx));
+    });
+    draw(&mut cx);
+    assert!(cx.debug_bounds("suzuri-kept").is_some());
+}
+
+#[gpui::test]
+async fn a_returned_note_is_no_longer_reported_as_deleted(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    wait(SETTLED, &cx);
+    draw(&mut cx);
+    assert_eq!(kept_lines(&cx)[0].why(), Some(Why::Deleted));
+    assert!(cx.debug_bounds("deleted-elsewhere").is_some());
+    write_elsewhere(&fs, "Returned.\n", &cx).await;
+    wait(SETTLED, &cx);
+    draw(&mut cx);
+    assert_eq!(page(&editor, &cx), "Returned.\n");
+    assert!(cx.debug_bounds("deleted-elsewhere").is_none());
+    assert!(cx.debug_bounds("suzuri-kept").is_some());
+    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
+}

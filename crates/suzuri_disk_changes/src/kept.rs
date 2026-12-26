@@ -28,6 +28,8 @@ const COMES_TO_REST: Duration = Duration::from_secs(60);
 /// What was kept and is not told yet.
 pub(super) struct Lines {
     kept: Vec<Kept>,
+    /// Put aside in this window. Each is still shown on its own note.
+    dismissed_elsewhere: HashSet<PathBuf>,
     /// It is being found out whether these are on the page after all. By their paths.
     looked_at: HashMap<PathBuf, Task<()>>,
     reading: Option<Reading>,
@@ -143,6 +145,7 @@ impl Lines {
                         lines.kept.retain(|kept| !told.contains(kept));
                         for kept in told {
                             lines.looked_at.remove(&kept.path);
+                            lines.dismissed_elsewhere.remove(&kept.path);
                         }
                         let of_note = |note: &Path| lines.kept.iter().any(|kept| kept.note == note);
                         if !lines
@@ -175,6 +178,7 @@ impl Lines {
         }
         Self {
             kept: Vec::new(),
+            dismissed_elsewhere: HashSet::default(),
             looked_at: HashMap::default(),
             reading: None,
             were_read: HashMap::default(),
@@ -203,7 +207,8 @@ impl Lines {
             Some(kept) if !kept.is_empty() => kept,
             _ => self
                 .kept
-                .first()
+                .iter()
+                .find(|kept| !self.dismissed_elsewhere.contains(&kept.path))
                 .map_or_else(Vec::new, |kept| of(&kept.note)),
         }
     }
@@ -405,6 +410,8 @@ impl Keeper {
         let state = buffer.read(cx).file().map(|file| file.disk_state());
         if !state.is_some_and(|state| state.is_deleted()) {
             note.is_deleted_here = false;
+            self.look_at_lines(key, cx);
+            cx.notify();
             return;
         }
         let Some((path, (store, fs))) = note
@@ -539,7 +546,26 @@ impl Keeper {
                                 keeper.open_kept(line.clone(), window, cx)
                             })),
                     ),
-                ),
+                )
+                .when(in_front.as_ref() != Some(&first.note), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "dismiss-kept".into())
+                            .child(
+                                Button::new("dismiss-kept", "Dismiss")
+                                    .label_size(LabelSize::Small)
+                                    .on_click(cx.listener(|keeper, _, _, cx| {
+                                        let lines = &mut keeper.kept;
+                                        lines.reading = None;
+                                        lines.dismissed_elsewhere.extend(
+                                            lines.kept.iter().map(|kept| kept.path.clone()),
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                }),
         )
     }
 
@@ -780,7 +806,8 @@ fn message(why: Why, name: &str) -> String {
         Why::Undone => {
             format!("Undo also took something out of {name} that came from elsewhere. It is kept.")
         }
-        Why::Deleted => format!("{name} was deleted somewhere else. Its text is kept."),
+        // The file may already be back.
+        Why::Deleted => format!("Another version of {name} is kept."),
         Why::Replaced => {
             format!("There was one more version of {name} that is not on the page. It is kept.")
         }
@@ -800,4 +827,11 @@ fn message(why: Why, name: &str) -> String {
     letters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(letters).collect()
     })
+}
+
+#[test]
+fn a_kept_version_alone_does_not_say_the_file_is_still_deleted() {
+    let line = message(Why::Deleted, "this note");
+    assert!(line.contains("kept"));
+    assert!(!line.contains("deleted"));
 }
