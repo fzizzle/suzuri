@@ -403,6 +403,19 @@ fn a_value_in_the_note_answers() {
             "is $2^{x = 1}$",
         ),
         ("Here $a = 3$. Again $a = 3$.\n\n$$\ns = k a\n$$", "is $3$"),
+        // Neither a thin space nor a comma in brackets ends it.
+        (
+            "Then $a = \\frac{1}{E}\\,b$.\n\n$$\ns = k a\n$$",
+            "is $\\frac{1}{E}\\,\\beta$",
+        ),
+        (
+            "Then $a = \\langle 1, 2 \\rangle$, $b = 1$.\n\n$$\ns = k a\n$$",
+            "is $\\langle 1, 2 \\rangle$",
+        ),
+        (
+            "Then:\n\n$$\na = \\big\\langle 1,\\ 2 \\rangle,\\quad b = 1\n$$\n\n$$\ns = k a\n$$",
+            "is $\\big\\langle 1,\\ 2 \\rangle$",
+        ),
         // What is nearer counts, and words come first.
         (
             "Here $a = 3$.\n\n## Later\n\nNow $a = 4$.\n\n$$\ns = k a\n$$",
@@ -422,6 +435,8 @@ fn a_value_in_the_note_answers() {
     }
     for text in [
         "At $a = 3$ it stops.",
+        "On $a = 3, 4$ it stops.",
+        "Here $s\\,a = 3$.",
         "It stops for $b = 1$ and $a = 3$.",
         "Then $a = 3$ at the wall.",
         "If $a = 3$ it stops.",
