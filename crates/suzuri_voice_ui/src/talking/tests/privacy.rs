@@ -1,7 +1,7 @@
 //! Recognition can finish after the page changes, without another key.
 
 use super::*;
-use markdown_live_preview::reading::ToggleReadingMode;
+use markdown_live_preview::{LayerOwner, has_page_layer, reading::ToggleReadingMode};
 use pretty_assertions::assert_eq;
 use suzuri_voice::talk::Input;
 
@@ -44,6 +44,21 @@ async fn speech_without_a_cover_reaches_the_stand_in(cx: &mut TestAppContext) {
     let mut desk = listening(cx).await;
     finish_speaking(&mut desk);
     assert_eq!((desk.sessions(), desk.questions()), (1, 1));
+}
+
+#[gpui::test]
+async fn good_night_over_a_spoken_question(cx: &mut TestAppContext) {
+    let mut desk = listening(cx).await;
+    desk.cx.dispatch_action(suzuri_evening::GoodNight);
+    draw(desk.cx);
+    assert!(
+        desk.note
+            .read_with(desk.cx, |note, _| has_page_layer(note, LayerOwner::Evening))
+    );
+    finish_speaking(&mut desk);
+    assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+    desk.write("Why?");
+    assert_eq!(desk.sessions(), 0);
 }
 
 #[gpui::test]
