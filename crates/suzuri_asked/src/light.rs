@@ -21,6 +21,14 @@ use util::ResultExt as _;
 
 use crate::read::Sign;
 
+/// How far from a sign a click on it may be, if no other is about as near. It is in pixels of the
+/// layout, like the two after it.
+pub(crate) const NEAR: f32 = 6.;
+/// How much further away every other sign has to be.
+const CLEARLY: f32 = 1.;
+/// This near a click is on the sign, whatever is beside it.
+const ON_IT: f32 = 2.;
+
 /// A sign as it is lit on the page.
 #[derive(Clone, Debug)]
 pub(crate) struct Meant {
@@ -200,7 +208,7 @@ impl Cut {
     }
 
     /// The sign that is drawn at a place in the window, for a formula drawn in
-    /// `picture`.
+    /// `picture`, or else the one that is clearly the nearest to it.
     pub fn sign_at(
         &self,
         position: Point<Pixels>,
@@ -209,11 +217,13 @@ impl Cut {
     ) -> Option<&Sign> {
         let placed = Placed::new(&self.pieces, picture, scale);
         let position = position.map(|at| at.as_f32() * scale);
-        let around = 2. * scale;
-        self.pieces
-            .signs
-            .iter()
-            .filter_map(|piece| Some((placed.on_screen(piece.area), piece.mark?)))
+        let around = ON_IT * scale;
+        let signs = || {
+            let pieces = self.pieces.signs.iter();
+            pieces.map(|piece| (placed.on_screen(piece.area), piece.mark))
+        };
+        let on_it = signs()
+            .filter_map(|(bounds, mark)| Some((bounds, mark?)))
             .filter(|(bounds, _)| bounds.dilate(around).contains(&position))
             .min_by(|(a, _), (b, _)| {
                 let away = |bounds: &Bounds<f32>| {
@@ -221,8 +231,29 @@ impl Cut {
                     to.x * to.x + to.y * to.y
                 };
                 away(a).total_cmp(&away(b))
-            })
-            .and_then(|(_, mark)| self.signs.get(mark))
+            });
+        if let Some((_, mark)) = on_it {
+            return self.signs.get(mark);
+        }
+        // On a sign such as a bracket, which nothing is asked about. Around its ink there is a
+        // little air.
+        let is_on_ink = |bounds: Bounds<f32>| bounds.dilate(-scale).contains(&position);
+        if signs().any(|(bounds, mark)| mark.is_none() && is_on_ink(bounds)) {
+            return None;
+        }
+        let from_edge = |bounds: &Bounds<f32>| {
+            let x = (bounds.left() - position.x).max(position.x - bounds.right());
+            let y = (bounds.top() - position.y).max(position.y - bounds.bottom());
+            x.max(0.).hypot(y.max(0.)) / scale
+        };
+        let away = signs().filter_map(|(bounds, mark)| Some((from_edge(&bounds), mark?)));
+        let away = away.collect::<Vec<_>>();
+        let (nearest, mark) = *away.iter().min_by(|(a, _), (b, _)| a.total_cmp(b))?;
+        let mut others = away.iter().filter(|(_, other)| *other != mark);
+        let is_clear = others.all(|(other, _)| *other >= nearest + CLEARLY);
+        (nearest <= NEAR && is_clear)
+            .then(|| self.signs.get(mark))
+            .flatten()
     }
 
     /// A formula in the text with one sign lit, or `None` without that sign.

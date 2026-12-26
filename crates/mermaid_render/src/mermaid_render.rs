@@ -46,6 +46,10 @@ impl MermaidTheme {
         }
         fonts.push("sans-serif");
 
+        // A theme can hide the borders of the panes, but a box needs its edge. Merman lifts only
+        // colors that nothing shows through.
+        let border = self.background.blend(self.surface).blend(self.border);
+
         let document = serde_json::json!({
             "schema_version": 2,
             "seed": {
@@ -59,7 +63,7 @@ impl MermaidTheme {
             "roles": {
                 "surface.node": self.surface,
                 "surface.container": self.container,
-                "stroke.border": self.border,
+                "stroke.border": border,
                 "text.primary": self.text,
             },
             "typography": {
@@ -164,6 +168,60 @@ mod tests {
                 "expected a cycle-related error, got: {message}"
             );
         }
+    }
+
+    /// Somebody who wants no lines around the panes gives the theme a border that is not there.
+    #[test]
+    fn boxes_have_an_edge_without_a_border_in_the_theme() {
+        use gpui::{rgb, rgba};
+        for (dark_mode, background, surface, text) in [
+            (true, 0x1b1c26, 0x161720, 0xffffff),
+            (false, 0xf0f0f8, 0xe6e6f0, 0x151520),
+        ] {
+            for border in [0x00000000, 0x80808010] {
+                let theme = MermaidTheme {
+                    dark_mode,
+                    background: rgb(background).into(),
+                    surface: rgb(surface).into(),
+                    container: rgb(surface).into(),
+                    border: rgba(border).into(),
+                    text: rgb(text).into(),
+                    ..MermaidTheme::default()
+                };
+                for (source, class) in [
+                    ("sequenceDiagram\n  Pump->>Tank: fill", ".actor{"),
+                    ("flowchart TD\n  A[Pump] --> B[Tank]", ".node path{"),
+                ] {
+                    let svg = render_to_svg(source, &theme, &svg_renderer()).expect("it is drawn");
+                    let (_, style) = svg.split_once(class).expect("boxes have a style");
+                    let (_, edge) = style.split_once("stroke:").expect("they have an edge");
+                    let edge = edge.split(';').next().expect("a color");
+                    let said = format!("{class} {dark_mode} {border:08x}: {edge}");
+                    let edge = u32::from_str_radix(edge.trim_start_matches('#'), 16);
+                    let edge = edge.ok().filter(|edge| *edge <= 0xffffff).expect(&said);
+                    for ground in [background, surface] {
+                        assert!(contrast(edge, ground) > 2.9, "{said}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// As WCAG has it, from 1 to 21.
+    fn contrast(a: u32, b: u32) -> f32 {
+        let light = |color: u32| {
+            let part = |shift: u32| {
+                let part = ((color >> shift) & 0xff) as f32 / 255.;
+                if part <= 0.03928 {
+                    part / 12.92
+                } else {
+                    ((part + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        };
+        let (a, b) = (light(a), light(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     fn svg_renderer() -> SvgRenderer {

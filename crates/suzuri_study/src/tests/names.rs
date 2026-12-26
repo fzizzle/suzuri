@@ -59,14 +59,73 @@ const BEAM_NAMES: &str = r#"{"study": 1, "list": [
 ], "rows": []}"#;
 
 impl Desk<'_> {
-    /// The hairlines that are drawn, in pixels of the screen.
-    fn hairlines(&mut self) -> Vec<(Vec<Point<f32>>, Hsla)> {
+    /// The pieces of the hairlines that are drawn, in pixels of the screen. The pieces of one
+    /// line come one after the other.
+    fn pieces_of_hairlines(&mut self) -> Vec<(Vec<Point<f32>>, Hsla)> {
         let drawn = self.drawn().into_iter();
         let lines = drawn.filter_map(|stroke| match stroke {
             Stroke::Line { points, color } => Some((points, color)),
             _ => None,
         });
         lines.collect()
+    }
+
+    /// The hairlines as if they went on behind the lines of text that they go across.
+    fn hairlines(&mut self) -> Vec<(Vec<Point<f32>>, Hsla)> {
+        let mut lines: Vec<(Vec<Point<f32>>, Hsla)> = Vec::new();
+        for (points, color) in self.pieces_of_hairlines() {
+            match lines.last_mut() {
+                Some((line, of_line)) if *of_line == color => line.extend(points),
+                _ => lines.push((points, color)),
+            }
+        }
+        lines
+    }
+
+    /// No hairline runs through these letters, and each has a piece at its sign and one at its
+    /// name, which stand over each other. Gives back how many lines go across letters.
+    fn assert_no_line_is_in_letters(&mut self, letters: &[Bounds<f32>], said: &str) -> usize {
+        let unit = self.unit();
+        let scale = self.cx.update(|window, _| window.scale_factor());
+        let on_screen = |name: Bounds<Pixels>| name.map(|value| value.as_f32() * scale);
+        let names = self.named_at().into_iter().map(on_screen);
+        let names = names.collect::<Vec<_>>();
+        let long = |line: &[Point<f32>]| {
+            let long = |ends: &[Point<f32>]| (ends[1].x - ends[0].x).hypot(ends[1].y - ends[0].y);
+            line.windows(2).map(long).sum::<f32>()
+        };
+        let is_in = |line: &[Point<f32>], text: &Bounds<f32>| {
+            line.windows(2).any(|ends| {
+                let steps = 1 + long(ends) as usize;
+                let at = |step: usize| ends[0] + (ends[1] - ends[0]) * (step as f32 / steps as f32);
+                (0..=steps).any(|step| text.contains(&at(step)))
+            })
+        };
+        let pieces = self.pieces_of_hairlines();
+        for (piece, _) in &pieces {
+            for text in letters {
+                assert!(!is_in(piece, text), "{said}: {piece:?} is in {text:?}");
+            }
+        }
+        for name in &names {
+            let is_at_it = |(piece, _): &&(Vec<Point<f32>>, Hsla)| {
+                piece.last().is_some_and(|end| {
+                    let away = (name.top() - end.y).max(end.y - name.bottom());
+                    (name.left()..name.right()).contains(&end.x) && away < 7. * unit
+                })
+            };
+            let piece = pieces.iter().find(is_at_it);
+            let seen = piece.map(|(piece, _)| long(piece));
+            assert!(
+                seen.is_some_and(|long| long >= 3.5 * unit),
+                "{said}: {seen:?} of a line is to be seen at {name:?}: {pieces:?}"
+            );
+        }
+        let lines = self.hairlines();
+        assert_eq!(lines.len(), names.len(), "{said}");
+        let is_cut =
+            |(line, _): &&(Vec<Point<f32>>, Hsla)| letters.iter().any(|text| is_in(line, text));
+        lines.iter().filter(is_cut).count()
     }
 
     /// The ink of the signs of a formula, as the page has it.
@@ -1206,11 +1265,55 @@ async fn a_heading_that_no_name_lies_on_stays(cx: &mut TestAppContext) {
         assert_eq!(seen.0, seen.1, "{said}");
         if !names.iter().any(is_on_it) {
             assert!(0. < seen.0 && seen.0 < 0.6, "it is dimmed: {said}");
+            assert!(desk.assert_no_line_is_in_letters(&[letters], &said) > 0);
             crossed += 1;
         }
         desk.look_away();
     }
     assert!(crossed > 1, "{crossed}");
+}
+
+/// The hairlines stop before a line of text that stays between a row and its names, and go on
+/// after it.
+#[gpui::test]
+async fn no_hairline_runs_through_a_word(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, PARTS, Some(PARTS_NAMES)).await;
+    let texts = [
+        &PARTS_WORDS[..],
+        &[
+            "1. The walls",
+            "2. The bent shape",
+            "It lies on two walls.",
+            "And here it ends.",
+        ],
+    ]
+    .concat();
+    let mut crossed = 0;
+    for is_book in [false, true] {
+        desk.set_like_a_book(is_book);
+        for (width, text_sizes) in [(1252., [19., 24.]), (700., [16., 19.])] {
+            for text_size in text_sizes {
+                desk.cx.simulate_resize(size(px(width), px(1500.)));
+                desk.set_text_size(text_size);
+                let scale = desk.cx.update(|window, _| window.scale_factor());
+                let rows = texts.iter().flat_map(|text| desk.words(text));
+                let rows = rows.collect::<Vec<_>>();
+                for looked_at in 0..4 {
+                    desk.look_at(looked_at);
+                    let mut left = rows.clone();
+                    left.retain(|row| desk.seen_of(*row).0 > 0.);
+                    let letters = left.into_iter().map(|row| {
+                        crate::names::letters_of(row.map(|value| value.as_f32() * scale))
+                    });
+                    let letters = letters.collect::<Vec<_>>();
+                    let said = format!("{is_book} {width} {text_size}, look at {looked_at}");
+                    crossed += desk.assert_no_line_is_in_letters(&letters, &said);
+                    desk.look_away();
+                }
+            }
+        }
+    }
+    assert!(crossed > 20, "{crossed}");
 }
 
 /// Where the room above is too low for names with their values under them, they stand there in one

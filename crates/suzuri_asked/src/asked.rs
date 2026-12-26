@@ -39,7 +39,7 @@ use crate::{
     agent::{AgentQuestion, AgentReply, answerer, trouble_now},
     footnote::{self, Spot},
     keep::{Entry, FileStep},
-    light::{Cut, Meant, cut, marks, marks_on_page},
+    light::{Cut, Meant, NEAR, cut, marks, marks_on_page},
     motion::Tween,
     page::{Line, anchor, formula_in_text, line_at, line_of, lines_in_sight, thing_in},
     read::{Answer, Reading, Reply, Row, Sign},
@@ -1920,10 +1920,8 @@ impl NoteAsked {
             return;
         }
         let position = event.position;
-        let is_on_formula = formulas_on_page(&editor, cx)
-            .iter()
-            .any(|formula| formula.picture.contains(&position));
-        if !is_on_formula && !is_on_dollars(&editor, position, cx) {
+        let is_at_formula = formula_near(&editor, position, NEAR, cx).is_some();
+        if !is_at_formula && !is_on_dollars(&editor, position, cx) {
             return;
         }
         // The second half of a double click is not a request to close.
@@ -1950,9 +1948,15 @@ impl NoteAsked {
         };
         let scale = window.scale_factor();
         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
-        let drawn = formulas_on_page(&editor, cx)
-            .into_iter()
-            .find(|formula| formula.picture.contains(&position));
+        let mut in_text = None;
+        let mut drawn = formula_near(&editor, position, 0., cx);
+        if drawn.is_none() {
+            in_text = self.formula_in_text_at(&reading, &editor, position, window, cx);
+            // The picture of a formula ends where its signs do, and a click may be a little off.
+            if in_text.is_none() {
+                drawn = formula_near(&editor, position, NEAR, cx);
+            }
+        }
         let (marks, source, style, picture) = if let Some(drawn) = drawn {
             let range =
                 drawn.range.start.to_offset(&snapshot).0..drawn.range.end.to_offset(&snapshot).0;
@@ -1963,19 +1967,7 @@ impl NoteAsked {
             let marks = marks_on_page(&reading.study.formulas[formula], &drawn, &signs);
             (marks, drawn.source, MathStyle::Display, drawn.picture)
         } else {
-            let lines = lines_in_sight(&reading, &editor, cx);
-            let on_line = lines
-                .iter()
-                .filter(|(_, bounds)| (bounds.top()..bounds.bottom()).contains(&position.y))
-                .flat_map(|(line, _)| &line.signs)
-                .filter_map(|sign| reading.formula_in(&sign.range))
-                .collect::<HashSet<_>>();
-            let found = on_line.into_iter().find_map(|formula| {
-                let read = &reading.study.formulas[formula];
-                let picture = formula_in_text(&editor, &read.range, window, cx)?;
-                (!read.display && picture.contains(&position)).then_some((formula, picture))
-            });
-            let Some((formula, picture)) = found else {
+            let Some((formula, picture)) = in_text else {
                 return;
             };
             let source = SharedString::from(reading.study.formulas[formula].source.clone());
@@ -2010,6 +2002,29 @@ impl NoteAsked {
         }));
     }
 
+    /// The formula in the text that is drawn at a place, and where it is.
+    fn formula_in_text_at(
+        &self,
+        reading: &Reading,
+        editor: &Entity<Editor>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<(usize, Bounds<Pixels>)> {
+        let lines = lines_in_sight(reading, editor, cx);
+        let on_line = lines
+            .iter()
+            .filter(|(_, bounds)| (bounds.top()..bounds.bottom()).contains(&position.y))
+            .flat_map(|(line, _)| &line.signs)
+            .filter_map(|sign| reading.formula_in(&sign.range))
+            .collect::<HashSet<_>>();
+        on_line.into_iter().find_map(|formula| {
+            let read = &reading.study.formulas[formula];
+            let picture = formula_in_text(editor, &read.range, window, cx)?;
+            (!read.display && picture.contains(&position)).then_some((formula, picture))
+        })
+    }
+
     fn ask_for(
         &mut self,
         reading: Rc<Reading>,
@@ -2040,6 +2055,22 @@ impl NoteAsked {
 
 /// How long the thread takes to the place that says it and back.
 pub(crate) const THREAD: Duration = Duration::from_millis(480);
+
+/// The formula on lines of its own whose picture is at a place, or not further from it than `away`.
+fn formula_near(
+    editor: &Entity<Editor>,
+    position: Point<Pixels>,
+    away: f32,
+    cx: &App,
+) -> Option<FormulaOnPage> {
+    let mut formulas = formulas_on_page(editor, cx);
+    let near = |away: f32| {
+        let mut formulas = formulas.iter();
+        formulas.position(|formula| formula.picture.dilate(px(away)).contains(&position))
+    };
+    let found = near(0.).or_else(|| near(away))?;
+    Some(formulas.swap_remove(found))
+}
 
 /// Whether the text under the pointer has formulas in it at all. Asked before
 /// the note is read for a click.
