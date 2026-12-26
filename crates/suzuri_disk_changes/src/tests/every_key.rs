@@ -516,6 +516,40 @@ async fn keys_stay_in_a_property(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn tab_after_the_last_cell_and_undo_return_to_the_table(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = "Force $F = 6$ here.\n\n| x | y |\n| --- | --- |\n| 7 | 8 |\n\nEnd\n";
+    let mut desk = open(note, cx).await;
+    let six = note.find('6').expect("value");
+    desk.select(&[six..six]);
+    desk.click("mdlp-cell-0-0");
+    desk.one_key("tab");
+    assert_eq!(desk.look().field.expect("second cell").0, "8");
+    desk.one_key("a");
+    desk.one_key("tab");
+    assert_eq!(desk.look().field.expect("first new cell").0, "");
+    desk.one_key("ctrl-z");
+    let after = desk.look();
+    assert_eq!(after.text, note.replace(" 8 |", " 8a |"));
+    assert_eq!(after.field.expect("previous cell").0, "8a");
+
+    desk.one_key("tab");
+    desk.pause(150);
+    desk.one_key("9");
+    desk.one_key("tab");
+    desk.pause(150);
+    desk.one_key("1");
+    desk.one_key("0");
+    desk.one_key("enter");
+    desk.pause(150);
+    desk.one_key("z");
+    assert_eq!(
+        desk.look().text,
+        note.replace(" 8 |\n\n", " 8a |\n| 9 | 10 |\nz\n")
+    );
+}
+
+#[gpui::test]
 async fn shift_tab_goes_back_through_a_table(cx: &mut TestAppContext) {
     init(false, cx);
     let mut desk = open(FIELDS, cx).await;
