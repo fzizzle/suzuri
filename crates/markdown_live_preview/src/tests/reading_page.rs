@@ -475,3 +475,45 @@ async fn test_a_formula_in_a_highlight_has_highlight_behind_it(cx: &mut TestAppC
         toggle(&mut cx);
     }
 }
+
+/// Words and formulas of one row have a band of one height behind them, also where a fraction
+/// has made the row taller.
+#[gpui::test]
+async fn test_the_highlight_is_as_tall_behind_a_formula_as_behind_words(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(
+        "ˇtop\n\n==some $x$ words $\\frac{\\frac{a}{b}}{\\frac{c}{d}}$ end==\n\n==short $y$ row==\n",
+    );
+    cx.executor().run_until_parked();
+    for look in ["writing", "reading"] {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+        let bands = cx.update(|window, cx| {
+            let mark = cell_text::mark_background(cx);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background.as_solid() == Some(mark))
+                .map(|quad| {
+                    let top = quad.bounds.origin.y.0 as f32 / scale;
+                    (top, top + quad.bounds.size.height.0 as f32 / scale)
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(bands.len(), 8, "{look}: {bands:?}");
+        for (top, bottom) in &bands {
+            let is_like_its_row = bands
+                .iter()
+                .filter(|(other_top, other_bottom)| other_top < bottom && top < other_bottom)
+                .all(|(other_top, other_bottom)| {
+                    (top - other_top).abs() < 1. && (bottom - other_bottom).abs() < 1.
+                });
+            assert!(is_like_its_row, "{look}: {top}..{bottom} in {bands:?}");
+        }
+        toggle(&mut cx);
+    }
+}

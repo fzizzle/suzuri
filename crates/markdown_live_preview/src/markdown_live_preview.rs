@@ -5741,7 +5741,7 @@ fn fold_placeholder(
                         source: source.clone(),
                         style,
                     };
-                    match cx
+                    let drawn = match cx
                         .try_global::<MathCache>()
                         .and_then(|cache| cache.entries.get(&key))
                     {
@@ -5764,9 +5764,6 @@ fn fold_placeholder(
                             );
                             let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
                             let selector = formula.selector();
-                            let mark_height =
-                                (font_size * look.line_height(cx)).max(layout.element_height());
-                            let mark_top = (layout.element_height() - mark_height) / 2.;
                             div()
                                 .relative()
                                 .h(layout.element_height())
@@ -5776,17 +5773,6 @@ fn fold_placeholder(
                                 .on_children_prepainted(formula.follow())
                                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                     formula.aim(&editor, &range, event, window, cx)
-                                })
-                                .when(is_marked, |this| {
-                                    this.child(
-                                        div()
-                                            .absolute()
-                                            .left_0()
-                                            .right_0()
-                                            .top(mark_top)
-                                            .h(mark_height)
-                                            .bg(cell_text::mark_background(cx)),
-                                    )
                                 })
                                 .child(
                                     ink.element(text_color, cx)
@@ -5811,19 +5797,18 @@ fn fold_placeholder(
                         // formula that does not parse — fall back to the LaTeX
                         // source, so the text never disappears out from under
                         // the user.
-                        entry => {
-                            let fallback =
-                                math_source_fallback(fold_id, source, entry, font_size, look, cx);
-                            if is_marked {
-                                div()
-                                    .bg(cell_text::mark_background(cx))
-                                    .child(fallback)
-                                    .into_any_element()
-                            } else {
-                                fallback
-                            }
-                        }
+                        entry => math_source_fallback(fold_id, source, entry, font_size, look, cx),
+                    };
+                    if !is_marked {
+                        return drawn;
                     }
+                    // The editor lays this out in the height of its row, which a fraction further
+                    // on can have made taller. The words beside it are marked as high.
+                    h_flex()
+                        .h_full()
+                        .bg(cell_text::mark_background(cx))
+                        .child(div().flex_none().child(drawn))
+                        .into_any_element()
                 })
                 .into_any_element()
             })
