@@ -47,6 +47,29 @@ pub(crate) fn space_rows(node: &mut ParseNode) {
     for child in crate::font_spacing::children(node) {
         space_rows(child);
     }
+    // The parser switches off both outside gaps for a matrix. Keep its
+    // column spacing, but leave a little room inside each delimiter.
+    if let ParseNode::LeftRight {
+        body, left, right, ..
+    } = node
+        && left != "."
+        && right != "."
+        && let [
+            ParseNode::Array {
+                cols: Some(columns),
+                hskip_before_and_after: padding @ Some(false),
+                col_separation_type: None,
+                ..
+            },
+        ] = body.as_mut_slice()
+        && let Some(first) = columns.first_mut()
+    {
+        *padding = Some(true);
+        first.pregap = Some(0.23);
+        if let Some(last) = columns.last_mut() {
+            last.postgap = Some(0.23);
+        }
+    }
     if !matches!(node, ParseNode::Array { body, .. } if body.len() > 1) {
         return;
     }
@@ -305,6 +328,30 @@ mod tests {
     }
 
     #[test]
+    fn matrix_entries_clear_both_brackets() {
+        for kind in ["pmatrix", "bmatrix"] {
+            let source = format!(r"\begin{{{kind}}} -8 & 3t \\ -5 & 2k \end{{{kind}}}");
+            let pieces = crate::cut(&source, MathStyle::Display, &MathTheme::default(), &[])
+                .expect("matrix");
+            let mut ink = pieces
+                .signs
+                .iter()
+                .map(|sign| sign.area)
+                .collect::<Vec<_>>();
+            ink.sort_by(|a, b| a.left_em.total_cmp(&b.left_em));
+            let (left, rest) = ink.split_first().expect("left bracket");
+            let (right, entries) = rest.split_last().expect("right bracket");
+            // Each ink box already includes the margin of the sign on both sides.
+            for entry in entries {
+                assert!(
+                    entry.left_em - left.right_em >= 0.1 && right.left_em - entry.right_em >= 0.1,
+                    "{kind}: {left:?} {entry:?} {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn low_rows_keep_their_spacing() {
         for source in [
             r"\begin{aligned} a &= x \\ &= y \end{aligned}",
@@ -420,10 +467,10 @@ mod tests {
             ),
             (
                 r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
-                3.5213,
+                3.5213 + 2. * 0.23,
                 1.45,
                 0.95003,
-                8611,
+                8652,
             ),
             (
                 r"\begin{aligned} a &= b \\ &= c \end{aligned}",
