@@ -95,7 +95,7 @@ use sum_tree::Bias;
 use text::{BufferId, ToPoint as _};
 use theme::{ActiveTheme, Appearance, PlayerColor};
 use theme_settings::BufferLineHeight;
-use ui::utils::ensure_minimum_contrast;
+use ui::utils::{calculate_contrast_ratio, ensure_minimum_contrast};
 use ui::{ButtonLike, POPOVER_Y_PADDING, Tooltip, prelude::*, scrollbars::ShowScrollbar};
 use unicode_segmentation::UnicodeSegmentation;
 use util::{ResultExt, debug_panic};
@@ -8067,6 +8067,34 @@ impl fmt::Debug for LineFragment {
     }
 }
 
+/// SUZURI: How words are made readable on a selection or a match.
+#[derive(Clone, Copy)]
+struct MinContrast {
+    value: f32,
+    /// The color of the text around them.
+    ink: Hsla,
+}
+
+impl MinContrast {
+    /// On a ground of middle lightness, words that are made lighter until they have the contrast can
+    /// be read less than before, and less than the ink of the text.
+    fn apply(self, color: Hsla, ground: Hsla) -> Hsla {
+        const GOOD: f32 = 4.5;
+        let adjusted = ensure_minimum_contrast(color, ground, self.value);
+        let contrast = |color| calculate_contrast_ratio(color, ground);
+        if adjusted == color || contrast(adjusted) >= GOOD {
+            return adjusted;
+        }
+        [color, self.ink].into_iter().fold(adjusted, |best, other| {
+            if contrast(other) > contrast(best) {
+                other
+            } else {
+                best
+            }
+        })
+    }
+}
+
 impl LineWithInvisibles {
     fn from_chunks<'a, 'style>(
         chunks: impl Iterator<Item = HighlightedChunk<'a>>,
@@ -8102,7 +8130,11 @@ impl LineWithInvisibles {
         let mut line_height = text_style.line_height_in_pixels(window.rem_size());
         // SUZURI: See `row_baseline`.
         let mut baseline = RowBaseline::new(text_style, font_size, window);
-        let min_contrast = EditorSettings::get_global(cx).minimum_contrast_for_highlights;
+        // SUZURI
+        let min_contrast = MinContrast {
+            value: EditorSettings::get_global(cx).minimum_contrast_for_highlights,
+            ink: text_style.color,
+        };
 
         let ellipsis = SharedString::from("⋯");
 
@@ -8394,7 +8426,7 @@ impl LineWithInvisibles {
     fn split_runs_by_bg_segments(
         text_runs: &[TextRun],
         bg_segments: &[(Range<DisplayPoint>, Hsla)],
-        min_contrast: f32,
+        min_contrast: MinContrast, // SUZURI
         start_col_offset: usize,
     ) -> Vec<TextRun> {
         let mut output_runs: Vec<TextRun> = Vec::with_capacity(text_runs.len());
@@ -8432,8 +8464,8 @@ impl LineWithInvisibles {
                 }
                 let segment_slice_end_col = segment_end_col.min(run_end_col);
                 if segment_slice_end_col > cursor_col {
-                    let new_text_color =
-                        ensure_minimum_contrast(text_run.color, *segment_color, min_contrast);
+                    // SUZURI
+                    let new_text_color = min_contrast.apply(text_run.color, *segment_color);
                     output_runs.push(TextRun {
                         len: segment_slice_end_col - cursor_col,
                         font: text_run.font.clone(),
@@ -15240,6 +15272,11 @@ mod tests {
         let min_contrast = 45.0;
         let adjusted_bg1 = ensure_minimum_contrast(text_color, bg_1, min_contrast);
         let adjusted_bg2 = ensure_minimum_contrast(text_color, bg_2, min_contrast);
+        // SUZURI
+        let min_contrast = MinContrast {
+            value: min_contrast,
+            ink: text_color,
+        };
 
         // Case A: single run; disjoint segments inside the run
         {
@@ -15352,6 +15389,31 @@ mod tests {
             assert_eq!(out[1].color, adjusted_bg2);
             assert_eq!(out[2].color, text_color);
             assert_eq!(out[3].color, adjusted_bg1);
+        }
+    }
+
+    // SUZURI: Dark words on a selection of middle lightness were made pale.
+    #[test]
+    fn test_selected_words_are_as_readable_as_the_ink_of_the_page() {
+        let color = |hex: u32| Hsla::from(gpui::rgb(hex));
+        let ink = color(0x141423);
+        let link = color(0x7058d2);
+        let selection = color(0x807db5);
+        let runs = [generate_test_run(5, ink), generate_test_run(4, link)];
+        let whole_line = DisplayPoint::new(DisplayRow(0), 0)..DisplayPoint::new(DisplayRow(0), 9);
+        let selected = LineWithInvisibles::split_runs_by_bg_segments(
+            &runs,
+            &[(whole_line, selection)],
+            MinContrast { value: 45., ink },
+            0,
+        );
+        for run in selected {
+            let contrast = ui::utils::calculate_contrast_ratio(run.color, selection);
+            assert!(
+                contrast >= 4.5,
+                "{:?} has a contrast of {contrast}",
+                run.color
+            );
         }
     }
 
