@@ -226,8 +226,8 @@ async fn test_a_task_box_has_one_clear_frame_in_every_theme(cx: &mut TestAppCont
             let frames = quads
                 .iter()
                 .filter(|quad| {
-                    let width = quad.bounds.size.width.0 as f32 / scale;
-                    let height = quad.bounds.size.height.0 as f32 / scale;
+                    let width = quad.bounds.size.width.0 / scale;
+                    let height = quad.bounds.size.height.0 / scale;
                     quad.border_widths.left > gpui::ScaledPixels(0.)
                         && (12.0..=20.0).contains(&width)
                         && (width - height).abs() < 1.
@@ -359,9 +359,9 @@ async fn test_an_empty_task_box_is_visible_and_uncut_on_a_light_page(cx: &mut Te
     let box_quad = quads
         .iter()
         .find(|quad| {
-            let top = f32::from(quad.bounds.origin.y.0 as f32) / scale;
-            let height = f32::from(quad.bounds.size.height.0 as f32) / scale;
-            let width = f32::from(quad.bounds.size.width.0 as f32) / scale;
+            let top = quad.bounds.origin.y.0 / scale;
+            let height = quad.bounds.size.height.0 / scale;
+            let width = quad.bounds.size.width.0 / scale;
             quad.border_widths.left > gpui::ScaledPixels(0.)
                 && top >= f32::from(title.bottom()) - 4.
                 && top <= f32::from(callout.bottom())
@@ -370,7 +370,7 @@ async fn test_an_empty_task_box_is_visible_and_uncut_on_a_light_page(cx: &mut Te
         })
         .expect("the task box border is painted");
 
-    let left_edge = box_quad.bounds.origin.x.0 as f32 / scale;
+    let left_edge = box_quad.bounds.origin.x.0 / scale;
     assert!(
         left_edge >= f32::from(callout.origin.x),
         "the task box overflows the left edge of the Todo box: {left_edge} < {:?}",
@@ -546,8 +546,8 @@ async fn test_the_highlight_is_as_tall_behind_a_formula_as_behind_words(cx: &mut
                 .iter()
                 .filter(|quad| quad.background.as_solid() == Some(mark))
                 .map(|quad| {
-                    let top = quad.bounds.origin.y.0 as f32 / scale;
-                    (top, top + quad.bounds.size.height.0 as f32 / scale)
+                    let top = quad.bounds.origin.y.0 / scale;
+                    (top, top + quad.bounds.size.height.0 / scale)
                 })
                 .collect::<Vec<_>>()
         });

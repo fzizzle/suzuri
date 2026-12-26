@@ -67,7 +67,7 @@ fn every_cell_is_read_as_it_is_written() {
                 }
             }
             // Without spaces a dollar alone is not clear.
-            if [first, second].iter().any(|cell| *cell == "$") {
+            if [first, second].contains(&"$") {
                 continue;
             }
             let row = format!("|{first}|{second}|");
