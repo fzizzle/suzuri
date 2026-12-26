@@ -839,7 +839,8 @@ impl NoteAsked {
         for pressed in waiting {
             match pressed {
                 Pressed::Turn(by) => self.turn(by, window, cx),
-                Pressed::Confirm => self.confirm(window, cx),
+                Pressed::Confirm if window.is_window_active() => self.confirm(window, cx),
+                Pressed::Confirm => {}
             }
         }
     }
@@ -1165,8 +1166,8 @@ impl NoteAsked {
         self.show(Stage::Agent(answer), words, Some(line), cx);
     }
 
-    /// Asks the agent if Enter `said_yes`, and otherwise only offers it. What it said before is there
-    /// at once. This is the one place from which a part of a note is sent.
+    /// Only Enter in the active window or a click on the offer says yes.
+    /// This is the one place from which a part of a note is sent.
     fn ask_agent(&mut self, said_yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
             return;
@@ -1174,10 +1175,6 @@ impl NoteAsked {
         let Some(answerer) = answerer(editor.read(cx), cx) else {
             return;
         };
-        // The click that asks can also be the one that brings the window to the front.
-        if said_yes && !window.is_window_active() {
-            return;
-        }
         if question.is_stale {
             self.show(Stage::Silent, OLD_NOTE.into(), None, cx);
             return;
