@@ -794,6 +794,31 @@ async fn test_no_other_key_leads_out_of_the_exam(cx: &mut TestAppContext) {
     assert!(!note.read_with(cx, |note, _| is_reading(note)));
 }
 
+/// There is no place to type an answer, and Space between two words does not go on.
+#[gpui::test]
+async fn test_who_types_an_answer_stays_at_the_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let first = page(&note, cx);
+    assert!(!is_drawn(LINE, cx));
+    for word in ["x", "is", "2"] {
+        cx.simulate_input(word);
+        draw(cx);
+        assert!(is_drawn(LINE, cx));
+        wait(Duration::from_millis(300), cx);
+        tap("space", cx);
+        assert_eq!(page(&note, cx), first);
+        assert!(is_drawn(LINE, cx));
+    }
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+
+    wait(Duration::from_secs(2), cx);
+    tap("space", cx);
+    assert_ne!(page(&note, cx), first, "nobody types any more");
+    assert!(!is_drawn(LINE, cx));
+}
+
 /// A page that was turned covers what belongs to its other screens. That is not a cover for the
 /// next question.
 #[gpui::test]
