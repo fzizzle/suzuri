@@ -357,10 +357,10 @@ async fn test_escape_lets_go_last(cx: &mut TestAppContext) {
     assert!(!other.is_open.get());
     assert_chosen(&mut vault, Some(ROWS[1]));
     press(&mut vault, "escape");
-    assert_chosen(&mut vault, Some(ROWS[1]));
-    assert!(!has_sheet(&mut vault));
-    press(&mut vault, "escape");
     assert_chosen(&mut vault, None);
+    assert!(has_sheet(&mut vault), "nothing is uncovered");
+    press(&mut vault, "escape");
+    assert!(!has_sheet(&mut vault));
 }
 
 #[gpui::test]
@@ -1052,4 +1052,54 @@ async fn test_tab_chooses_either_end_of_the_visible_rows(cx: &mut TestAppContext
     press(&mut vault, "end");
     press(&mut vault, "tab");
     assert_chosen(&mut vault, Some("u = v"));
+}
+
+#[gpui::test]
+async fn test_tab_where_there_is_little_to_choose(cx: &mut TestAppContext) {
+    let plain = "Only words.\n\nAnd more of them.\n";
+    let folded = "First words.\n\n> [!note]- Folded\n> Here $a = 1$ is.\n\nThen $b = 2$ is.\n";
+    let files = [("Plain.md", plain), ("Folded.md", folded)];
+    let mut vault = read(cx, &files, "Plain.md").await;
+    switch(&mut vault);
+    press(&mut vault, "tab");
+    press(&mut vault, "shift-tab");
+    assert_chosen(&mut vault, None);
+    let text = active(&mut vault).read_with(vault.cx, |note, cx| note.text(cx));
+    assert_eq!(text, plain);
+
+    let path = vault.folder.join("Folded.md");
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, Default::default(), window, cx)
+        })
+        .await
+        .expect("it opens");
+    frames(&mut vault);
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some("b = 2"));
+}
+
+/// The chosen row lies above the sheet, and Down goes through a formula row by row.
+#[gpui::test]
+async fn test_down_goes_through_a_formula_with_a_row_chosen(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[0]);
+    press(&mut vault, "f7");
+    let shown = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |note, _| {
+            let sheet = note.addon::<LivePreviewAddon>()?.sheet.clone()?;
+            sheet.shown_rows
+        })
+    };
+    assert_eq!(shown(&mut vault), Some(1));
+    click(&mut vault, ROWS[0]);
+    for rows in 2..4 {
+        press(&mut vault, "down");
+        assert_eq!(shown(&mut vault), Some(rows));
+        assert_chosen(&mut vault, Some(ROWS[0]));
+    }
+    press(&mut vault, "down");
+    assert_eq!(shown(&mut vault), None);
+    assert_covered_from(&mut vault, "So $x");
 }

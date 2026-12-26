@@ -828,9 +828,6 @@ impl PageLayer for RowLayer {
     fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
         self.0
             .update(cx, |editor, cx| {
-                if crate::sheet::is_laid(editor) {
-                    return false;
-                }
                 let last = chosen_row(editor).cloned();
                 let was_shown = last.is_some();
                 let scrolled = editor.scroll_position(cx).y;
