@@ -2094,7 +2094,6 @@ async fn test_a_restart_keeps_the_question_that_is_asked(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: an exam and a second view of its note do not know of each other"]
 async fn test_a_second_view_shows_no_answer_and_ends_with_the_exam(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
     let first = desk.read("note.md", cx).await;

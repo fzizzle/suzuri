@@ -18,14 +18,14 @@ use editor::{
     display_map::DisplayRow,
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
-    KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString, Subscription, Task,
-    WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
+    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity,
+    Focusable as _, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString,
+    Subscription, Task, WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
     drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
-    lay_sheet_again, line_cut_at,
+    lay_sheet_again, line_cut_at, note_editors,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -203,6 +203,8 @@ struct Exam {
     /// Whether the note shows it. The window can turn to writing in the meantime.
     is_on_page: bool,
     place_before: Place,
+    /// Where the note is, which can have another column in another window.
+    window: AnyWindowHandle,
     _clock: Option<Task<()>>,
     /// Keeps the computer from falling asleep.
     _awake: Option<Task<()>>,
@@ -497,6 +499,7 @@ fn take_up(
         typed_at: None,
         is_on_page: true,
         place_before,
+        window: window.window_handle(),
         _clock: None,
         _awake: awake,
     });
@@ -794,15 +797,38 @@ fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
     cx.notify();
 }
 
-/// Gives the page back as it was.
+/// Ends the exam, in the other columns that have the note too.
 fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    give_page_back(editor, window, cx);
+    forget_under_way(editor, cx);
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return;
+    };
+    // Once this one is no longer in an update.
+    cx.defer(move |cx| {
+        for other in note_editors(cx) {
+            let note = other.read(cx);
+            let is_same = note.buffer().read(cx).as_singleton().as_ref() == Some(&buffer);
+            let Some(exam) = exam(note).filter(|_| is_same) else {
+                continue;
+            };
+            exam.window
+                .update(cx, |_, window, cx| {
+                    other.update(cx, |other, cx| give_page_back(other, window, cx))
+                })
+                .log_err();
+        }
+    });
+}
+
+/// Puts the page back as it was before the exam.
+fn give_page_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(exam) = editor
         .addon_mut::<Exams>()
         .and_then(|exams| exams.exam.take())
     else {
         return;
     };
-    forget_under_way(editor, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);
