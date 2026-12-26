@@ -2,7 +2,7 @@ use super::note_files::Vault;
 use super::*;
 use crate::pdf_page::{PageStore, pdf_target};
 use editor::display_map::DisplayRow;
-use gpui::{Bounds, Pixels, VisualTestContext, px};
+use gpui::{Bounds, EntityInputHandler as _, Pixels, VisualTestContext, px};
 use pdf_viewer::PdfViewer;
 use std::time::Duration;
 
@@ -640,5 +640,105 @@ async fn test_a_pdf_link_opens_the_page(cx: &mut TestAppContext) {
         vault
             .workspace
             .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
+    );
+}
+
+#[gpui::test]
+async fn test_a_whole_pdf_embed_shows_its_page_count_when_more_than_one(cx: &mut TestAppContext) {
+    let two_pages = sheet(&[(200, 120), (200, 120)]);
+    let one_page = sheet(&[(200, 120)]);
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[two.pdf|200]]\n\nEnd\n"),
+            ("two.pdf", &two_pages),
+            ("one.pdf", &one_page),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    draw(&mut vault);
+    draw(&mut vault);
+
+    let page = bounds(&mut vault, "mdlp-pdf-page-1");
+    let note = bounds(&mut vault, "mdlp-pdf-pages-note");
+    assert!(
+        note.top() >= page.bottom(),
+        "the page count stands under the page: {note:?} vs {page:?}"
+    );
+    assert_eq!(
+        crate::pdf_page::pdf_embed_target("two.pdf|200"),
+        Some(("two.pdf", 0, true))
+    );
+    assert_eq!(
+        crate::pdf_page::pdf_embed_target("two.pdf#page=1|200"),
+        Some(("two.pdf", 0, false))
+    );
+
+    let set_text = |vault: &mut Vault, text: &str| {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.set_text(text, window, cx);
+            recompute(editor, cx);
+        });
+        draw(vault);
+        draw(vault);
+    };
+
+    // An explicit page asks for that page alone, so no "page 1 of N" note is shown.
+    set_text(&mut vault, "Intro\n\n![[two.pdf#page=1|200]]\n\nEnd\n");
+    assert!(vault.cx.debug_bounds("mdlp-pdf-page-1").is_some());
+    assert!(
+        vault.cx.debug_bounds("mdlp-pdf-pages-note").is_none(),
+        "an explicit page should not show the whole-file note"
+    );
+
+    // A single-page PDF has no further pages to mention.
+    set_text(&mut vault, "Intro\n\n![[one.pdf|200]]\n\nEnd\n");
+    assert!(vault.cx.debug_bounds("mdlp-pdf-page-1").is_some());
+    assert!(
+        vault.cx.debug_bounds("mdlp-pdf-pages-note").is_none(),
+        "a one-page PDF should not show a page count note"
+    );
+}
+
+/// The line under a page has room for its words, also where the letters of the note are large.
+#[gpui::test]
+async fn test_the_page_count_has_room_in_large_letters(cx: &mut TestAppContext) {
+    let two_pages = sheet(&[(200, 120), (200, 120)]);
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[two.pdf|200]]\n\nEnd\n"),
+            ("two.pdf", &two_pages),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    vault.cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.buffer_font_size = Some(24.0.into());
+            });
+        });
+    });
+    draw(&mut vault);
+    draw(&mut vault);
+    let page = bounds(&mut vault, "mdlp-pdf-page-1");
+    let words = bounds(&mut vault, "mdlp-pdf-pages-words");
+    assert!(words.top() >= page.bottom(), "{words:?} under {page:?}");
+    let next_line = vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let offset = editor.text(cx).find("End").expect("in the note");
+        let bounds = *editor.last_bounds().expect("the editor is drawn");
+        editor
+            .bounds_for_range(offset..offset + 1, bounds, window, cx)
+            .expect("the line is drawn")
+    });
+    let line_height = next_line.size.height;
+    // One empty line is between the two.
+    assert!(
+        words.bottom() <= next_line.top() - line_height + px(1.),
+        "{words:?} reaches into {next_line:?}"
     );
 }
