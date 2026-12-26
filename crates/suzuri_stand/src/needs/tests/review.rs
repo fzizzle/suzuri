@@ -152,19 +152,23 @@ fn a_warning_about_a_later_question_waits() {
 }
 
 #[test]
-fn the_question_and_its_quiet_line_do_not_show_the_goal() {
-    let note = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count\n\n$$\nb = 4a-1 = 47\n$$";
+fn the_proof_target_belongs_only_in_the_statement() {
+    let note = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count $b = 47$\n\n> [!warning] Check $b = 47$\n\n$$\nb = 4a-1 = 47\n$$";
     let ex = &exercises(note)[0];
+    let step = &ex.steps[0];
     assert!(
-        !ex.steps[0].ask.contains("47")
-            && !format!(
-                "{:?}",
-                ex.question.iter().map(|p| &p.kind).collect::<Vec<_>>()
-            )
-            .contains("47"),
+        matches!(&ex.question[0].kind, PieceKind::Text(text) if text.contains("$b = 47$")),
         "{ex:?}"
     );
-    assert!(ex.steps[0].ask.contains("12"));
+    assert!(
+        step.ask.contains("12") && !step.ask.contains("47"),
+        "{step:?}"
+    );
+    assert!(
+        !step.title.contains("47") && step.clue.is_none(),
+        "{step:?}"
+    );
+    assert!(!side(note)[0].contains("47"));
 }
 
 #[test]

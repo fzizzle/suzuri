@@ -712,11 +712,12 @@ fn masking_keeps_the_other_statements_and_units() {
             r"\begin{aligned} S &= 5 \\ D &= ? \\ H &= 12 \end{aligned}",
         ),
     ] {
-        let note =
-            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        let note = format!(
+            "## Question\n\nFind the value in ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$"
+        );
         let all = exercises(&note);
         let exercise = &all[0];
-        let expected = format!("Show that ${expected}$.");
+        let expected = format!("Find the value in ${expected}$.");
         assert_eq!(exercise.steps[0].ask, expected, "{written}");
         assert_eq!(texts(&exercise.question), [expected.as_str()]);
     }
@@ -724,7 +725,7 @@ fn masking_keeps_the_other_statements_and_units() {
 
 #[test]
 fn masking_keeps_the_other_rows_of_a_display() {
-    let note = "## Question\n\nShow that\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$\n\n### Step 1: Work\n\n$$\nD=385\n$$";
+    let note = "## Question\n\nFind $D$.\n\n$$\n\\begin{aligned}\nS &= 5 \\\\\nD &= 385\\,\\mathrm{mm}\n\\end{aligned}\n$$\n\n### Step 1: Work\n\n$$\nD=385\n$$";
     let all = exercises(note);
     let shown = texts(&all[0].question).join("\n");
     assert!(
@@ -767,6 +768,52 @@ fn masking_keeps_boxes_closed_and_hides_a_repeated_answer() {
             exercises(&note)[0].steps[0].ask,
             format!("Show that ${expected}$."),
             "{written}"
+        );
+    }
+}
+
+#[test]
+fn the_statement_keeps_only_the_target_of_a_proof() {
+    for verb in [
+        "Show that",
+        "Prove",
+        "Verify",
+        "Check that",
+        "Montrer que",
+        "Vérifier que",
+    ] {
+        let prompt = format!("{verb} $D = 385$ mm. Find $H$. ($H = 512$ mm)");
+        let note = format!("## Question\n\n{prompt}\n\n### Step 1: Work\n\n$$\nD=385, H=512\n$$");
+        let all = exercises(&note);
+        assert_eq!(
+            texts(&all[0].question),
+            [format!("{verb} $D = 385$ mm. Find $H$. ($H = ?$ mm)")]
+        );
+        assert!(!all[0].steps[0].ask.contains("385"));
+    }
+}
+
+#[test]
+fn the_proof_target_can_be_on_its_own_line() {
+    let note = "## Question\n\nShow that\n\n$$\nD = 385\\,\\mathrm{mm}\n$$\n\n$$\nH = 512\n$$\n\n### Step 1: Work\n\n$$\nD=385, H=512\n$$";
+    let all = exercises(note);
+    let shown = texts(&all[0].question).join("\n");
+    assert!(shown.contains("385") && !shown.contains("512"), "{shown}");
+}
+
+#[test]
+fn a_proof_target_can_be_written_without_dollars() {
+    for (prompt, statement) in [
+        ("Show that D = 385 mm.", "Show that D = 385 mm."),
+        ("Find D. (D = 385 mm)", "Find D. (D = ? mm)"),
+    ] {
+        let note = format!("## Question\n\n{prompt}\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        let all = exercises(&note);
+        assert_eq!(texts(&all[0].question), [statement]);
+        assert!(
+            !all[0].steps[0].ask.contains("385"),
+            "{:?}",
+            all[0].steps[0].ask
         );
     }
 }
