@@ -179,10 +179,11 @@ impl PdfViewer {
                 } else {
                     0
                 };
+                // The highlight ends on this glyph. The text range ends just past it.
                 let page_end = if page_index == end.page {
-                    end.glyph_index
+                    end.glyph_index.saturating_add(1)
                 } else {
-                    layout.glyphs.len().saturating_sub(1)
+                    layout.glyphs.len()
                 };
                 if !selected_text.is_empty() {
                     selected_text.push('\n');
