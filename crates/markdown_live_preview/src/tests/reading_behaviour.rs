@@ -1880,3 +1880,31 @@ async fn test_a_drag_past_the_sheet_copies_only_what_shows(cx: &mut TestAppConte
         Some("First line")
     );
 }
+
+#[gpui::test]
+async fn test_a_cursor_does_not_add_its_line_to_a_copy(cx: &mut TestAppContext) {
+    let source = "top\n\nfirst line\n\n$$\nF = ma\n$$\n\nlast\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([
+                Point::new(2, 5)..Point::new(2, 0),
+                Point::new(5, 1)..Point::new(5, 1),
+            ]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(!is_marked(drawn, &mut vault));
+    assert_eq!(copied(&mut vault).as_deref(), Some("first"));
+}
+
+#[gpui::test]
+async fn test_a_cursor_in_code_still_copies_its_line(cx: &mut TestAppContext) {
+    let source = "fn square(x: i32) -> i32 {\n    x * x\n}\n";
+    let mut vault = read(cx, &[("sample.rs", source)], "sample.rs").await;
+    put_cursor(&mut vault, 1);
+    assert!(!active(&mut vault).read_with(vault.cx, |e, _| e.is_page() || is_reading(e)));
+    assert_eq!(copied(&mut vault).as_deref(), Some("    x * x\n"));
+}

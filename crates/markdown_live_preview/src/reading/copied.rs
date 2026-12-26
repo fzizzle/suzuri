@@ -24,12 +24,17 @@ pub(super) fn selected_source(editor: &Editor, snapshot: &MultiBufferSnapshot) -
     let mut is_mended = false;
     let texts = selection_offset_ranges(editor, snapshot)
         .into_iter()
-        .map(|range| {
+        .filter_map(|range| {
+            // The editor would copy the whole line of an extra cursor.
+            if range.is_empty() {
+                is_mended = true;
+                return None;
+            }
             let pairs = markers.map_or(Vec::new(), |markers| pairs(markers, &range, snapshot));
             let selected = source(range.clone(), snapshot);
             let text = with_whole_pairs(range, &pairs, snapshot);
             is_mended |= text != selected;
-            text
+            Some(text)
         })
         .collect::<Vec<_>>();
     (texts.join("\n"), is_mended)
