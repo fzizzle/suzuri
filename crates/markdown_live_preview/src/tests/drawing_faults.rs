@@ -184,7 +184,6 @@ async fn test_a_bar_in_a_formula_of_a_short_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: words between two formulas with == are painted as marked"]
 async fn test_equal_signs_in_formulas_mark_no_words(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     show("Either $a==b$ and never $c==d$ holds.", &mut cx);
@@ -202,6 +201,12 @@ async fn test_equal_signs_in_formulas_mark_no_words(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     });
     assert_eq!(marked, Vec::<String>::new());
+    show("==Compare $a==b$ here==", &mut cx);
+    let page = cx.display_text();
+    assert!(
+        page.contains("Compare ") && page.contains(" here") && !page.contains("=="),
+        "{page:?}"
+    );
 }
 
 #[gpui::test]

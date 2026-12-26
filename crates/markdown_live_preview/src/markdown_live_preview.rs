@@ -14781,19 +14781,32 @@ impl Extraction<'_> {
     /// so like wikilinks this scans the prose regions directly, skipping code
     /// spans.
     fn scan_highlights(&mut self) {
+        if !self.text.contains("==") {
+            return;
+        }
+        // A highlight may contain a formula. Only the equal signs inside
+        // it are unavailable as delimiters, not the words on either side.
+        order_spans(&mut self.literal_regions);
         let regions = std::mem::take(&mut self.prose_regions);
         for region in &regions {
             let Some(region_text) = self.text.get(region.clone()) else {
                 continue;
             };
-            let mut search_from = 0;
-            while let Some(open_offset) = region_text[search_from..].find("==") {
-                let open = search_from + open_offset;
-                search_from = open + 2;
-                let Some(close_offset) = region_text[open + 2..].find("==") else {
-                    break;
-                };
-                let close = open + 2 + close_offset;
+            let signs: Vec<_> = region_text
+                .match_indices("==")
+                .filter_map(|(offset, _)| {
+                    let start = region.start + offset;
+                    let index = self
+                        .literal_regions
+                        .partition_point(|range| range.end <= start);
+                    self.literal_regions
+                        .get(index)
+                        .is_none_or(|range| range.start >= start + 2)
+                        .then_some(offset)
+                })
+                .collect();
+            let mut signs = signs.into_iter().peekable();
+            while let (Some(open), Some(&close)) = (signs.next(), signs.peek()) {
                 let inner = &region_text[open + 2..close];
                 // Delimiters bind tightly, as emphasis does: without this,
                 // prose comparing two values ("a == b == c") reads as a mark.
@@ -14809,7 +14822,7 @@ impl Extraction<'_> {
                 if self.overlaps_code(start..end) {
                     continue;
                 }
-                search_from = close + 2;
+                signs.next();
 
                 let reveal = start..end;
                 self.hide(start..start + 2, reveal.clone());
