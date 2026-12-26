@@ -1047,3 +1047,58 @@ async fn the_words_bring_the_foot_of_the_page_into_sight(cx: &mut TestAppContext
         );
     });
 }
+
+#[gpui::test]
+async fn the_page_is_where_it_was_after_words_at_its_foot(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n".repeat(60);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    let row = desk.note.read_with(cx, |note, _| {
+        note.drawn_text().expect("page").visible_rows().end.0 - 2
+    });
+    desk.at(row, cx);
+    let scrolled =
+        |cx: &mut VisualTestContext| desk.note.update(cx, |note, cx| note.scroll_position(cx).y);
+    let before = scrolled(cx);
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    cx.simulate_input(&"Check each reading. ".repeat(20));
+    frames(cx);
+    assert!(scrolled(cx) > before);
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+    assert_eq!(scrolled(cx), before);
+}
+
+#[gpui::test]
+async fn the_words_lie_on_nothing_in_a_callout(cx: &mut TestAppContext) {
+    let source = "# Box\n\n> [!note] Box\n> The first words.\n>\n> The second words.\n>\n> The third words.\n\nAfter the box.\n";
+    let (desk, cx) = Desk::with_note(source, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    frames(cx);
+    let at = source.find("The first").expect("in the note");
+    let line = cx.update(|_, cx| {
+        let snapshot = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+        let at = snapshot.anchor_after(MultiBufferOffset(at));
+        markdown_live_preview::evening_line_at(&desk.note, at, cx).expect("a line")
+    });
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let (note, handle) = (desk.note.clone(), cx.entity());
+        workspace.toggle_modal(window, cx, move |window, cx| {
+            Evening::new(note, line, handle, window, cx)
+        });
+    });
+    frames(cx);
+    cx.simulate_input("Check it again.");
+    frames(cx);
+    let evening = desk.evening(cx).expect("the evening comes");
+    let (field, next) = cx.update(|_, cx| {
+        let snapshot = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = source.find("The second").expect("in the note");
+        let at = snapshot.anchor_after(MultiBufferOffset(start));
+        let next = markdown_live_preview::thing_containing(&desk.note, at..at, cx).expect("next");
+        let next = markdown_live_preview::bounds_of(&desk.note, &next, cx).expect("on the page");
+        let input = evening.read(cx).input.read(cx);
+        (input.drawn_text().expect("words").bounds(), next)
+    });
+    assert!(field.bottom() <= next.top(), "{field:?} on {next:?}");
+}

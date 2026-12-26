@@ -195,7 +195,7 @@ impl Paper {
         window: &mut Window,
         cx: &mut gpui::Context<Editor>,
     ) {
-        if self.tried_scroll.get().is_some() {
+        if self.tried_scroll.get().is_some() || room::has_moved(cx.entity_id(), cx) {
             note.set_scroll_position(self.original_scroll, window, cx);
         }
     }
