@@ -2783,14 +2783,20 @@ impl ProjectPanel {
                     validation_state: ValidationState::None,
                     temporarily_unfolded: None,
                 });
-                let file_name = entry.path.file_name().unwrap_or_default().to_string();
+                // SUZURI: a file that was opened by itself has no path in its worktree.
+                let path = if entry.path.is_empty() {
+                    worktree.read(cx).root_name()
+                } else {
+                    &entry.path
+                };
+                let file_name = path.file_name().unwrap_or_default().to_string();
                 let selection = selection.unwrap_or_else(|| {
                     // Folders have no extension, so select the whole name. Only
                     // files keep their extension unselected for quick renames.
                     let selection_end = if entry.is_dir() {
                         file_name.len()
                     } else {
-                        let file_stem = entry.path.file_stem();
+                        let file_stem = path.file_stem();
                         file_stem.map_or(file_name.len(), |file_stem| file_stem.len())
                     };
                     0..selection_end
