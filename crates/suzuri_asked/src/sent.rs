@@ -255,7 +255,10 @@ fn omissions(
         .iter()
         .map(|range| (range.clone(), String::new()))
         .collect::<Vec<_>>();
-    let mut formulas = formulas.iter().peekable();
+    let known = formulas;
+    let mut formulas = known.iter().peekable();
+    // A dollar that belongs to no known formula.
+    let mut is_open = false;
     let mut at = 0;
     if let Some(end) = end_of_properties(text) {
         changes.push((0..end, String::new()));
@@ -276,6 +279,9 @@ fn omissions(
         }
         let rest = &text[at..];
         let starts_line = at == 0 || text.as_bytes()[at - 1] == b'\n';
+        if starts_line && paragraph(rest).is_empty() {
+            is_open = false;
+        }
         if starts_line && let Some(length) = length_of_code(rest) {
             changes.push((at..at + length, String::new()));
             at += length;
@@ -310,13 +316,15 @@ fn omissions(
             }
             '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
             // A dollar formula broken across lines may have no entry in the
-            // study index. Still keep its line comment here.
-            '%' if text[..at]
-                .rsplit('\n')
-                .next()
-                .is_some_and(|line| line.matches('$').count() % 2 == 1) =>
-            {
+            // study index. Still keep its line comment here, but not the rest
+            // of "$5, or 20 % less".
+            '%' if is_open && closes_later(text, at, known) => {
                 (rest.find('\n').unwrap_or(rest.len()), String::new())
+            }
+            '$' => {
+                is_open = !is_open;
+                at += 1;
+                continue;
             }
             '<' if rest.starts_with("<!--") => (length_to(rest, 4, "-->"), String::new()),
             '<' => match length_of_tag(rest) {
@@ -405,6 +413,15 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
                 && number.trim().parse::<u64>().is_ok()
             {
                 at += line.len();
+                continue;
+            }
+            // The page draws the sign among words, and one behind a number is meant.
+            let is_of_words = in_words && closes_braces(line);
+            let is_of_number = text[range.start..at]
+                .trim_end_matches(' ')
+                .ends_with(|c: char| c.is_ascii_digit());
+            if is_of_words || (is_of_number && !has_words(&line[1..])) {
+                at += 1;
                 continue;
             }
             Some(line.len())
@@ -516,6 +533,61 @@ fn length_of_reference(rest: &str) -> Option<usize> {
     let after = after.trim();
     let is_title = after.is_empty() || after.starts_with(['"', '\'', '(']);
     (!target.is_empty() && is_title).then_some(line.len())
+}
+
+/// Whether the braces around the start of this line are closed on it.
+fn closes_braces(line: &str) -> bool {
+    let mut depth = 0;
+    let mut escaped = false;
+    line.chars().any(|ch| {
+        match ch {
+            _ if escaped => {
+                escaped = false;
+                return false;
+            }
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            _ => {}
+        }
+        depth < 0
+    })
+}
+
+/// Whether a piece of a formula has a word in it that is no command.
+fn has_words(tex: &str) -> bool {
+    let mut letters = 0;
+    let mut is_command = false;
+    tex.chars().any(|ch| {
+        if ch.is_alphabetic() {
+            letters += 1;
+        } else {
+            letters = 0;
+            is_command = ch == '\\';
+        }
+        letters > 1 && !is_command
+    })
+}
+
+/// Whether a formula that is open here ends on a later line of the paragraph. The formulas that
+/// are known have dollars of their own.
+fn closes_later(text: &str, at: usize, formulas: &[suzuri_study::Formula]) -> bool {
+    let rest = paragraph(&text[at..]);
+    let line = rest.find('\n').unwrap_or(rest.len());
+    rest[line..].match_indices('$').any(|(dollar, _)| {
+        let dollar = at + line + dollar;
+        let is_known = || {
+            let range = |formula: &suzuri_study::Formula| {
+                formula.range.start.saturating_sub(2)..formula.range.end + 2
+            };
+            formulas
+                .iter()
+                .any(|formula| range(formula).contains(&dollar))
+        };
+        !text[dollar + 1..].starts_with(char::is_alphanumeric)
+            && !text[..dollar].ends_with('\\')
+            && !is_known()
+    })
 }
 
 /// A command with words in its braces, or with an address.

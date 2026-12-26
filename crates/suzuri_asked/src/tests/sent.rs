@@ -431,3 +431,30 @@ fn a_colon_or_a_slash_in_a_formula_begins_no_path() {
         assert!(!row_sent(line).contains("secret"), "{line}");
     }
 }
+
+#[test]
+fn a_percent_sign_of_a_number_or_of_words_is_sent() {
+    for line in [
+        r"$\eta = 85%$ of it.",
+        r"$x = 20% \cdot y$ here.",
+        r"$x = \text{20% acid} + y$ here.",
+        r"$x = 20\% + y$ here.",
+        "It costs $5 at 20 % less in 2026, see $x$ and 7 % more.",
+        "It costs \\$5, or 20 % less, with $x$.",
+        "It costs $5, 20 % less, or $4.\nWith $x$ it is $3.",
+    ] {
+        let context = asked(line, "", &[]).context;
+        assert!(context.ends_with(line), "{context}");
+    }
+    // What the page leaves out stays here.
+    for line in [
+        "$x = 2% secret$",
+        "$x = 2 % secret\n$",
+        "$x = 20% \\text{secret}$",
+        "A $z\n+ y % secret\n$.",
+        "$$\nx = \\text{a % secret\n}\n$$",
+    ] {
+        let context = asked(line, "", &[]).context;
+        assert!(!context.contains("secret"), "{context}");
+    }
+}
