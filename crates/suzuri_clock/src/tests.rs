@@ -1582,3 +1582,29 @@ async fn test_exam_space_waits_for_its_own_release(cx: &mut TestAppContext) {
     key_up("space", cx);
     assert!(!page(&note, cx).contains("namely"));
 }
+
+#[gpui::test]
+async fn test_exam_when_a_marked_answer_disappears(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    tap("space", cx);
+    tap("space", cx);
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    note.update(cx, |note, cx| {
+        let buffer = note.buffer().read(cx).as_singleton().expect("one note");
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_text("Gone.", cx);
+            buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+        });
+    });
+    draw(cx);
+    assert!(takes_exam(&note, cx));
+    assert!(!is_drawn(PAPER, cx));
+    tap("tab", cx);
+    tap("space", cx);
+    tap("space", cx);
+    assert!(takes_exam(&note, cx));
+}

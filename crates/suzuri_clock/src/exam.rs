@@ -191,7 +191,7 @@ impl Exam {
     }
 
     fn has_answer_on_page(&self) -> bool {
-        self.shows_answer() && !self.is_held_back
+        self.shows_answer() && !self.is_held_back && !self.is_lost
     }
 
     /// Takes the questions as the note has them after text from elsewhere. Which one is asked,
@@ -598,7 +598,9 @@ fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Con
 }
 
 fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(exam) = exam_mut(editor) else { return };
+    let Some(exam) = exam_mut(editor).filter(|exam| !exam.is_lost) else {
+        return;
+    };
     let next = if is_forward {
         (exam.current + 1).min(exam.questions.len().saturating_sub(1))
     } else {
@@ -613,7 +615,9 @@ fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Con
 }
 
 fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(exam) = exam_mut(editor) else { return };
+    let Some(exam) = exam_mut(editor).filter(|exam| !exam.is_lost) else {
+        return;
+    };
     let is_last = exam.current + 1 >= exam.questions.len();
     let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
     if exam.is_held_back && has_answer {
