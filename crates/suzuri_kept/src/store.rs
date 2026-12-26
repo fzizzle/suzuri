@@ -646,14 +646,32 @@ impl Store {
     }
 
     /// Puts what a file has aside while the file is being written over, which can be interrupted.
-    pub(crate) async fn put_aside(&self, fs: &dyn Fs, note: &Path, text: &[u8]) -> Result<PathBuf> {
-        let _change = self.changes.lock().await;
+    pub(crate) async fn put_aside(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        text: &[u8],
+    ) -> Result<(PathBuf, fs::FileLock)> {
         let folder = self.make_folder(fs, note).await?;
+        // A second program can start before the first byte changes. Hold this until
+        // the file is safe again. The system releases it if the program stops.
+        let writing = fs
+            .lock_file(&self.writing(note), fs::FileLockKind::Exclusive)
+            .await?;
         let path = folder.join(format!("{WRITTEN_OVER}{}", hash(text)));
         if !fs.is_file(&path).await {
             write_new(fs, &path, text).await?;
+        } else {
+            anyhow::ensure!(
+                fs.load_bytes(&path).await? == text,
+                "The backup has changed."
+            );
         }
-        Ok(path)
+        Ok((path, writing))
+    }
+
+    pub(crate) fn writing(&self, note: &Path) -> PathBuf {
+        self.folder_of(note).join(".writing")
     }
 
     /// The notes that were being written over when the program ended, and what was in their files.

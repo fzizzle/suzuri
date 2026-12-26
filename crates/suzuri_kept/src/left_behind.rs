@@ -24,6 +24,15 @@ pub(crate) async fn clean(fs: &dyn Fs, store: &Store, is_in_use: fn(&str) -> boo
         }
     }
     for (note, aside) in store.put_aside_before(fs).await? {
+        let Some(_writing) = fs
+            .try_lock_file(&store.writing(&note), fs::FileLockKind::Exclusive)
+            .await?
+        else {
+            continue;
+        };
+        if !fs.is_file(&aside).await {
+            continue;
+        }
         // Even a part of a write can have all the paragraphs in a different order.
         // Compare the bytes, including text in older encodings.
         let old = fs.load_bytes(&aside).await?;

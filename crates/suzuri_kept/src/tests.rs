@@ -710,7 +710,9 @@ mod on_disk {
                 return Vec::new();
             };
             let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-            names.filter(|name| name != ".note").collect()
+            names
+                .filter(|name| name != ".note" && name != ".writing")
+                .collect()
         }
 
         fn names(&self) -> Vec<String> {
@@ -1047,4 +1049,34 @@ async fn last_look_recovery_keeps_the_exact_bytes(cx: &mut TestAppContext) {
     let versions = store.all_untold(fs.as_ref()).await.unwrap();
     assert_eq!(versions.len(), 1);
     assert_eq!(fs.load_bytes(&versions[0].path).await.unwrap(), old);
+}
+
+#[gpui::test]
+async fn last_look_another_start_must_leave_the_live_backup(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    fs.set_cannot_change_places(true);
+    fs.set_stops_halfway();
+    let executor = cx.executor();
+    let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+    let other = Store::new(STORE.into());
+    loop {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+        if !other
+            .put_aside_before(fs.as_ref())
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            break;
+        }
+    }
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+    clean(fs.as_ref(), &other, |_| false).await.unwrap();
+    while text_of(&fs, NOTE.as_ref()) == OLD {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+    }
+    drop(saving);
+    clean(fs.as_ref(), &other, |_| false).await.unwrap();
+    assert_eq!(kept_texts(&fs), [OLD]);
+    assert_eq!(other.all_untold(fs.as_ref()).await.unwrap().len(), 1);
 }

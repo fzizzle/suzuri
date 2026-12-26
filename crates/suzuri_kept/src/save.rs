@@ -373,7 +373,7 @@ impl Saving<'_> {
             if !unseen.is_nothing() {
                 kept = Some(self.keep(&old, &unseen).await?);
             }
-            let aside = self.store.put_aside(self.fs, self.name, &old).await?;
+            let (aside, _writing) = self.store.put_aside(self.fs, self.name, &old).await?;
             let written = self.fs.overwrite_if(self.note, &old, self.bytes).await;
             let error = match written {
                 Ok(Some(mtime)) => {
