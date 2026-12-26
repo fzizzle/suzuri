@@ -149,6 +149,8 @@ static TABLE: &[Row] = &[
     first(Deed::Command("study::GoodNight"), Group::Study),
     hint(&LOOK_AT_ROW, Group::Study),
     hint(&ASK_HERE, Group::Study),
+    first(Deed::Command("agent::FocusAgent"), Group::Study),
+    later(Deed::Command("agent::Toggle"), Group::Study),
     later(Deed::Cover, Group::Study),
     later(Deed::Uncover, Group::Study),
     // Look

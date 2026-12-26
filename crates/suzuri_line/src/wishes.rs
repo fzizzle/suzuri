@@ -308,6 +308,18 @@ pub static WISHES: &[Wish] = &[
         &["save as"],
         &["enregistrer sous"],
     ),
+    wish(
+        Deed::Command("agent::FocusAgent"),
+        "goes to the chat",
+        &["chat", "claude"],
+        &["discussion"],
+    ),
+    wish(
+        Deed::Command("agent::Toggle"),
+        "closes the chat",
+        &["close chat"],
+        &["fermer la discussion"],
+    ),
     of_note(
         Deed::Command("pane::CloseActiveItem"),
         "closes this note",

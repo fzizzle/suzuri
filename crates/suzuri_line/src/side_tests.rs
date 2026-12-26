@@ -104,3 +104,43 @@ async fn test_find_from_the_side_returns_the_keys_to_the_chosen_note(cx: &mut Te
         desk.open_note(cx).await;
     }
 }
+
+#[gpui::test]
+async fn test_chat_takes_the_keys_and_close_chat_leaves_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let chat = add_chat(&desk, cx);
+    wait(300, cx);
+    let is_open = |cx: &mut VisualTestContext| {
+        desk.workspace.read_with(cx, |workspace, cx| {
+            workspace.all_docks().iter().any(|dock| {
+                dock.read(cx)
+                    .visible_panel()
+                    .is_some_and(|panel| panel.panel_id() == chat.entity_id())
+            })
+        })
+    };
+    for word in ["chat", "claude"] {
+        ask(&desk, word, cx);
+        press("enter", cx);
+        wait(500, cx);
+        assert!(is_open(cx), "{word}");
+        cx.update(|window, cx| assert!(chat.focus_handle(cx).contains_focused(window, cx)));
+        cx.update(|window, cx| note.focus_handle(cx).focus(window, cx));
+    }
+    for _ in 0..2 {
+        ask(&desk, "close chat", cx);
+        press("enter", cx);
+        wait(700, cx);
+        assert!(!is_open(cx));
+        assert_eq!(active(&desk, cx), note);
+        assert!(desk.line(cx).is_none());
+    }
+    ask(&desk, "close", cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert!(
+        desk.workspace
+            .read_with(cx, |workspace, cx| workspace.active_item(cx).is_none())
+    );
+}

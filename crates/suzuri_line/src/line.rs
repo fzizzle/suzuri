@@ -1000,11 +1000,33 @@ impl TheLine {
                 });
             }
             self.leave(window, cx);
-        } else if let Some(action) = wishes::action(deed, cx) {
-            self.end(window, cx);
-            // The keyboard is in the note again by then, and so the note is meant.
-            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        } else {
+            self.do_command(deed, window, cx);
         }
+    }
+
+    fn do_command(&mut self, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = wishes::action(deed, cx) else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        self.end(window, cx);
+        window.defer(cx, move |window, cx| {
+            // Toggle closes only a focused chat. Do not open it or close a neighbouring panel.
+            if deed == Deed::Command("agent::Toggle") {
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                let chat = workspace.read(cx).all_docks().into_iter().find_map(|dock| {
+                    let panel = dock.read(cx).visible_panel()?;
+                    (panel.persistent_name() == "AgentPanel")
+                        .then(|| panel.activation_focus_handle(cx))
+                });
+                let Some(chat) = chat else { return };
+                chat.focus(window, cx);
+            }
+            window.dispatch_action(action, cx);
+        });
     }
 
     // --- Going away ---
@@ -1315,10 +1337,8 @@ impl TheLine {
                 });
             }
             self.leave(window, cx);
-        } else if let Some(action) = wishes::action(deed, cx) {
-            self.end(window, cx);
-            // The keyboard is in the note again by then, and so the note is meant.
-            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        } else {
+            self.do_command(deed, window, cx);
         }
     }
 
