@@ -154,6 +154,7 @@ pub(crate) fn needs_for(
             };
             add(here.works_on, &mut taken);
             let given = given(
+                note,
                 &exercise.steps[step],
                 here.given,
                 &here.signs,
@@ -759,6 +760,7 @@ fn rows_before(exercise: &Exercise, step: usize, study: &Study) -> Vec<Need> {
 /// The values that the exercise gives, as far as the step uses them. Those that only the second
 /// file has are for a step that puts numbers in: one that works in letters has no use for them.
 fn given(
+    note: &str,
     step: &Step,
     given: Vec<Given>,
     signs: &[String],
@@ -850,7 +852,12 @@ fn given(
         }
         _ => None,
     };
-    let caption = only.filter(|means| !means.is_empty());
+    // A longer caption can name the answer without an equals sign.
+    let caption = only.filter(|means| {
+        !means.is_empty()
+            && (!(means.contains('$') || means.contains(|c: char| c.is_ascii_digit()))
+                || !suzuri_study::SheetWords::new(note, step.range.start).hides(means))
+    });
     let caption = caption.unwrap_or_else(|| "given".to_string());
     // Many short ones stand two on a line.
     if lines.len() > MOST {
