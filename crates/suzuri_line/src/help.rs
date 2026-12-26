@@ -193,6 +193,8 @@ static TABLE: &[Row] = &[
     later(Deed::Command("markdown_export::ExportToEpub"), Group::Files),
     later(Deed::Command("file_finder::Toggle"), Group::Files),
     later(Deed::Command("workspace::Open"), Group::Files),
+    later(wishes::RENAME, Group::Files),
+    later(wishes::DELETE, Group::Files),
     later(Deed::Command("pane::CloseActiveItem"), Group::Files),
     later(Deed::Command("pane::ReopenClosedItem"), Group::Files),
 ];

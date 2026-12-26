@@ -2815,8 +2815,30 @@ impl ProjectPanel {
         }
     }
 
-    fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+    /// SUZURI: Makes the file at `path` the only one that is chosen. False when it is not there.
+    pub fn choose(&mut self, path: &ProjectPath, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.project.read(cx).entry_for_path(path, cx) else {
+            return false;
+        };
+        let file = SelectedEntry {
+            worktree_id: path.worktree_id,
+            entry_id: entry.id,
+        };
+        self.expand_entry(file.worktree_id, file.entry_id, cx);
+        self.marked_entries.clear();
+        self.marked_entries.push(file);
+        self.selection = Some(file);
+        cx.notify();
+        true
+    }
+
+    pub fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_impl(None, window, cx);
+    }
+
+    /// SUZURI: Asks whether the chosen files should go to the trash.
+    pub fn ask_to_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove(true, false, window, cx);
     }
 
     fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {
