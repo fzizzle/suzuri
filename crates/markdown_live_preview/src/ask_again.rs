@@ -110,9 +110,9 @@ pub(crate) fn find_line(text: &str, asked: &AskedLine) -> Option<u32> {
     if !same_heading
         && !heading.is_empty()
         && row != asked.row
-        && edited_line(text, asked) == Some(asked.row)
+        && let Some(edited) = edited_line(text, asked)
         && places(text)
-            .find(|place| place.row == asked.row)
+            .find(|place| place.row == edited)
             .is_some_and(|place| place.before == before)
     {
         return None;

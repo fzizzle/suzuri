@@ -1170,4 +1170,7 @@ fn an_edited_line_stays_with_its_exercise_when_another_one_reads_as_it_did() {
     let question = asked("The pressure is zero.", "Given", "## First", 2);
     let text = "## First\nGiven\nThe pressure is low.\n\n## Second\nGiven\nThe pressure is zero.\n";
     assert_eq!(place_of(text, &question), Some((2, true)));
+    // Something was written above it as well.
+    let below = format!("A word before.\n\n{text}");
+    assert_eq!(place_of(&below, &question), Some((4, true)));
 }
