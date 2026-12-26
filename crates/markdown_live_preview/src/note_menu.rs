@@ -114,6 +114,24 @@ fn build_at(
         (None, Some(markers)) => thing_at(markers, offset, map.buffer_snapshot()),
         (None, None) => Thing::Line,
     };
+    // Below the last visible row the editor reports the end of that row. Even on
+    // the row itself, copying a whole formula could give away its covered steps.
+    if let Some(sheet) = editor.addon::<LivePreviewAddon>()?.sheet.as_ref() {
+        let edge = sheet.first_covered(map.buffer_snapshot());
+        let on_sheet = editor
+            .drawn_text()
+            .is_some_and(|text| text.row_at(window.mouse_position().y).is_none());
+        let partly_hidden = matches!(&thing, Thing::Formula {block: Some(block), ..}
+            if block.end.0 > edge || (block.end.0 == edge && sheet.shown_rows.is_some()));
+        if on_sheet || offset.0 > edge || partly_hidden {
+            let ways_on = WaysOn::new(editor, cx);
+            let note = cx.weak_entity();
+            let focus = editor.focus_handle(cx);
+            return Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                ways_on.lines(cover_line(menu.context(focus), true, None, note))
+            }));
+        }
+    }
     let is_widget = matches!(thing, Thing::Widget(_));
     let is_read = reading::is_reading(editor);
     // With the cursor in it a formula is shown as it is written, which can be a lot longer, and
@@ -239,8 +257,9 @@ fn act_on(
     }
 }
 
-/// The last lines of the menu, which are about the note as a whole.
-struct WaysOn {
+/// The last lines of the menu, which are about the note as a whole. Everything in a note that has a
+/// menu of its own ends it with them too.
+pub(crate) struct WaysOn {
     can_undo: bool,
     can_redo: bool,
     is_read: bool,
@@ -253,7 +272,7 @@ struct WaysOn {
 
 impl WaysOn {
     /// For the menu of `editor`, which can also be the text of a callout.
-    fn new(editor: &Editor, cx: &Context<Editor>) -> Self {
+    pub(crate) fn new(editor: &Editor, cx: &Context<Editor>) -> Self {
         let is_read = reading::is_reading(editor);
         // The editor itself is being changed, so only the one around it can be asked.
         let around = editor
@@ -278,10 +297,14 @@ impl WaysOn {
         }
     }
 
-    fn lines(self, menu: ContextMenu) -> ContextMenu {
+    pub(crate) fn lines(self, menu: ContextMenu) -> ContextMenu {
         let other_view = if self.is_read { "Write" } else { "Read" };
         menu.separator()
-            .when(self.can_undo, |menu| menu.action("Undo", Box::new(Undo)))
+            // It keeps its line when nothing is left to undo. "Redo" would come under the mouse
+            // there, and take back what the last click did.
+            .when(self.can_undo || self.can_redo, |menu| {
+                menu.action_disabled_when(!self.can_undo, "Undo", Box::new(Undo))
+            })
             .when(self.can_redo, |menu| menu.action("Redo", Box::new(Redo)))
             .action(other_view, Box::new(reading::ToggleReadingMode))
             .when(self.has_note_before, |menu| {

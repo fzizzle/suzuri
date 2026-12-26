@@ -3,7 +3,7 @@
 use editor::{
     Bias, DisplayPoint, Editor, EditorEvent,
     actions::SelectAll,
-    display_map::{DisplayRow, ToDisplayPoint as _},
+    display_map::{Block, DisplayRow, ToDisplayPoint as _},
 };
 use gpui::{
     App, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
@@ -89,31 +89,49 @@ impl Prompt {
         let room = self.note.update(cx, |note, cx| {
             let map = note.display_snapshot(cx);
             let line_height = note.style(cx).text.line_height_in_pixels(window.rem_size());
-            let shown = DisplayRow(note.scroll_position(cx).y as u32);
+            let scroll = note.scroll_position(cx).y;
+            let bounds = note.last_bounds()?;
+            let mut next = scroll as u32;
             let mut above = None;
-            for row in shown.0..=map.max_point().row().0 {
-                let row = DisplayRow(row);
-                let end = DisplayPoint::new(row, map.line_len(row));
-                let place = map.display_point_to_anchor(end, Bias::Left);
-                let Some(y) = note.window_y_of_text(place, &map, window, cx) else {
-                    continue;
+            while next <= map.max_point().row().0 {
+                let row = DisplayRow(next);
+                next += 1;
+                // A drawing can fill many rows. Its anchor gives only the first
+                // row, but the opening will be made below the entire block.
+                let block = map
+                    .blocks_in_range(row..DisplayRow(next))
+                    .find(|(_, block)| block.height() > 0);
+                let (place, bottom) = if let Some((start, Block::Custom(block))) = block {
+                    next = start.0 + block.height?;
+                    let bottom =
+                        bounds.top() + map.visual_viewport_y(f64::from(next), scroll, line_height);
+                    (*block.placement.start(), bottom)
+                } else {
+                    let end = DisplayPoint::new(row, map.line_len(row));
+                    let place = map.display_point_to_anchor(end, Bias::Left);
+                    let Some(y) = note.window_y_of_text(place, &map, window, cx) else {
+                        continue;
+                    };
+                    (place, y.end + line_height * map.row_space(row).below)
                 };
-                let is_over_card = y.end > usual_top;
-                if is_over_card && above.is_some() {
-                    break;
-                }
-                let below = line_height * map.row_space(row).below;
                 // The room that is ours is not counted again.
                 let opened = ours
-                    .filter(|(at, _)| at.to_display_point(&map).row() == row)
+                    .filter(|(at, _)| {
+                        at.to_display_point(&map).row() == place.to_display_point(&map).row()
+                    })
                     .map_or(px(0.), |(_, rows)| line_height * rows);
-                above = Some((place, y.end + below - opened));
-                if is_over_card {
+                let end = bottom - opened;
+                if end > usual_top && above.is_some() {
+                    break;
+                }
+                above = Some((place, end));
+                if end > usual_top {
                     break;
                 }
             }
             let (place, end) = above?;
-            let top = usual_top.max(end + GAP_AROUND_CARD);
+            let last = bounds.bottom() - card.size.height - GAP_AROUND_CARD;
+            let top = usual_top.max((end + GAP_AROUND_CARD).min(last));
             let rows = (top + card.size.height + GAP_AROUND_CARD - end) / line_height;
             let before = note.opening(cx).filter(|opening| Some(*opening) != ours);
             note.set_opening(Some((place, rows)), cx);

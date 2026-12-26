@@ -77,16 +77,17 @@ pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use other_views::{NoteCovers, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
-    bounds_of, drawn_end, drawn_in, evening_line, evening_line_at, evening_line_bounds,
-    figures_on_page, formulas_on_page, line_cut_at, page_in_sight, text_on_page, thing_at,
-    thing_containing, thing_nearest, thing_of_attention, things_on_page, tinted_boxes,
+    bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,
+    evening_line_bounds, figures_on_page, formulas_on_page, line_cut_at, page_in_sight,
+    text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, things_on_page,
+    tinted_boxes,
 };
 pub use page_layer::{
-    FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, TextColumn,
+    FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,
     dismiss_page_layer, drawn_beside, drawn_column, empty_column, foot_below_line, formula_em,
     has_page_layer, hide_on_page, hint_words, is_note_partly_off_page, is_partly_off_page,
-    is_wholly_off_page, layer_takes_click, light_formulas, note_editors, ranges_kept_from_view,
-    set_page_layer, text_column, text_font,
+    is_wholly_off_page, layer_takes_click, light_formulas, note_editors, prepare_for_study,
+    ranges_kept_from_view, set_page_layer, text_column, text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
 pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};
@@ -6122,6 +6123,12 @@ fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
     Some(path)
 }
 
+/// How the page follows a cursor that a click has put into something drawn, whose source comes in
+/// its place: not at all, unless that has moved the cursor out of the window.
+fn clicked_in_sight() -> editor::SelectionEffects {
+    editor::SelectionEffects::scroll(editor::scroll::Autoscroll::in_sight())
+}
+
 /// Click-to-reveal for a block widget: puts the cursor at the block's first
 /// offset, which makes `recompute` drop the widget and show the raw markdown.
 ///
@@ -6146,7 +6153,7 @@ fn reveal_source_on_mouse_down(
             .update(cx, |editor, cx| {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let offset = start.to_offset(&snapshot);
-                editor.change_selections(Default::default(), window, cx, |selections| {
+                editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                     selections.select_ranges([offset..offset]);
                 });
             })
@@ -6371,7 +6378,7 @@ fn reveal_at_source_index(
                 MultiBufferOffset((start + source_index).min(end)),
                 text::Bias::Left,
             );
-            editor.change_selections(Default::default(), window, cx, |selections| {
+            editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                 selections.select_ranges([offset..offset]);
             });
         })
@@ -10363,8 +10370,11 @@ fn render_image_block(
                             addon.selected_image = Some(range);
                         }
                         let project = editor.project().cloned();
+                        let ways_on = note_menu::WaysOn::new(editor, cx);
                         let menu = image_context_menu(
                             cx.weak_entity(),
+                            editor.focus_handle(cx),
+                            ways_on,
                             menu_range.clone(),
                             image_path,
                             project,
@@ -11959,7 +11969,7 @@ impl CalloutBodyEditor {
                     .update(cx, |editor, cx| {
                         let snapshot = editor.buffer().read(cx).snapshot(cx);
                         let position = parent.position(head, &snapshot);
-                        editor.change_selections(Default::default(), window, cx, |selections| {
+                        editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                             selections.select_ranges([position..position]);
                         });
                         // SUZURI: The parent never hears of a press that the body took, so a
@@ -13332,6 +13342,8 @@ fn local_image_path(destination: &str, base_directory: Option<&Path>) -> Option<
 /// line of the note, which shows the same image where it is pasted.
 fn image_context_menu(
     editor: WeakEntity<Editor>,
+    focus_handle: gpui::FocusHandle,
+    ways_on: note_menu::WaysOn,
     range: Range<Anchor>,
     image_path: Option<PathBuf>,
     project: Option<Entity<Project>>,
@@ -13340,30 +13352,33 @@ fn image_context_menu(
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, |menu, _, _| {
         let reveal_path = image_path.clone();
-        menu.entry("Copy", None, move |_, cx| {
-            let source = editor.read_with(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                snapshot.text_for_range(range.clone()).collect::<String>()
-            });
-            if let Some(source) = source.log_err() {
-                cx.write_to_clipboard(ClipboardItem::new_string(source));
-            }
-        })
-        .item(
-            ContextMenuEntry::new("Show in Folder")
-                .disabled(image_path.is_none())
-                .handler(move |_, cx| {
-                    let Some(path) = reveal_path.as_deref() else {
-                        return;
-                    };
-                    match project.as_ref() {
-                        Some(project) => {
-                            project.update(cx, |project, cx| project.reveal_path(path, cx))
+        let menu = menu.context(focus_handle);
+        let menu = menu
+            .entry("Copy", None, move |_, cx| {
+                let source = editor.read_with(cx, |editor, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    snapshot.text_for_range(range.clone()).collect::<String>()
+                });
+                if let Some(source) = source.log_err() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(source));
+                }
+            })
+            .item(
+                ContextMenuEntry::new("Show in Folder")
+                    .disabled(image_path.is_none())
+                    .handler(move |_, cx| {
+                        let Some(path) = reveal_path.as_deref() else {
+                            return;
+                        };
+                        match project.as_ref() {
+                            Some(project) => {
+                                project.update(cx, |project, cx| project.reveal_path(path, cx))
+                            }
+                            None => cx.reveal_path(path),
                         }
-                        None => cx.reveal_path(path),
-                    }
-                }),
-        )
+                    }),
+            );
+        ways_on.lines(menu)
     })
 }
 

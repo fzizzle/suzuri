@@ -1,6 +1,7 @@
 mod header;
 mod mouse;
 mod row_baseline; // SUZURI
+mod steps_beside; // SUZURI
 
 #[cfg(test)]
 pub(crate) use header::StickyHeader;
@@ -8,6 +9,7 @@ pub use header::file_status_label_color;
 pub(crate) use header::{header_jump_data, render_buffer_header};
 
 use crate::blocks_ahead::{self, Ahead}; // SUZURI
+use crate::line_indents::LinesBesideBlock; // SUZURI
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
     ConflictsOurs, ConflictsOursMarker, ConflictsOuter, ConflictsTheirs, ConflictsTheirsMarker,
@@ -1027,8 +1029,23 @@ impl EditorElement {
                         None,
                     );
                     // SUZURI
-                    if !is_empty && editor.shows_selected_blocks() {
-                        layout.go_over_last_block(end, &snapshot.display_snapshot);
+                    if editor.shows_selected_blocks() {
+                        // A cursor alone at a block comes here as a selection of all that the block
+                        // stands for.
+                        let is_cursor = editor
+                            .selections
+                            .disjoint_anchors()
+                            .iter()
+                            .chain(editor.selections.pending_anchor())
+                            .any(|set| {
+                                set.id == selection_id
+                                    && set.start.cmp(&set.end, &snapshot.buffer_snapshot()).is_eq()
+                            });
+                        if is_empty || is_cursor {
+                            layout.range = layout.head..layout.head;
+                        } else {
+                            layout.go_over_last_block(end, &snapshot.display_snapshot);
+                        }
                     }
                     if is_newest {
                         newest_selection_head = Some(layout.head);
@@ -7133,7 +7150,10 @@ impl EditorElement {
                     .collect(),
             };
 
-            highlighted_range.paint(fill, layout.position_map.text_hitbox.bounds, window);
+            // SUZURI
+            for part in steps_beside::parts(&range, row_range.start, highlighted_range, layout) {
+                part.paint(fill, layout.position_map.text_hitbox.bounds, window);
+            }
         }
     }
 
@@ -10826,6 +10846,12 @@ impl Element for EditorElement {
                         cx,
                     );
 
+                    // SUZURI
+                    let lines_beside_blocks = self
+                        .editor
+                        .read(cx)
+                        .lines_beside_blocks(start_row..end_row, &position_map.snapshot);
+
                     EditorLayout {
                         mode,
                         position_map,
@@ -10879,6 +10905,7 @@ impl Element for EditorElement {
                             .read(cx)
                             .shows_selected_blocks()
                             .then_some(editor_width),
+                        lines_beside_blocks, // SUZURI
                     }
                 })
             })
@@ -11098,6 +11125,8 @@ pub struct EditorLayout {
     content_width: Pixels,
     // SUZURI: How far a selection goes over a block, which has no text in its rows.
     selected_block_width: Option<Pixels>,
+    /// SUZURI: Those in view.
+    lines_beside_blocks: Vec<LinesBesideBlock>,
 }
 
 impl EditorLayout {

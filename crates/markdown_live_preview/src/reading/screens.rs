@@ -173,6 +173,9 @@ pub(super) struct Screens {
     pub(super) rows: RowsId,
     room: Room,
     pub(super) list: Vec<Screen>,
+    /// Where the names at the edge lead: each chapter at the same height near the top, whether or
+    /// not it begins a screen. All that the window has room for below it is seen.
+    pub(super) chapters: Vec<Screen>,
     /// The scroll positions that show all of a figure, coming from above and coming from below.
     pub(super) figures: Vec<[f64; 2]>,
 }
@@ -183,6 +186,13 @@ impl Screens {
         self.list
             .partition_point(|screen| screen.top <= y + NEAR)
             .saturating_sub(1)
+    }
+
+    /// Where the name of the chapter leads whose heading is at `y`.
+    pub(super) fn chapter_at(&self, y: f64) -> Option<&Screen> {
+        self.chapters
+            .iter()
+            .find(|chapter| (chapter.top - y).abs() < NEAR)
     }
 
     /// The one that the page stands on when it is scrolled to `y`.
@@ -243,6 +253,14 @@ pub(super) fn screens<'a>(
                 list: cut(&rows, &kept, &room)
                     .into_iter()
                     .map(|range| screen(&rows, range, &room, &map))
+                    .collect(),
+                chapters: (0..rows.len())
+                    .filter(|index| rows[*index].kind == Kind::Chapter)
+                    .map(|index| {
+                        let mut chapter = screen(&rows, index..index + 1, &room, &map);
+                        chapter.own.1 = None;
+                        chapter
+                    })
                     .collect(),
                 figures: rows
                     .iter()

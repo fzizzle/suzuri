@@ -1183,3 +1183,70 @@ async fn test_no_line_of_a_reason_is_under_its_formula(cx: &mut TestAppContext) 
         );
     }
 }
+
+/// The reason is to the right of its formula, but its rows and those of the formula are above each
+/// other for the editor, whose selection went through the formulas and left strips between them.
+#[gpui::test]
+async fn test_a_selection_is_even_over_the_steps(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    set(&mut vault, true);
+    let step = |vault: &mut Vault, reason: &str, formula: &str| {
+        [place_of(vault, reason), place_of(vault, formula)]
+    };
+    let steps = [
+        step(&mut vault, "**Step 1.** Take the moment", "M = F L"),
+        step(&mut vault, "**Step 2, find", r"I_z = \frac{b h^3}{12} ="),
+        step(&mut vault, "**Step 3.** The outer", r"c = \frac{h}{2}"),
+    ];
+    for [reason, formula] in steps {
+        assert!(formula.right() < reason.left(), "{formula:?} {reason:?}");
+    }
+    let select = |vault: &mut Vault, from: &str, to: &str| {
+        let range = anchors(vault, from).start..anchors(vault, to).end;
+        active(vault).update_in(vault.cx, |editor, window, cx| {
+            let effects = editor::SelectionEffects::no_scroll();
+            editor.change_selections(effects, window, cx, |selections| {
+                selections.select_anchor_ranges([range]);
+            });
+        });
+        frames(vault);
+        vault.cx.update(|window, _| {
+            let scale = window.scale_factor();
+            let paths = window.painted_path_bounds().into_iter();
+            let paths = paths.map(|path| gpui::Bounds {
+                origin: path.origin.map(|length| px(length.as_f32() / scale)),
+                size: path.size.map(|length| px(length.as_f32() / scale)),
+            });
+            paths
+                .filter(|path| path.size.width > px(12.))
+                .collect::<Vec<_>>()
+        })
+    };
+    let holds = |path: &gpui::Bounds<Pixels>, place: &gpui::Bounds<Pixels>| {
+        path.contains(&place.origin) && path.contains(&place.bottom_right())
+    };
+
+    // From the first reason to the third formula it is one area without a gap.
+    let whole = select(&mut vault, "**Step 1.** Take", "c = \\frac{h}{2}\n$$");
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    for place in steps.iter().flatten() {
+        assert!(holds(&whole[0], place), "{place:?} is cut by {whole:?}");
+    }
+
+    // Some words of a reason, over the end of its row, leave its formula alone.
+    let [reason, formula] = steps[1];
+    let words = select(&mut vault, "find the second", "sides $b$ and");
+    assert!(!words.is_empty());
+    for path in &words {
+        assert!(path.left() >= reason.left() - px(1.), "{path:?} {reason:?}");
+    }
+
+    // From the middle of a reason on, its formula is selected as a whole.
+    let from_middle = select(&mut vault, "second moment", "**Step 3.** The outer");
+    assert!(from_middle.iter().any(|path| holds(path, &formula)));
+    let [_, next] = steps[2];
+    assert!(
+        from_middle.iter().all(|path| !path.intersects(&next)),
+        "the third formula is not selected: {from_middle:?}"
+    );
+}

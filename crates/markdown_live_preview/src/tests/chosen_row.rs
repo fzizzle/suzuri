@@ -1053,7 +1053,7 @@ async fn test_a_row_broken_by_br_is_chosen_whole(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_the_sheet_explains_itself_until_the_next_key(cx: &mut TestAppContext) {
+async fn test_the_sheet_explains_itself_until_it_is_lifted(cx: &mut TestAppContext) {
     let mut vault = open(cx).await;
     click(&mut vault, "So $x");
     press(&mut vault, "f7");
@@ -1064,7 +1064,7 @@ async fn test_the_sheet_explains_itself_until_the_next_key(cx: &mut TestAppConte
         .expect("the edge of the sheet");
     assert!(hint.top() >= row(&mut vault, "So $x").bottom());
     press(&mut vault, "up");
-    assert!(vault.cx.debug_bounds("sheet-hint").is_none());
+    assert!(vault.cx.debug_bounds("sheet-hint").is_some());
     assert!(has_sheet(&mut vault));
     press(&mut vault, "escape");
     assert!(!has_sheet(&mut vault));
@@ -1166,7 +1166,7 @@ async fn test_the_words_of_the_sheet_come_back_with_the_note(cx: &mut TestAppCon
     let mut vault = open(cx).await;
     click(&mut vault, "So $x");
     press(&mut vault, "f7 up");
-    assert!(has_sheet(&mut vault) && hint(&mut vault).is_none());
+    assert!(has_sheet(&mut vault) && hint(&mut vault).is_some());
     vault
         .workspace
         .update_in(vault.cx, |workspace, window, cx| {
@@ -1189,7 +1189,7 @@ async fn test_the_words_of_the_sheet_come_back_with_the_note(cx: &mut TestAppCon
     let hint_there = hint(&mut vault).expect("the words");
     assert!(hint_there.bottom() <= page_seen(&mut vault).bottom());
     press(&mut vault, "up");
-    assert!(hint(&mut vault).is_none());
+    assert!(hint(&mut vault).is_some());
 }
 
 /// After Esc a row can be asked about again until the page moves, or a sheet lies on it.
@@ -1284,7 +1284,7 @@ async fn test_the_words_of_the_sheet_name_the_plain_key(cx: &mut TestAppContext)
         (words[0].clone(), down)
     });
     assert!(
-        words.0.starts_with(&format!("{} shows", words.1)),
+        words.0 == format!("{} or a click shows more.", words.1),
         "{words:?}"
     );
 }
@@ -1304,7 +1304,7 @@ async fn a_click_on_the_sheet_only_uncovers_one_piece(cx: &mut TestAppContext) {
     assert!(!shown(&mut vault).contains("Plain words."));
     click_at(&mut vault, at);
     assert!(shown(&mut vault).contains("Plain words.") && !shown(&mut vault).contains("Heading"));
-    assert!(hint(&mut vault).is_none());
+    assert!(hint(&mut vault).is_some());
     click_at(&mut vault, at);
     assert!(shown(&mut vault).contains("Heading") && !shown(&mut vault).contains("p = q"));
     assert_eq!(
@@ -1356,4 +1356,112 @@ async fn test_the_line_is_beside_the_reason_that_is_clicked(cx: &mut TestAppCont
     );
     assert!(line.left() > formula.right(), "{line:?} on {formula:?}");
     assert_eq!((line.top(), line.bottom()), (reason.top(), reason.bottom()));
+}
+
+#[gpui::test]
+async fn the_menu_of_the_sheet_does_not_copy_the_covered_formula(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[1]);
+    press(&mut vault, "f7");
+    assert_covered_from(&mut vault, ROWS[2]);
+    let page = page_seen(&mut vault);
+    for on_formula in [false, true] {
+        if on_formula {
+            click(&mut vault, ROWS[1]);
+            press(&mut vault, "f7");
+        }
+        let at = if on_formula {
+            middle(row(&mut vault, ROWS[1]))
+        } else {
+            point(page.center().x, page.bottom() - px(100.))
+        };
+        vault
+            .cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        vault
+            .cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        frames(&mut vault);
+        for line in [
+            "MENU_ITEM-Copy LaTeX",
+            "MENU_ITEM-Copy",
+            "MENU_ITEM-Cut",
+            "MENU_ITEM-Paste",
+            "MENU_ITEM-Ask Me About This Line…",
+        ] {
+            assert!(vault.cx.debug_bounds(line).is_none(), "{line}");
+        }
+        let lift = vault
+            .cx
+            .debug_bounds("MENU_ITEM-Uncover the Page")
+            .expect("uncover here too");
+        click_at(&mut vault, lift.center());
+        assert!(!has_sheet(&mut vault));
+    }
+}
+
+#[gpui::test]
+async fn the_sheet_keeps_its_hint_after_a_click_and_a_key(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[0]);
+    press(&mut vault, "f7");
+    let next = vault.cx.debug_bounds("sheet-next").expect("show more");
+    click_at(&mut vault, next.center());
+    assert_covered_from(&mut vault, ROWS[2]);
+    assert!(hint(&mut vault).is_some());
+    press(&mut vault, "down");
+    assert_covered_from(&mut vault, ROWS[3]);
+    let lift = vault.cx.debug_bounds("sheet-lift").expect("still there");
+    assert!(lift.top() >= row(&mut vault, ROWS[2]).bottom() - px(1.));
+    click_at(&mut vault, lift.center());
+    assert!(!has_sheet(&mut vault) && hint(&mut vault).is_none());
+}
+
+#[gpui::test]
+async fn the_sheet_has_its_edge_before_the_first_letter(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[0]);
+    press(&mut vault, "f7");
+    for next in [ROWS[2], ROWS[3]] {
+        let page = page_seen(&mut vault);
+        let hint = hint(&mut vault).expect("words on the sheet");
+        let paper = vault
+            .cx
+            .update(|window, cx| {
+                let colors = cx.theme().colors();
+                let tone = colors
+                    .editor_background
+                    .blend(colors.editor_foreground.opacity(0.035));
+                let edge = colors
+                    .editor_background
+                    .blend(colors.editor_foreground.opacity(0.14));
+                // GPUI paints a solid border and the paper in separate rectangles.
+                let quads = window.painted_quads();
+                let paper = quads.iter().find(|q| {
+                    q.background == gpui::Background::from(tone)
+                        && q.bounds.size.width.0 > 100.
+                        && q.bounds.size.height.0 > 50.
+                })?;
+                let has_edge = quads.iter().any(|q| {
+                    q.background == gpui::Background::from(edge)
+                        && q.bounds.left() == paper.bounds.left()
+                        && (q.bounds.top().0 - paper.bounds.top().0).abs()
+                            <= window.scale_factor() + 1.
+                        && q.bounds.size.width == paper.bounds.size.width
+                });
+                has_edge.then(|| paper.bounds.map(|v| px(v.0 / window.scale_factor())))
+            })
+            .expect("paper with a top edge");
+        assert!(
+            paper.top() <= hint.top() && paper.bottom() >= page.bottom() - px(1.),
+            "{paper:?} {hint:?}"
+        );
+        let x = if next == ROWS[2] {
+            paper.left() + px(2.)
+        } else {
+            paper.right() - px(2.)
+        };
+        click_at(&mut vault, point(x, paper.bottom() - px(4.)));
+        assert_covered_from(&mut vault, next);
+    }
 }

@@ -331,6 +331,8 @@ pub(crate) struct Question {
     pub line: Option<Line>,
     /// The middle of the line in the window, as long as that is not known better.
     pub y: Pixels,
+    /// Where the page was when the line was last in sight.
+    pub top_row: Option<f64>,
     /// How far from there it stands since something else was in its place.
     pub aside: Cell<Pixels>,
     pub typed: String,
@@ -695,6 +697,7 @@ impl NoteAsked {
             reading: None,
             line: None,
             y,
+            top_row: None,
             aside: Cell::new(px(0.)),
             typed: String::new(),
             undo: Vec::new(),
@@ -839,7 +842,8 @@ impl NoteAsked {
         for pressed in waiting {
             match pressed {
                 Pressed::Turn(by) => self.turn(by, window, cx),
-                Pressed::Confirm => self.confirm(window, cx),
+                Pressed::Confirm if window.is_window_active() => self.confirm(window, cx),
+                Pressed::Confirm => {}
             }
         }
     }
@@ -1165,8 +1169,8 @@ impl NoteAsked {
         self.show(Stage::Agent(answer), words, Some(line), cx);
     }
 
-    /// Asks the agent if Enter `said_yes`, and otherwise only offers it. What it said before is there
-    /// at once. This is the one place from which a part of a note is sent.
+    /// Only Enter in the active window or a click on the offer says yes.
+    /// This is the one place from which a part of a note is sent.
     fn ask_agent(&mut self, said_yes: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(editor), Some(question)) = (self.editor.upgrade(), &mut self.question) else {
             return;
@@ -1174,10 +1178,6 @@ impl NoteAsked {
         let Some(answerer) = answerer(editor.read(cx), cx) else {
             return;
         };
-        // The click that asks can also be the one that brings the window to the front.
-        if said_yes && !window.is_window_active() {
-            return;
-        }
         if question.is_stale {
             self.show(Stage::Silent, OLD_NOTE.into(), None, cx);
             return;
@@ -1951,7 +1951,7 @@ impl NoteAsked {
         let mut in_text = None;
         let mut drawn = formula_near(&editor, position, 0., cx);
         if drawn.is_none() {
-            in_text = self.formula_in_text_at(&reading, &editor, position, window, cx);
+            in_text = self.formula_in_text_at(&reading, &editor, position, cx);
             // The picture of a formula ends where its signs do, and a click may be a little off.
             if in_text.is_none() {
                 drawn = formula_near(&editor, position, NEAR, cx);
@@ -2008,8 +2008,7 @@ impl NoteAsked {
         reading: &Reading,
         editor: &Entity<Editor>,
         position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
+        cx: &App,
     ) -> Option<(usize, Bounds<Pixels>)> {
         let lines = lines_in_sight(reading, editor, cx);
         let on_line = lines
@@ -2020,7 +2019,7 @@ impl NoteAsked {
             .collect::<HashSet<_>>();
         on_line.into_iter().find_map(|formula| {
             let read = &reading.study.formulas[formula];
-            let picture = formula_in_text(editor, &read.range, window, cx)?;
+            let picture = formula_in_text(editor, &read.range, cx)?;
             (!read.display && picture.contains(&position)).then_some((formula, picture))
         })
     }
@@ -2081,6 +2080,18 @@ fn is_on_dollars(editor: &Entity<Editor>, position: Point<Pixels>, cx: &App) -> 
     let Some(row) = drawn.row_at(position.y) else {
         return false;
     };
+    // A callout draws its own lines. The parent sees only the box.
+    if drawn.snapshot().is_block_line(row) {
+        return markdown_live_preview::thing_at(editor, position, cx)
+            .filter(|thing| thing.kind == markdown_live_preview::ThingKind::Text)
+            .is_some_and(|thing| {
+                drawn
+                    .snapshot()
+                    .buffer_snapshot()
+                    .text_for_range(thing.range)
+                    .any(|text| text.contains('$'))
+            });
+    }
     if !drawn
         .row_bounds(row)
         .is_some_and(|bounds| bounds.contains(&position))
@@ -2395,6 +2406,17 @@ impl PageLayer for AskedLayer {
         } else {
             RowLine::Free
         }
+    }
+
+    fn close_question(&self, window: &mut Window, cx: &mut App) {
+        self.note
+            .update(cx, |note, cx| {
+                note.go_home(window, cx);
+                if note.going.take().is_some() {
+                    note.changed(cx);
+                }
+            })
+            .ok();
     }
 
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {

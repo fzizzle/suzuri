@@ -1649,7 +1649,7 @@ impl NoteStudy {
     /// Enter has the look stay, or goes to what the line leans on.
     fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_open = matches!(self.key, Key::Looking) && self.leaving.is_none();
-        if self.ask_the_agent(window, cx) || self.stay_at_visit(cx) {
+        if (window.is_window_active() && self.ask_the_agent(window, cx)) || self.stay_at_visit(cx) {
             return true;
         }
         if self.leaving.is_none() {
@@ -2309,6 +2309,7 @@ impl NoteStudy {
                             figure: figure.as_ref().map(|shown| shown.picture),
                             lead: &on_page.lead,
                             around: &on_page.groups,
+                            formulas: &on_page.formulas,
                             rows: &rows,
                             scale,
                         },
@@ -2347,7 +2348,7 @@ impl NoteStudy {
                     self.named_in = said.iter().map(|(.., color)| *color).collect();
                 }
                 labels.extend(said.into_iter().map(|(bounds, label, _)| (bounds, label)));
-                label_places = laid.places().collect();
+                label_places = laid.places(light).collect();
                 if let Some(shown) = &figure {
                     let (strokes, said) = light_figure(
                         shown, laid, light, &part_ids, &words, inks, column, &font, note_size,

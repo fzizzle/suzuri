@@ -31,8 +31,6 @@ use crate::{
     typeset::{Caret, Typeset},
 };
 
-/// How far the paper goes beyond the text on both sides.
-const BESIDE_TEXT: Pixels = px(44.);
 /// What stays free between a long line and the side of the paper.
 const SIDE: Pixels = px(16.);
 /// From the edge of the paper to what the letters stand on, in em.
@@ -132,6 +130,12 @@ impl PaperLayer {
 }
 
 impl PageLayer for PaperLayer {
+    fn draws_sheet(&self, cx: &App) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|lines| lines.read(cx).paper.is_some())
+    }
+
     fn draw(
         &self,
         page: &TextOverlayContext,
@@ -189,8 +193,7 @@ fn draw_paper(
     let area = page.text_bounds;
     let column_left = area.left() + column.left;
     let middle = column_left + column.width / 2.;
-    let left = (column_left - BESIDE_TEXT).max(area.left());
-    let right = (column_left + column.width + BESIDE_TEXT).min(area.right());
+    let (left, right) = column.sheet_sides(area);
 
     let edge = if is_up {
         let edge = edge_of_page(lines, page, editor, cx)? + em * OVER_EDGE_EM;
@@ -298,8 +301,6 @@ fn draw_paper(
 
     let colors = cx.theme().colors();
     let ink = colors.editor_foreground;
-    let background = colors.editor_background.blend(ink.opacity(0.035));
-    let edge_color = colors.editor_background.blend(ink.opacity(0.14));
     let player = cx.theme().players().local();
     let origin = point(left, area.top() + edge);
     let bounds = Bounds::new(
@@ -329,16 +330,8 @@ fn draw_paper(
             }
         }
     });
-    let sheet = div()
-        .absolute()
-        .left(bounds.left() - area.left())
-        .top(edge)
-        .w(bounds.size.width)
-        .h(bounds.size.height)
-        .overflow_hidden()
-        .bg(background)
-        .border_t_1()
-        .border_color(edge_color)
+    let sheet = column
+        .sheet_paper(area, edge, cx)
         .opacity(opacity)
         .debug_selector(|| "suzuri-lines-paper".into())
         .child(marks.absolute().inset_0());

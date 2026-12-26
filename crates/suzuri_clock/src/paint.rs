@@ -183,6 +183,7 @@ impl Thread {
         bounds: Bounds<Pixels>,
         text_left: Pixels,
         words: Option<SharedString>,
+        number: impl Fn(usize) -> gpui::Stateful<gpui::Div>,
         cx: &App,
     ) -> AnyElement {
         let top = px((f32::from(bounds.size.height) * 0.1).clamp(44., 64.));
@@ -197,7 +198,7 @@ impl Thread {
             .zip(&places)
             .enumerate()
             .map(|(index, (knot, place))| {
-                h_flex()
+                number(index)
                     .absolute()
                     .left(thread_left + px(14.))
                     .w(BESIDE_TEXT - px(14.) - NUMBERS_TO_TEXT)
@@ -245,7 +246,13 @@ impl Thread {
     }
 
     /// At the foot of the page, burning from left to right.
-    pub(crate) fn lying(self, width: Pixels, margin: Pixels, cx: &App) -> AnyElement {
+    pub(crate) fn lying(
+        self,
+        width: Pixels,
+        margin: Pixels,
+        number: impl Fn(usize) -> gpui::Stateful<gpui::Div>,
+        cx: &App,
+    ) -> AnyElement {
         let left = margin + px(LEAD);
         let length = (width - left - margin).max(px(0.));
         let places = self.places(length.into());
@@ -256,7 +263,7 @@ impl Thread {
             .zip(&places)
             .enumerate()
             .map(|(index, (knot, place))| {
-                h_flex()
+                number(index)
                     .absolute()
                     .left(left + px(*place) - px(20.))
                     .w(px(40.))

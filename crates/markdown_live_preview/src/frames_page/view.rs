@@ -40,7 +40,9 @@ use super::{
     wish::PageWish,
 };
 use crate::{
-    note_editor, range_in_note,
+    note_editor,
+    note_menu::WaysOn,
+    range_in_note,
     reading::{
         is_read,
         page::{self, Look},
@@ -702,14 +704,24 @@ impl DiagramView {
             .diagram(cx)
             .is_some_and(|diagram| diagram.setting_count() > 1)
             .then(|| self.speed_entries(cx));
+        let note = note_editor(&self.editor, cx).upgrade().map(|note| {
+            note.update(cx, |note, cx| {
+                (WaysOn::new(note, cx), note.focus_handle(cx))
+            })
+        });
         let menu = ContextMenu::build(window, cx, |menu, _, _| {
-            menu.entry("Copy Picture", None, entry(Self::copy_picture))
+            let menu = menu
+                .entry("Copy Picture", None, entry(Self::copy_picture))
                 .entry("Save Picture As…", None, entry(Self::save_picture))
                 .entry("Open in Browser", None, entry(|this, _, cx| this.open(cx)))
                 .when_some(speeds, |menu, speeds| {
                     menu.separator()
                         .submenu("Speed", move |menu, _, _| speeds(menu))
-                })
+                });
+            match note {
+                Some((ways_on, focus_handle)) => ways_on.lines(menu.context(focus_handle)),
+                None => menu,
+            }
         });
         self.show_menu(menu, position, window, cx);
     }
