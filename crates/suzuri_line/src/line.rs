@@ -574,7 +574,10 @@ impl TheLine {
                         reply.answer.said = None;
                         reply.answer.is_open = false;
                         rows.retain(|row| row.key != RowKey::NewNote);
-                        rows.splice(..0, unsaved);
+                        // A note that has just this name is meant before one that begins so.
+                        let named = rows.iter().take_while(|row| is_called(row, &typed));
+                        let named = named.count();
+                        rows.splice(named..named, unsaved);
                     }
                     (reply, rows)
                 })
@@ -2399,6 +2402,17 @@ pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Ra
     }
     ranges.sort_by_key(|range| (range.start, range.end));
     Some(ranges)
+}
+
+/// Whether the row is a file that has this name, and not one that begins so.
+fn is_called(row: &Row, typed: &str) -> bool {
+    let words = |text: &str| words_of(text).into_iter().map(|(_, word)| word);
+    let Target::File { path, .. } = &row.target else {
+        return false;
+    };
+    path.file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| words(name).eq(words(typed)))
 }
 
 /// Whether `typed` is how a heading of `text` begins, or all of it.

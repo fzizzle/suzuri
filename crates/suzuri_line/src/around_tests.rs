@@ -113,6 +113,20 @@ async fn test_back_with_every_note_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_saved_note_of_that_name_comes_first(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    begin_note(&desk, "# Kiln drawings\n\nNot yet.\n", cx);
+    let kiln = desk.open_note(cx).await;
+    let found = ask(&desk, "kiln", cx);
+    assert_eq!(found.first().map(String::as_str), Some("Kiln"), "{found:?}");
+    assert!(found.contains(&"Kiln drawings".to_string()), "{found:?}");
+    press("enter", cx);
+    wait(1500, cx);
+    assert_eq!(active(&desk, cx), kiln);
+}
+
+#[gpui::test]
 async fn test_a_wish_waits_for_a_word_of_an_unsaved_note(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.open_note(cx).await;
