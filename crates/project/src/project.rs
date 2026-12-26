@@ -31,6 +31,7 @@ use context_server_store::ContextServerStore;
 pub use environment::ProjectEnvironmentEvent;
 use git::repository::get_git_committer;
 use git_store::{Repository, RepositoryId};
+pub use suzuri_note::study_file_for;
 pub mod search_history;
 pub mod yarn;
 
@@ -450,6 +451,7 @@ pub enum Event {
         new_project_path: ProjectPath,
         old_abs_path: PathBuf,
         new_abs_path: PathBuf,
+        study_file_left: bool,
     },
     WorkspaceEditApplied(ProjectTransaction),
     AgentLocationChanged,
@@ -2766,20 +2768,21 @@ impl Project {
             ))));
         }
 
+        let old_abs_path = worktree.read(cx).absolutize(&old_path);
+        let destination = if is_root_entry {
+            old_abs_path
+                .parent()
+                .map(|parent| parent.join(new_path.path.as_std_path()))
+        } else {
+            // A move may end in a different open folder.
+            self.absolute_path(&new_path, cx)
+        };
+        let Some(new_abs_path) = destination else {
+            return Task::ready(Err(anyhow!("Cannot find the destination folder.")));
+        };
+        let fs = (!is_dir && self.is_local()).then(|| self.fs.clone());
         let lsp_store = self.lsp_store().downgrade();
         cx.spawn(async move |project, cx| {
-            let (old_abs_path, new_abs_path) = {
-                let root_path = worktree.read_with(cx, |this, _| this.abs_path());
-                let new_abs_path = if is_root_entry {
-                    root_path
-                        .parent()
-                        .unwrap()
-                        .join(new_path.path.as_std_path())
-                } else {
-                    root_path.join(&new_path.path.as_std_path())
-                };
-                (root_path.join(old_path.as_std_path()), new_abs_path)
-            };
             let transaction = LspStore::will_rename_entry(
                 lsp_store.clone(),
                 worktree_id,
@@ -2796,14 +2799,27 @@ impl Project {
                 })
                 .await?;
 
+            let warning = if let Some(fs) = fs {
+                suzuri_note::move_study_file(fs.as_ref(), &old_abs_path, &new_abs_path).await
+            } else {
+                None
+            };
             project
                 .update(cx, |_, cx| {
                     cx.emit(Event::EntryRenamed {
+                        study_file_left: warning.is_some(),
                         transaction,
                         new_project_path: new_path.clone(),
                         old_abs_path: old_abs_path.clone(),
                         new_abs_path: new_abs_path.clone(),
                     });
+                    if let Some(message) = warning {
+                        cx.emit(Event::Toast {
+                            notification_id: "study-file-left".into(),
+                            message,
+                            link: None,
+                        });
+                    }
                 })
                 .ok();
 

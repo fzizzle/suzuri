@@ -9,6 +9,7 @@ use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Task};
 use language::{Buffer, DiskState};
 use std::{
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -16,6 +17,37 @@ use suzuri_kept::{Expected, Format, KeptVersions, NewText};
 use text::BufferId;
 use util::rel_path::RelPath;
 use worktree::{Entry, File, Snapshot, Worktree};
+
+/// The study list beside a Markdown note, whether or not it exists yet.
+pub fn study_file_for(note: &Path) -> Option<PathBuf> {
+    suzuri_kept::is_markdown(note).then(|| note.with_extension("study"))
+}
+
+/// The note has already moved. Never replace a list or undo the note's move.
+pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> Option<String> {
+    let from = study_file_for(old)?;
+    let to = study_file_for(new)?;
+    if from == to {
+        return None;
+    }
+    let left = || format!("The study list is still at “{}”.", from.display());
+    match fs.metadata(&from).await {
+        Ok(Some(file)) if !file.is_dir && !file.is_fifo => {}
+        Ok(_) => return None,
+        Err(_) => return Some(left()),
+    }
+    if fs.rename(&from, &to, Default::default()).await.is_ok() {
+        return None;
+    }
+    if fs.is_file(&to).await {
+        return Some(format!(
+            "“{}” already exists, so the study list is still at “{}”.",
+            to.display(),
+            from.display()
+        ));
+    }
+    Some(left())
+}
 
 /// Resolves to the file and the time at which the page was written into it. None if it is no note,
 /// or if there is no place for kept versions, as on a server.

@@ -901,3 +901,27 @@ async fn line_file_rename_when_the_note_vanishes_before_enter(cx: &mut TestAppCo
     assert_eq!(text(&note, cx), NOTE);
     assert!(desk.line(cx));
 }
+
+#[gpui::test]
+async fn study_move_from_the_line(cx: &mut TestAppContext) {
+    let mut files = notes();
+    files["Kiln.study"] = json!("The list");
+    let (desk, cx) = Desk::new(LINUX, None, files, cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    rename_to("Oven", cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Oven.md"))).await.unwrap(),
+        NOTE
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Oven.study")))
+            .await
+            .unwrap(),
+        "The list"
+    );
+    assert!(!fs.is_file(Path::new(path!("/folder/Kiln.study"))).await);
+}
