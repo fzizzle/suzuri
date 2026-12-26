@@ -12,10 +12,10 @@ use std::{
 
 use markdown_live_preview::question_text::asks;
 use serde::Deserialize;
-use suzuri_study::{Place, Row, Shown, Study, entries_of, read};
+use suzuri_study::{Place, Shown, Study, entries_of, read};
 
 use crate::{
-    before::goes_on_from,
+    before::{Facts, Given, Needed},
     results::{
         Found, finds, formula_tells, inline_formulas, passes, results, says, sentence_at,
         table_results, tells,
@@ -24,8 +24,8 @@ use crate::{
     steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises},
 };
 
-/// More than this is another page to read.
-const MOST: usize = 3;
+/// More than this is another page to read. What is left is only named.
+const MOST: usize = 4;
 
 /// The commands that only set a box around what they are given, each with how
 /// many arguments stand before that.
@@ -48,8 +48,10 @@ pub enum NeedKey {
     Taken(usize),
     /// A formula of the formula book.
     Formula(String),
-    /// Signs with their values, as places in the list of names.
-    Given(Vec<usize>),
+    /// The lines with what the exercise gives.
+    Given(Vec<String>),
+    /// The names of what there was no room for.
+    Also(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,39 +113,42 @@ pub fn needs(
     pictures: &HashMap<String, PathBuf>,
 ) -> Vec<Vec<Need>> {
     let study = read(note, file);
-    // What a row says the value of is the same with a box around it.
-    let out_of_boxes = read(&unboxed(note), &rows_unboxed(file));
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     let beside = read_beside(file);
     let blocks = blocks(note);
-    let all_steps = exercises(note)
-        .into_iter()
-        .flat_map(|exercise| exercise.steps)
-        .collect::<Vec<_>>();
-    let signs = exercise
-        .steps
-        .iter()
-        .map(|step| Signs::of(step, &out_of_boxes))
-        .collect::<Vec<_>>();
-    let answers = Answers::new(&all_steps, exercise);
+    let exercises = exercises(note);
+    let steps = exercises.iter().flat_map(|exercise| &exercise.steps);
+    let all_steps = steps.cloned().collect::<Vec<_>>();
+    let facts = Facts::new(note, &blocks, &exercises, &all_steps);
+    let answers = Answers::new(&all_steps, exercise, &facts);
+    let places = answers.first..answers.first + exercise.steps.len();
     (0..exercise.steps.len())
         .map(|step| {
             let mut taken = taken(exercise, step, &all_steps, &study);
-            let is_there = |need: &Need, place: usize, taken: &[(Need, usize)]| {
-                // The file says which part of a formula it is.
-                let piece = exercise.steps[..step].iter().find_map(|earlier| {
-                    let piece = piece_at(earlier, place)?;
-                    Some(earlier.worked[piece].range.clone())
-                });
-                taken.iter().any(|(other, at)| {
-                    other.key == need.key || piece.as_ref().is_some_and(|piece| piece.contains(at))
-                })
-            };
-            for (need, place) in goes_on_from(exercise, step) {
-                if !is_there(&need, place, &taken) {
-                    taken.push((need, place));
+            let here = facts.needed(answers.first + step, places.clone());
+            let mut names = HashMap::new();
+            let mut add = |needed: Vec<Needed>, taken: &mut Vec<(Need, usize)>| {
+                for Needed { need, range, name } in needed {
+                    // The file says which part of a formula it is.
+                    let is_there = taken
+                        .iter()
+                        .any(|(other, at)| other.key == need.key || range.contains(at));
+                    if !is_there {
+                        names.insert(need.key.clone(), name);
+                        taken.push((need, range.start));
+                    }
                 }
-            }
+            };
+            add(here.works_on, &mut taken);
+            let given = given(
+                &exercise.steps[step],
+                here.given,
+                &here.signs,
+                &study,
+                &answers,
+            );
+            let rows = taken.len();
+            add(here.found, &mut taken);
             // A formula of which a part is taken over is not brought whole as well.
             let has_part = |need: &Need| match need.key {
                 NeedKey::Found(earlier, piece) => {
@@ -155,22 +160,45 @@ pub fn needs(
             };
             let mut others = rows_before(exercise, step, &study);
             others.extend(from_book(&exercise.steps[step], &beside, &blocks, pictures));
-            others.extend(signs_before(exercise, step, &signs));
-            others.extend(given(step, &signs, &study, &answers));
             others.retain(|need| !has_part(need));
-            let mut found = taken.into_iter().map(|(need, _)| need).collect::<Vec<_>>();
-            found.extend(others);
-            let mut found = found
+
+            let mut needs = taken.into_iter().map(|(need, _)| need).collect::<Vec<_>>();
+            needs.splice(rows..rows, given);
+            needs.extend(others);
+            let mut needs = needs
                 .into_iter()
                 .filter_map(|need| answers.keep_back(need, step))
                 .collect::<Vec<_>>();
-            let mut seen = HashSet::new();
-            found.retain(|need| seen.insert(need.key.clone()));
-            found.truncate(MOST);
-            found.sort_by(|a, b| a.key.cmp(&b.key));
-            found
+            let mut keys = HashSet::new();
+            let mut contents = Vec::new();
+            needs.retain(|need| {
+                let is_new = keys.insert(need.key.clone()) && !contents.contains(&need.content);
+                contents.push(need.content.clone());
+                is_new
+            });
+            let left = needs.split_off(needs.len().min(MOST));
+            needs.sort_by(|a, b| a.key.cmp(&b.key));
+            needs.extend(also(&left, &names));
+            needs
         })
         .collect()
+}
+
+/// Names what there was no room for. What says the result is not told of before it.
+fn also(left: &[Need], names: &HashMap<NeedKey, String>) -> Option<Need> {
+    let left = left.iter().filter(|need| !need.with_result);
+    let mut called = left
+        .map(|need| names.get(&need.key).unwrap_or(&need.caption).clone())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>();
+    called.dedup();
+    let caption = format!("also {}", called.join("; "));
+    (!called.is_empty()).then(|| Need {
+        key: NeedKey::Also(caption.clone()),
+        content: NeedContent::Lines(Vec::new()),
+        caption,
+        with_result: false,
+    })
 }
 
 /// What all steps of the note find, so that nothing says it before.
@@ -183,10 +211,11 @@ struct Answers<'a> {
     /// Every sign that a step says the value of, in its result or on the way to it.
     finds: Vec<Vec<Left>>,
     passes: Vec<Vec<String>>,
+    facts: &'a Facts<'a>,
 }
 
 impl<'a> Answers<'a> {
-    fn new(steps: &'a [Step], exercise: &'a Exercise) -> Self {
+    fn new(steps: &'a [Step], exercise: &'a Exercise, facts: &'a Facts<'a>) -> Self {
         let first = exercise.steps.first().map(|step| step.range.start);
         let first = steps
             .iter()
@@ -198,12 +227,17 @@ impl<'a> Answers<'a> {
             results: steps.iter().map(|step| results(&step.worked)).collect(),
             finds: steps.iter().map(|step| finds(&step.worked)).collect(),
             passes: steps.iter().map(|step| passes(&step.worked)).collect(),
+            facts,
         }
     }
 
     /// The need as the step may show it: with its result if it says that, and not at all if it
     /// says what is found only later.
     fn keep_back(&self, mut need: Need, step: usize) -> Option<Need> {
+        // The exercise gives it, also where a step comes to it again.
+        if matches!(need.key, NeedKey::Given(_)) {
+            return Some(need);
+        }
         let step = self.first + step;
         need.with_result |= self.results.get(step).is_some_and(|found| need.says(found));
         let later = self.later(step);
@@ -227,6 +261,9 @@ impl<'a> Answers<'a> {
     }
 
     fn is_known(&self, found: &Found, step: usize) -> bool {
+        if self.facts.is_stated_fact(&found.left, &found.value) {
+            return true;
+        }
         let steps = self.steps.iter().take(step);
         let mut before = steps
             .flat_map(|step| step.say.iter().chain(&step.worked))
@@ -311,46 +348,6 @@ impl Need {
                     _ => false,
                 },
             }
-    }
-}
-
-/// The signs of the list that a step has, by their places in it.
-struct Signs {
-    used: Vec<usize>,
-    /// What stands alone to the left of an equals sign in the result, with the
-    /// piece it is in.
-    found: Vec<(usize, usize)>,
-    /// A formula of the step has a number put in.
-    puts_numbers: bool,
-}
-
-impl Signs {
-    fn of(step: &Step, study: &Study) -> Self {
-        let mut signs = Self {
-            used: Vec::new(),
-            found: Vec::new(),
-            puts_numbers: false,
-        };
-        for formula in &study.formulas {
-            if !step.range.contains(&formula.range.start) {
-                continue;
-            }
-            signs.puts_numbers |= has_a_number(&formula.source);
-            let piece = piece_at(step, formula.range.start);
-            for row in &formula.rows {
-                let left = left_sign(row, &formula.source, |range| formula.in_source(range));
-                signs
-                    .found
-                    .extend(left.filter(|_| formula.display).zip(piece));
-                let used = row.marks.iter().filter_map(|mark| mark.entry);
-                signs.used.extend(used.filter(|entry| Some(*entry) != left));
-            }
-        }
-        signs
-    }
-
-    fn finds(&self, sign: usize) -> bool {
-        self.found.iter().any(|(found, _)| *found == sign)
     }
 }
 
@@ -463,32 +460,6 @@ fn has_unit(after_a_number: &str) -> bool {
     words.is_some_and(|words| !words.starts_with(' ') && !words.starts_with("d}"))
 }
 
-/// The sign that a row says the value of: `N` in "N(x) = …" and not in "N + P = 0".
-fn left_sign(
-    row: &Row,
-    source: &str,
-    in_source: impl Fn(&Range<usize>) -> Range<usize>,
-) -> Option<usize> {
-    let equals = row.equals.as_ref()?;
-    // Only the mark of a column may stand before it.
-    let is_first = |start: usize| {
-        let before = source.get(in_source(&(row.range.start..start)));
-        before.is_some_and(|before| {
-            before
-                .chars()
-                .all(|character| character.is_whitespace() || character == '&')
-        })
-    };
-    let mark = row.marks.iter().find(|mark| {
-        mark.entry.is_some() && mark.range.end <= equals.start && is_first(mark.range.start)
-    })?;
-    let between = source.get(in_source(&(mark.range.end..equals.start)))?;
-    let between =
-        between.trim_matches(|character: char| character.is_whitespace() || character == '&');
-    let is_alone = between.is_empty() || (between.starts_with('(') && between.ends_with(')'));
-    mark.entry.filter(|_| is_alone)
-}
-
 /// `latex` with its boxes blanked, and the dollars in which a box of text holds
 /// its formula. Every place stays where it is.
 pub(crate) fn unboxed(latex: &str) -> String {
@@ -560,30 +531,12 @@ pub(crate) fn group(latex: &str, at: usize) -> Option<Range<usize>> {
     None
 }
 
-/// The second file with the boxes of its rows blanked, so that each still finds
-/// its row in a note without them.
-fn rows_unboxed(file: &str) -> String {
-    let written = file.strip_prefix('\u{feff}').unwrap_or(file);
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(written) else {
-        return file.to_string();
-    };
-    let rows = value.get_mut("rows").and_then(|rows| rows.as_array_mut());
-    for entry in rows.into_iter().flatten() {
-        if let Some(row) = entry.get_mut("row")
-            && let Some(latex) = row.as_str()
-        {
-            *row = unboxed(latex).into();
-        }
-    }
-    value.to_string()
-}
-
 pub(crate) fn caption_of(step: &Step) -> String {
     format!("from {}", name_of(step))
 }
 
 /// "Step 3" or "3", and the title of a part of an exercise.
-fn name_of(step: &Step) -> &str {
+pub(crate) fn name_of(step: &Step) -> &str {
     if step.label.is_empty() {
         &step.title
     } else {
@@ -807,68 +760,99 @@ fn rows_before(exercise: &Exercise, step: usize, study: &Study) -> Vec<Need> {
         .collect()
 }
 
-/// The lines in which earlier steps found a sign that this one has, the last
-/// one for each sign.
-fn signs_before(exercise: &Exercise, step: usize, signs: &[Signs]) -> Vec<Need> {
-    signs[step]
-        .used
-        .iter()
-        .filter_map(|sign| {
-            let (earlier, piece) =
-                signs[..step]
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find_map(|(earlier, signs)| {
-                        let (_, piece) = signs.found.iter().rfind(|(found, _)| found == sign)?;
-                        Some((earlier, *piece))
-                    })?;
-            found_in(exercise, earlier, piece)
-        })
-        .collect()
-}
-
-/// The signs with a value that no step has to find, where the step puts numbers in. A step
-/// that works in letters has no use for them.
-fn given(step: usize, signs: &[Signs], study: &Study, answers: &Answers) -> Option<Need> {
-    if !signs[step].puts_numbers {
-        return None;
+/// The values that the exercise gives, as far as the step uses them. Those that only the second
+/// file has are for a step that puts numbers in: one that works in letters has no use for them.
+fn given(
+    step: &Step,
+    given: Vec<Given>,
+    signs: &[String],
+    study: &Study,
+    answers: &Answers,
+) -> Option<Need> {
+    let own = || {
+        let formulas = study.formulas.iter();
+        formulas.filter(|formula| step.range.contains(&formula.range.start))
+    };
+    let sign_of = |entry: usize| Some(study.names.get(entry)?.written.as_str());
+    let mut entries = Vec::new();
+    if own().any(|formula| has_a_number(&formula.source)) {
+        let marks = own()
+            .flat_map(|formula| &formula.rows)
+            .flat_map(|row| &row.marks)
+            .filter_map(|mark| mark.entry)
+            .collect::<Vec<_>>();
+        // Some names are no signs, as that of a number like that of Reynolds.
+        let is_word = |entry: &usize| {
+            sign_of(*entry).is_some_and(|written| Left::new(written).signs.len() != 1)
+        };
+        entries.extend(marks.iter().copied().filter(is_word));
+        for sign in signs {
+            let is_it = |entry: &usize| {
+                sign_of(*entry).is_some_and(|written| Left::new(written).is_only(sign))
+            };
+            let marked = marks.iter().copied().filter(is_it).collect::<Vec<_>>();
+            // One of the formulas that it goes on from has no marks here.
+            let named = || (0..study.names.len()).filter(is_it).collect::<Vec<_>>();
+            match (marked.is_empty(), named().as_slice()) {
+                (true, [only]) => entries.push(*only),
+                _ => entries.extend(marked),
+            }
+        }
     }
-    let mut entries = signs[step].used.clone();
     entries.sort_unstable();
     entries.dedup();
     entries.retain(|entry| {
         study.names.get(*entry).is_some_and(|name| {
+            let is_in_note = || {
+                let left = Left::new(&name.written);
+                given.iter().any(|given| given.left.is(&left))
+            };
+            let is_given = |value: &String| {
+                !answers.is_found(&name.written) || answers.is_given(&name.written, value)
+            };
             !name.written.starts_with('@')
-                && name.value.as_ref().is_some_and(|value| {
-                    (!answers.is_found(&name.written)
-                        && !signs.iter().any(|signs| signs.finds(*entry)))
-                        || answers.is_given(&name.written, value)
-                })
+                && name.value.as_ref().is_some_and(is_given)
+                && !is_in_note()
         })
     });
-    let lines = entries
-        .iter()
-        .filter_map(|entry| {
-            let name = study.names.get(*entry)?;
-            let value = name.value.as_ref()?;
-            let formula = value
-                .strip_prefix('$')
-                .and_then(|value| value.strip_suffix('$'))
-                .filter(|value| !value.contains('$'));
-            Some(match formula {
-                Some(value) => format!("${} = {value}$", name.written),
-                None => format!("${}$ = {value}", name.written),
-            })
+    let from_file = entries.iter().filter_map(|entry| {
+        let name = study.names.get(*entry)?;
+        let value = name.value.as_ref()?;
+        let formula = value
+            .strip_prefix('$')
+            .and_then(|value| value.strip_suffix('$'))
+            .filter(|value| !value.contains('$'));
+        Some(match formula {
+            Some(value) => format!("${} = {value}$", name.written),
+            None => format!("${}$ = {value}", name.written),
         })
+    });
+    let lefts = given.iter().map(|given| given.left.clone());
+    let lefts = lefts.collect::<Vec<_>>();
+    let mut lines = given
+        .into_iter()
+        .map(|given| given.line)
         .collect::<Vec<_>>();
-    let caption = match entries.as_slice() {
-        [] => return None,
-        [only] => study.names.get(*only)?.means.clone(),
-        _ => "given".to_string(),
+    lines.extend(from_file);
+    let meaning = |entry: usize| study.names.get(entry).map(|name| name.means.clone());
+    let only = match (lefts.as_slice(), entries.as_slice()) {
+        ([], []) => return None,
+        ([], [only]) => meaning(*only),
+        ([only], []) => {
+            let is_it = |name: &&suzuri_study::Name| Left::new(&name.written).is(only);
+            let name = study.names.iter().find(is_it);
+            name.map(|name| name.means.clone())
+        }
+        _ => None,
     };
+    let caption = only.filter(|means| !means.is_empty());
+    let caption = caption.unwrap_or_else(|| "given".to_string());
+    // Many short ones stand two on a line.
+    if lines.len() > MOST {
+        lines = lines.chunks(2).map(|pair| pair.join(" , ")).collect();
+    }
     Some(Need {
-        key: NeedKey::Given(entries),
+        key: NeedKey::Given(lines.clone()),
         content: NeedContent::Lines(lines),
         caption,
         with_result: false,

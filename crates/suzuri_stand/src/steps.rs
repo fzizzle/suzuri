@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use markdown_live_preview::{Question, note_questions, question_text::asks, without_block_ids};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use suzuri_study::parts::Parts;
 
 use crate::results::{formula_tells, results, tells, without_results};
 
@@ -17,6 +18,9 @@ pub struct Exercise {
     /// The whole question, for when Space is held.
     pub question: Vec<Piece>,
     pub question_figure: Option<Figure>,
+    /// Where the question stands in the note. Empty if nothing above the steps is called one or
+    /// asks something.
+    pub told: Range<usize>,
     pub steps: Vec<Step>,
 }
 
@@ -78,9 +82,9 @@ pub struct Figure {
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub piece: Piece,
-    heading: Option<usize>,
+    pub heading: Option<usize>,
     /// Where each of the quotes around it starts, the outermost first.
-    quotes: Vec<usize>,
+    pub quotes: Vec<usize>,
     /// How many lists it is in, and its number or bullet if it opens an item.
     lists: usize,
     item: Option<String>,
@@ -131,11 +135,12 @@ pub fn exercises(note: &str) -> Vec<Exercise> {
         .flatten()
         .map(|opening| opening.block)
         .collect::<Vec<_>>();
+    let parts = Parts::new(note);
     let mut before = 0;
     groups
         .iter()
         .map(|group| {
-            let exercise = read_exercise(&blocks, group, &starts, before, &questions);
+            let exercise = read_exercise(&blocks, group, &starts, before, &questions, &parts);
             before = exercise.steps.last().map_or(before, |step| step.range.end);
             exercise
         })
@@ -267,7 +272,7 @@ fn head_of(block: &Block) -> Option<(String, &str)> {
 }
 
 /// The label, the number and the title of "Step 3, integrate".
-fn step_name(head: &str) -> Option<(String, (u32, Option<char>), &str)> {
+pub(crate) fn step_name(head: &str) -> Option<(String, (u32, Option<char>), &str)> {
     let head = head.trim();
     let word_end = head.find(|character: char| !character.is_alphabetic())?;
     let word = head[..word_end].to_lowercase();
@@ -344,6 +349,7 @@ fn read_exercise(
     starts: &[usize],
     before: usize,
     questions: &[Question],
+    parts: &Parts,
 ) -> Exercise {
     let start = blocks[group[0].block].start();
     let asked = questions
@@ -409,7 +415,8 @@ fn read_exercise(
     let question_figure = blocks
         .iter()
         .filter(|block| (told.start..work).contains(&block.start()))
-        .find_map(|block| figure(&block.piece));
+        .find_map(|block| figure(&block.piece))
+        .or_else(|| drawing_above(&blocks[..group[0].block], start, starts, parts));
 
     let ask_here = |place: usize| {
         let entry = questions.iter().find(|question| {
@@ -498,8 +505,30 @@ fn read_exercise(
     Exercise {
         question,
         question_figure,
+        told: if asked.is_some() || task.is_some() {
+            told
+        } else {
+            start..start
+        },
         steps,
     }
+}
+
+/// The last drawing above the steps that is there for them. After the first step of the problem it
+/// can show what that finds.
+fn drawing_above(above: &[Block], start: usize, starts: &[usize], parts: &Parts) -> Option<Figure> {
+    let is_first = |step: &usize| {
+        let step = above.get(*step).map(Block::start);
+        step.is_some_and(|step| parts.is_same_problem(step, start))
+    };
+    let first = starts.iter().copied().filter(is_first).min();
+    above[..first.unwrap_or(above.len())]
+        .iter()
+        .rev()
+        .filter(|block| parts.is_about(block.start(), start))
+        // A box can hold the solution.
+        .filter(|block| block.quotes.is_empty())
+        .find_map(|block| figure(&block.piece))
 }
 
 /// A box in a step, with its kind and where it begins.
@@ -624,6 +653,13 @@ fn is_text(piece: &Piece) -> bool {
 /// One task of a step: what it says, and what it finds.
 fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: usize) -> Step {
     let clue_end = |clue: &Clue| clue.body.last().map_or(0, last_place);
+    // What the note warns of after a result is about that result.
+    let found_at = main.iter().find(|piece| is_result(piece));
+    let found_at = found_at.map(|piece| piece.range.start);
+    let warnings = asides.extract_if(.., |aside| {
+        is_warning(&aside.kind) && found_at.is_some_and(|found| aside.starts > found)
+    });
+    let warnings = warnings.collect::<Vec<_>>();
     let mut clue = asides
         .iter()
         .position(|aside| is_clue(&aside.kind))
@@ -644,6 +680,16 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
             .filter(|aside| !is_clue(&aside.kind))
             .flat_map(|aside| aside.clue.body)
             .collect();
+    }
+    for Aside { starts, clue, .. } in warnings {
+        let title = clue.title.replace("**", "");
+        let title = (!title.is_empty()).then(|| Piece {
+            range: starts..starts + 1,
+            kind: PieceKind::Text(format!("**{title}**")),
+        });
+        let after = worked.iter().position(|piece| piece.range.start > starts);
+        let place = after.unwrap_or(worked.len());
+        worked.splice(place..place, title.into_iter().chain(clue.body));
     }
     // Words before the result, or a clue, that say it wait for it as well.
     let found = results(&worked);
@@ -714,7 +760,7 @@ fn without_callout_mark(block: &Block) -> Piece {
 }
 
 /// The kind, the title and the first paragraph of a callout.
-fn callout(text: &str) -> Option<(String, &str, &str)> {
+pub(crate) fn callout(text: &str) -> Option<(String, &str, &str)> {
     let (kind, rest) = text.strip_prefix("[!")?.split_once(']')?;
     let rest = rest.strip_prefix(['+', '-']).unwrap_or(rest);
     let (title, body) = rest.split_once('\n').unwrap_or((rest, ""));
@@ -722,10 +768,11 @@ fn callout(text: &str) -> Option<(String, &str, &str)> {
 }
 
 fn is_clue(kind: &str) -> bool {
-    matches!(
-        kind,
-        "tip" | "hint" | "clue" | "indice" | "astuce" | "warning" | "caution" | "attention"
-    )
+    matches!(kind, "tip" | "hint" | "clue" | "indice" | "astuce") || is_warning(kind)
+}
+
+fn is_warning(kind: &str) -> bool {
+    matches!(kind, "warning" | "caution" | "attention")
 }
 
 // --- Blocks ---

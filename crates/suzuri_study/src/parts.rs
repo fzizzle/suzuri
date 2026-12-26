@@ -94,6 +94,8 @@ pub struct Part {
     pub title: String,
     /// It is one of several exercises.
     is_exercise: bool,
+    /// It is called a question, which can go on with what the one before it found.
+    is_question: bool,
 }
 
 /// In the order of the note.
@@ -122,6 +124,11 @@ impl Parts {
                 None => callout_title(written).unwrap_or(written),
             };
             let is_exercise = begins_exercise(title);
+            let is_question = is_exercise
+                && title
+                    .trim_start_matches(['*', '_', ' '])
+                    .to_lowercase()
+                    .starts_with("question");
             if hashes.is_none() && !is_exercise {
                 continue;
             }
@@ -138,6 +145,7 @@ impl Parts {
                 level,
                 title: plain(title.trim_end_matches('#').trim_end()),
                 is_exercise,
+                is_question,
             });
         }
         Self(parts)
@@ -168,6 +176,17 @@ impl Parts {
                 .find(|part| self[*part].is_exercise)
         };
         exercise(one) == exercise(other)
+    }
+
+    /// The same, but several questions are all about one problem.
+    pub fn is_same_problem(&self, one: usize, other: usize) -> bool {
+        let problem = |at| {
+            self.path(at)
+                .into_iter()
+                .rev()
+                .find(|part| self[*part].is_exercise && !self[*part].is_question)
+        };
+        problem(one) == problem(other)
     }
 
     /// Whether what is said at one place is said for the other: it is in the same

@@ -42,6 +42,11 @@ fn test_what_a_formula_says() {
         (r"u(x=0) = 0", vec![vec!["u(x=0)", "0"]]),
         (r"a <= b", vec![vec!["a <= b"]]),
         (r"v = 0 \text{ for } t = 0", vec![vec!["v", "0"]]),
+        (r"v = 0 \text{ on } r = a, b", vec![vec!["v", "0"]]),
+        (
+            r"a &= 1 \\[2pt] b &= 2 \\ [c] &= 3",
+            vec![vec!["a", "1"], vec!["b", "2"], vec!["[c]", "3"]],
+        ),
         (r"\boxed{v = 3}", vec![vec!["v", "3"]]),
         (r"0 = N - P", vec![vec!["0", "N - P"]]),
     ] {
@@ -71,11 +76,14 @@ fn test_signs_with_what_belongs_to_them() {
         (r"\frac{\mathrm{d}^2 w}{\mathrm{d}x^2}", vec!["w''"]),
         (
             r"\lambda \frac{\partial T}{\partial r}",
-            vec!["lambda", "T'"],
+            vec!["lambda", "T'r"],
         ),
         (r"k\,du/dy + d", vec!["k", "u'", "d"]),
         (r"\int_0^L q\,dx", vec!["L", "q", "x"]),
         (r"B^T D B", vec!["B", "D", "B"]),
+        // An index of a bracket is one of what stands in it.
+        (r"[K]_1 \{q\}", vec!["K_1", "q"]),
+        (r"\Big[N u\Big]_0^L", vec!["N", "u", "L"]),
     ] {
         assert_eq!(signs(latex), expected, "{latex}");
     }
@@ -89,6 +97,9 @@ fn test_what_stands_before_an_equals_sign() {
     for no_sign in [r"2 N", r"N + P", r"\sin\theta", r"v^2", r"\int q"] {
         assert_eq!(signs(no_sign), Vec::<String>::new(), "{no_sign}");
     }
+    // A length is a place, and what a function runs along is none.
+    assert_eq!(Left::new("w(L)").place.as_deref(), Some("L"));
+    assert_eq!(Left::new("w(x)").variables, ["x"]);
     let place = Left::new(r"w\Big(\frac{L}{2}\Big)");
     assert_eq!(place.signs, ["w"]);
     assert_eq!(place.place, Some(bare(r"\dfrac{L}{2}")));
@@ -104,4 +115,14 @@ fn test_one_value_in_several_ways() {
     assert!(!is_same_value("3", "4"));
     assert!(is_number(r"7.1 \times 10^{-5}\ \text{m}^4"));
     assert!(!is_number(r"\frac{L}{2}"));
+}
+
+#[test]
+fn test_the_numbers_of_a_formula() {
+    let latex = r"\frac{5 \cdot 3\,000 \cdot 4.00^{4}}{384 \cdot E_{12}} = 1{,}50\ \text{mm}^{10}";
+    assert_eq!(numerals(latex), ["3000", "4", "384", "1.5"]);
+    assert!(is_whole(r"\left( \frac{a}{b} \right)"));
+    for part in [r"\left( a", r"\frac{a", r"b \end{pmatrix}"] {
+        assert!(!is_whole(part), "{part}");
+    }
 }

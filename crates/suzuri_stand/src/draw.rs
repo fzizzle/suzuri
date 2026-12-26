@@ -712,6 +712,13 @@ impl Stand {
                 format!("Click or press {} to go on.", key("space")),
             )
         };
+        let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
+        let stand = cx.weak_entity();
+        let go_back = move |_: &mut Window, cx: &mut App| {
+            stand.update(cx, |stand, cx| stand.go_back(cx)).ok();
+        };
+        // In a narrow window there is no room for both.
+        let held = self.held().filter(|_| fit.is_wide || !back);
         let hint = h_flex()
             .absolute()
             .bottom_0()
@@ -721,6 +728,16 @@ impl Stand {
             .text_sm()
             .gap_2()
             .child(hint_words(name, words, cx, on.clone()))
+            .when(back, |hint| {
+                let words = format!("{} goes back.", key("left"));
+                hint.child(hint_words("stand-back", words, cx, go_back.clone()))
+            })
+            .children(held.map(|held| {
+                div()
+                    .debug_selector(|| "stand-held".into())
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(format!("Hold {} for {held}.", key("space")))
+            }))
             .child(hint_words(
                 "stand-close",
                 format!("{} closes.", key("escape")),
@@ -728,18 +745,12 @@ impl Stand {
                 close.clone(),
             ));
         let stand = cx.weak_entity();
-        let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
         let clue = self.at.shows == Shows::Task && self.texts[self.at.step].clue.is_some();
         let menu = ui::right_click_menu("stand-menu").menu(move |window, cx| {
             ui::ContextMenu::build(window, cx, |menu, _, _| {
-                let previous = stand.clone();
                 let show = stand.clone();
                 menu.when(!finished, |menu| menu.entry("Next", None, on.clone()))
-                    .when(back, |menu| {
-                        menu.entry("Back", None, move |_, cx| {
-                            previous.update(cx, |stand, cx| stand.go_back(cx)).ok();
-                        })
-                    })
+                    .when(back, |menu| menu.entry("Back", None, go_back.clone()))
                     .when(clue, |menu| {
                         menu.entry("Clue", None, move |window, cx| {
                             show.update(cx, |stand, cx| stand.click(true, window, cx))
@@ -1263,7 +1274,11 @@ impl Stand {
                         area.height.min(pen.unit * 330.),
                     )
                 };
-                pen.whole_picture(path, room, cx).into_any_element()
+                let name = path.file_name().unwrap_or_default();
+                div()
+                    .debug_selector(|| format!("stand-look-at-{}", name.display()))
+                    .child(pen.whole_picture(path, room, cx))
+                    .into_any_element()
             }
             Look::Question => {
                 let pieces = self.question_pieces(pen, font_size, area.width, window, cx);

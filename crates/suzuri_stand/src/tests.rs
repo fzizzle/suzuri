@@ -639,15 +639,20 @@ async fn test_the_stand_has_its_keys_again_after_something_over_it(cx: &mut Test
 #[gpui::test]
 async fn test_all_steps_have_one_size_of_letters_and_nothing_is_cut(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
-    desk.read("Rod.md", cx).await;
+    // No step has anything from another, so that the only formula drawn is the result.
+    let note = ROD
+        .replace(r"\frac{\sigma}{E}", r"\frac{s}{E}")
+        .replace(r"\varepsilon L", "e l");
+    desk.write("Bars.md", &note, cx).await;
+    desk.read("Bars.md", cx).await;
     for (width, height) in [(1252., 614.), (1900., 1000.), (640., 720.)] {
         resize(width, height, cx);
         open_stand(cx);
         let mut letters = Vec::new();
         for latex in [
             r"\sigma = \frac{F}{S}",
-            r"\varepsilon = \frac{\sigma}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}",
-            r"u = \varepsilon L",
+            r"\varepsilon = \frac{s}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}",
+            "u = e l",
         ] {
             while !shown(cx).2 {
                 tap(cx);
@@ -675,6 +680,45 @@ async fn test_all_steps_have_one_size_of_letters_and_nothing_is_cut(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn test_the_foot_says_how_to_go_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let is_there = |name: &'static str, cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.debug_bounds(name).is_some()
+    };
+    assert!(!is_there("stand-back", cx), "nothing is behind");
+    assert!(is_there("stand-held", cx));
+    tap(cx);
+    tap(cx);
+    tap(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    for (width, height) in [(1252., 614.), (640., 720.)] {
+        resize(width, height, cx);
+        let mut ends = px(0.);
+        let mut line = None;
+        for name in ["stand-on", "stand-back", "stand-held", "stand-close"] {
+            let Some(words) = cx.debug_bounds(name) else {
+                assert!(name == "stand-held" && width < 900., "{name} at {width}");
+                continue;
+            };
+            assert!(words.left() >= ends, "{name} at {width}");
+            let line = *line.get_or_insert(words.size.height);
+            assert_eq!(words.size.height, line, "{name} at {width} has one line");
+            ends = words.right();
+        }
+        assert!(ends <= px(width), "{ends:?} at {width}");
+    }
+    key("left", cx);
+    assert_eq!(shown(cx), (vec![1], true, true));
+    let words = cx.debug_bounds("stand-back").expect("the words");
+    cx.simulate_click(words.center(), gpui::Modifiers::default());
+    draw(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+}
+
+#[gpui::test]
 async fn test_formulas_are_there_in_the_first_frame(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.read("Rod.md", cx).await;
@@ -697,14 +741,11 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
     let (desk, cx) = Desk::new(cx).await;
     desk.read("Rod.md", cx).await;
     open_stand(cx);
-    tap(cx);
-    tap(cx);
-    tap(cx);
-    assert_eq!(
-        cx.debug_bounds("stand-need-1"),
-        None,
-        "there is no second file"
-    );
+    for _ in 0..3 {
+        tap(cx);
+    }
+    // The stress that the note finds in the step before, also without a second file.
+    assert!(cx.debug_bounds("stand-need-1").is_some());
     key("escape", cx);
 
     let study = json!({ "list": [r"\sigma  stress", r"E  stiffness  value: $210$ GPa"] });
@@ -1040,6 +1081,43 @@ async fn test_the_lamp_lights_the_pictures_of_the_stand(cx: &mut TestAppContext)
         tap(cx);
     }
     assert!(has_card(cx), "the figure of the step");
+}
+
+/// With a drawing of its own a step does not hide that of the statement.
+#[gpui::test]
+async fn test_tab_goes_on_to_the_drawing_of_the_statement(cx: &mut TestAppContext) {
+    const NOTE: &str = "# Beam\n\n## Question\n\nFind the force.\n\n![](q.svg)\n\n\
+                        ### Step 1\n\nCut here:\n\n![](a.svg)\n\n$$\nN = F\n$$\n\n\
+                        ### Step 2\n\nDivide:\n\n$$\ns = N / S\n$$\n";
+    let (desk, cx) = Desk::new(cx).await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    let drawing = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"##;
+    for (name, text) in [("Beam.md", NOTE), ("a.svg", drawing), ("q.svg", drawing)] {
+        std::fs::write(folder.join(name), text).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), text.as_bytes().to_vec())
+            .await;
+    }
+    desk.read(folder.join("Beam.md").to_str().expect("a path"), cx)
+        .await;
+    open_stand(cx);
+    let looks_at = |cx: &mut VisualTestContext| {
+        draw(cx);
+        let names = ["stand-look-at-a.svg", "stand-look-at-q.svg"];
+        names.map(|name| cx.debug_bounds(name).is_some())
+    };
+    press(cx);
+    cx.executor().advance_clock(HOLD);
+    assert_eq!(looks_at(cx), [true, false], "that of the step");
+    key("tab", cx);
+    assert_eq!(looks_at(cx), [false, true], "that of the statement");
+    key("tab", cx);
+    assert_eq!(looks_at(cx), [false, false], "the words");
+    key("tab", cx);
+    assert_eq!(looks_at(cx), [true, false], "and the first again");
+    release(cx);
 }
 
 /// Runs what it is given as it is drawn, as a view of its own.
