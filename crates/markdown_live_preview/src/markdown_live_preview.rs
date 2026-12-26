@@ -586,7 +586,9 @@ fn attach_live_preview(
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
                     }
                     if let Some(room) = beside::room_at_cursor(editor, cx)
-                        && cx.read_from_clipboard().is_some()
+                        && let Some(copied) = cx.read_from_clipboard()
+                        && !(room.is_below
+                            && copied.text().is_some_and(|text| beside::goes_on(&text)))
                     {
                         room.make(editor, window, cx);
                     }

@@ -367,19 +367,17 @@ pub(crate) struct Room {
     at: TextPoint,
     /// The lines that go in at that place.
     lines: String,
-    /// Whether the text goes before those lines, not after them.
-    is_before: bool,
+    /// Where between those lines the text goes.
+    text_at: usize,
+    /// Whether it is the line under a table, where a table that is written by hand goes on.
+    pub(crate) is_below: bool,
 }
 
 impl Room {
     pub(crate) fn make(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         editor.transact(window, cx, |editor, window, cx| {
             let at = self.at.to_offset(&editor.buffer().read(cx).snapshot(cx));
-            let cursor = if self.is_before {
-                at
-            } else {
-                at + self.lines.len()
-            };
+            let cursor = at + self.text_at;
             editor.edit([(at..at, self.lines)], cx);
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([cursor..cursor]);
@@ -396,13 +394,16 @@ pub(crate) fn type_beside_widget(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    let goes_on = text.is_some_and(|text| {
-        text.is_empty() || text.starts_with(|sign: char| sign.is_whitespace() || sign == '|')
-    });
-    if !goes_on && let Some(room) = room_at_cursor(editor, cx) {
+    if !text.is_some_and(goes_on)
+        && let Some(room) = room_at_cursor(editor, cx)
+    {
         room.make(editor, window, cx);
     }
     false
+}
+
+pub(crate) fn goes_on(text: &str) -> bool {
+    text.is_empty() || text.starts_with(|sign: char| sign.is_whitespace() || sign == '|')
 }
 
 /// `None` where the cursor is not at an end of a drawn table or of the properties.
@@ -431,11 +432,28 @@ fn room_at(
 ) -> Option<Room> {
     let start = applied.range.start.to_point(snapshot);
     let end = applied.range.end.to_point(snapshot);
+    let line_end = TextPoint::new(cursor.row, snapshot.line_len(MultiBufferRow(cursor.row)));
+    let text_of = |range: Range<TextPoint>| snapshot.text_for_range(range).collect::<String>();
+    let is_blank = |row| {
+        let end = TextPoint::new(row, snapshot.line_len(MultiBufferRow(row)));
+        text_of(TextPoint::new(row, 0)..end).trim().is_empty()
+    };
+    // Only an empty line ends a table. Other programs take words right under it for its next row.
+    if matches!(applied.kind, BlockRenderKind::Table(_))
+        && cursor.row == end.row + 1
+        && is_blank(cursor.row)
+    {
+        let is_apart = cursor.row >= snapshot.max_point().row || is_blank(cursor.row + 1);
+        return Some(Room {
+            at: cursor,
+            lines: if is_apart { "\n" } else { "\n\n" }.into(),
+            text_at: 1,
+            is_below: true,
+        });
+    }
     if cursor.row != start.row && cursor.row != end.row {
         return None;
     }
-    let line_end = TextPoint::new(cursor.row, snapshot.line_len(MultiBufferRow(cursor.row)));
-    let text_of = |range: Range<TextPoint>| snapshot.text_for_range(range).collect::<String>();
     let before = text_of(TextPoint::new(cursor.row, 0)..cursor);
     let is_at_start = cursor.row == start.row && before.trim().is_empty();
     let is_at_end = cursor.row == end.row && text_of(cursor..line_end).trim().is_empty();
@@ -443,13 +461,15 @@ fn room_at(
         BlockRenderKind::Table(_) if is_at_start => Some(Room {
             at: cursor,
             lines: format!("\n\n{before}"),
-            is_before: true,
+            text_at: 0,
+            is_below: false,
         }),
         BlockRenderKind::Table(table) if is_at_end => is_full_row(&before, table.alignments.len())
             .then(|| Room {
                 at: cursor,
                 lines: "\n\n".into(),
-                is_before: false,
+                text_at: 2,
+                is_below: false,
             }),
         // Nothing can be written above the properties. Until they are read again, the line that was
         // just begun below them counts as theirs.
@@ -459,7 +479,8 @@ fn room_at(
             Some(Room {
                 at: end,
                 lines: "\n".into(),
-                is_before: false,
+                text_at: 1,
+                is_below: false,
             })
         }
         _ => None,

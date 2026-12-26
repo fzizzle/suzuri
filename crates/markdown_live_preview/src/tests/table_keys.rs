@@ -472,7 +472,9 @@ async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
         }
         type_text(&mut vault, "z");
         let mut expected = NOTE.to_string();
-        expected.insert(from, 'z');
+        // Words need an empty line between them and a table.
+        let written = if from == above { "z" } else { "\nz\n" };
+        expected.insert_str(from, written);
         assert_eq!(
             super::deleting::saved(&mut vault).await,
             expected,
@@ -496,7 +498,7 @@ async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
     }
     type_text(&mut vault, "y");
     let mut expected = NOTE.to_string();
-    expected.insert(below, 'y');
+    expected.insert_str(below, "\ny\n");
     assert_eq!(
         super::deleting::saved(&mut vault).await,
         expected.replace("b", "xb")
@@ -1286,6 +1288,33 @@ async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut Tes
             assert!(finished.contains("| a | b | β |"), "{finished}");
         }
     }
+}
+
+/// Other programs take a line right under a table for one more row of it.
+#[gpui::test]
+async fn what_is_typed_under_a_table_is_no_row_of_it(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-cell-1-1");
+    act(&mut vault, Newline);
+    type_text(&mut vault, "xy");
+    let note = NOTE.replace("\n\nend", "\n\nxy\n\nend");
+    assert_eq!(text(&mut vault), note);
+
+    let last = NOTE.replace("\nend\n", "");
+    set_note(&mut vault, &last);
+    click(&mut vault, "mdlp-cell-1-1");
+    act(&mut vault, Newline);
+    copy_text(&mut vault, "word");
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), format!("{last}\nword"));
+
+    // A row of its own is still one.
+    set_note(&mut vault, &last);
+    put_cursor(&mut vault, last.len());
+    copy_text(&mut vault, "| 5 | 6 |");
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), format!("{last}| 5 | 6 |"));
 }
 
 /// The grammar gives up at a row without a word, but the page below is no part of that row.
