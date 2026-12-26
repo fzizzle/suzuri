@@ -868,3 +868,52 @@ async fn source_already_open_follows_the_exam(cx: &mut TestAppContext) {
             .expect("source")
     );
 }
+
+#[gpui::test]
+async fn finishing_an_exam_gives_the_other_window_back_its_page(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Answers", cx).await;
+    let other = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+    focus_view(&note, cx);
+    assert!(!shown(&other, cx).contains("walrus"));
+    for _ in 0..10 {
+        press("space", cx);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").expect("a key"),
+        });
+        wait(500, cx);
+        if !note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)) {
+            break;
+        }
+    }
+    assert!(!note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    assert!(shown(&note.downgrade(), cx).contains("walrus"));
+    let there = shown(&other, cx);
+    assert!(
+        there.contains("walrus")
+            && there.contains("pelican")
+            && there.contains("Is the left one cold"),
+        "{there}"
+    );
+}
+
+#[gpui::test]
+async fn the_line_hears_of_a_cover_in_a_window_opened_later(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let first = desk.open_note(cx).await;
+    let path = path!("/course/Beach.md");
+    add(&desk, path, WORKBOOK, cx).await;
+    assert!(ask(&desk, "walrus", cx).contains(&"Beach".to_string()));
+    let other = second_view(&desk, &first, path, Way::OtherWindow, cx)
+        .await
+        .upgrade()
+        .expect("other window");
+    lay_sheet_at(&other, "It is $2", cx);
+    wait(900, cx);
+    assert!(!shown(&other.downgrade(), cx).contains("walrus"));
+    let found = desk.found(cx);
+    assert!(!found.contains(&"Beach".to_string()), "{found:?}");
+    other.update_in(cx, |note, window, cx| uncover_below(note, window, cx));
+    wait(900, cx);
+    assert!(desk.found(cx).contains(&"Beach".to_string()));
+}
