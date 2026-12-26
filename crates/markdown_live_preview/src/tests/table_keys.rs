@@ -5,8 +5,8 @@ use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
 use editor::actions::{
-    Backspace, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft, MoveRight,
-    Newline, NewlineBelow, Paste,
+    Backspace, Copy, Cut, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft,
+    MoveRight, Newline, NewlineBelow, Paste, Undo,
 };
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
 use zed_actions::editor::{MoveDown, MoveUp};
@@ -66,10 +66,117 @@ async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) 
     assert_eq!(text(&mut vault), NOTE);
     vault
         .cx
-        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("two\nlines".into())));
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("two words".into())));
     vault.cx.dispatch_action(Paste);
     draw(&mut vault);
-    assert_eq!(finished_note(&mut vault), replaced("two lines"));
+    assert_eq!(finished_note(&mut vault), replaced("two words"));
+}
+
+fn copy_text(vault: &mut Vault, text: &str) {
+    let item = ClipboardItem::new_string(text.into());
+    vault.cx.update(|_, cx| cx.write_to_clipboard(item));
+}
+
+fn copied_text(vault: &mut Vault) -> String {
+    let item = vault.cx.read_from_clipboard();
+    item.and_then(|item| item.text()).unwrap_or_default()
+}
+
+fn act(vault: &mut Vault, action: impl gpui::Action) {
+    vault.cx.dispatch_action(action);
+    draw(vault);
+}
+
+/// The cells land where the cursor is, each in a cell of its own.
+#[gpui::test]
+async fn cells_that_were_cut_are_pasted_as_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let note = NOTE.replace("| 1 | 2 |", r"| $\|x\|$ | a\|b |");
+    set_note(&mut vault, &note);
+    drag_over_cells(&mut vault);
+    act(&mut vault, Cut);
+    let empty = NOTE
+        .replace("| 1 | 2 |", "|  |  |")
+        .replace("| 3 | 4 |", "|  |  |");
+    assert_eq!(text(&mut vault), empty);
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, Paste);
+    assert_eq!(finished_note(&mut vault), note);
+
+    // What was pasted is selected, so it can be seen and taken along.
+    copy_text(&mut vault, "");
+    act(&mut vault, Copy);
+    assert_eq!(copied_text(&mut vault), "$|x|$\ta|b\n3\t4");
+
+    // One step back takes all of it away.
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), empty);
+}
+
+#[gpui::test]
+async fn a_table_grows_for_the_cells_pasted_at_its_edge(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-1-1");
+    act(&mut vault, Paste);
+    let grown = "top\n\n| a | b |   |\n| --- | --- | --- |\n| 1 | 2 |   |\n| 3 | 1 | 2 |\n|   | 3 | 4 |\n\nend\n";
+    assert_eq!(finished_note(&mut vault), grown);
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), NOTE);
+
+    // A short row gets the cells it leaves out.
+    let short = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 |\n\nend\n";
+    set_note(&mut vault, short);
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "5\t6\r\n7\t8\r\n");
+    act(&mut vault, Paste);
+    let filled = "top\n\n| a | b |\n| --- | --- |\n| 5 | 6 |\n| 7 | 8 |\n\nend\n";
+    assert_eq!(finished_note(&mut vault), filled);
+}
+
+/// A row has its cells beside each other, a column has them below each other.
+#[gpui::test]
+async fn a_copied_row_or_column_is_pasted_as_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-row-handle-1");
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, Paste);
+    let note = NOTE.replace("| 1 | 2 |", "| 3 | 4 |");
+    assert_eq!(finished_note(&mut vault), note);
+
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-column-handle-0");
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-h-1");
+    act(&mut vault, Paste);
+    let note = "top\n\n| a | a |\n| - | - |\n| 1 | 1 |\n| 3 | 3 |\n\nend\n";
+    assert_eq!(finished_note(&mut vault), note);
+}
+
+/// Words with tabs and lines are cells only for cells that are selected.
+#[gpui::test]
+async fn words_with_tabs_are_cells_only_over_selected_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "x|y\tz\n\tw\n");
+    act(&mut vault, Paste);
+    let note = NOTE
+        .replace("| 1 | 2 |", r"| x\|y | z |")
+        .replace("| 3 | 4 |", "|  | w |");
+    assert_eq!(finished_note(&mut vault), note);
+
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-cell-0-1");
+    act(&mut vault, editor::actions::MoveToEnd);
+    copy_text(&mut vault, "x\ty\nz");
+    act(&mut vault, Paste);
+    let finished = finished_note(&mut vault);
+    assert_eq!(finished, NOTE.replace("| 1 | 2 |", "| 1 | 2x\ty z |"));
 }
 
 #[gpui::test]

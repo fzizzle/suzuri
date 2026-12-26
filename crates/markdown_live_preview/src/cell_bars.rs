@@ -56,66 +56,76 @@ impl OriginalBars {
                 original.insert(at, *count);
             }
         }
-        // Pair only new TeX norm signs. A bar brought in from the file
-        // must never become the other half of a new pair.
-        let mut norms = HashMap::default();
-        let formulas = cell_math_ranges(text);
-        for (_, range) in &formulas {
-            let mut bars = text[range.clone()]
-                .match_indices('|')
-                .map(|(at, _)| range.start + at)
-                .peekable();
-            let mut first: Option<usize> = None;
-            while let Some(at) = bars.next() {
-                if original.contains_key(&at) {
-                    continue;
-                }
-                if slashes(text, at) % 2 == 1 {
-                    if let Some(left) = first.take() {
-                        norms.insert(left, (left - 1, left + 1));
-                        norms.insert(at, (at - 1, at + 1));
-                    } else {
-                        first = Some(at);
-                    }
-                } else if bars.peek() == Some(&(at + 1)) && !original.contains_key(&(at + 1)) {
-                    norms.insert(at, (at, at + 2));
-                    bars.next();
-                }
-            }
-        }
-        let mut written = String::with_capacity(text.len());
-        let mut formulas = formulas.into_iter().map(|(_, range)| range).peekable();
-        let mut from = 0;
-        for (at, _) in text.match_indices('|') {
-            if at < from {
-                continue;
-            }
-            if let Some(&(start, end)) = norms.get(&at) {
-                written.push_str(&text[from..start]);
-                written.push_str(r"\Vert");
-                if text[end..].starts_with(|c: char| c.is_ascii_alphabetic()) {
-                    written.push(' ');
-                }
-                from = end;
-                continue;
-            }
-            written.push_str(&text[from..at]);
-            while formulas.peek().is_some_and(|range| range.end <= at) {
-                formulas.next();
-            }
-            let in_math = formulas.peek().is_some_and(|range| range.contains(&at));
-            let escape = match original.get(&at) {
-                Some(0) => !in_math,
-                Some(_) => true,
-                None => slashes(text, at).is_multiple_of(2),
-            };
-            if escape {
-                written.push('\\');
-            }
-            written.push('|');
-            from = at + 1;
-        }
-        written.push_str(&text[from..]);
-        written
+        escape(text, &original)
     }
+}
+
+/// How new text is written in a cell, whose bars are all its own.
+pub(super) fn escape_new(text: &str) -> String {
+    escape(text, &HashMap::default())
+}
+
+/// `original` has the bars that were in the cell before, with the slashes each had in the file.
+fn escape(text: &str, original: &HashMap<usize, usize>) -> String {
+    // Pair only new TeX norm signs. A bar brought in from the file
+    // must never become the other half of a new pair.
+    let mut norms = HashMap::default();
+    let formulas = cell_math_ranges(text);
+    for (_, range) in &formulas {
+        let mut bars = text[range.clone()]
+            .match_indices('|')
+            .map(|(at, _)| range.start + at)
+            .peekable();
+        let mut first: Option<usize> = None;
+        while let Some(at) = bars.next() {
+            if original.contains_key(&at) {
+                continue;
+            }
+            if slashes(text, at) % 2 == 1 {
+                if let Some(left) = first.take() {
+                    norms.insert(left, (left - 1, left + 1));
+                    norms.insert(at, (at - 1, at + 1));
+                } else {
+                    first = Some(at);
+                }
+            } else if bars.peek() == Some(&(at + 1)) && !original.contains_key(&(at + 1)) {
+                norms.insert(at, (at, at + 2));
+                bars.next();
+            }
+        }
+    }
+    let mut written = String::with_capacity(text.len());
+    let mut formulas = formulas.into_iter().map(|(_, range)| range).peekable();
+    let mut from = 0;
+    for (at, _) in text.match_indices('|') {
+        if at < from {
+            continue;
+        }
+        if let Some(&(start, end)) = norms.get(&at) {
+            written.push_str(&text[from..start]);
+            written.push_str(r"\Vert");
+            if text[end..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+                written.push(' ');
+            }
+            from = end;
+            continue;
+        }
+        written.push_str(&text[from..at]);
+        while formulas.peek().is_some_and(|range| range.end <= at) {
+            formulas.next();
+        }
+        let in_math = formulas.peek().is_some_and(|range| range.contains(&at));
+        let escape = match original.get(&at) {
+            Some(0) => !in_math,
+            Some(_) => true,
+            None => slashes(text, at).is_multiple_of(2),
+        };
+        if escape {
+            written.push('\\');
+        }
+        written.push('|');
+        from = at + 1;
+    }
+    written.push_str(&text[from..]);
+    written
 }

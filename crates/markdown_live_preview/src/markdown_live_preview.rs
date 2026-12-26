@@ -579,6 +579,9 @@ fn attach_live_preview(
                         return true;
                     }
                     if keys_away_from_cursor(editor, cx) {
+                        if copied_cells::paste_over_selected(editor, window, cx) {
+                            return true;
+                        }
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
                     }
@@ -7058,6 +7061,19 @@ fn start_cell_edit(
             },
         ));
         let weak = weak_editor.clone();
+        subscriptions.push(editor.register_action::<editor::actions::Paste>(
+            move |_, window, cx| {
+                let is_pasted = weak
+                    .update(cx, |editor, cx| {
+                        copied_cells::paste_at_open_cell(editor, window, cx)
+                    })
+                    .unwrap_or(false);
+                if !is_pasted {
+                    cx.propagate();
+                }
+            },
+        ));
+        let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
@@ -7455,35 +7471,32 @@ fn selected_cells_in_table(
     Some((selection.grid_rows(), selection.columns(), structure))
 }
 
-/// Copies the dragged cell rectangle as tab-separated rows, which
-/// spreadsheets paste as cells. Returns false when no cells are selected.
+/// Copies the dragged cell rectangle. Returns false when no cells are selected.
 fn copy_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
-    let Some(text) = editor.read_with(cx, |editor, cx| {
+    let Some(cells) = editor.read_with(cx, |editor, cx| {
         let (grid_rows, columns, structure) = selected_cells_in_table(editor, cx)?;
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let text = grid_rows
+        let cells = grid_rows
             .map(|grid_row| {
                 columns
                     .clone()
                     .map(|column| {
                         structure
                             .cell_at((grid_row, column))
-                            .map(|range| table_cell_text(range, &snapshot))
+                            .map(|range| table_cell_source(range, &snapshot))
                             .unwrap_or_default()
                     })
                     .collect::<Vec<_>>()
-                    .join("\t")
             })
-            .collect::<Vec<_>>()
-            .join("\n");
-        Some(text)
+            .collect::<Vec<_>>();
+        Some(cells)
     }) else {
         return false;
     };
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    copied_cells::copy(cells, cx);
     true
 }
 
@@ -7588,59 +7601,54 @@ fn ignore_with_selected_cells<A: Action>(
     })
 }
 
-/// Copies the row/column currently selected via its handle, tab-separated so
-/// spreadsheets paste it as cells. Returns false when there is no selection
-/// so the caller can propagate.
+/// Copies the row/column currently selected via its handle. Returns false when
+/// there is no selection so the caller can propagate.
 fn copy_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
-    let Some(text) = editor.read_with(cx, |editor, cx| {
+    let Some(cells) = editor.read_with(cx, |editor, cx| {
         let selection = editor
             .addon::<LivePreviewAddon>()?
             .selected_table_unit
             .as_ref()?;
         let (_, structure) = fresh_table_at(editor, &selection.table_range, cx)?;
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        Some(table_unit_text(&structure, selection.unit, &snapshot))
+        Some(table_unit_cells(&structure, selection.unit, &snapshot))
     }) else {
         return false;
     };
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    copied_cells::copy(cells, cx);
     true
 }
 
-/// A cell's text as a reader sees it: trimmed, with GFM pipe escapes undone.
-fn table_cell_text(range: &Range<Anchor>, snapshot: &MultiBufferSnapshot) -> String {
+/// What is written in a cell, without the spaces around it.
+fn table_cell_source(range: &Range<Anchor>, snapshot: &MultiBufferSnapshot) -> String {
     let start = range.start.to_offset(snapshot);
     let end = range.end.to_offset(snapshot).max(start);
-    snapshot
-        .text_for_range(start..end)
-        .collect::<String>()
-        .trim()
-        .replace("\\|", "|")
+    let source = snapshot.text_for_range(start..end).collect::<String>();
+    source.trim().to_string()
 }
 
-/// A row's cells joined by tabs, or a column's cells (header first) joined by
-/// newlines.
-fn table_unit_text(
+/// The cells of a row, or those of a column with its header, each in a row of
+/// its own.
+fn table_unit_cells(
     structure: &TableStructure,
     unit: TableUnit,
     snapshot: &MultiBufferSnapshot,
-) -> String {
-    let cell_text = |range: &Range<Anchor>| table_cell_text(range, snapshot);
+) -> Vec<Vec<String>> {
+    let source = |range: &Range<Anchor>| table_cell_source(range, snapshot);
     match unit {
         TableUnit::Row(row) => structure
             .rows
             .get(row)
-            .map(|cells| cells.iter().map(cell_text).collect::<Vec<_>>().join("\t"))
-            .unwrap_or_default(),
+            .map(|cells| cells.iter().map(source).collect())
+            .into_iter()
+            .collect(),
         TableUnit::Column(column) => std::iter::once(&structure.header)
             .chain(&structure.rows)
-            .filter_map(|cells| cells.get(column))
-            .map(cell_text)
-            .collect::<Vec<_>>()
-            .join("\n"),
+            .filter_map(|cells| Some(vec![source(cells.get(column)?)]))
+            .collect(),
     }
 }
 
@@ -8125,6 +8133,10 @@ fn parse_table_rows(
 enum TableStructuralChange {
     AddColumn,
     AddRow,
+    /// Before the column that is there now.
+    InsertColumn(usize),
+    /// Above the row that is there now.
+    InsertRow(usize),
     MoveRow {
         from: usize,
         to: usize,
@@ -8135,6 +8147,11 @@ enum TableStructuralChange {
     },
     DeleteRow(usize),
     DeleteColumn(usize),
+    /// Makes room for at least so many rows below the header, and columns.
+    Grow {
+        rows: usize,
+        columns: usize,
+    },
     /// Rewrites the table without structural additions, materializing any
     /// cells the source omitted.
     Normalize,
@@ -8195,6 +8212,17 @@ fn apply_table_structural_change(
         TableStructuralChange::AddRow => {
             rows.push(vec![String::new(); header.len()]);
         }
+        TableStructuralChange::InsertColumn(index) => {
+            let index = index.min(header.len());
+            header.insert(index, String::new());
+            alignments.insert(index.min(alignments.len()), CellAlignment::None);
+            for row in &mut rows {
+                row.insert(index.min(row.len()), String::new());
+            }
+        }
+        TableStructuralChange::InsertRow(index) => {
+            rows.insert(index.min(rows.len()), vec![String::new(); header.len()]);
+        }
         TableStructuralChange::MoveRow { from, to } => {
             if from < rows.len() && to < rows.len() {
                 let row = rows.remove(from);
@@ -8236,6 +8264,13 @@ fn apply_table_structural_change(
                     row.remove(index);
                 }
             }
+        }
+        TableStructuralChange::Grow {
+            rows: least_rows,
+            columns,
+        } => {
+            header.resize(columns.max(header.len()), String::new());
+            rows.resize(least_rows.max(rows.len()), Vec::new());
         }
         TableStructuralChange::Normalize => {}
     }
@@ -8314,6 +8349,8 @@ fn add_and_edit(
             let cell = match change {
                 TableStructuralChange::AddRow => structure.rows.last()?.first(),
                 TableStructuralChange::AddColumn => structure.header.last(),
+                TableStructuralChange::InsertRow(index) => structure.rows.get(index)?.first(),
+                TableStructuralChange::InsertColumn(index) => structure.header.get(index),
                 _ => None,
             };
             cell.cloned()
@@ -16820,6 +16857,7 @@ mod cell_bars;
 mod cell_text;
 mod column;
 mod comments;
+mod copied_cells;
 mod deleting;
 mod diagram_tab;
 mod display_lines;

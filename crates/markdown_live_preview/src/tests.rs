@@ -9813,7 +9813,7 @@ async fn test_table_math_recovery_requires_a_matching_width(cx: &mut TestAppCont
         assert!(tables.next().is_none());
         let texts = |row: &[Range<Anchor>]| {
             row.iter()
-                .map(|cell| table_cell_text(cell, &snapshot))
+                .map(|cell| table_cell_source(cell, &snapshot).replace(r"\|", "|"))
                 .collect::<Vec<_>>()
         };
         assert_eq!(texts(&table.header), ["$5", "US$"]);
