@@ -114,7 +114,7 @@ impl NoteStudy {
                 .nothing
                 .as_ref()
                 .is_some_and(|nothing| nothing.can_ask && nothing.is_open());
-        if !is_offered || self.is_kept_from_view(cx) {
+        if !window.is_window_active() || !is_offered || self.is_kept_from_view(cx) {
             return false;
         }
         let Some(editor) = self.editor.upgrade() else {

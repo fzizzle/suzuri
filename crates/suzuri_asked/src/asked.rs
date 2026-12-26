@@ -851,7 +851,7 @@ impl NoteAsked {
         let question = self.question.as_mut();
         let is_repeat =
             question.is_some_and(|question| std::mem::replace(&mut question.is_enter_down, true));
-        if !is_repeat && !window.is_key_repeat() {
+        if !is_repeat && !window.is_key_repeat() && window.is_window_active() {
             self.confirm(window, cx);
         }
     }
@@ -1051,6 +1051,9 @@ impl NoteAsked {
         let Some(answerer) = answerer(editor.read(cx), cx) else {
             return;
         };
+        if !window.is_window_active() {
+            return;
+        }
         if question.is_stale {
             self.show(Stage::Silent, OLD_NOTE.into(), None, cx);
             return;

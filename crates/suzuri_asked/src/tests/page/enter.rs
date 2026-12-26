@@ -271,3 +271,16 @@ async fn a_held_key_from_elsewhere_never_confirms_an_offer(cx: &mut TestAppConte
         assert_eq!(claude.count(), 0, "{way:?}");
     }
 }
+
+#[gpui::test]
+async fn an_inactive_window_cannot_consent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    desk.cx.deactivate_window();
+    desk.draw();
+    assert!(!desk.cx.update(|window, _| window.is_window_active()));
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+}
