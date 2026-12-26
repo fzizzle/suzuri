@@ -2,11 +2,11 @@
 //! an item of a list, a row of a table. A piece keeps its Markdown, so that it can be drawn as it
 //! stands on its own page.
 
-use std::{collections::BTreeMap, ops::Range, path::Path, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 
 use crate::{
     signs::{Formula, Reading},
-    words::{is_asking, plain_text, root_key, words_of},
+    words::{decimals_of, is_asking, plain_text, root_key, words_of},
 };
 
 /// Where a word stands: in a piece, in a heading, or in the name of the note or its folders.
@@ -53,6 +53,9 @@ pub struct Note {
     words: Vec<(Box<str>, Box<[Place]>)>,
     /// The same by their roots, each with its places in `words`.
     roots: Vec<(Box<str>, u32)>,
+    /// The numbers of a single digit in the formulas, each with its piece. Every formula has some,
+    /// so that they are no words.
+    digits: Vec<(char, u32)>,
     /// Only what may be seen of it now is here, see [`Note::uncovered_headings`].
     pub is_in_part: bool,
 }
@@ -91,7 +94,8 @@ impl Note {
 
         let mut words = BTreeMap::<String, Vec<Place>>::new();
         let mut put = |text: &str, place: Place| {
-            for (_, word) in words_of(text) {
+            let own = words_of(text).into_iter().map(|(_, word)| word);
+            for word in own.chain(decimals_of(text)) {
                 let places = words.entry(word).or_default();
                 if places.last() != Some(&place) {
                     places.push(place);
@@ -99,6 +103,7 @@ impl Note {
             }
         };
         let mut formulas = Vec::new();
+        let mut digits = Vec::new();
         for (index, piece) in pieces.iter().enumerate() {
             let source = text.get(piece.range.clone()).unwrap_or_default();
             for part in parts(source) {
@@ -110,7 +115,14 @@ impl Note {
                             formulas.push((index as u32, formula));
                         }
                         for words in words_in_formula(latex) {
-                            put(words, Place::Piece(index as u32));
+                            put(&words, Place::Piece(index as u32));
+                        }
+                        for number in numbers_in_formula(latex) {
+                            let mut letters = number.chars();
+                            match (letters.next(), letters.next()) {
+                                (Some(digit), None) => digits.push((digit, index as u32)),
+                                _ => put(&number, Place::Piece(index as u32)),
+                            }
                         }
                     }
                 }
@@ -137,6 +149,8 @@ impl Note {
             .map(|(index, (word, _))| (root_key(word).into_boxed_str(), index as u32))
             .collect::<Vec<_>>();
         roots.sort_unstable();
+        digits.sort_unstable();
+        digits.dedup();
         Self {
             path,
             name,
@@ -147,6 +161,7 @@ impl Note {
             formulas,
             words,
             roots,
+            digits,
             is_in_part: false,
         }
     }
@@ -233,6 +248,14 @@ impl Note {
             .flat_map(|(_, places)| places.iter().copied())
     }
 
+    /// The pieces with a formula that has this digit as a number.
+    pub fn places_of_digit(&self, digit: char) -> impl Iterator<Item = Place> {
+        let digits = self.digits.iter();
+        digits
+            .filter(move |(known, _)| *known == digit)
+            .map(|(_, piece)| Place::Piece(*piece))
+    }
+
     pub fn words(&self) -> impl Iterator<Item = &str> {
         self.words.iter().map(|(word, _)| &**word)
     }
@@ -251,6 +274,7 @@ impl Note {
             + size_of_val(&*self.headings)
             + size_of_val(&*self.words)
             + size_of_val(&*self.roots)
+            + size_of_val(&*self.digits)
             + words.sum::<usize>()
             + roots.sum::<usize>()
             + formulas.sum::<usize>()
@@ -308,12 +332,150 @@ pub fn parts(source: &str) -> Vec<Part<'_>> {
     parts
 }
 
-/// What stands in `\text{…}`.
-fn words_in_formula(latex: &str) -> impl Iterator<Item = &str> {
-    latex.split("\\text{").skip(1).filter_map(|rest| {
-        let end = rest.find('}')?;
-        rest.get(..end)
-    })
+/// What stands in `\text{…}`, and the units and names in upright letters.
+fn words_in_formula(latex: &str) -> Vec<Cow<'_, str>> {
+    let inner = |command: &'static str| {
+        let groups = latex.split(command).skip(1);
+        groups.filter_map(|rest| rest.get(..rest.find('}')?))
+    };
+    let mut words = inner("\\text{").map(Cow::Borrowed).collect::<Vec<_>>();
+    for command in ["\\mathrm{", "\\operatorname{", "\\textrm{"] {
+        for group in inner(command) {
+            // A single letter is a sign, and a digit in it a power.
+            let mut is_command = false;
+            let own = group.split_inclusive(|letter: char| !letter.is_alphabetic());
+            let own = own.filter_map(|word| {
+                let is_name = std::mem::replace(&mut is_command, word.ends_with('\\'));
+                let word = word.trim_end_matches(|letter: char| !letter.is_alphabetic());
+                (!is_name).then_some(word)
+            });
+            let own = own.filter(|word| word.chars().count() > 1);
+            words.extend(own.map(Cow::Borrowed));
+        }
+    }
+    words
+}
+
+/// The numbers that a formula says, without those of an index or a power: of `9{,}3` the whole
+/// with a point, and the digits on both sides of its mark.
+pub fn numbers_in_formula(latex: &str) -> Vec<String> {
+    let mut numbers = Vec::new();
+    let mut rest = latex;
+    while let Some(next) = rest.chars().next() {
+        if next == '\\' {
+            rest = after_command(rest);
+        } else if matches!(next, '^' | '_') {
+            rest = after_argument(&rest[1..]);
+        } else if next.is_ascii_digit() {
+            rest = number(rest, &mut numbers);
+        } else {
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    numbers
+}
+
+/// Reads the number at the start of `latex` and gives what comes after it.
+fn number<'a>(latex: &'a str, numbers: &mut Vec<String>) -> &'a str {
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+    let mut parts = 1;
+    let (first, mut rest) = latex.split_at(digits(latex));
+    let mut whole = first.to_string();
+    numbers.push(whole.clone());
+    // `10\,000` is one number.
+    while whole.len() <= 3 * parts
+        && let Some(next) = ["\\,", "\\ ", "~", "{,}", " "]
+            .iter()
+            .find_map(|gap| rest.strip_prefix(gap))
+        && digits(next) == 3
+        // One with three decimals, where the comma is the mark.
+        && !rest.starts_with("{,}")
+    {
+        let (more, after) = next.split_at(3);
+        whole += more;
+        numbers.push(more.to_string());
+        parts += 1;
+        rest = after;
+    }
+    let decimals = ["{,}", "{.}", ".", ","]
+        .iter()
+        .find_map(|mark| rest.strip_prefix(mark))
+        .filter(|next| digits(next) > 0);
+    if let Some(next) = decimals {
+        let (more, after) = next.split_at(digits(next));
+        numbers.push(more.to_string());
+        if parts > 1 {
+            numbers.push(whole.clone());
+        }
+        whole = format!("{whole}.{more}");
+        parts += 1;
+        rest = after;
+    }
+    if parts > 1 {
+        numbers.push(whole);
+    }
+    rest
+}
+
+/// After the command at the start of `latex`, and after what it has in braces if that is no part of
+/// the formula.
+fn after_command(latex: &str) -> &str {
+    let name = latex.get(1..).unwrap_or_default();
+    let letters = name
+        .find(|letter: char| !letter.is_ascii_alphabetic())
+        .unwrap_or(name.len());
+    let (name, rest) = name.split_at(letters);
+    match name {
+        "" => {
+            let after = rest.chars().next().map_or(0, char::len_utf8);
+            let after = &rest[after..];
+            // Room between two rows, as in `\\\\[4pt]`.
+            let room = after.strip_prefix('[').filter(|_| rest.starts_with('\\'));
+            room.and_then(|room| room.split_once(']'))
+                .filter(|(room, _)| room.ends_with(['t', 'm', 'x']))
+                .map_or(after, |(_, after)| after)
+        }
+        // The words of a formula are read as words.
+        "text" | "textrm" | "textbf" | "textit" | "mathrm" | "operatorname" | "tag" | "label"
+        | "ref" | "begin" | "end" | "color" | "textcolor" | "hspace" | "vspace" | "class"
+        | "htmlClass" => after_group(rest.trim_start_matches('*')),
+        _ => rest,
+    }
+}
+
+/// After what hangs on a sign: a group, a command or a single sign.
+fn after_argument(latex: &str) -> &str {
+    let latex = latex.trim_start();
+    match latex.chars().next() {
+        Some('{') => after_group(latex),
+        Some('\\') => after_command(latex),
+        Some(sign) => &latex[sign.len_utf8()..],
+        None => latex,
+    }
+}
+
+fn after_group(latex: &str) -> &str {
+    let group = latex.trim_start();
+    if !group.starts_with('{') {
+        return latex;
+    }
+    let mut depth = 0usize;
+    let mut is_escaped = false;
+    for (at, letter) in group.char_indices() {
+        match letter {
+            _ if is_escaped => is_escaped = false,
+            '\\' => is_escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &group[at + 1..];
+                }
+            }
+            _ => {}
+        }
+    }
+    ""
 }
 
 struct Reader<'a> {
@@ -726,6 +888,24 @@ mod tests {
             [Place::Piece(0)]
         );
         assert_eq!(note.formulas.len(), 1);
+    }
+
+    #[test]
+    fn test_the_numbers_a_formula_says() {
+        for (latex, numbers) in [
+            (r"\frac{7 q L^4}{216\,E I}", &["7", "216"][..]),
+            (r"x_{12} + y^{10} + z_3 = 4", &["4"]),
+            (r"9{,}31\ \text{mm of 6}", &["9", "31", "9.31"]),
+            (r"10\,000 + 5.2", &["10", "000", "10000", "5", "2", "5.2"]),
+            (r"a = 1 \\[4pt] b = 2 \tag{8}", &["1", "2"]),
+            (r"10^\alpha 3 \{5\}", &["10", "3", "5"]),
+            (r"2^", &["2"]),
+        ] {
+            assert_eq!(numbers_in_formula(latex), numbers, "{latex}");
+        }
+        let words = |latex| words_in_formula(latex);
+        assert_eq!(words(r"5\ \mathrm{kN\,m^2} + \mathrm{d}x"), ["kN"]);
+        assert_eq!(words(r"\text{if } a, \mathrm{Re}"), ["if ", "Re"]);
     }
 
     #[test]

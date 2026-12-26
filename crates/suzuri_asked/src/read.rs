@@ -280,13 +280,13 @@ impl Reading {
         row.index > 0 || above.into_iter().any(|formula| formula.display)
     }
 
-    /// The derivative that a letter is in, the smallest one.
-    pub fn derivative_around(&self, sign: &Sign) -> Option<Sign> {
+    /// The derivative or the named piece that a sign is in, the smallest one.
+    pub fn whole_around(&self, sign: &Sign) -> Option<Sign> {
         self.rows
             .iter()
             .flat_map(|row| &row.signs)
             .filter(|other| {
-                other.kind == SignKind::Derivative
+                (other.kind == SignKind::Derivative || other.entry.is_some())
                     && other.range != sign.range
                     && other.range.start <= sign.range.start
                     && sign.range.end <= other.range.end
@@ -555,19 +555,32 @@ fn rows(text: &str, study: &Study, known: &[String]) -> Vec<Row> {
                 .iter()
                 .map(|(_, sign)| sign.range.clone())
                 .collect::<Vec<_>>();
-            for written in signs::signs(&text[range.clone()], known) {
+            let written = signs::signs(&text[range.clone()], known);
+            // A piece with several signs is a thing of its own, and so is each of them.
+            let holds = |piece: &Range<usize>, at: &Range<usize>| {
+                piece != at && piece.start <= at.start && at.end <= piece.end
+            };
+            let has_several = |piece: &Range<usize>| {
+                let own = written.iter().map(|written| &written.range);
+                let inside =
+                    own.filter(|at| holds(piece, &(range.start + at.start..range.start + at.end)));
+                inside.count() > 1
+            };
+            let marked = marked
+                .iter()
+                .map(|piece| (piece, has_several(piece)))
+                .collect::<Vec<_>>();
+            for written in &written {
                 let Written {
                     range: at,
                     key,
                     kind,
                     order,
-                } = written;
+                } = written.clone();
                 let at = range.start + at.start..range.start + at.end;
-                let is_marked = marked.iter().any(|marked| {
-                    let is_part = kind == SignKind::Derivative
-                        && *marked != at
-                        && at.start <= marked.start
-                        && marked.end <= at.end;
+                let is_marked = marked.iter().any(|&(marked, has_several)| {
+                    let is_part = kind == SignKind::Derivative && holds(&at, marked)
+                        || has_several && holds(marked, &at);
                     !is_part && marked.start < at.end && at.start < marked.end
                 });
                 if !is_marked {

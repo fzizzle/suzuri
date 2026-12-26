@@ -260,6 +260,90 @@ fn test_a_typed_number_and_heading_bring_their_exercise_first() {
     assert_eq!(first("b3 ").as_deref(), Some("Remark B3. Nothing to add."));
 }
 
+/// A page of numbers, as the answer to an exercise is.
+const NUMBERS: &str = "# Shelf\n\nThe stiffness of the shelf is\n\n\
+    $$EI = 641\\ \\mathrm{kN\\,m^2}$$\n\n\
+    It sags by $\\delta = \\frac{7 q L^4}{216\\,E I} = 9.3\\ \\text{mm}$ in the middle.\n\n\
+    The load is $q = 5{,}25\\,\\mathrm{kN/m}$, or $5\\,250$ newton on each metre.\n\n\
+    The screw holds $F_{77} = 4\\ \\text{kN}$, which is $10^{88}$ times too much.\n\n\
+    | Shelf | Load |\n|---|---|\n| oak | $37\\ \\mathrm{N}$ |\n| pine | 29.5 N |\n";
+
+#[test]
+fn test_numbers_and_signs_of_formulas_are_found() {
+    let mut course = course();
+    course.put(note("Structures", "Shelf", NUMBERS));
+    let mut wrong = Vec::new();
+    for (typed, start) in [
+        ("641", "The stiffness"),
+        ("EI = 641", "The stiffness"),
+        ("641 kN m²", "The stiffness"),
+        ("641 kN", "The stiffness"),
+        ("216", "It sags"),
+        ("216 EI", "It sags"),
+        ("what is the 216", "It sags"),
+        ("9.3", "It sags"),
+        ("9,3", "It sags"),
+        ("9.3 mm", "It sags"),
+        ("9.3 mm ", "It sags"),
+        ("5.25", "The load"),
+        ("5.25 kN/m", "The load"),
+        ("5250", "The load"),
+        ("4 kN ", "The screw"),
+        ("37", "| oak"),
+        ("37 N", "| oak"),
+        ("29.5 N", "| pine"),
+    ] {
+        let answer = ask(&course, typed);
+        let piece = first_piece(&answer);
+        if !piece.is_some_and(|(_, source)| source.starts_with(start)) || answer.said.is_some() {
+            wrong.push((
+                typed,
+                piece.map(|(_, source)| source.to_string()),
+                answer.said,
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // An index and a power are no numbers of the page.
+    for typed in ["77 ", "88 ", "642 ", "9.4 "] {
+        let answer = ask(&course, typed);
+        assert!(answer.found.is_empty(), "{typed}");
+        assert_eq!(
+            answer.said,
+            Some(Said::Missing(vec![typed.trim().to_string()]))
+        );
+    }
+}
+
+#[test]
+fn test_a_digit_of_a_formula_does_not_hide_the_words() {
+    let mut course = Course::default();
+    let text = "## Sheet\n\nExercise 3 is about a strut.\n\n## Exercise 2\n\n\
+        The girder has $R = 3 q L$ and $8$ bolts.\n";
+    course.put(note("Course", "Struts", text));
+    let found = |typed: &str| {
+        let pieces = ask(&course, typed).found;
+        let pieces = pieces.iter().filter_map(|found| match found.place {
+            FoundPlace::Piece(piece) => Some(found.note.source(piece).to_string()),
+            _ => None,
+        });
+        pieces.collect::<Vec<_>>()
+    };
+    assert_eq!(found("exercise 3 "), ["Exercise 3 is about a strut."]);
+    // One that stands nowhere else is not denied.
+    assert_eq!(found("8 ").len(), 1);
+}
+
+#[test]
+fn test_a_number_that_was_asked_is_lit() {
+    let asked = |typed: &str| Asked::new(typed, &OtherWords::default());
+    assert!(asked("641").lights_formula(r"EI = 641\ \mathrm{kN\,m^2}"));
+    assert!(asked("9.3 mm").lights_formula(r"\delta = 9{,}3\ \text{mm}"));
+    assert!(!asked("64 ").lights_formula(r"EI = 641"));
+    assert!(!asked("2 ").lights_formula(r"x_2 + y^2"));
+    assert!(asked("9.3").lights_word("3") && !asked("9.3").lights_word("93"));
+}
+
 #[test]
 fn test_what_was_asked_is_lit() {
     let asked = Asked::new("deflection of the P L^3/3EI", &OtherWords::default());

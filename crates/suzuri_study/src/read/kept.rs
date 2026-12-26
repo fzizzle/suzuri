@@ -6,7 +6,7 @@ use std::ops::Range;
 use chrono::{Datelike as _, NaiveDate};
 use serde::Deserialize;
 
-use super::{Name, RowAt, Study, note, tex};
+use super::{Name, RowAt, Study, note, tex, without_marks};
 
 /// How long the words of a name are, in characters.
 const LONGEST_NAME: usize = 60;
@@ -169,7 +169,10 @@ pub(super) fn names(entries: &[Entry], listed: &[Name], rows: &Rows) -> Vec<(Nam
             continue;
         };
         let name = entry.name.as_deref().filter(|name| !name.trim().is_empty());
-        let means = name.map_or_else(|| shortened(&entry.says, LONGEST_NAME), str::to_string);
+        let means = name.map_or_else(
+            || shortened(&without_marks(&entry.says), LONGEST_NAME),
+            without_marks,
+        );
         // Of one row the one kept last counts.
         names.retain(|(other, at, _)| *other != tokens || *at != places);
         names.push((

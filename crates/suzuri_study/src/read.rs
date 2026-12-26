@@ -609,8 +609,8 @@ fn read_name(line: &str) -> Option<Name> {
     let mut fields = fields.peekable();
     let means = fields
         .next_if(|field| !field.starts_with("fig:"))
-        .unwrap_or_default()
-        .to_string();
+        .map(without_marks)
+        .unwrap_or_default();
     let mut name = Name {
         written,
         means,
@@ -623,15 +623,50 @@ fn read_name(line: &str) -> Option<Name> {
         let Some((word, value)) = field.split_once(':') else {
             continue;
         };
-        let value = Some(value.trim_start().to_string());
+        let value = value.trim_start();
         match word {
-            "fig" => name.fig = value,
-            "value" => name.value = value,
-            "sub" => name.sub = value,
+            "fig" => name.fig = Some(value.to_string()),
+            "value" => name.value = Some(without_marks(value)),
+            "sub" => name.sub = Some(without_marks(value)),
             _ => {}
         }
     }
     Some(name)
+}
+
+/// Words that are drawn as they are, without the marks that make them bold, slanted or bright in a
+/// note. The sign of a product and that of an index stay, and so do the formulas.
+fn without_marks(words: &str) -> String {
+    let signs = words.chars().collect::<Vec<_>>();
+    let mut read = String::with_capacity(words.len());
+    let mut is_formula = false;
+    let mut at = 0;
+    while let Some(&sign) = signs.get(at) {
+        let count = signs[at..].iter().take_while(|&&next| next == sign).count();
+        let sides = [
+            at.checked_sub(1).and_then(|before| signs.get(before)),
+            signs.get(at + count),
+        ];
+        let is_between = |is: fn(&char) -> bool| sides.iter().all(|side| side.is_some_and(is));
+        let is_mark = match sign {
+            _ if is_formula => false,
+            '`' => true,
+            '*' | '_' | '=' if sign != '=' || count == 2 => {
+                !is_between(|side| side.is_alphanumeric())
+                    && !sides
+                        .iter()
+                        .all(|side| side.is_none_or(|side| side.is_whitespace()))
+                    && !sides.iter().flatten().any(|side| "\\^{}".contains(**side))
+            }
+            _ => false,
+        };
+        if !is_mark {
+            read.extend(&signs[at..at + count]);
+        }
+        is_formula ^= sign == '$' && count % 2 == 1;
+        at += count;
+    }
+    read
 }
 
 type Copy<'a> = Option<(Vec<&'a str>, TexRow<'a>)>;

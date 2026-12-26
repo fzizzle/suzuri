@@ -10,9 +10,11 @@ use std::{
 use collections::HashSet;
 
 use crate::{
-    note::{Note, Part, Place, is_common_heading, parts},
+    note::{Note, Part, Place, is_common_heading, numbers_in_formula, parts},
     signs::{Formula, Reading, greek, is_name},
-    words::{OtherWords, is_empty, is_everyday, is_one_slip, plain_text, root_key, words_of},
+    words::{
+        OtherWords, decimals_of, is_empty, is_everyday, is_one_slip, plain_text, root_key, words_of,
+    },
 };
 
 /// Cheap to clone, so that a question is asked beside the window while the course goes on changing.
@@ -94,15 +96,57 @@ struct Word {
     sign: Option<char>,
     /// A number that was typed by itself, and not as the end of a name such as `TD6`.
     is_number: bool,
+    /// What it is in the formulas, when no word of the notes answers it.
+    in_formulas: Option<InFormulas>,
+}
+
+enum InFormulas {
+    /// A number of a single digit.
+    Digit(char),
+    /// Signs side by side, as in `EI`.
+    Signs(Formula),
 }
 
 impl Word {
+    /// How it may stand in a formula and in no word.
+    fn as_signs(&self) -> Option<InFormulas> {
+        const MOST_SIGNS: usize = 3;
+        let mut letters = self.typed.chars();
+        match (letters.next(), letters.next()) {
+            (Some(digit), None) if digit.is_ascii_digit() => Some(InFormulas::Digit(digit)),
+            (Some(_), Some(_)) if self.typed.chars().count() <= MOST_SIGNS && !self.is_number => {
+                Some(InFormulas::Signs(Formula::read(
+                    &self.typed,
+                    Reading::Typed,
+                )))
+            }
+            _ => None,
+        }
+    }
+
     fn meets(&self, word: &str) -> bool {
         self.is_begun && word.starts_with(&self.word) || self.roots.contains(&root_key(word))
     }
 
+    /// Whether it is a number that the formula says.
+    fn is_number_of(&self, latex: &str) -> bool {
+        self.is_number
+            && numbers_in_formula(latex).iter().any(|number| {
+                *number == self.word || self.is_begun && number.starts_with(&self.word)
+            })
+    }
+
     /// Whether it stands in `text` by itself: of a number, `3` does and the one in `B3` does not.
     fn stands_in(&self, text: &str) -> bool {
+        let is_in_formula = || {
+            let mut parts = parts(text).into_iter();
+            parts.any(|part| matches!(part, Part::Formula(latex) if self.is_number_of(latex)))
+        };
+        // What has a decimal mark is no end of a name.
+        self.word.contains('.') || self.stands_in_words(text) || is_in_formula()
+    }
+
+    fn stands_in_words(&self, text: &str) -> bool {
         text.split(|letter: char| !letter.is_alphanumeric())
             .any(|token| {
                 token == self.word
@@ -127,6 +171,18 @@ impl Word {
                 .filter(|(_, formula)| formula.has(sign))
                 .map(|(piece, _)| Place::Piece(*piece));
             places.extend(with_sign);
+        }
+        match &self.in_formulas {
+            Some(InFormulas::Digit(digit)) => places.extend(note.places_of_digit(*digit)),
+            Some(InFormulas::Signs(signs)) => {
+                let with_signs = note
+                    .formulas
+                    .iter()
+                    .filter(|(_, formula)| formula.has_all(signs))
+                    .map(|(piece, _)| Place::Piece(*piece));
+                places.extend(with_signs);
+            }
+            None => {}
         }
         places.sort_unstable();
         places.dedup();
@@ -220,6 +276,21 @@ impl Course {
                 ..Answer::default()
             };
         }
+        let has_formula = asked.formula.as_ref().is_some_and(|asked| {
+            self.notes()
+                .flat_map(|note| &note.formulas)
+                .any(|(_, formula)| formula.meets(asked).is_some())
+        });
+        if !has_formula && let Some(words) = asked.quantity(others) {
+            // Its unit stands as words behind the number.
+            if words
+                .iter()
+                .all(|word| word.is_everyday || self.count_word(word) > 0)
+            {
+                asked.words.extend(words);
+                asked.formula = None;
+            }
+        }
         let mut read_as = None;
         let mut missing = Vec::new();
         let mut counts = self.count(&asked);
@@ -227,6 +298,12 @@ impl Course {
             if *count > 0 || word.is_everyday {
                 continue;
             }
+            word.in_formulas = word.as_signs();
+            *count = self.count_word(word);
+            if *count > 0 {
+                continue;
+            }
+            word.in_formulas = None;
             if let Some(known) = self.one_slip_away(&word.word) {
                 word.roots = vec![root_key(&known)];
                 word.is_begun = false;
@@ -236,11 +313,6 @@ impl Course {
                 missing.push(word.typed.clone());
             }
         }
-        let has_formula = asked.formula.as_ref().is_some_and(|asked| {
-            self.notes()
-                .flat_map(|note| &note.formulas)
-                .any(|(_, formula)| formula.meets(asked).is_some())
-        });
         if asked.formula.is_some() && !has_formula {
             missing.push(asked.formula_text.trim().to_string());
         }
@@ -297,7 +369,8 @@ impl Course {
     /// The one word of the notes that `typed` may have been meant for.
     fn one_slip_away(&self, typed: &str) -> Option<String> {
         const SHORTEST: usize = 5;
-        if typed.chars().count() < SHORTEST {
+        // Another number is another thing.
+        if typed.chars().count() < SHORTEST || typed.starts_with(|c: char| c.is_ascii_digit()) {
             return None;
         }
         let mut near = HashSet::<String>::default();
@@ -615,7 +688,10 @@ impl Asked {
         let mut words = Vec::new();
         for (part, place) in &parts {
             let is_last = place + 1 == part_count;
-            let own = words_of(part);
+            let own = match decimal(part) {
+                Some(number) => vec![(0..part.len(), number)],
+                None => words_of(part),
+            };
             let count = own.len();
             for (index, (range, word)) in own.into_iter().enumerate() {
                 if is_empty(&word) {
@@ -624,8 +700,14 @@ impl Asked {
                 let mut roots = vec![root_key(&word)];
                 roots.extend(others.of(&word).iter().map(|other| root_key(other)));
                 words.push(Word {
-                    is_number: count == 1 && word.chars().all(char::is_numeric),
-                    typed: part.get(range).unwrap_or_default().to_string(),
+                    is_number: count == 1
+                        && word.chars().all(|sign| sign.is_numeric() || sign == '.'),
+                    in_formulas: None,
+                    typed: part
+                        .get(range)
+                        .unwrap_or_default()
+                        .trim_end_matches([',', '.', '?'])
+                        .to_string(),
                     roots,
                     is_everyday: is_everyday(&word),
                     is_begun: is_last && ends_in_letter && index + 1 == count,
@@ -655,6 +737,31 @@ impl Asked {
         }
     }
 
+    /// The words of a number with its unit, as in `5 kN/m`, that was read as a formula.
+    fn quantity(&self, others: &OtherWords) -> Option<Vec<Word>> {
+        self.formula.as_ref()?;
+        let text = self.formula_text.trim();
+        let unit = text.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+        let is_unit = |c: char| c.is_ascii_alphanumeric() || " /^-.·²³".contains(c);
+        if unit.len() == text.len()
+            || !unit
+                .trim_start()
+                .starts_with(|c: char| c.is_ascii_alphabetic())
+            || !unit.chars().all(is_unit)
+        {
+            return None;
+        }
+        // The powers of a unit are no numbers.
+        let letters = |c: char| if c.is_ascii_alphabetic() { c } else { ' ' };
+        let unit = unit.chars().map(letters).collect::<String>();
+        let number = &text[..text.find(|c: char| c.is_ascii_alphabetic() || c == ' ')?];
+        let words = Asked::new(&format!("{number} {unit} "), others).words;
+        words
+            .iter()
+            .any(|word| !word.is_number && !word.is_everyday)
+            .then_some(words)
+    }
+
     pub fn is_nothing(&self) -> bool {
         self.words.is_empty() && self.formula.is_none()
     }
@@ -666,18 +773,32 @@ impl Asked {
     /// Whether a word that stands in a note was asked for.
     pub fn lights_word(&self, word: &str) -> bool {
         let mut words = self.words.iter();
-        words.any(|asked| !(asked.is_everyday && asked.word.len() == 1) && asked.meets(word))
+        words.any(|asked| {
+            !(asked.is_everyday && asked.word.len() == 1)
+                && (asked.meets(word) || asked.word.split('.').any(|digits| digits == word))
+        })
     }
 
     /// Whether a formula that stands in a note was asked for.
     pub fn lights_formula(&self, latex: &str) -> bool {
+        if self.words.iter().any(|word| word.is_number_of(latex)) {
+            return true;
+        }
         let mut signs = self.words.iter().filter_map(|word| word.sign).peekable();
-        if self.formula.is_none() && signs.peek().is_none() {
+        let is_in_formulas = |word: &Word| matches!(word.in_formulas, Some(InFormulas::Signs(_)));
+        if self.formula.is_none()
+            && signs.peek().is_none()
+            && !self.words.iter().any(is_in_formulas)
+        {
             return false;
         }
         let formula = Formula::read(latex, Reading::Note);
         let mut is_asked = self.formula.iter();
-        is_asked.any(|asked| formula.meets(asked).is_some()) || signs.any(|sign| formula.has(sign))
+        is_asked.any(|asked| formula.meets(asked).is_some())
+            || signs.any(|sign| formula.has(sign))
+            || self.words.iter().any(|word| {
+                matches!(&word.in_formulas, Some(InFormulas::Signs(signs)) if formula.has_all(signs))
+            })
     }
 }
 
@@ -695,8 +816,18 @@ fn is_name_with_index(part: &str) -> bool {
     name.len() < part.len() && greek(name).is_some()
 }
 
+/// A number with a decimal mark, with a point.
+fn decimal(part: &str) -> Option<String> {
+    let part = part.trim_end_matches([',', '.', '?']);
+    let is_number = part
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | ','));
+    let has_one_mark = part.matches(['.', ',']).count() == 1;
+    (is_number && has_one_mark).then(|| decimals_of(part).next())?
+}
+
 /// Signs that no word has.
-const SIGNS: &str = "=/^_+<>()|\\√∫∑*'≤≥≠≈";
+const SIGNS: &str = "=/^_+<>()|\\√∫∑*'≤≥≠≈²³";
 
 /// What was typed as words, each with its place among the parts, and the formula among them. A
 /// short word beside a formula is a part of it: `rho U D/mu`.

@@ -1867,3 +1867,59 @@ async fn one_letter_on_a_page_of_three_thousand_lines(cx: &mut TestAppContext) {
     desk.draw();
     assert_eq!(desk.text().as_bytes(), source.as_bytes());
 }
+
+const BELT: &str = indoc! {r"
+    # Sand on a belt
+
+    Here $\dot n_a$ is the count of grains in a second. $U$ is the speed of the belt.
+
+    $$
+    S_x = \dot n_a\,U - \dot n_a\,W
+    $$
+"};
+
+const BELT_LIST: &str = r#"{"study": 1, "list": ["@off  what leaves", "@on  what comes"],
+    "rows": [{"row": "S_x = @off{\\dot n_a\\,U} @on{- \\dot n_a\\,W}"}]}"#;
+
+fn asked_tex(desk: &mut Desk) -> Option<String> {
+    let asked = desk.asked();
+    desk.cx.read(|cx| {
+        let sign = asked.read(cx).question.as_ref()?.asked.as_ref()?;
+        Some(sign.tex.clone())
+    })
+}
+
+/// The same as with the letter of a derivative.
+#[gpui::test]
+async fn a_click_in_a_named_piece_takes_the_sign_and_then_the_piece(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, BELT, BELT_LIST).await;
+    let speed = desk.sign("U").center();
+    desk.click_sign(speed);
+    assert_eq!(desk.answer(), answered("U", "is the speed of the belt"));
+    desk.click(speed);
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some(r"\dot n_a\,U"));
+    assert_eq!(desk.answer(), answered(r"\dot n_a\,U", "what leaves"));
+    desk.click(speed);
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("U"));
+}
+
+#[gpui::test]
+async fn a_question_in_own_words_stands_as_it_was_typed(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    for (typed, has_words) in [("why is it half", false), ("P", true), ("whirl", true)] {
+        desk.keys("?");
+        for (index, word) in typed.split(' ').enumerate() {
+            if index > 0 {
+                desk.keys("space");
+            }
+            desk.write(word);
+        }
+        assert!(desk.is_shown("asked-question"));
+        assert_eq!(desk.is_shown("asked-what-is"), has_words, "{typed}");
+        desk.keys("enter");
+        assert_eq!(desk.is_shown("asked-what-is"), has_words, "{typed}");
+        desk.keys("escape escape");
+    }
+}

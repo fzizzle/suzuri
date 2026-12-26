@@ -1013,3 +1013,27 @@ fn the_look_names_the_variables_but_not_the_differential() {
         [r"\frac{dT}{ds}=\frac{dT}{ds}"]
     );
 }
+
+#[test]
+fn a_name_comes_without_the_marks_around_its_words() {
+    let note = "$$\nV_e = p a * b\n$$\n";
+    let list = [
+        r"V_e  the **pull** at the *far* end, $a*b$  value: **4** N  sub: ==not== a _push_",
+        "p  2 * 3 of R_1",
+    ];
+    let asked = serde_json::json!([
+        {"sign": "a", "row": "V_e = p a * b", "says": "Long.", "name": "the **arm**"}
+    ]);
+    let file = serde_json::json!({"study": 1, "list": list, "asked": asked});
+    let study = read(note, &file.to_string());
+    let name = |written: &str| {
+        let mut names = study.names.iter();
+        names.find(|name| name.written == written).expect("a name")
+    };
+    let pull = name("V_e");
+    assert_eq!(pull.means, "the pull at the far end, $a*b$");
+    assert_eq!(pull.value.as_deref(), Some("4 N"));
+    assert_eq!(pull.sub.as_deref(), Some("not a push"));
+    assert_eq!(name("p").means, "2 * 3 of R_1");
+    assert_eq!(name("a").means, "the arm");
+}
