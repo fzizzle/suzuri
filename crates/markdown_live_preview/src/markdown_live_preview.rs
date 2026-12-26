@@ -497,6 +497,8 @@ fn attach_live_preview(
         |editor, _, event: &EditorEvent, window, cx| {
             if matches!(event, EditorEvent::SelectionsChanged { local: true, .. }) {
                 before_edit::include_drawn_blocks(editor, window, cx);
+            } else if matches!(event, EditorEvent::BufferEdited) {
+                field_source::refresh(editor, window, cx);
             }
         },
     ));
@@ -2307,7 +2309,7 @@ impl TableStructure {
 
 /// The single-line editor mounted over a table cell.
 struct ActiveTableCell {
-    bars: Rc<cell_bars::OriginalBars>,
+    bars: cell_bars::OriginalBars,
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
     source: field_source::FieldSource,
@@ -6936,11 +6938,7 @@ fn start_cell_edit(
         editor
     });
 
-    let bars = Rc::new(cell_bars::OriginalBars::new(
-        text.trim(),
-        cell_editor.read(cx),
-        cx,
-    ));
+    let bars = cell_bars::OriginalBars::new(text.trim(), cell_editor.read(cx), cx);
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
         // A click elsewhere that brings the window back takes the keys before
@@ -6949,7 +6947,6 @@ fn start_cell_edit(
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
             commit_active_cell(editor, cx);
         }));
-        let bars = bars.clone();
         // Ask for a finished formula while the cell still has the keys.
         // On leaving it, the table can draw it on the very first frame.
         let formulas = Rc::new(std::cell::RefCell::new(PieceFormulas::new(
@@ -6969,9 +6966,19 @@ fn start_cell_edit(
                 // The column grows with what is written, so the table is
                 // drawn again at each letter.
                 if matches!(event, EditorEvent::BufferEdited) {
+                    let Some(cell) = editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.active_cell.as_ref())
+                        .filter(|cell| cell.editor == *blurred)
+                    else {
+                        return;
+                    };
                     let field = blurred.read(cx).text(cx);
                     let keys = if field.contains('$') || field.contains(r"\)") {
-                        let text = bars.write(blurred.read(cx), &field, cx).replace(r"\|", "|");
+                        let text = cell
+                            .bars
+                            .write(blurred.read(cx), &field, cx)
+                            .replace(r"\|", "|");
                         cell_math_ranges(&text)
                             .into_iter()
                             .map(|(_, source)| MathKey {
@@ -6983,9 +6990,7 @@ fn start_cell_edit(
                         HashSet::default()
                     };
                     formulas.borrow_mut().show_keys(keys, cx);
-                    if active_cell_editor(editor).as_ref() == Some(blurred) {
-                        write_active_cell(editor, cx);
-                    }
+                    write_active_cell(editor, cx);
                     cx.notify();
                     return;
                 }
@@ -13096,7 +13101,7 @@ fn commit_active_property(editor: &mut Editor, cx: &mut Context<Editor>) -> Opti
     active
         .source
         .place(&editor.buffer().read(cx).snapshot(cx))?;
-    active.source.text.strip_suffix(": \n").map(str::to_owned)
+    field_source::new_key(&active.source.text).map(str::to_owned)
 }
 
 fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -13156,7 +13161,12 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
             {
                 String::new()
             } else {
-                format!("{key}: \n")
+                let suffix = active
+                    .source
+                    .original
+                    .split_once(':')
+                    .map_or(" \n", |(_, suffix)| suffix);
+                format!("{key}:{suffix}")
             }
         }
     };
@@ -13255,7 +13265,7 @@ fn render_frontmatter_block(
             let key = property.key.clone();
             // The new line is already in the file. Show its name only once, in the field.
             if let Some((PropertyEditTarget::NewKey, _, written)) = &active
-                && written.strip_suffix(": \n") == Some(key.as_str())
+                && field_source::new_key(written) == Some(key.as_str())
             {
                 continue;
             }

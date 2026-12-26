@@ -145,7 +145,7 @@ fn text_and_selections(
     })
 }
 
-impl Desk {
+impl<F: project::Fs + 'static> Desk<F> {
     fn look(&mut self) -> Seen {
         self.pause(150);
         let (text, selections) = text_and_selections(&self.editor.clone(), &mut self.cx);
