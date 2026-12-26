@@ -2,7 +2,7 @@
 
 use super::heights::course;
 use super::note_files::Vault;
-use super::reading_behaviour::{active, cursor_row, frames, press, put_cursor, read};
+use super::reading_behaviour::{active, cursor_row, frames, press, put_cursor, read, switch};
 use super::*;
 use editor::display_map::DisplayRow;
 use gpui::{Bounds, Pixels, px};
@@ -251,6 +251,34 @@ async fn test_the_cursor_goes_along_and_opens_nothing(cx: &mut TestAppContext) {
     }
 }
 
+fn drawings() -> String {
+    let mut note = String::from("# Beams\n\n");
+    for index in 0..8 {
+        for line in 0..index {
+            note += &format!("Line {line} above drawing {index}.\n\n");
+        }
+        note += &drawing(180 + 45 * index);
+        note += "It is held at both ends.\n\n";
+    }
+    note
+}
+
+#[gpui::test]
+async fn test_a_drawing_that_fits_is_seen_whole(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &drawings())], "Note.md").await;
+    let missed = turn_all_pages(&mut vault);
+    assert!(missed.is_empty(), "{missed:?}");
+    let height = f32::from(page(&mut vault).size.height);
+    let highest = items(&mut vault)
+        .iter()
+        .map(|item| item.bottom - item.top)
+        .fold(0., f32::max);
+    assert!(
+        highest > height * 0.85 && highest < height,
+        "{highest} of {height}"
+    );
+}
+
 /// What is higher than the page goes on by nearly a page, and each of its lines is seen.
 #[gpui::test]
 async fn test_a_widget_higher_than_the_page_is_turned_too(cx: &mut TestAppContext) {
@@ -285,4 +313,34 @@ async fn test_a_widget_higher_than_the_page_is_turned_too(cx: &mut TestAppContex
         );
         assert!(drawn.bottom <= f32::from(px(0.)), "it is behind the reader");
     }
+}
+
+/// The same on a page to read, which goes by whole screens.
+#[gpui::test]
+async fn test_a_drawing_that_fits_is_read_whole(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &drawings())], "Note.md").await;
+    switch(&mut vault);
+    let mut whole = std::collections::BTreeSet::new();
+    let mut highest = 0_f32;
+    let mut before = -1.;
+    while scrolled(&mut vault) > before {
+        before = scrolled(&mut vault);
+        let page = page(&mut vault);
+        for item in items(&mut vault) {
+            let is_seen = item.top >= f32::from(page.top()) - 1.5
+                && item.bottom <= f32::from(page.bottom()) + 1.5;
+            if item.is_widget && is_seen {
+                whole.insert(item.place);
+                highest = highest.max(item.bottom - item.top);
+            }
+        }
+        press(&mut vault, "pagedown");
+    }
+    let mut missed = items(&mut vault);
+    missed.retain(|item| item.is_widget && !whole.contains(&item.place));
+    assert!(
+        missed.is_empty(),
+        "{missed:?} beside {highest}, page {:?}",
+        page(&mut vault)
+    );
 }
