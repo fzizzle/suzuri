@@ -1012,12 +1012,35 @@ impl EditorElement {
                 let mut layouts = Vec::new();
                 let newest = editor.selections.newest(&snapshot.display_snapshot);
                 let hidden_cursors = editor.cursors_hidden_on_page(); // SUZURI
-                for selection in local_selections.iter().cloned() {
+                for mut selection in local_selections.iter().cloned() {
                     let selection_id = selection.id;
                     let is_empty = selection.start == selection.end;
                     let is_newest = selection == newest;
 
-                    let end = selection.end; // SUZURI
+                    // SUZURI
+                    let shows_blocks = editor.shows_selected_blocks();
+                    let mut is_cursor = is_empty;
+                    if shows_blocks {
+                        let text = snapshot.buffer_snapshot();
+                        let set = editor
+                            .selections
+                            .disjoint_anchors()
+                            .iter()
+                            .chain(editor.selections.pending_anchor())
+                            .find(|set| set.id == selection_id);
+                        if let Some(set) = set {
+                            // A cursor alone at a block comes here as a selection of all that the
+                            // block stands for.
+                            is_cursor |= set.start.cmp(&set.end, text).is_eq();
+                            // So does the end of a selection where a block begins. Of a page only
+                            // what is between its ends is copied, and only that is shown.
+                            if !is_cursor && editor.is_page() {
+                                selection.start = set.start.to_point(text);
+                                selection.end = set.end.to_point(text);
+                            }
+                        }
+                    }
+                    let end = selection.end;
                     let mut layout = SelectionLayout::new(
                         selection,
                         editor.selections.line_mode(),
@@ -1029,19 +1052,8 @@ impl EditorElement {
                         None,
                     );
                     // SUZURI
-                    if editor.shows_selected_blocks() {
-                        // A cursor alone at a block comes here as a selection of all that the block
-                        // stands for.
-                        let is_cursor = editor
-                            .selections
-                            .disjoint_anchors()
-                            .iter()
-                            .chain(editor.selections.pending_anchor())
-                            .any(|set| {
-                                set.id == selection_id
-                                    && set.start.cmp(&set.end, &snapshot.buffer_snapshot()).is_eq()
-                            });
-                        if is_empty || is_cursor {
+                    if shows_blocks {
+                        if is_cursor {
                             layout.range = layout.head..layout.head;
                         } else {
                             layout.go_over_last_block(end, &snapshot.display_snapshot);

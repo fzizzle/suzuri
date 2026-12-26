@@ -1027,8 +1027,14 @@ impl Editor {
             }
         };
         let marks = self.page_marks(cx).unwrap_or_default();
-        let selection = self.selections.newest::<Point>(&map);
-        if let Some(cursor) = self.cursor_for_page(selection.head(), scrolled, &map) {
+        // By its anchors: resolved for the display, a cursor alone in a widget is a selection of all
+        // that the widget stands for, and would come back as one.
+        let selection = self.selections.newest_anchor();
+        let (head, tail) = (
+            selection.head().to_point(text),
+            selection.tail().to_point(text),
+        );
+        if let Some(cursor) = self.cursor_for_page(head, scrolled, &map) {
             return NotePlace {
                 top,
                 cursor: Spot::new(cursor, text),
@@ -1038,8 +1044,8 @@ impl Editor {
         }
         NotePlace {
             top,
-            cursor: Spot::new(selection.head(), text),
-            selected_from: (!selection.is_empty()).then(|| Spot::new(selection.tail(), text)),
+            cursor: Spot::new(head, text),
+            selected_from: (head != tail).then(|| Spot::new(tail, text)),
             marks,
         }
     }

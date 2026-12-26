@@ -141,7 +141,7 @@ fn anchors(vault: &mut Vault, text: &str) -> Range<Anchor> {
 }
 
 /// Where the paragraph or formula with this text is drawn.
-fn place_of(vault: &mut Vault, text: &str) -> gpui::Bounds<Pixels> {
+pub(super) fn place_of(vault: &mut Vault, text: &str) -> gpui::Bounds<Pixels> {
     let range = anchors(vault, text);
     let editor = active(vault);
     vault.cx.update(|_, cx| {
@@ -1188,6 +1188,34 @@ async fn test_no_line_of_a_reason_is_under_its_formula(cx: &mut TestAppContext) 
     }
 }
 
+/// By offsets, since an anchor in the source of a formula would select all of it.
+fn select_range(vault: &mut Vault, range: Range<Anchor>) {
+    active(vault).update_in(vault.cx, |editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let range = range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot);
+        let effects = editor::SelectionEffects::no_scroll();
+        editor.change_selections(effects, window, cx, |selections| {
+            selections.select_ranges([range]);
+        });
+    });
+    frames(vault);
+}
+
+/// The areas that are painted as selected.
+pub(super) fn painted_areas(vault: &mut Vault) -> Vec<gpui::Bounds<Pixels>> {
+    vault.cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let paths = window.painted_path_bounds().into_iter();
+        let paths = paths.map(|path| gpui::Bounds {
+            origin: path.origin.map(|length| px(length.as_f32() / scale)),
+            size: path.size.map(|length| px(length.as_f32() / scale)),
+        });
+        paths
+            .filter(|path| path.size.width > px(12.))
+            .collect::<Vec<_>>()
+    })
+}
+
 /// The reason is to the right of its formula, but its rows and those of the formula are above each
 /// other for the editor, whose selection went through the formulas and left strips between them.
 #[gpui::test]
@@ -1207,24 +1235,8 @@ async fn test_a_selection_is_even_over_the_steps(cx: &mut TestAppContext) {
     }
     let select = |vault: &mut Vault, from: &str, to: &str| {
         let range = anchors(vault, from).start..anchors(vault, to).end;
-        active(vault).update_in(vault.cx, |editor, window, cx| {
-            let effects = editor::SelectionEffects::no_scroll();
-            editor.change_selections(effects, window, cx, |selections| {
-                selections.select_anchor_ranges([range]);
-            });
-        });
-        frames(vault);
-        vault.cx.update(|window, _| {
-            let scale = window.scale_factor();
-            let paths = window.painted_path_bounds().into_iter();
-            let paths = paths.map(|path| gpui::Bounds {
-                origin: path.origin.map(|length| px(length.as_f32() / scale)),
-                size: path.size.map(|length| px(length.as_f32() / scale)),
-            });
-            paths
-                .filter(|path| path.size.width > px(12.))
-                .collect::<Vec<_>>()
-        })
+        select_range(vault, range);
+        painted_areas(vault)
     };
     let holds = |path: &gpui::Bounds<Pixels>, place: &gpui::Bounds<Pixels>| {
         path.contains(&place.origin) && path.contains(&place.bottom_right())
@@ -1253,6 +1265,63 @@ async fn test_a_selection_is_even_over_the_steps(cx: &mut TestAppContext) {
         from_middle.iter().all(|path| !path.intersects(&next)),
         "the third formula is not selected: {from_middle:?}"
     );
+}
+
+/// A selection that ends where a reason or a formula begins has nothing of it.
+#[gpui::test]
+async fn test_a_selection_that_ends_at_a_step_leaves_it_alone(cx: &mut TestAppContext) {
+    let mut vault = open(cx, EXERCISE, 1400.).await;
+    set(&mut vault, true);
+    let first = place_of(&mut vault, "M = F L");
+    let reason = place_of(&mut vault, "**Step 2, find");
+    let formula = place_of(&mut vault, r"I_z = \frac{b h^3}{12} =");
+    let second = "**Step 2, find the second moment.** Insert the sides $b$ and $h$:";
+    let start_of_formula = |vault: &mut Vault| {
+        let blank = anchors(vault, "$h$:\n\n$$\nI_z");
+        active(vault).read_with(vault.cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let start = blank.start.to_offset(&snapshot) + "$h$:\n\n".len();
+            snapshot.anchor_before(start)
+        })
+    };
+    let is_free = |areas: &[gpui::Bounds<Pixels>], place: &gpui::Bounds<Pixels>| {
+        // Half a pixel can be shared by two rows.
+        let place = place.dilate(px(-1.));
+        areas.iter().all(|area| !area.intersects(&place))
+    };
+
+    // The line above the step, up to the first sign of its reason.
+    let words = anchors(&mut vault, "The shelf has the length");
+    let first_reason = place_of(&mut vault, "**Step 1.** Take the moment");
+    let end = anchors(&mut vault, "**Step 1.** Take").start;
+    select_range(&mut vault, words.start..end);
+    let areas = painted_areas(&mut vault);
+    assert!(!areas.is_empty());
+    assert!(is_free(&areas, &first), "{first:?}: {areas:?}");
+    assert!(
+        is_free(&areas, &first_reason),
+        "{first_reason:?}: {areas:?}"
+    );
+
+    // The first step, up to the first sign of the second.
+    let start = anchors(&mut vault, "**Step 1.** Take").start;
+    let end = anchors(&mut vault, second).start;
+    select_range(&mut vault, start..end);
+    let areas = painted_areas(&mut vault);
+    assert!(!is_free(&areas, &first), "{first:?}: {areas:?}");
+    assert!(is_free(&areas, &reason), "{reason:?}: {areas:?}");
+    assert!(is_free(&areas, &formula), "{formula:?}: {areas:?}");
+
+    // A reason, up to where its formula begins.
+    let start = anchors(&mut vault, second).start;
+    let end = start_of_formula(&mut vault);
+    select_range(&mut vault, start..end);
+    let areas = painted_areas(&mut vault);
+    assert!(!is_free(&areas, &reason), "{reason:?}: {areas:?}");
+    assert!(is_free(&areas, &formula), "{formula:?}: {areas:?}");
+    vault.cx.dispatch_action(editor::actions::Copy);
+    let copied = vault.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied, Some(format!("{second}\n\n")));
 }
 
 #[gpui::test]
