@@ -1197,7 +1197,9 @@ async fn a_cell_or_property_does_not_replace_a_change_in_another_view(cx: &mut T
             if cancel {
                 vault.cx.dispatch_action(editor::actions::Cancel);
             }
-            assert_eq!(finished_note(&mut vault), note.replace(old, "other"));
+            // What is typed next goes on from the other view's words. Escape takes back only that.
+            let kept = if cancel { "other" } else { "otherCD" };
+            assert_eq!(finished_note(&mut vault), note.replace(old, kept));
         }
     }
 }
