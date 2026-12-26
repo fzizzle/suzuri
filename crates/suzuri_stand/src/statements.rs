@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::ops::Range;
+
 use crate::needs::{group, is_boxed, unboxed};
 
 /// Blocks of rows. In any other, a new line belongs to a matrix or a case.
@@ -112,6 +114,9 @@ pub(crate) struct Statement {
     /// anything has one side.
     pub sides: Vec<String>,
     pub is_boxed: bool,
+    /// The first relation and the end of its right side in the original formula.
+    pub relation: Option<Range<usize>>,
+    pub end: usize,
 }
 
 impl Statement {
@@ -134,6 +139,8 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
         about: String::new(),
         sides: vec![String::new()],
         starts: 0,
+        relation: None,
+        end: 0,
         follows_comma: false,
         is_cut: false,
         was_cut: false,
@@ -151,7 +158,7 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
             && matches!(token, r"\approx" | r"\simeq" | "≈")
             && reader.takes_equals()
         {
-            reader.sides.push(String::new());
+            reader.relate(at..at + token.len());
             continue;
         }
         if let Some(name) = token.strip_prefix('\\') {
@@ -170,7 +177,7 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
                     } else {
                         blocks.saturating_sub(1)
                     };
-                    reader.push(token);
+                    reader.push(token, at);
                 }
                 continue;
             }
@@ -210,7 +217,7 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
             } else if CLOSES.contains(&token) {
                 brackets = brackets.saturating_sub(1);
             }
-            reader.push(token);
+            reader.push(token, at);
             continue;
         }
         match first {
@@ -233,7 +240,7 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
                 continue;
             }
             '=' if is_flat && reader.takes_equals() => {
-                reader.sides.push(String::new());
+                reader.relate(at..at + token.len());
                 continue;
             }
             ',' | ';' if is_flat => {
@@ -242,7 +249,7 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
             }
             _ => {}
         }
-        reader.push(token);
+        reader.push(token, at);
     }
     reader.end(plain.len(), false);
     reader.found
@@ -255,6 +262,8 @@ struct Reader<'a> {
     sides: Vec<String>,
     /// Where the statement at hand begins in `latex`.
     starts: usize,
+    relation: Option<Range<usize>>,
+    end: usize,
     follows_comma: bool,
     /// The rest of it says when it holds.
     is_cut: bool,
@@ -263,9 +272,17 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    fn push(&mut self, token: &str) {
+    fn relate(&mut self, relation: Range<usize>) {
+        self.relation.get_or_insert(relation);
+        self.sides.push(String::new());
+    }
+
+    fn push(&mut self, token: &str, at: usize) {
         if self.is_cut {
             return;
+        }
+        if !token.trim().is_empty() {
+            self.end = at + token.len();
         }
         if let Some(side) = self.sides.last_mut() {
             side.push_str(if token == "\n" { " " } else { token });
@@ -285,6 +302,7 @@ impl Reader<'_> {
 
     fn end(&mut self, at: usize, by_comma: bool) {
         let sides = std::mem::replace(&mut self.sides, vec![String::new()]);
+        let relation = self.relation.take();
         let written = self.latex.get(self.starts..at).unwrap_or_default();
         self.starts = at;
         let is_cut = std::mem::take(&mut self.is_cut);
@@ -309,6 +327,7 @@ impl Reader<'_> {
                 && let Some(value) = before.sides.last_mut()
             {
                 *value = format!("{value}, {more}");
+                before.end = self.end;
                 return;
             }
         } else if sides[0].is_empty() {
@@ -319,6 +338,8 @@ impl Reader<'_> {
         self.found.push(Statement {
             sides,
             is_boxed: is_boxed(written),
+            relation,
+            end: self.end,
         });
     }
 }
@@ -337,7 +358,7 @@ fn token_of(latex: &str) -> &str {
 }
 
 /// Without the spaces around it, and without the full stop.
-fn trimmed(side: &str) -> &str {
+pub(crate) fn trimmed(side: &str) -> &str {
     let mut side = side.trim();
     loop {
         let before = side;
