@@ -361,6 +361,7 @@ impl NoteAsked {
                     Problem::Changed => FILE_CHANGED,
                     Problem::Aside => "Another version was left beside the note. Check both files.",
                     Problem::Unreadable => UNREADABLE,
+                    Problem::ReadOnly => "The second file is read-only. It stays as it is.",
                     Problem::Cannot(error) => {
                         log::error!("the second file was not written: {error:#}");
                         FILE_CANNOT
@@ -450,12 +451,23 @@ pub(crate) enum Problem {
     Changed,
     Aside,
     Unreadable,
+    ReadOnly,
     Cannot(anyhow::Error),
 }
 
 impl<E: Into<anyhow::Error>> From<E> for Problem {
     fn from(error: E) -> Self {
-        Self::Cannot(error.into())
+        let error = error.into();
+        if error.downcast_ref::<io::Error>().is_some_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            )
+        }) {
+            Self::ReadOnly
+        } else {
+            Self::Cannot(error)
+        }
     }
 }
 
@@ -490,7 +502,7 @@ pub(crate) async fn replace(
         return Err(Problem::Changed);
     }
     if !metadata.is_writable {
-        return Err(Problem::Cannot(anyhow::anyhow!("it is read-only")));
+        return Err(Problem::ReadOnly);
     }
     let Some(to) = to else {
         // Undo of a creation. Check what actually left the name, and

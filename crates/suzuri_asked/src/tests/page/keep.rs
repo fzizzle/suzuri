@@ -531,3 +531,25 @@ async fn a_change_at_any_moment_is_not_written_over(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn last_look_undo_can_pass_a_read_only_study_file(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let with_footnote = desk.file().await;
+    assert_ne!(with_footnote, NOTE);
+    desk.have_answered(&claude);
+    desk.keys("enter escape");
+    let kept = desk.second_file().await.expect("the second file");
+    desk.fs.set_read_only_path(second_file());
+
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&kept));
+    assert_eq!(desk.file().await, with_footnote);
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&kept));
+    assert_eq!(desk.file().await, NOTE);
+}
