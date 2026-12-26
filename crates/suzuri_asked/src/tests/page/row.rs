@@ -222,6 +222,7 @@ async fn nobody_is_offered_who_may_not_be_asked(cx: &mut TestAppContext) {
 #[test]
 fn a_chat_about_a_row_begins_with_the_question() {
     let about = ChatAbout {
+        name: None,
         note: "Swing.md".into(),
         sign: None,
         row: "$$u = F / k$$".into(),

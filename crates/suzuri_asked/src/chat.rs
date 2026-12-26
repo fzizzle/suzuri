@@ -20,6 +20,9 @@ pub(crate) const NO_FOLDER: &str = "The chat needs an open folder.";
 pub struct ChatAbout {
     /// Empty to keep the panel from attaching the entire note.
     pub note: PathBuf,
+    /// The path from its folder on, so that the chat can still find it. The reader sees it in
+    /// the message before it is sent.
+    pub name: Option<String>,
     /// Without dollars. `None` where it was about the row itself.
     pub sign: Option<String>,
     /// The row of a formula, or the line of text.
@@ -32,6 +35,9 @@ impl ChatAbout {
     /// The start of the message. The reader's own words go behind it.
     pub fn message(&self) -> String {
         let mut message = String::new();
+        if let Some(name) = &self.name {
+            message += &format!("The note: {name}\n");
+        }
         if !self.row.is_empty() {
             message += &format!("The row: {}\n", self.row);
         }
@@ -102,6 +108,11 @@ impl NoteAsked {
             return;
         };
         let editor = editor.read(cx);
+        let buffer = editor.buffer().read(cx).as_singleton();
+        let name = buffer.and_then(|buffer| {
+            let path = buffer.read(cx).file()?.path().clone();
+            Some(path.as_unix_str().to_string())
+        });
         let Some(open) = opens_chat(editor, cx) else {
             return;
         };
@@ -140,6 +151,7 @@ impl NoteAsked {
         };
         let about = ChatAbout {
             note: PathBuf::new(),
+            name,
             sign,
             row,
             answer: answer.clone(),
