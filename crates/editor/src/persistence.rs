@@ -512,6 +512,30 @@ mod tests {
         assert_eq!(have, serialized_editor);
     }
 
+    /// Somebody can go back to a version that does not know the last column.
+    #[gpui::test]
+    async fn an_older_version_can_use_the_database_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let editor_db = cx.update(|cx| EditorDb::global(cx));
+        let of_older = &EditorDb::MIGRATIONS[..EditorDb::MIGRATIONS.len() - 1];
+        assert!(!of_older.concat().contains("base_digest"));
+        let write = editor_db.write(move |connection| {
+            connection.migrate(EditorDb::NAME, of_older, &mut |_, _, _| false)?;
+            for contents in ["A draft.", "Another."] {
+                connection.exec_bound::<(WorkspaceId, &str)>(
+                    "INSERT INTO editors(item_id, workspace_id, contents) VALUES (7, ?1, ?2)
+                    ON CONFLICT DO UPDATE SET contents = ?2",
+                )?((workspace_id, contents))?;
+            }
+            anyhow::Ok(())
+        });
+        write.await.unwrap();
+        let draft = editor_db.get_serialized_editor(7, workspace_id).unwrap();
+        assert_eq!(draft.unwrap().contents.as_deref(), Some("Another."));
+    }
+
     // NOTE: The fingerprint search logic (finding content at new offsets when file
     // is modified externally) is in editor.rs:restore_from_db and requires a full
     // Editor context to test. Manual testing procedure:

@@ -9,20 +9,20 @@ const OTHER: &str = "A second tab with something unsaved.";
 const PAGE: &str = "A page without a file.";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Start {
+pub(super) enum Start {
     Nothing,
     Folder,
     File,
     Both,
 }
 
-struct Program {
+pub(super) struct Program {
     app_state: Arc<AppState>,
-    fs: Arc<FakeFs>,
+    pub(super) fs: Arc<FakeFs>,
 }
 
 impl Program {
-    async fn new(cx: &mut TestAppContext) -> Self {
+    pub(super) async fn new(cx: &mut TestAppContext) -> Self {
         init_test(cx);
         let app_state = cx.update(|cx| AppState::test(cx));
         cx.update(|cx| {
@@ -43,7 +43,7 @@ impl Program {
         Self { app_state, fs }
     }
 
-    async fn open(
+    pub(super) async fn open(
         &self,
         paths: &[&str],
         cx: &mut TestAppContext,
@@ -89,7 +89,12 @@ impl Program {
         quit(&workspace, cx).await
     }
 
-    async fn start(&self, start: Start, saved: &SessionWorkspace, cx: &mut TestAppContext) {
+    pub(super) async fn start(
+        &self,
+        start: Start,
+        saved: &SessionWorkspace,
+        cx: &mut TestAppContext,
+    ) {
         let folder = path!("/notes");
         let note = path!("/notes/note.md");
         if matches!(start, Start::Nothing | Start::File) {
@@ -130,7 +135,7 @@ impl Program {
     }
 }
 
-fn editors(cx: &mut TestAppContext) -> Vec<Entity<Editor>> {
+pub(super) fn editors(cx: &mut TestAppContext) -> Vec<Entity<Editor>> {
     let windows = cx.windows();
     let windows = windows
         .into_iter()
@@ -154,7 +159,7 @@ fn is_on_a_page(words: &str, cx: &mut TestAppContext) -> bool {
         .any(|editor| editor.read_with(cx, |editor, cx| editor.text(cx).contains(words)))
 }
 
-async fn open_file(
+pub(super) async fn open_file(
     workspace: &Entity<Workspace>,
     path: &str,
     cx: &mut VisualTestContext,
@@ -167,7 +172,10 @@ async fn open_file(
     editor
 }
 
-async fn quit(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> SessionWorkspace {
+pub(super) async fn quit(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> SessionWorkspace {
     wait(SETTLED, cx);
     workspace
         .update_in(cx, |workspace, window, cx| {

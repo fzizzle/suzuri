@@ -177,7 +177,7 @@ impl LastSaved {
     }
 }
 
-/// Identifies the saved text a draft was based on, independently of the file time.
+/// Tells one text from another, whatever the time of its file says.
 pub fn base_digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }

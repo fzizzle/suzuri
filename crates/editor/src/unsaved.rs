@@ -235,6 +235,20 @@ pub(crate) fn written_down_again(
     })
 }
 
+/// What is written down beside a draft: the digest of the text its file had, or nothing for it while
+/// two versions are apart, and that of the draft. An older version of the program does not know the
+/// column, and leaves it as it is when it writes another draft into the row.
+pub(crate) fn note_base(base: Option<&str>, draft: &str) -> String {
+    let base = base.map(suzuri_kept::base_digest).unwrap_or_default();
+    format!("{base}/{}", suzuri_kept::base_digest(draft))
+}
+
+/// None if nothing is known of it.
+pub(crate) fn has_base(noted: Option<&str>, draft: &str, file: &str) -> Option<bool> {
+    let (base, of_draft) = noted?.split_once('/')?;
+    (of_draft == suzuri_kept::base_digest(draft)).then(|| base == suzuri_kept::base_digest(file))
+}
+
 /// The tabs whose unsaved text the student did not want, and the version of the text then.
 #[derive(Default)]
 struct GivenUp(HashMap<EntityId, clock::Global>);
