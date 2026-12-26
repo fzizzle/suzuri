@@ -19110,6 +19110,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assets",
+ "command_palette_hooks",
  "editor",
  "fs",
  "gpui",
@@ -19124,6 +19125,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "suzuri_asked",
  "text",
  "theme",
  "theme_settings",

@@ -54,6 +54,8 @@ impl<'a> Desk<'a> {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
+            command_palette_hooks::init(cx);
+            suzuri_asked::init(cx);
             crate::init(cx);
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
@@ -547,4 +549,31 @@ async fn undo_on_the_next_formula_stays_with_that_formula(cx: &mut TestAppContex
     desk.press("up");
     desk.press(redo);
     assert_eq!(desk.typed().as_deref(), Some("T"));
+}
+
+#[gpui::test]
+async fn study_keys_type_on_the_paper_in_reading(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.rest();
+    desk.press("f7");
+    desk.press("x");
+    assert_eq!(desk.typed().as_deref(), Some("x"));
+    let mut expected = String::from("x");
+    for path in [
+        "keymaps/default-linux.json",
+        "keymaps/default-windows.json",
+        "keymaps/default-macos.json",
+    ] {
+        desk.cx.update(|_, cx| {
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(path, cx)
+                .expect("the shipped keymap");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        desk.press("? a shift-a space b + = /");
+        expected.push_str("?aA b+=/");
+        assert_eq!(desk.typed(), Some(expected.clone()), "{path}");
+        assert!(desk.cx.debug_bounds("asked-question").is_none());
+    }
 }

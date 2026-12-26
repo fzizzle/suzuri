@@ -2012,4 +2012,11 @@
       "f9": "stand::TheStand",
     },
   },
+  // The note's question key is punctuation in a worked line.
+  {
+    "context": "WorkedLine || (WorkedLine > Editor)",
+    "bindings": {
+      "?": null,
+    },
+  },
 ]

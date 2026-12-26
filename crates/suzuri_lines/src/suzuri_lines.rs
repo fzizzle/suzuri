@@ -63,6 +63,12 @@ struct LinesAddon {
 }
 
 impl Addon for LinesAddon {
+    fn extend_key_context(&self, context: &mut gpui::KeyContext, _: &App) {
+        if self.holds_note.get() {
+            context.add("WorkedLine");
+        }
+    }
+
     fn holds_text(&self) -> bool {
         self.holds_note.get()
     }
@@ -581,9 +587,7 @@ impl Lines {
                 return;
             }
             window.focus(&line.focus_handle(cx), cx);
-            if !line.read(cx).is_empty(cx) {
-                line.update(cx, |line, cx| line.handle_input(" ", window, cx));
-            }
+            line.update(cx, |line, cx| line.handle_input(" ", window, cx));
             cx.stop_propagation();
         } else if !is_in_line
             && matches!(

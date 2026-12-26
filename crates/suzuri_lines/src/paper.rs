@@ -775,12 +775,7 @@ impl InputHandler for FirstLetter {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // No line begins with a space.
-        let is_blank = text.trim().is_empty();
-        if is_blank && self.lines.read(cx).typed() == Some("") {
-            return;
-        }
-        let begins = !is_blank || self.lines.read(cx).typed().is_some();
+        let begins = !text.trim().is_empty() || self.lines.read(cx).typed().is_some();
         if begins && let Some(mut line) = self.line(window, cx) {
             // A range is one of the note's text, or of what is being composed, which the line
             // knows by itself.
