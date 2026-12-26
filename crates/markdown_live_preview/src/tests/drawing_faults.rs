@@ -1,0 +1,260 @@
+//! Notes that are drawn other than they are written. Each test shows a fault that is still there.
+
+use super::*;
+
+fn show(note: &str, cx: &mut EditorTestContext) {
+    cx.set_state(&format!("ˇTop\n\n{note}\n\nEnd\n"));
+    cx.executor().run_until_parked();
+}
+
+/// The sources of the formulas that are set, sorted, without the spaces around them.
+fn formulas_of(editor: &Entity<Editor>, cx: &mut EditorTestContext) -> Vec<String> {
+    let mut formulas = editor.read_with(&cx.cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .expect("live preview")
+            .math_keys
+            .iter()
+            .map(|key| key.source.trim().to_string())
+            .collect::<Vec<_>>()
+    });
+    formulas.sort();
+    formulas
+}
+
+fn formulas(cx: &mut EditorTestContext) -> Vec<String> {
+    let editor = cx.editor.clone();
+    formulas_of(&editor, cx)
+}
+
+/// The text pieces of the only table: what is written, and the block it is drawn as.
+fn cell_blocks(cx: &mut EditorTestContext) -> Vec<(String, String)> {
+    let mut cells = cx.update_editor(|editor, _, cx| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+        let (_, cells) = addon.table_cells.first().expect("a table");
+        cells
+            .iter()
+            .filter_map(|(place, piece)| {
+                let piece = piece.read(cx);
+                let block =
+                    piece
+                        .parsed_markdown()
+                        .events
+                        .iter()
+                        .find_map(|(_, event)| match event {
+                            markdown::parser::MarkdownEvent::Start(tag) => Some(format!("{tag:?}")),
+                            markdown::parser::MarkdownEvent::Rule => Some("Rule".to_string()),
+                            _ => None,
+                        })?;
+                Some((*place, piece.source().to_string(), block))
+            })
+            .collect::<Vec<_>>()
+    });
+    cells.sort_by_key(|(place, ..)| *place);
+    cells
+        .into_iter()
+        .map(|(_, source, block)| (source, block))
+        .collect()
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a sign in a table cell is drawn as a list, a heading, a quote or a rule"]
+async fn test_a_sign_in_a_cell_is_drawn_as_that_sign(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let mut wrong = Vec::new();
+    for cell in [
+        "+",
+        "-",
+        "*",
+        "- 5",
+        "+ 3",
+        "> 4",
+        "#",
+        "---",
+        "2)",
+        "2. second",
+        "$a$ - $b$",
+        "$a$ + $b$",
+        "$a$ > $b$",
+        "**$a$** - loss",
+        "1<br>$a$<br>- 2",
+    ] {
+        show(
+            &format!("| x | y |\n| --- | --- |\n| x | {cell} |"),
+            &mut cx,
+        );
+        let blocks = cell_blocks(&mut cx);
+        assert!(blocks.len() >= 3, "{cell}: {blocks:?}");
+        wrong.extend(
+            blocks
+                .into_iter()
+                .filter(|(_, block)| block != "Paragraph")
+                .map(|(piece, block)| format!("{cell:?}: {piece:?} is drawn as {block}")),
+        );
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: an escaped bar in a table formula is drawn as the bars of a norm"]
+async fn test_an_escaped_bar_in_a_table_formula_is_one_bar(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show(
+        "| what | formula |\n| --- | --- |\n| given | $P(A\\|B)$ |\n| size | $\\|x\\| = 1$ |",
+        &mut cx,
+    );
+    assert_eq!(formulas(&mut cx), ["P(A|B)", "|x| = 1"]);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a jump in a formula of a table is rewritten to a link"]
+async fn test_double_brackets_in_a_table_formula_stay(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show("| jump |\n| --- |\n| $[[u]] = 0$ |", &mut cx);
+    assert_eq!(formulas(&mut cx), ["[[u]] = 0"]);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a jump in a formula of a callout title is rewritten to a link"]
+async fn test_double_brackets_in_a_title_formula_stay(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show("> [!note] The jump $[[u]] = 0$\n> Body.", &mut cx);
+    assert_eq!(formulas(&mut cx), ["[[u]] = 0"]);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a line of a display formula that begins with a sign breaks the formula"]
+async fn test_a_line_of_a_display_formula_may_begin_with_a_sign(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let mut wrong = Vec::new();
+    for formula in [
+        "a = b\n+ c\n- d",
+        "a = b\n* c",
+        "x\n> 0",
+        "\\begin{aligned}\na &= b \\\\\n- c &= d\n\\end{aligned}",
+        "\\begin{cases}\nx & y \\\\\n- z & w\n\\end{cases}",
+        "n =\n1. 5",
+        "a\n=\nb",
+        "a\n-\nb",
+    ] {
+        for (open, close) in [("$$", "$$"), (r"\[", r"\]")] {
+            let note = format!("{open}\n{formula}\n{close}");
+            show(&note, &mut cx);
+            let drawn = formulas(&mut cx);
+            if drawn != [formula] {
+                let page = cx.display_text();
+                wrong.push(format!("{note:?}: drawn {drawn:?}, page {page:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: the minus of a display formula in a callout becomes a bullet"]
+async fn test_a_callout_formula_may_have_a_line_with_a_sign(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show("> [!note] Sum\n> $$\n> a = b\n> - c\n> $$", &mut cx);
+    let body = only_callout_body(&mut cx);
+    assert_eq!(formulas_of(&body, &mut cx), ["a = b\n- c"]);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: money in a line hides the formulas after it"]
+async fn test_money_before_a_formula_leaves_the_formula_drawn(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let mut wrong = Vec::new();
+    for (note, expected) in [
+        ("I paid $5 and the rule $x=1$ holds.", &["x=1"][..]),
+        ("It costs $5. Then $x=1$ and $y=2$ hold.", &["x=1", "y=2"]),
+    ] {
+        show(note, &mut cx);
+        let drawn = formulas(&mut cx);
+        if drawn != expected {
+            wrong.push(format!("{note}: drawn {drawn:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a bar in a formula cuts the cell when the row has fewer cells than the header"]
+async fn test_a_bar_in_a_formula_of_a_short_row(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show(
+        "| a | b | c |\n| --- | --- | --- |\n| $P(A|B)$ | x |\n| $|x|$ | $|y|$ |",
+        &mut cx,
+    );
+    assert_eq!(formulas(&mut cx), ["P(A|B)", "|x|", "|y|"]);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: words between two formulas with == are painted as marked"]
+async fn test_equal_signs_in_formulas_mark_no_words(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show("Either $a==b$ and never $c==d$ holds.", &mut cx);
+    let marked = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        extract_markers(editor, cx)
+            .expect("markers")
+            .highlights
+            .iter()
+            .map(|range| {
+                snapshot
+                    .text_for_range(range.start..range.end)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(marked, Vec::<String>::new());
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: the backslash of an escaped sign stays on the page in reading"]
+async fn test_reading_shows_an_escaped_sign_without_its_backslash(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show(r"It is \$5, 5\% and 2\*3.", &mut cx);
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.executor().run_until_parked();
+    let page = cx.display_text();
+    assert!(page.contains("It is $5, 5% and 2*3."), "{page:?}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a link in a heading is drawn as its source"]
+async fn test_reading_shows_a_link_and_a_mark_in_a_heading(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show("## The ==first== [[Other note|law]]", &mut cx);
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    cx.executor().run_until_parked();
+    let page = cx.display_text();
+    assert!(page.contains("The first law"), "{page:?}");
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: the work of one key grows with the square of the note"]
+async fn test_the_work_of_one_key_grows_with_the_note(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let mut seconds = Vec::new();
+    for paragraphs in [100, 400] {
+        let part = "Words \\(x_1\\) and `code` [[link]] ==mark== #tag [^1] [@key] here.\n\n";
+        show(&part.repeat(paragraphs), &mut cx);
+        // The quickest of three, so that other work on the computer counts less.
+        let quickest = (0..3)
+            .map(|_| {
+                cx.update_editor(|editor, _, cx| {
+                    let start = std::time::Instant::now();
+                    assert!(extract_markers(editor, cx).is_some());
+                    start.elapsed().as_secs_f32()
+                })
+            })
+            .fold(f32::INFINITY, f32::min);
+        seconds.push(quickest);
+    }
+    // Four times the note is four times the work, and not sixteen times.
+    let growth = seconds[1] / seconds[0];
+    assert!(
+        growth < 8.,
+        "{growth} times the work for four times the note: {seconds:?}"
+    );
+}

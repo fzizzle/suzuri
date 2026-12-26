@@ -1718,6 +1718,8 @@ struct MarkerSet {
     ordered_markers: Vec<Range<Anchor>>,
     /// In the order of the note, each before the items in it.
     list_items: Vec<reading::page::ListItem>,
+    /// Code that is one by the spaces before it, without a fence.
+    indented_code: Vec<Range<Anchor>>,
     /// Pandoc-style citation keys (`@key` including the `@`), styled as
     /// reference chips once the surrounding brackets are concealed.
     citations: Vec<Range<Anchor>>,
@@ -1912,6 +1914,7 @@ enum BlockRenderKind {
     PdfPage {
         target: String,
         page_index: usize,
+        whole_file: bool,
         display_width: Option<f32>,
     },
     /// A page of drawings with a slider, or the line that stands for a page
@@ -3129,6 +3132,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     } else {
         list_hang::conceal(&markers, &snapshot, &mut concealments);
     }
+    let highlight_ranges: Vec<Range<usize>> = markers
+        .highlights
+        .iter()
+        .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
+        .collect();
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
@@ -3172,10 +3180,20 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         {
             continue;
         }
+        let is_marked = matches!(marker.kind, InlineKind::Math { .. }) && {
+            let offset = marker.range.start.to_offset(&snapshot).0;
+            highlight_ranges
+                .iter()
+                .any(|range| range.start <= offset && offset < range.end)
+        };
+        let mut content_key = marker_content_key(&marker.kind);
+        if is_marked {
+            content_key ^= 0x9e37_79b9_7f4a_7c15;
+        }
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(marker, look, weak_editor.clone()),
-            content_key: look.content_key(marker_content_key(&marker.kind)),
+            placeholder: fold_placeholder(marker, look, is_marked, weak_editor.clone()),
+            content_key: look.content_key(content_key),
         });
     }
     for (index, block) in markers.blocks.iter().enumerate() {
@@ -3204,7 +3222,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(&marker, look, weak_editor.clone()),
+            placeholder: fold_placeholder(&marker, look, false, weak_editor.clone()),
             content_key: 0,
         });
     }
@@ -3251,6 +3269,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 content_key: look.content_key(SOFT_BREAK_CONTENT_KEY),
             });
         }
+    }
+    if page_plan.is_none() {
+        list_hang::conceal_continuations(
+            &markers,
+            &reveal,
+            &joined_rows,
+            &snapshot,
+            cx,
+            &mut concealments,
+        );
     }
     let is_plain_quote = editor
         .addon::<LivePreviewAddon>()
@@ -5528,6 +5556,7 @@ fn footnote_name(label: &str) -> SharedString {
 fn fold_placeholder(
     marker: &InlineMarker,
     look: Look,
+    is_marked: bool,
     editor: WeakEntity<Editor>,
 ) -> FoldPlaceholder {
     // Pure hides collapse to zero-width text; bullets and checkboxes keep the
@@ -5573,24 +5602,53 @@ fn fold_placeholder(
             Arc::new(move |fold_id, _, cx| {
                 let editor = editor.clone();
                 let marker_range = marker_range.clone();
+                let colors = cx.theme().colors();
+                let frame = colors.text_muted;
+                let fill = if checked {
+                    colors.element_background
+                } else {
+                    gpui::transparent_black()
+                };
                 // Toggling is the checkbox's job, so it claims the press
                 // instead of letting the editor place the cursor on the
                 // marker: that would reveal the source, drop this element,
                 // and lose the click before it could fire.
-                let checkbox = div()
+                //
+                // Keep the box at a fixed pixel size inside the fixed
+                // container so a larger UI font size never pushes its left
+                // border past the edge of a callout body, and draw its border
+                // in muted text colour so empty boxes remain visible on light
+                // pages where theme borders are faint.
+                let checkbox = h_flex()
+                    .id(fold_id)
+                    .size(Checkbox::container_size())
+                    .justify_center()
+                    .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, _, cx| {
+                        toggle_task_marker(&editor, &marker_range, checked, cx);
+                    })
                     .child(
-                        Checkbox::new(
-                            fold_id,
-                            if checked {
-                                ToggleState::Selected
-                            } else {
-                                ToggleState::Unselected
-                            },
-                        )
-                        .on_click(move |_, _, cx| {
-                            toggle_task_marker(&editor, &marker_range, checked, cx);
-                        }),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .justify_center()
+                            .items_center()
+                            .size(gpui::px(16.))
+                            .rounded_xs()
+                            .bg(fill)
+                            .border_1()
+                            .border_color(frame)
+                            .hover(move |this| this.border_color(frame.alpha(0.7)))
+                            .when(checked, |this| {
+                                this.child(
+                                    gpui::svg()
+                                        .path(IconName::Check.path())
+                                        .size(gpui::px(14.))
+                                        .flex_none()
+                                        .text_color(colors.text_accent),
+                                )
+                            }),
                     )
                     .into_any_element();
                 reading::marks::with_visible_frame(checkbox, cx)
@@ -5685,7 +5743,7 @@ fn fold_placeholder(
                         source: source.clone(),
                         style,
                     };
-                    match cx
+                    let drawn = match cx
                         .try_global::<MathCache>()
                         .and_then(|cache| cache.entries.get(&key))
                     {
@@ -5742,7 +5800,17 @@ fn fold_placeholder(
                         // source, so the text never disappears out from under
                         // the user.
                         entry => math_source_fallback(fold_id, source, entry, font_size, look, cx),
+                    };
+                    if !is_marked {
+                        return drawn;
                     }
+                    // The editor lays this out in the height of its row, which a fraction further
+                    // on can have made taller. The words beside it are marked as high.
+                    h_flex()
+                        .h_full()
+                        .bg(cell_text::mark_background(cx))
+                        .child(div().flex_none().child(drawn))
+                        .into_any_element()
                 })
                 .into_any_element()
             })
@@ -6277,13 +6345,16 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
 }
 
 /// A table column's size in characters of the buffer font.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TableColumnMetrics {
     /// The width the column takes when the table fits the editor: its longest
     /// cell, capped so one long cell cannot claim the whole row.
     natural: f32,
     /// The narrowest the column can get without breaking a word: its longest
     /// run of characters with no line-break opportunity.
+    word: f32,
+    /// The same, with short units and pairs of words held together. It is only
+    /// kept where all columns have room for it.
     minimum: f32,
     /// The uncapped length of its longest cell, which decides how much of the
     /// spare width the column gets when the table has to shrink.
@@ -6297,14 +6368,22 @@ impl TableColumnMetrics {
     /// Makes room for the text of one more cell of the column.
     fn take_in(&mut self, text: &str) {
         let length = text.trim().chars().count() as f32;
-        let longest_word = longest_unbreakable_run(text) as f32;
+        let clamp =
+            |length: f32| length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS);
         self.length = self.length.max(length);
-        self.natural = self
-            .natural
-            .max(length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+        self.natural = self.natural.max(clamp(length));
+        self.word = self.word.max(clamp(longest_run(text, words(text)) as f32));
         self.minimum = self
             .minimum
-            .max(longest_word.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS));
+            .max(clamp(longest_run(text, unbreakable_runs(text)) as f32));
+    }
+
+    /// Makes room for the measured text of one more cell of the column.
+    fn take_in_widths(&mut self, widths: callout_title::TextWidths) {
+        self.natural = self.natural.max(f32::from(widths.line));
+        self.length = self.length.max(f32::from(widths.line));
+        self.minimum = self.minimum.max(f32::from(widths.held));
+        self.word = self.word.max(f32::from(widths.word));
     }
 }
 
@@ -6323,6 +6402,7 @@ fn table_column_metrics(
     let mut metrics = vec![
         TableColumnMetrics {
             natural: MIN_TABLE_COLUMN_CHARACTERS,
+            word: MIN_TABLE_COLUMN_CHARACTERS,
             minimum: MIN_TABLE_COLUMN_CHARACTERS,
             length: MIN_TABLE_COLUMN_CHARACTERS,
         };
@@ -6345,15 +6425,9 @@ fn table_column_metrics(
     metrics
 }
 
-/// The length in characters of the longest stretch of `text` that cannot wrap.
-///
-/// Uses the segmenter GPUI's line wrapper breaks lines with, so a column this
-/// wide is the narrowest that wraps without splitting a word. Whitespace alone
-/// would not do: text without spaces, such as Chinese, breaks between
-/// characters, and would otherwise count as one word that pins its column.
-fn longest_unbreakable_run(text: &str) -> usize {
-    unbreakable_runs(text)
-        .into_iter()
+/// The length in characters of the longest of `runs` in `text`.
+fn longest_run(text: &str, runs: Vec<Range<usize>>) -> usize {
+    runs.into_iter()
         .filter_map(|run| text.get(run))
         .map(|run| run.chars().count())
         .max()
@@ -6361,26 +6435,87 @@ fn longest_unbreakable_run(text: &str) -> usize {
 }
 
 /// The stretches of `text` that cannot wrap, without the space around them.
-fn unbreakable_runs(text: &str) -> Vec<Range<usize>> {
-    let mut runs = Vec::new();
-    let mut run_start = 0;
-    for run_end in icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
+///
+/// Uses the segmenter GPUI's line wrapper breaks lines with, so a column this
+/// wide is the narrowest that wraps without splitting a word. Whitespace alone
+/// would not do: text without spaces, such as Chinese, breaks between
+/// characters, and would otherwise count as one word that pins its column.
+fn words(text: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut start = 0;
+    for end in icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
         .segment_str(text)
     {
-        if let Some(run) = text.get(run_start..run_end) {
-            let start = run_start + run.len() - run.trim_start().len();
-            runs.push(start..start + run.trim().len());
+        if let Some(word) = text.get(start..end)
+            && !word.trim().is_empty()
+        {
+            let first = start + word.len() - word.trim_start().len();
+            words.push(first..first + word.trim().len());
         }
-        run_start = run_end;
+        start = end;
     }
-    runs
+    words
+}
+
+/// The stretches of `text` that should not wrap while there is room.
+///
+/// Short units with a slash or a space — such as `(kg/m³)`, `(W/m K)` or
+/// `W/m² K` — stay whole so a table column does not strand `m³)` or `K` on a
+/// line of its own while there is room.
+fn unbreakable_runs(text: &str) -> Vec<Range<usize>> {
+    const MAX_SLASH_RUN_CHARS: usize = 16;
+    const MAX_UNIT_RUN_CHARS: usize = 12;
+    const MAX_UNIT_FACTOR_CHARS: usize = 4;
+
+    // Keep short slash-joined tokens such as `kg/m³` and `W/m²` together.
+    let mut joined: Vec<Range<usize>> = Vec::new();
+    for run in words(text) {
+        if let Some(previous) = joined.last_mut()
+            && text.get(previous.end..run.start) == Some("")
+            && let Some(left) = text.get(previous.clone())
+            && left.ends_with('/')
+            && !left.contains("://")
+            && text
+                .get(previous.start..run.end)
+                .is_some_and(|whole| whole.chars().count() <= MAX_SLASH_RUN_CHARS)
+        {
+            previous.end = run.end;
+        } else {
+            joined.push(run);
+        }
+    }
+
+    // Keep short compound units across a single space, such as `(W/m K)` or `W/m² K`.
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(joined.len());
+    for run in joined {
+        if let Some(previous) = merged.last_mut()
+            && text.get(previous.end..run.start) == Some(" ")
+            && let (Some(left), Some(right), Some(whole)) = (
+                text.get(previous.clone()),
+                text.get(run.clone()),
+                text.get(previous.start..run.end),
+            )
+            && whole.chars().count() <= MAX_UNIT_RUN_CHARS
+        {
+            let opens_paren = left.matches('(').count() > left.matches(')').count();
+            let slash_unit_with_factor = left.contains('/')
+                && !left.contains("://")
+                && right.chars().count() <= MAX_UNIT_FACTOR_CHARS;
+            if opens_paren || slash_unit_with_factor {
+                previous.end = run.end;
+                continue;
+            }
+        }
+        merged.push(run);
+    }
+    merged
 }
 
 /// Column widths for a table that has `available` width to lay out in.
 ///
 /// A table that fits keeps every column at its natural width. One that does
 /// not is shrunk the way a browser shrinks it: each column keeps its longest
-/// word, and the width left over goes to the columns in proportion to how
+/// word, and its units whole if all columns can, and the width left over goes to the columns in proportion to how
 /// much text they hold, so all of them wrap instead of only the ones over the
 /// natural cap. Only when the longest words alone do not fit does the table
 /// stay wider than `available`, for its container to scroll.
@@ -6399,13 +6534,20 @@ fn fit_table_column_widths(
     if natural_total <= available {
         return natural;
     }
-    let mut widths: Vec<gpui::Pixels> = metrics
-        .iter()
-        .map(|column| column_width(column.minimum))
-        .collect();
-    let minimum_total = widths
-        .iter()
-        .fold(gpui::px(0.), |total, width| total + *width);
+    let least_widths = |least: fn(&TableColumnMetrics) -> f32| {
+        let widths: Vec<gpui::Pixels> = metrics
+            .iter()
+            .map(|column| column_width(least(column)))
+            .collect();
+        let total = widths
+            .iter()
+            .fold(gpui::px(0.), |total, width| total + *width);
+        (widths, total)
+    };
+    let (mut widths, mut minimum_total) = least_widths(|column| column.minimum);
+    if minimum_total > available {
+        (widths, minimum_total) = least_widths(|column| column.word);
+    }
     if minimum_total >= available {
         return widths;
     }
@@ -8011,6 +8153,103 @@ const TABLE_STRIP_HEIGHT: gpui::Pixels = gpui::px(16.);
 /// Of the buttons to the right of it.
 const TABLE_BUTTONS_WIDTH: gpui::Pixels = gpui::px(22.);
 
+/// Cached shaped pixel widths of a table's columns while writing, so a
+/// proportional font does not wrap a short unit because `'0'` is narrower than
+/// `W` or `m`.
+#[derive(Default)]
+struct WritingTableColumns(
+    parking_lot::Mutex<Option<((SharedString, gpui::Pixels, usize), Vec<TableColumnMetrics>)>>,
+);
+
+impl WritingTableColumns {
+    fn get<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a Vec<Vec<CellPiece>>> + Clone,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<TableColumnMetrics> {
+        let setting = (
+            Look::Writing.font(cx).family,
+            Look::Writing.text_size(cx),
+            rows.clone()
+                .flatten()
+                .flatten()
+                .filter(|piece| match piece {
+                    CellPiece::Math { key, .. } => cx
+                        .try_global::<MathCache>()
+                        .and_then(|cache| cache.entries.get(key))
+                        .is_some_and(|entry| matches!(entry, MathEntry::Ready { .. })),
+                    _ => false,
+                })
+                .count(),
+        );
+        let mut known = self.0.lock();
+        if let Some((known_setting, columns)) = &*known
+            && *known_setting == setting
+        {
+            return columns.clone();
+        }
+        let space = window.rem_size() * 0.3;
+        let mut columns: Vec<TableColumnMetrics> = Vec::new();
+        for (row_index, row) in rows.enumerate() {
+            for (index, pieces) in row.iter().enumerate() {
+                let widths = cell_widths(pieces, Look::Writing, row_index == 0, space, window, cx);
+                if columns.len() == index {
+                    columns.push(TableColumnMetrics::default());
+                }
+                if let Some(column) = columns.get_mut(index) {
+                    column.take_in_widths(widths);
+                }
+            }
+        }
+        *known = Some((setting, columns.clone()));
+        columns
+    }
+}
+
+/// The widths of a cell's text, in which `space` stands between two pieces.
+fn cell_widths(
+    pieces: &[CellPiece],
+    look: Look,
+    is_header: bool,
+    space: Pixels,
+    window: &Window,
+    cx: &App,
+) -> callout_title::TextWidths {
+    let mut line = px(0.);
+    let mut widest = callout_title::TextWidths::default();
+    // What a line cannot break in, such as a formula and its bracket.
+    let mut run = callout_title::TextWidths::default();
+    for (index, piece) in pieces.iter().enumerate() {
+        let source = match piece {
+            // Each line counts by itself.
+            CellPiece::Break => {
+                line = px(0.);
+                continue;
+            }
+            CellPiece::Text { markdown, .. } => markdown.read(cx).source().clone(),
+            CellPiece::Math { key, .. } => format!("${}$", key.source).into(),
+        };
+        let widths = callout_title::text_widths(look, &source, is_header, window, cx);
+        // The space behind it stays where the next piece has a line to itself.
+        let space_after = match CellPiece::is_space_after(pieces, index) {
+            true => space,
+            false => px(0.),
+        };
+        line += widths.line + space_after;
+        let before = index.checked_sub(1).and_then(|before| pieces.get(before));
+        if !before.is_some_and(|before| piece.holds_to(before)) {
+            run = callout_title::TextWidths::default();
+        }
+        run.held += widths.held + space_after;
+        run.word += widths.word + space_after;
+        widest.line = widest.line.max(line);
+        widest.held = widest.held.max(run.held);
+        widest.word = widest.word.max(run.word);
+    }
+    widest
+}
+
 fn render_table_block(
     structure: TableStructure,
     header_markdown: Vec<Vec<CellPiece>>,
@@ -8024,6 +8263,7 @@ fn render_table_block(
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
     let known_columns = reading::table::KnownColumns::default();
+    let writing_columns = WritingTableColumns::default();
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
         let measures = look.is_reading().then(|| Measures::new(block_cx.app));
@@ -8211,24 +8451,71 @@ fn render_table_block(
         // What is being written in a cell is not in the note yet, so its
         // column is made as wide as that text asks, not the saved one.
         let mut column_metrics = column_metrics.clone();
+        let mut active_column: Option<(usize, bool, String)> = None;
         if let (Some(snapshot), Some(active), Some(active_editor)) =
             (&resolved, &active_range, &active_editor)
         {
-            let column = std::iter::once(&structure.header)
+            let found = std::iter::once(&structure.header)
                 .chain(&structure.rows)
-                .find_map(|cells| {
-                    cells.iter().position(|cell| {
-                        let start = cell.start.to_offset(snapshot).0;
-                        let end = cell.end.to_offset(snapshot).0;
-                        *active == (start..end)
-                    })
+                .enumerate()
+                .find_map(|(row_index, cells)| {
+                    cells
+                        .iter()
+                        .position(|cell| {
+                            let start = cell.start.to_offset(snapshot).0;
+                            let end = cell.end.to_offset(snapshot).0;
+                            *active == (start..end)
+                        })
+                        .map(|column| (column, row_index == 0))
                 });
-            if let Some(column) = column.and_then(|column| column_metrics.get_mut(column)) {
-                column.take_in(&active_editor.read(block_cx.app).text(block_cx.app));
+            if let Some((column_index, is_header)) = found {
+                let text = active_editor.read(block_cx.app).text(block_cx.app);
+                if let Some(column) = column_metrics.get_mut(column_index) {
+                    column.take_in(&text);
+                }
+                active_column = Some((column_index, is_header, text));
             }
         }
         let column_widths = match &measures {
-            None => fit_table_column_widths(&column_metrics, room.width, column_width),
+            None => {
+                let measured = writing_columns.get(
+                    std::iter::once(&header_markdown).chain(&rows_markdown),
+                    block_cx.window,
+                    block_cx.app,
+                );
+                let max_width = f32::from(character_width * MAX_TABLE_COLUMN_CHARACTERS);
+                let mut columns: Vec<TableColumnMetrics> = column_metrics
+                    .iter()
+                    .enumerate()
+                    .map(|(index, column)| {
+                        let shaped = measured.get(index).copied().unwrap_or_default();
+                        let counted = |characters: f32| f32::from(character_width * characters);
+                        TableColumnMetrics {
+                            natural: counted(column.natural).max(shaped.natural).min(max_width),
+                            word: counted(column.word).max(shaped.word).min(max_width),
+                            minimum: counted(column.minimum).max(shaped.minimum).min(max_width),
+                            length: counted(column.length).max(shaped.length),
+                        }
+                    })
+                    .collect();
+                if let Some((index, is_header, text)) = active_column
+                    && let Some(column) = columns.get_mut(index)
+                {
+                    column.take_in_widths(callout_title::text_widths(
+                        Look::Writing,
+                        &text,
+                        is_header,
+                        block_cx.window,
+                        block_cx.app,
+                    ));
+                    column.natural = column.natural.min(max_width);
+                    column.minimum = column.minimum.min(max_width);
+                    column.word = column.word.min(max_width);
+                }
+                fit_table_column_widths(&columns, room.width, |content| {
+                    (gpui::px(content) + cell_padding).max(gpui::px(48.))
+                })
+            }
             Some(measures) => {
                 let columns = known_columns.get(
                     std::iter::once(&header_markdown).chain(&rows_markdown),
@@ -10496,7 +10783,7 @@ fn render_embed_block(
 ) -> RenderBlock {
     Arc::new(move |block_cx| {
         let colors = block_cx.app.theme().colors();
-        let border_color = colors.border;
+        let border_color = reading::page::line_color(&editor, block_cx.app);
         let muted_color = colors.text_muted;
         let accent_color = colors.text_accent;
         let gutter_width =
@@ -12754,6 +13041,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definition_ranges: Vec::new(),
         ordered_markers: Vec::new(),
         list_items: Vec::new(),
+        indented_code: Vec::new(),
         citations: Vec::new(),
         citation_groups: Vec::new(),
         bare_citations: Vec::new(),
@@ -12823,6 +13111,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definition_ranges,
         ordered_markers,
         list_items,
+        indented_code,
         citations,
         citation_groups,
         bare_citations,
@@ -12890,6 +13179,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definition_ranges,
         ordered_markers,
         list_items,
+        indented_code,
         citations,
         citation_groups,
         bare_citations,
@@ -12938,6 +13228,7 @@ struct Extraction<'a> {
     definition_ranges: Vec<Range<Anchor>>,
     ordered_markers: Vec<Range<Anchor>>,
     list_items: Vec<reading::page::ListItem>,
+    indented_code: Vec<Range<Anchor>>,
     citations: Vec<Range<Anchor>>,
     citation_groups: Vec<Range<Anchor>>,
     bare_citations: Vec<Range<Anchor>>,
@@ -13522,7 +13813,13 @@ impl Extraction<'_> {
                         );
                     }
                 }
-                "indented_code_block" => self.literal_regions.push(node.byte_range()),
+                "indented_code_block" => {
+                    self.literal_regions.push(node.byte_range());
+                    let code = self.text.get(node.byte_range()).unwrap_or_default();
+                    let end = node.start_byte() + code.trim_end().len();
+                    self.indented_code
+                        .push(self.anchor_range(node.start_byte()..end));
+                }
                 "fenced_code_block" => {
                     self.literal_regions.push(node.byte_range());
                     let (start_row, end_row) = self.node_rows(node);

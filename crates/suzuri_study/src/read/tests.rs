@@ -767,3 +767,32 @@ fn the_mark_of_a_transpose_has_no_name() {
         ["turn=T", "T=T", "T=T"]
     );
 }
+
+#[test]
+fn the_notes_names_win_where_temperature_and_a_transpose_share_a_page() {
+    let note = r"$$T = 20$$
+
+$$K^{T} u = v$$
+
+$$A^{T} y = x$$
+
+$$d^2 M = q$$";
+    let turn = entry("A^@turn{T} y = x", "");
+    let change = entry("d^2 @bend{M} = q", "");
+    let names = file(
+        &[
+            "T  temperature",
+            "M  moment",
+            "@turn  transpose",
+            "@bend  moment in the derivative",
+        ],
+        &[&turn, &change],
+    );
+    let study = read(note, &names);
+    let entries = study
+        .formulas
+        .iter()
+        .map(|formula| formula.names.as_slice())
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [&[0][..], &[], &[2], &[3]]);
+}

@@ -606,4 +606,76 @@ mod tests {
         r"\displaylimits",
         r"\break",
     ];
+
+    /// The formulas that are not drawn as the same formula written out.
+    fn drawn_otherwise(formulas: &[(&str, &str)]) -> Vec<String> {
+        formulas
+            .iter()
+            .filter(|(written, long)| {
+                let long = drawn(long);
+                render_to_svg(written, MathStyle::Display, &MathTheme::default())
+                    .map_or(true, |rendered| rendered.svg != long)
+            })
+            .map(|(written, _)| written.to_string())
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "shows a fault: 1.5e-3 is drawn as a sum with the letter e"]
+    fn the_power_of_ten_of_a_number_is_drawn() {
+        let formulas = [
+            (r"\num{1.5e-3}", r"1.5\times 10^{-3}"),
+            (r"\num{3e8}", r"3\times 10^{8}"),
+            (r"\num{10 +- 0.5}", r"10\pm 0.5"),
+        ];
+        assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
+    }
+
+    #[test]
+    #[ignore = "shows a fault: the power of ten of a quantity is drawn as the letter e"]
+    fn the_power_of_ten_of_a_quantity_is_drawn() {
+        let formulas = [
+            (r"\SI{3e8}{m/s}", r"\SI{3\times 10^{8}}{m/s}"),
+            (r"\qty{1.5e-3}{kg}", r"\qty{1.5\times 10^{-3}}{kg}"),
+            (r"\SI{10 +- 0.5}{mm}", r"\SI{10\pm 0.5}{mm}"),
+        ];
+        assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
+    }
+
+    #[test]
+    #[ignore = "shows a fault: the star of a starred command takes the place of the sign"]
+    fn a_starred_command_keeps_its_sign() {
+        // With and without the star the same number of signs is drawn.
+        let signs = |source: &str| drawn(source).matches("<path").count();
+        let wrong = [
+            (r"m\vb*{a}", r"m\vb{a}"),
+            (r"m\va*{a}", r"m\va{a}"),
+            (r"\vu*{n}", r"\vu{n}"),
+            (r"\abs*{x-y}", r"\abs{x-y}"),
+            (r"\norm*{x-y}", r"\norm{x-y}"),
+        ]
+        .into_iter()
+        .filter(|(starred, plain)| signs(starred) != signs(plain))
+        .map(|(starred, _)| starred)
+        .collect::<Vec<_>>();
+        assert_eq!(wrong, Vec::<&str>::new());
+    }
+
+    #[test]
+    #[ignore = "shows a fault: square metres are drawn as a box before the m"]
+    fn a_square_unit_is_a_power() {
+        let formulas = [
+            (r"\si{\square\metre}", r"\si{\metre\squared}"),
+            (r"\si{\cubic\metre}", r"\si{\metre\cubed}"),
+        ];
+        assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
+    }
+
+    #[test]
+    #[ignore = "shows a fault: the two ends of a range run together as one number"]
+    fn a_range_keeps_its_two_numbers_apart() {
+        for written in [r"\numrange{1}{5}", r"\SIrange{10}{20}{\celsius}"] {
+            assert!(rendered(written).unknown.is_empty(), "{written}");
+        }
+    }
 }

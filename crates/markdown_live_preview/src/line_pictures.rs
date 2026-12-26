@@ -62,10 +62,11 @@ pub(crate) fn places(
 /// a note.
 pub(crate) fn embedded_picture(target: &str, words: &str) -> Option<(BlockRenderKind, u32)> {
     let wish = frames_page::PageWish::of_embed(words);
-    if let Some((file, page_index)) = pdf_page::pdf_target(target) {
+    if let Some((file, page_index, whole_file)) = pdf_page::pdf_embed_target(target) {
         let page = BlockRenderKind::PdfPage {
             target: file.to_string(),
             page_index,
+            whole_file,
             display_width: wish.width,
         };
         return Some((page, 1));
