@@ -88,3 +88,24 @@ fn an_example_has_its_own_meaning() {
     assert!(!answer(&note, "m", 2).contains("mass"));
     assert_eq!(answer(&note, "m", 3), "mass of the shell");
 }
+
+#[test]
+fn the_units_after_a_number_are_not_the_letters_of_the_problem() {
+    let note = read(
+        r"$$L=2\,m,\quad F=3\,N,\quad t=4\,s$$",
+        &["m  mass", "N  count", "s  distance"],
+    );
+    for sign in ["m", "N", "s"] {
+        for found in note
+            .rows
+            .iter()
+            .flat_map(|row| &row.signs)
+            .filter(|it| it.tex == sign)
+        {
+            assert!(
+                !matches!(note.answer(found, found.range.start), Reply::Says(_)),
+                "{sign}"
+            );
+        }
+    }
+}

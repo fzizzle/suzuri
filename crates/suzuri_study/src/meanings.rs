@@ -38,6 +38,8 @@ pub struct Meanings {
     drawn: Vec<Said>,
     /// Formulas in the text that are one sign, and that are in no list of several.
     alone: Vec<Range<usize>>,
+    /// Units after a number, which can look just like a named variable.
+    units: HashSet<usize>,
     /// The keys of all signs in the formulas.
     keys: HashSet<String>,
     pub parts: Parts,
@@ -106,6 +108,13 @@ impl Meanings {
         };
         Self {
             named,
+            units: formulas
+                .iter()
+                .flat_map(|formula| {
+                    let source = &text[formula.range.clone()];
+                    values::units_in(source).map(|at| formula.range.start + at)
+                })
+                .collect(),
             said: of_all(Paragraph::said),
             hinted: of_all(Paragraph::hinted),
             alone: paragraphs
@@ -173,6 +182,9 @@ impl Meanings {
     /// it. Where another one may have come between, nothing is told.
     pub fn at(&self, key: &str, at: usize, end: usize, visible: impl Fn(usize) -> bool) -> Meaning {
         let key = self.told_as(key);
+        if self.units.contains(&at) {
+            return Meaning::Unsaid;
+        }
         let listed = self.named.get(key).into_iter().flatten();
         let listed = listed
             .filter(|(entry, _)| visible(*entry))
@@ -306,7 +318,9 @@ impl Meanings {
     /// of the same exercise only the place is told.
     pub fn value(&self, key: &str, at: usize, end: usize) -> Option<Meaning> {
         let mut others = self.keys.iter();
-        if self.named.contains_key(key) || others.any(|other| values::is_counted_along(key, other))
+        if self.units.contains(&at)
+            || self.named.contains_key(key)
+            || others.any(|other| values::is_counted_along(key, other))
         {
             return None;
         }

@@ -143,6 +143,33 @@ pub(super) fn is_same(one: &str, other: &str) -> bool {
         .any(|side| others.contains(&signs::key(side)))
 }
 
+/// A TeX space separates a number from a possible unit. Without it
+/// the same letters are often factors in a product.
+pub(super) fn units_in(source: &str) -> impl Iterator<Item = usize> + '_ {
+    source
+        .match_indices(['\\', '~'])
+        .filter_map(|(start, _)| {
+            if !source[..start]
+                .trim_end()
+                .ends_with(|c: char| c.is_ascii_digit())
+            {
+                return None;
+            }
+            let rest = [r"\,", r"\;", r"\:", r"\ ", "~"]
+                .iter()
+                .find_map(|space| source[start..].strip_prefix(space))?
+                .trim_start();
+            let unit = UNITS.iter().find(|unit| {
+                rest.strip_prefix(**unit).is_some_and(|after| {
+                    !after.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '\''))
+                })
+            })?;
+            let at = source.len() - rest.len();
+            Some(at..at + unit.len())
+        })
+        .flatten()
+}
+
 /// The unit that a number has behind its formula.
 pub(super) fn unit(value: &str, after: &str) -> Option<Range<usize>> {
     let is_number = |character: char| character.is_ascii_digit() || " .,-{}".contains(character);
