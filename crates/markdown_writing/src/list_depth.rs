@@ -349,12 +349,14 @@ impl List {
             self.items[last].marker.indent
         });
         let old_number = self.items[item].marker.number;
-        let number = last_inside.map_or(1, |last| self.next_number(last));
+        let number = last_inside
+            .filter(|last| self.items[*last].marker.sign == self.items[item].marker.sign)
+            .map_or(1, |last| self.next_number(last));
 
         self.set_indent(item, indent);
         self.set_number(item, number);
         self.items[item].parent = Some(above);
-        self.count_on(&after, old_number, old_number);
+        self.count_on(item, &after, old_number, old_number);
         true
     }
 
@@ -377,7 +379,11 @@ impl List {
         let last_inside =
             (item..self.items.len()).rfind(|other| self.items[*other].parent == Some(item));
         let old_number = self.items[item].marker.number;
-        let number = self.next_number(around);
+        let number = if self.items[around].marker.sign == self.items[item].marker.sign {
+            self.next_number(around)
+        } else {
+            1
+        };
 
         self.set_indent(item, self.items[around].marker.indent);
         self.set_number(item, number);
@@ -394,13 +400,16 @@ impl List {
         let next_number = last_inside.map_or(Some(1), |last| {
             self.items[last].marker.number.map(|number| number + 1)
         });
-        self.count_on(&after, old_number, next_number);
+        self.count_on(item, &after, old_number, next_number);
         let around_number = self.items[around].marker.number;
         let own_number = self.items[item].marker.number;
         self.count_on(
+            around,
             &after_around,
             around_number,
-            own_number.map(|number| number + 1),
+            own_number
+                .filter(|_| self.items[around].marker.sign == self.items[item].marker.sign)
+                .map(|number| number + 1),
         );
         true
     }
@@ -418,12 +427,15 @@ impl List {
 
     /// Numbers `items`, which followed the number `old`, from `next` on. From the first on that did
     /// not go on in order, all stay as they are.
-    fn count_on(&mut self, items: &[usize], old: Option<u64>, next: Option<u64>) {
+    fn count_on(&mut self, previous: usize, items: &[usize], old: Option<u64>, next: Option<u64>) {
         let Some((old, next)) = old.zip(next) else {
             return;
         };
         for (index, item) in (0..).zip(items) {
-            if self.items[*item].marker.number != Some(old + 1 + index) {
+            let marker = &self.items[*item].marker;
+            if marker.sign != self.items[previous].marker.sign
+                || marker.number != Some(old + 1 + index)
+            {
                 break;
             }
             self.set_number(*item, next + index);
@@ -623,5 +635,11 @@ mod tests {
         let inside = moved(note, "b", true);
         assert_eq!(inside, "003. a\n     001. b\n          - sub\n004. c");
         assert_eq!(moved(&inside, "b", false), note);
+    }
+
+    #[test]
+    fn numbering_stops_at_the_next_kind_of_list() {
+        let note = "3. a\n4. b\n5) c\n6) d";
+        assert_eq!(moved(note, "b", true), "3. a\n   1. b\n5) c\n6) d");
     }
 }
