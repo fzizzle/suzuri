@@ -127,8 +127,8 @@ async fn nothing_is_sent_of_an_exam_that_begins_meanwhile(cx: &mut TestAppContex
     nothing_is_asked_before_the_page_is_drawn(true, cx).await;
 }
 
-/// The note may be open twice. What covers it in the other place does not draw this page again, so
-/// that the question is still open when Enter comes right after.
+/// A shared exam cover can close the question before the next Enter.
+/// Even if it is still offered, nothing may leave the note.
 async fn nothing_is_sent_once_it_is_covered_elsewhere(is_exam: bool, cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
@@ -148,10 +148,10 @@ async fn nothing_is_sent_once_it_is_covered_elsewhere(is_exam: bool, cx: &mut Te
         let asked = asked.read(cx);
         (asked.is_kept_from_view(cx), asked.question.is_some())
     });
-    assert!(
-        is_kept && is_open,
-        "it is still offered: {is_kept} {is_open}"
-    );
+    assert!(is_kept, "the other view has covered the note");
+    if !is_exam {
+        assert!(is_open, "the question is still offered over a step");
+    }
     desk.cx
         .update(|window, cx| asked.update(cx, |asked, cx| asked.enter(window, cx)));
     desk.cx.run_until_parked();

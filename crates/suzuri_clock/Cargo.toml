@@ -23,6 +23,7 @@ markdown_live_preview.workspace = true
 menu.workspace = true
 multi_buffer.workspace = true
 suzuri_stand.workspace = true
+suzuri_study.workspace = true
 text.workspace = true
 ui.workspace = true
 unicode-normalization.workspace = true

@@ -7,6 +7,7 @@ use db::{
     AppDatabase, query,
     sqlez::{domain::Domain, thread_safe_connection::ThreadSafeConnection},
     sqlez_macros::sql,
+    uuid::Uuid,
 };
 use gpui::App;
 use markdown_live_preview::LineMark;
@@ -18,18 +19,22 @@ pub(crate) struct Differed {
     pub asked: LineMark,
     /// In seconds since the start of 1970, as all times here.
     pub due_at: i64,
+    pub exam_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExamUnderWay {
+    pub id: Option<Uuid>,
     pub started_at: i64,
     pub seconds: i64,
     /// Which one it is, counted from nothing, where its line cannot be found again.
     pub question: i64,
     pub asked: Option<LineMark>,
     /// How many of the answers have been on the page, or one more where questions came between
-    /// them. Nothing while the questions are asked.
+    /// them. Zero while the questions are asked, -1 when time ran out before comparison.
     pub answers: i64,
+    /// What was on the page with its answer. Empty while the answer is held back.
+    pub shown: Option<String>,
 }
 
 /// When it began, its length, the question and the answers, as the columns are.
@@ -60,6 +65,8 @@ impl Domain for ExamsDb {
                 due_at INTEGER NOT NULL
             ) STRICT;
         ),
+        // A note can have one older exam with no id. IS also matches those nulls.
+        sql!(ALTER TABLE suzuri_exam_under_way ADD COLUMN exam_id BLOB;),
         sql!(
             ALTER TABLE suzuri_exam_under_way ADD COLUMN answers INTEGER NOT NULL DEFAULT 0;
         ),
@@ -69,7 +76,27 @@ impl Domain for ExamsDb {
             ALTER TABLE suzuri_exam_under_way ADD COLUMN heading TEXT;
             ALTER TABLE suzuri_exam_under_way ADD COLUMN row INTEGER;
         ),
+        sql!(ALTER TABLE suzuri_exam_under_way ADD COLUMN shown TEXT;),
+        sql!(ALTER TABLE suzuri_exam_differed ADD COLUMN exam_id BLOB;),
     ];
+
+    fn migrations(
+        connection: &db::sqlez::connection::Connection,
+    ) -> Result<&'static [&'static str]> {
+        // Both versions added a fifth column. Preserve each history so the
+        // earlier app can still check its own migrations when it opens this file.
+        let first = connection.select_row::<String>(
+            "SELECT name FROM pragma_table_info('suzuri_exam_under_way') WHERE cid = 4",
+        )?()?;
+        if first.as_deref() == Some("answers") {
+            const STEPS: &[&str] = ExamsDb::MIGRATIONS;
+            const ANSWERS_FIRST: &[&str] =
+                &[STEPS[0], STEPS[2], STEPS[3], STEPS[1], STEPS[4], STEPS[5]];
+            Ok(ANSWERS_FIRST)
+        } else {
+            Ok(Self::MIGRATIONS)
+        }
+    }
 }
 
 db::static_connection!(ExamsDb, []);
@@ -83,8 +110,8 @@ impl ExamsDb {
 
     pub(crate) fn under_way(&self, abs_path: String) -> Result<Option<ExamUnderWay>> {
         let row = self.under_way_row(abs_path)?;
-        Ok(
-            row.map(|((started_at, seconds, question, answers), asked)| {
+        Ok(row.map(
+            |(id, (started_at, seconds, question, answers), asked, shown)| {
                 let (line, before, heading, row) = asked;
                 let asked = line.zip(before).zip(heading.zip(row)).map(
                     |((line, before), (heading, row))| LineMark {
@@ -95,17 +122,24 @@ impl ExamsDb {
                     },
                 );
                 ExamUnderWay {
+                    id,
                     started_at,
                     seconds,
                     question,
                     asked,
                     answers,
+                    shown,
                 }
-            }),
-        )
+            },
+        ))
     }
 
-    pub(crate) async fn save_under_way(&self, abs_path: String, exam: ExamUnderWay) -> Result<()> {
+    pub(crate) async fn save_under_way(
+        &self,
+        abs_path: String,
+        exam: ExamUnderWay,
+        starting: bool,
+    ) -> Result<()> {
         let course = (exam.started_at, exam.seconds, exam.question, exam.answers);
         let asked = match exam.asked {
             Some(asked) => (
@@ -116,23 +150,32 @@ impl ExamsDb {
             ),
             None => (None, None, None, None),
         };
-        self.write_under_way(abs_path, course, asked).await
+        if starting {
+            self.write_under_way(abs_path, exam.id, course, asked, exam.shown)
+                .await
+        } else {
+            self.keep_place(course, asked, exam.shown, abs_path, exam.id)
+                .await
+        }
     }
 
     pub(crate) fn differed(&self, abs_path: String) -> Result<Vec<Differed>> {
         let rows = self.differed_rows(abs_path)?;
         Ok(rows
             .into_iter()
-            .map(|(id, line, before, heading, row, due_at)| Differed {
-                id,
-                asked: LineMark {
-                    line,
-                    before,
-                    heading,
-                    row,
+            .map(
+                |(id, line, before, heading, row, due_at, exam_id)| Differed {
+                    exam_id,
+                    id,
+                    asked: LineMark {
+                        line,
+                        before,
+                        heading,
+                        row,
+                    },
+                    due_at,
                 },
-                due_at,
-            })
+            )
             .collect())
     }
 
@@ -146,8 +189,16 @@ impl ExamsDb {
         compared: HashSet<u32>,
         differed: Vec<LineMark>,
         due_at: i64,
+        exam_id: Option<Uuid>,
     ) -> Result<()> {
         self.write(move |connection| {
+            // The exam may have been replaced or ended while this window was open.
+            let owns_note = connection.select_row_bound::<(String, Option<Uuid>), i64>(
+                "SELECT 1 FROM suzuri_exam_under_way WHERE abs_path = ? AND exam_id IS ?",
+            )?((abs_path.clone(), exam_id))?;
+            if owns_note.is_none() {
+                return Ok(());
+            }
             let kept = connection.select_bound::<String, (i64, String, String, String, u32)>(
                 "SELECT id, line, previous_line, heading, row
                 FROM suzuri_exam_differed
@@ -166,11 +217,12 @@ impl ExamsDb {
                     forget(id)?;
                 }
             }
-            let mut insert = connection.exec_bound::<(String, String, String, String, u32, i64)>(
-                "INSERT INTO suzuri_exam_differed(
-                    abs_path, line, previous_line, heading, row, due_at
-                ) VALUES (?, ?, ?, ?, ?, ?)",
-            )?;
+            let mut insert = connection
+                .exec_bound::<(String, String, String, String, u32, i64, Option<Uuid>)>(
+                    "INSERT INTO suzuri_exam_differed(
+                    abs_path, line, previous_line, heading, row, due_at, exam_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )?;
             for asked in differed {
                 let abs_path = abs_path.clone();
                 insert((
@@ -180,6 +232,7 @@ impl ExamsDb {
                     asked.heading,
                     asked.row,
                     due_at,
+                    exam_id,
                 ))?;
             }
             Ok(())
@@ -188,31 +241,38 @@ impl ExamsDb {
     }
 
     query! {
-        fn under_way_row(abs_path: String) -> Result<Option<(Course, Asked)>> {
-            SELECT started_at, seconds, question, answers, line, previous_line, heading, row
+        fn under_way_row(abs_path: String) -> Result<Option<(Option<Uuid>, Course, Asked, Option<String>)>> {
+            SELECT exam_id, started_at, seconds, question, answers, line, previous_line, heading, row, shown
             FROM suzuri_exam_under_way
             WHERE abs_path = ?
         }
     }
 
     query! {
-        async fn write_under_way(abs_path: String, course: Course, asked: Asked) -> Result<()> {
+        async fn write_under_way(abs_path: String, id: Option<Uuid>, course: Course, asked: Asked, shown: Option<String>) -> Result<()> {
             INSERT OR REPLACE INTO suzuri_exam_under_way(
-                abs_path, started_at, seconds, question, answers, line, previous_line, heading, row
+                abs_path, exam_id, started_at, seconds, question, answers, line, previous_line, heading, row, shown
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         }
     }
 
     query! {
-        pub(crate) async fn end(abs_path: String) -> Result<()> {
-            DELETE FROM suzuri_exam_under_way WHERE abs_path = ?
+        async fn keep_place(course: Course, asked: Asked, shown: Option<String>, abs_path: String, id: Option<Uuid>) -> Result<()> {
+            UPDATE suzuri_exam_under_way SET started_at = ?, seconds = ?, question = ?, answers = ?,
+                line = ?, previous_line = ?, heading = ?, row = ?, shown = ? WHERE abs_path = ? AND exam_id IS ?
         }
     }
 
     query! {
-        fn differed_rows(abs_path: String) -> Result<Vec<(i64, String, String, String, u32, i64)>> {
-            SELECT id, line, previous_line, heading, row, due_at
+        pub(crate) async fn end(abs_path: String, id: Option<Uuid>) -> Result<()> {
+            DELETE FROM suzuri_exam_under_way WHERE abs_path = ? AND exam_id IS ?
+        }
+    }
+
+    query! {
+        fn differed_rows(abs_path: String) -> Result<Vec<(i64, String, String, String, u32, i64, Option<Uuid>)>> {
+            SELECT id, line, previous_line, heading, row, due_at, exam_id
             FROM suzuri_exam_differed
             WHERE abs_path = ?
         }
@@ -221,6 +281,65 @@ impl ExamsDb {
     query! {
         pub(crate) async fn forget_differed(id: i64) -> Result<()> {
             DELETE FROM suzuri_exam_differed WHERE id = ?
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_an_exam_saved_before_exams_had_ids(_cx: &mut gpui::TestAppContext) {
+    use db::sqlez::domain::Migrator as _;
+
+    let database = ExamsDb(db::open_test_db::<()>("exam-before-ids").await);
+    database
+        .write(|connection| {
+            connection.migrate(ExamsDb::NAME, &ExamsDb::MIGRATIONS[..1], &mut |_, _, _| {
+                false
+            })?;
+            let insert = "INSERT INTO suzuri_exam_under_way VALUES ('heat.md', 120, 1800, 1)";
+            connection.exec(insert)?()?;
+            ExamsDb::migrate(connection)
+        })
+        .await
+        .expect("add ids to the old table");
+    let saved = database
+        .under_way("heat.md".into())
+        .expect("read the exam")
+        .expect("still under way");
+    assert_eq!(saved.question, 1);
+    database
+        .end("heat.md".into(), saved.id)
+        .await
+        .expect("end the exam");
+    assert_eq!(
+        database.under_way("heat.md".into()).expect("read again"),
+        None
+    );
+}
+
+#[gpui::test]
+async fn both_orders_of_the_exam_columns_open_again(_cx: &mut gpui::TestAppContext) {
+    use db::sqlez::domain::Migrator as _;
+    let steps = ExamsDb::MIGRATIONS;
+    for (name, old) in [
+        ("ids-first", vec![steps[0], steps[1]]),
+        ("answers-first", vec![steps[0], steps[2]]),
+        ("lines-first", vec![steps[0], steps[2], steps[3]]),
+        ("new-note", Vec::new()),
+    ] {
+        let database = ExamsDb(db::open_test_db::<()>(name).await);
+        database.write(move |connection| {
+            connection.migrate(ExamsDb::NAME, &old, &mut |_, _, _| false)?;
+            if !old.is_empty() {
+                connection.exec("INSERT INTO suzuri_exam_under_way (abs_path,started_at,seconds,question) VALUES ('heat.md',120,1800,1)")?()?;
+            }
+            ExamsDb::migrate(connection)?;
+            ExamsDb::migrate(connection)?;
+            connection.migrate(ExamsDb::NAME, &old, &mut |_, _, _| false)
+        }).await.expect(name);
+        let saved = database.under_way("heat.md".into()).expect(name);
+        if name != "new-note" {
+            let saved = saved.expect(name);
+            assert_eq!((saved.id, saved.question, saved.answers), (None, 1, 0));
         }
     }
 }

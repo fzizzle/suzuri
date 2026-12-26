@@ -137,13 +137,22 @@ pub(crate) fn parts(side: &Side, is_given: impl Fn(usize) -> bool) -> Parts {
         })
     };
     for (index, label) in labels.iter().enumerate() {
-        if label.places.iter().all(|place| in_a_term(place)) {
+        // An occurrence inside a term belongs to that term even if the same sign stands alone
+        // elsewhere. Only the free occurrences take a turn of their own.
+        let signs = label
+            .places
+            .iter()
+            .filter(|place| !in_a_term(place))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        if signs.is_empty() {
             continue;
         }
         things.push(Thing {
             entry: label.entry,
             is_term: false,
-            signs: signs_of(label.entry),
+            signs,
             labels: vec![index],
         });
     }
@@ -565,8 +574,8 @@ struct LaidLabel {
 /// How the parts of a name stand.
 #[derive(Clone, Copy)]
 enum Form {
-    /// The value under the words, which are this high, the same for all labels of a line.
-    Tall(Pixels),
+    /// The value under the words.
+    Tall,
     /// All in one line, where there is no room for more.
     Flat { has_value: bool },
 }
@@ -593,6 +602,9 @@ struct Piece {
 pub(crate) struct Laid {
     pub(crate) parts: Parts,
     labels: Vec<LaidLabel>,
+    /// For each thing the hairline of each label while that thing is meant, as an index into the
+    /// lines of the label.
+    lines: Vec<Vec<Option<usize>>>,
     sides: Vec<LaidSide>,
     /// Around the signs of the row.
     row: Bounds<f32>,
@@ -645,16 +657,8 @@ struct Look<'a> {
     quiet: Hsla,
 }
 
-/// The element of one label, `width` wide if that is given. `value_at`: how far down its value
-/// stands; `None` leaves it out.
-fn label(
-    words: &Words,
-    look: Look,
-    width: Option<Pixels>,
-    value_at: Option<Pixels>,
-    window: &Window,
-    cx: &App,
-) -> Div {
+/// The element of one label, `width` wide if that is given, with its value directly under its words.
+fn label(words: &Words, look: Look, width: Option<Pixels>, window: &Window, cx: &App) -> Div {
     let Look {
         font,
         size,
@@ -675,30 +679,23 @@ fn label(
         .flex()
         .flex_col()
         .children(words.means.as_ref().map(|means| text(means, size, ink)))
-        .children(words.sub.as_ref().map(|sub| text(sub, size * 0.86, quiet)))
-        .when_some(value_at, |head, height| head.min_h(height));
+        .children(words.sub.as_ref().map(|sub| text(sub, size * 0.86, quiet)));
     div()
         .flex()
         .flex_col()
         .when_some(width, |label, width| label.w(width))
         .child(head)
-        .children(
-            words
-                .value
-                .as_ref()
-                .filter(|_| value_at.is_some())
-                .map(|value| {
-                    // As tall as a line also when it is a formula, or the values of two names
-                    // would not stand at one height.
-                    text(value, size, quiet)
-                        .mt(size * 0.15)
-                        .line_height(size * 1.8)
-                        .min_h(size * 1.8)
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                }),
-        )
+        .children(words.value.as_ref().map(|value| {
+            // As tall as a line also when it is a formula, or the values of two equally
+            // long names would not stand at one height.
+            text(value, size, quiet)
+                .mt(size * 0.15)
+                .line_height(size * 1.8)
+                .min_h(size * 1.8)
+                .flex()
+                .flex_col()
+                .justify_center()
+        }))
 }
 
 /// The element of one label in a single line.
@@ -719,7 +716,13 @@ fn flat_label(words: &Words, look: Look, has_value: bool, window: &Window, cx: &
         .when_some(slanted.clone(), |label, slanted| label.font(slanted))
         .text_size(size)
         .line_height(size * 1.27)
-        .children(words.means.as_ref().map(|means| text(means, look.ink)))
+        .children(
+            words
+                .means
+                .as_ref()
+                .or(words.sub.as_ref())
+                .map(|words| text(words, look.ink)),
+        )
         .children(value.map(|value| text(value, look.quiet)))
 }
 
@@ -915,8 +918,6 @@ fn other_rows(
 
 /// How tall some labels are, side by side.
 struct Block {
-    /// Of the part above the value, for the two lines of labels.
-    heads: [Pixels; 2],
     heights: Vec<f32>,
     tallest: [f32; 2],
 }
@@ -976,7 +977,7 @@ impl Bench<'_> {
         arrange(anchors, &self.natural_of(labels), self.room)
     }
 
-    /// How tall each is at its width, with the values of a line on one line.
+    /// How tall each is at its width.
     fn block(&self, labels: &[usize], window: &mut Window, cx: &mut App) -> Block {
         // How wide each is does not depend on where it goes.
         let anchors = labels
@@ -995,27 +996,22 @@ impl Bench<'_> {
             let heights = labels.iter().map(height).collect::<Vec<_>>();
             let tallest = heights.iter().copied().fold(0., f32::max);
             return Block {
-                heads: [px(0.); 2],
                 heights,
                 tallest: [tallest, 0.],
             };
         }
-        let mut height = |label: usize, slot: &Slot, value_at: Option<Pixels>| {
+        let mut height = |label: usize, slot: &Slot| {
             let entry = self.parts.labels[label].entry;
-            self.words.get(&entry).map_or(px(0.), |words| {
+            self.words.get(&entry).map_or(0., |words| {
                 let width = Some(px(slot.width / self.scale));
-                let element = self::label(words, self.look, width, value_at, window, cx);
-                measure(element, width, window, cx).height
+                let element = self::label(words, self.look, width, window, cx);
+                measure(element, width, window, cx).height.as_f32() * self.scale
             })
         };
-        let mut heads = [px(0.); 2];
-        for (&label, slot) in labels.iter().zip(&slots) {
-            heads[slot.line] = heads[slot.line].max(height(label, slot, None));
-        }
         let heights = labels
             .iter()
             .zip(&slots)
-            .map(|(&label, slot)| height(label, slot, Some(heads[slot.line])).as_f32() * self.scale)
+            .map(|(&label, slot)| height(label, slot))
             .collect::<Vec<_>>();
         let tallest = [0, 1].map(|line| {
             slots
@@ -1025,11 +1021,7 @@ impl Bench<'_> {
                 .map(|(_, height)| *height)
                 .fold(0., f32::max)
         });
-        Block {
-            heads,
-            heights,
-            tallest,
-        }
+        Block { heights, tallest }
     }
 
     /// To which place of each label its hairline goes, and the way there. A place from which it
@@ -1039,8 +1031,24 @@ impl Bench<'_> {
         let mut chosen = labels
             .iter()
             .map(|&label| {
-                let label = &self.parts.labels[label];
-                straight_of(self.side, label, is_above, self.unit).unwrap_or(0)
+                let name = &self.parts.labels[label];
+                // The lines of a term are seen together. Lay them out together too, even if
+                // one of its signs also stands alone. Its own line is then the only one lit.
+                if name.places.len() > 1 {
+                    for term in &self.parts.things {
+                        if !term.is_term || !term.labels.contains(&label) {
+                            continue;
+                        }
+                        let place = name.places.iter().position(|place| {
+                            place.iter().all(|sign| term.signs.contains(sign))
+                                && straight(self.side, place, is_above, self.unit).is_some()
+                        });
+                        if let Some(place) = place {
+                            return place;
+                        }
+                    }
+                }
+                straight_of(self.side, name, is_above, self.unit).unwrap_or(0)
             })
             .collect::<Vec<_>>();
         let find = |chosen: &[usize]| {
@@ -1152,8 +1160,39 @@ impl Bench<'_> {
                     side.filter(fits)
                 })
             });
-        let main = if other_side.is_some() { main } else { all };
-        let main_side = (!main.is_empty()).then(|| self.lay(&main, is_above, window, cx));
+        let labels = if other_side.is_some() { &main } else { &all };
+        let main_side = (!labels.is_empty()).then(|| self.lay(labels, is_above, window, cx));
+
+        // Two lines of long names can run off the page even on the deeper side. Share the
+        // names that have a straight way out on either side, leaving fractions as they are.
+        let depth = if is_above { over } else { under };
+        if main_side
+            .as_ref()
+            .is_some_and(|side| side.reach + 6. * unit > depth)
+            && other.len() < all.len() / 2
+        {
+            let initial = other.len();
+            let mut across = other;
+            let mut here = Vec::new();
+            for label in main {
+                if across.len() < all.len() / 2
+                    && straight_of(self.side, &parts.labels[label], !is_above, unit).is_some()
+                {
+                    across.push(label);
+                } else {
+                    here.push(label);
+                }
+            }
+            if across.len() > initial {
+                let second = self.lay(&across, !is_above, window, cx);
+                if fits(&second) {
+                    let first = self.lay(&here, is_above, window, cx);
+                    if first.reach + 6. * unit <= depth {
+                        return vec![first, second];
+                    }
+                }
+            }
+        }
         [main_side, other_side].into_iter().flatten().collect()
     }
 
@@ -1170,6 +1209,13 @@ impl Bench<'_> {
         if labels.is_empty() {
             return None;
         }
+        // A value on its own cannot be left out to save room.
+        for &label in labels {
+            let words = self.words.get(&self.parts.labels[label].entry)?;
+            if !has_value && words.means.is_none() && words.sub.is_none() {
+                return None;
+            }
+        }
         let entries = self.parts.labels.iter().map(|label| label.entry);
         let natural = entries
             .map(|entry| {
@@ -1179,6 +1225,13 @@ impl Bench<'_> {
                 })
             })
             .collect::<Vec<_>>();
+        // A single label also has to fit. In two lines it would still be the only one on
+        // the first line, with its words running past both ends of the slot.
+        let gaps = self.room.gap * (labels.len() - 1) as f32;
+        let width = labels.iter().map(|&label| natural[label]).sum::<f32>() + gaps;
+        if width > self.room.edges.1 - self.room.edges.0 {
+            return None;
+        }
         let bench = Bench {
             natural: &natural,
             room: Room {
@@ -1189,8 +1242,7 @@ impl Bench<'_> {
             flat: Some(has_value),
             ..*self
         };
-        let side = bench.lay(labels, is_above, window, cx);
-        (!side.has_two_lines).then_some(side)
+        Some(bench.lay(labels, is_above, window, cx))
     }
 
     /// What steps aside for these names, side by side with them: only what a name, its hairline or
@@ -1458,9 +1510,7 @@ impl Bench<'_> {
                     bounds,
                     form: self
                         .flat
-                        .map_or(Form::Tall(block.heads[slot.line]), |has_value| Form::Flat {
-                            has_value,
-                        }),
+                        .map_or(Form::Tall, |has_value| Form::Flat { has_value }),
                     wires,
                 },
             ));
@@ -1474,6 +1524,37 @@ impl Bench<'_> {
             reach: (far - row_end).abs(),
         }
     }
+}
+
+/// The hairline of each label while a thing is meant: to the place that is meant, where the sign
+/// stands more than once. Only the first lines were laid out together, and another term can
+/// reverse two signs. Then the names keep their colours, but a line that would cross another one
+/// is left out.
+fn lines_of(parts: &Parts, thing: &Thing, labels: &[LaidLabel], unit: f32) -> Vec<Option<usize>> {
+    let mut lines = vec![None; labels.len()];
+    let mut lit: Vec<&Vec<Point<f32>>> = Vec::new();
+    let mut has_other_line = false;
+    for &index in &thing.labels {
+        let Some(label) = labels.get(index) else {
+            continue;
+        };
+        let places = &parts.labels[index].places;
+        let is_meant = |place: usize| places[place].iter().all(|sign| thing.signs.contains(sign));
+        let mut wires = label.wires.iter().enumerate();
+        let Some((line, (_, wire))) = wires.find(|(_, (place, _))| is_meant(*place)) else {
+            continue;
+        };
+        let is_other_line = line > 0;
+        let is_crossed =
+            |other: &&Vec<Point<f32>>| !ways::are_apart(wire, other, ways::APART * unit);
+        if (is_other_line || has_other_line) && lit.iter().any(is_crossed) {
+            continue;
+        }
+        has_other_line |= is_other_line;
+        lit.push(wire);
+        lines[index] = Some(line);
+    }
+    lines
 }
 
 impl Laid {
@@ -1522,7 +1603,7 @@ impl Laid {
             .iter()
             .map(|one| {
                 words.get(&one.entry).map_or(0., |words| {
-                    let element = label(words, look, None, Some(px(0.)), window, cx);
+                    let element = label(words, look, None, window, cx);
                     (measure(element, None, window, cx).width.as_f32() * scale).ceil() + 1.
                 })
             })
@@ -1623,6 +1704,10 @@ impl Laid {
             laid[index] = Some(label);
         }
         let labels = laid.into_iter().flatten().collect::<Vec<_>>();
+        let things = parts.things.iter();
+        let lines = things
+            .map(|thing| lines_of(&parts, thing, &labels, unit))
+            .collect();
         let targets = targets(side, &parts, &labels, 4. * unit);
         let pieces = pieces(side, &parts);
         let entries = parts.labels.iter().map(|label| label.entry);
@@ -1632,6 +1717,7 @@ impl Laid {
         Self {
             parts,
             labels,
+            lines,
             sides,
             row,
             targets,
@@ -1789,15 +1875,17 @@ impl Laid {
     pub(crate) fn wires(&self, t: f32, is_still: bool, light: Light, inks: Inks) -> Vec<Stroke> {
         let mut strokes = Vec::new();
         let colours = self.colours(inks.paper);
-        let meant = light.lit.and_then(|lit| self.parts.things.get(lit));
+        // What is meant, then what was before: that fades with the lines that it had.
+        let things = light.lit.map(|lit| [Some(lit), light.before]);
+        let things = things.into_iter().flatten().flatten();
+        let things = things.filter(|thing| *thing < self.lines.len());
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
-            // To the place that is meant, where the sign stands more than once.
-            let places = &self.parts.labels[index].places;
-            let wire = match meant.filter(|thing| thing.labels.contains(&index)) {
-                Some(thing) => label.wires.iter().find(|(place, _)| {
-                    places[*place].iter().all(|sign| thing.signs.contains(sign))
-                }),
+            let wire = match things
+                .clone()
+                .find(|thing| self.parts.things[*thing].labels.contains(&index))
+            {
+                Some(thing) => self.lines[thing][index].and_then(|line| label.wires.get(line)),
                 None => label.wires.first(),
             };
             let (Some((_, wire)), Some(colour)) = (wire, colours.get(index)) else {
@@ -1862,9 +1950,7 @@ impl Laid {
                 };
                 let width = bounds.size.width;
                 let element = match laid.form {
-                    Form::Tall(value_at) => {
-                        label(words, look, Some(width), Some(value_at), window, cx)
-                    }
+                    Form::Tall => label(words, look, Some(width), window, cx),
                     Form::Flat { has_value } => {
                         flat_label(words, look, has_value, window, cx).w(width)
                     }

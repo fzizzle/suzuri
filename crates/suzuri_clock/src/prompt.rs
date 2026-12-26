@@ -212,6 +212,7 @@ impl Render for Prompt {
         );
         v_flex()
             .debug_selector(|| PROMPT.into())
+            .key_context("StudyDraft")
             .relative()
             .mt(lowered)
             .child(measure.absolute().inset_0())

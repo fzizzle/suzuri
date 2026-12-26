@@ -72,6 +72,7 @@ pub struct MarkdownPreviewView {
     workspace: WeakEntity<Workspace>,
     self_handle: WeakEntity<Self>,
     active_editor: Option<EditorState>,
+    covered: bool,
     focus_handle: FocusHandle,
     markdown: Entity<Markdown>,
     _markdown_subscription: Subscription,
@@ -405,6 +406,7 @@ impl MarkdownPreviewView {
             });
             let mut this = Self {
                 active_editor: None,
+                covered: false,
                 focus_handle: cx.focus_handle(),
                 workspace: workspace.clone(),
                 self_handle: cx.weak_entity(),
@@ -431,6 +433,18 @@ impl MarkdownPreviewView {
                 nav_history: None,
             };
 
+            cx.observe_global_in::<markdown_live_preview::NoteCovers>(
+                window,
+                |this: &mut Self, window, cx| {
+                    let covered = this.active_editor.as_ref().is_some_and(|active| {
+                        markdown_live_preview::note_is_covered(active.editor.read(cx), cx)
+                    });
+                    if covered != this.covered {
+                        this.update_markdown_from_active_editor(false, false, window, cx);
+                    }
+                },
+            )
+            .detach();
             this.set_editor(active_editor, window, cx);
 
             match mode {
@@ -653,6 +667,17 @@ impl MarkdownPreviewView {
         cx: &mut Context<Self>,
     ) {
         if let Some(state) = &self.active_editor {
+            self.covered = markdown_live_preview::note_is_covered(state.editor.read(cx), cx);
+            if self.covered {
+                self.pending_update_task = None;
+                self.hovered_url = None;
+                self.markdown.update(cx, |markdown, cx| {
+                    markdown.reset(SharedString::default(), cx)
+                });
+                cx.emit(SearchEvent::MatchesInvalidated);
+                cx.notify();
+                return;
+            }
             // if there is already a task to update the ui and the current task is also debounced (not high priority), do nothing
             if wait_for_debounce && self.pending_update_task.is_some() {
                 return;
@@ -1906,6 +1931,17 @@ impl Item for MarkdownPreviewView {
 
 impl Render for MarkdownPreviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A reparse keeps the previous text on screen until it finishes.
+        if self.covered {
+            return div()
+                .track_focus(&self.focus_handle(cx))
+                .key_context("MarkdownPreview")
+                .on_action(cx.listener(MarkdownPreviewView::close_and_return_to_editor))
+                .size_full()
+                .p_4()
+                .child("Part of this note is covered.")
+                .into_any_element();
+        }
         let theme = self.resolve_preview_theme(cx);
         let bg_color = theme.colors().editor_background;
         let preview_font_size = ThemeSettings::get_global(cx).markdown_preview_font_size(cx);
@@ -2030,6 +2066,7 @@ impl Render for MarkdownPreviewView {
                         .child(LinkPreview::new(hovered_url.as_ref(), cx)),
                 )
             })
+            .into_any_element()
     }
 }
 
@@ -2363,6 +2400,77 @@ mod tests {
     };
 
     use super::{MarkdownPreviewView, open_preview_url, reset_persisted_font_size};
+
+    #[gpui::test]
+    async fn preview_tab_waits_for_the_cover_to_lift(cx: &mut TestAppContext) {
+        let (project, _, window) =
+            markdown_workspace(cx, json!({"rod.md": "# Rod\n\nA walrus answer.\n"}), false).await;
+        cx.update(markdown_live_preview::init);
+        let item = open_project_file(cx, &project, &window, "rod.md", None, true).await;
+        let note = cx.update(|cx| item.act_as::<Editor>(cx).expect("note"));
+        let preview = open_preview_for_active_editor(cx, &window);
+        let shows_answer = |cx: &mut TestAppContext| {
+            cx.executor().run_until_parked();
+            preview.read_with(cx, |preview, cx| {
+                preview.markdown.read(cx).source().contains("walrus")
+            })
+        };
+        assert!(shows_answer(cx));
+        window
+            .update(cx, |_, window, cx| {
+                note.update(cx, |note, cx| {
+                    let text = note.buffer().read(cx).snapshot(cx);
+                    let from = text.anchor_before(editor::MultiBufferOffset(0));
+                    markdown_live_preview::lay_sheet(note, from, window, cx);
+                    assert!(markdown_live_preview::sheet_is_laid(note));
+                });
+            })
+            .expect("window");
+        assert!(!shows_answer(cx));
+        window
+            .update(cx, |_, window, cx| {
+                note.update(cx, |note, cx| {
+                    markdown_live_preview::lift_sheet(note, window, cx)
+                });
+            })
+            .expect("window");
+        assert!(shows_answer(cx));
+    }
+
+    #[gpui::test]
+    async fn preview_recovers_when_its_covered_editor_closes(cx: &mut TestAppContext) {
+        let (project, _, window) =
+            markdown_workspace(cx, json!({"rod.md": "# Rod\n\nA walrus answer.\n"}), false).await;
+        cx.update(markdown_live_preview::init);
+        let item = open_project_file(cx, &project, &window, "rod.md", None, true).await;
+        let note = cx.update(|cx| item.act_as::<Editor>(cx).expect("note"));
+        let preview = open_preview_for_active_editor(cx, &window);
+        window
+            .update(cx, |_, window, cx| {
+                note.update(cx, |note, cx| {
+                    let text = note.buffer().read(cx).snapshot(cx);
+                    let from = text.anchor_before(editor::MultiBufferOffset(0));
+                    markdown_live_preview::lay_sheet(note, from, window, cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert!(preview.read_with(cx, |view, _| view.covered));
+        let close = window
+            .update(cx, |root, window, cx| {
+                root.workspace().update(cx, |workspace, cx| {
+                    workspace.active_pane().update(cx, |pane, cx| {
+                        pane.close_item_by_id(note.entity_id(), SaveIntent::Skip, window, cx)
+                    })
+                })
+            })
+            .expect("window");
+        close.await.expect("closed");
+        cx.run_until_parked();
+        assert!(preview.read_with(cx, |view, cx| {
+            view.markdown.read(cx).source().contains("walrus")
+        }));
+    }
 
     #[gpui::test]
     async fn preview_tab_tooltip_matches_source_file_path(cx: &mut TestAppContext) {

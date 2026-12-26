@@ -104,3 +104,50 @@ async fn is_there(
     let found = project.read_with(cx, |project, cx| project.resolve_abs_path(&path, cx));
     Some(if found.await?.is_dir() { Folder } else { File })
 }
+
+/// The file picker asks about replacing the file on disk. A page may have words
+/// that have never reached it, including in another pane.
+pub(crate) async fn keep_destination(
+    item: &dyn ItemHandle,
+    project: &Entity<Project>,
+    path: &ProjectPath,
+    cx: &mut AsyncWindowContext,
+) -> Result<Option<(Entity<language::Buffer>, clock::Global)>> {
+    let Some(buffer) = project.read_with(cx, |project, cx| {
+        let buffer = project.get_open_buffer(path, cx)?;
+        (!item
+            .project_item_model_ids(cx)
+            .contains(&buffer.entity_id()))
+        .then_some(buffer)
+    }) else {
+        return Ok(None);
+    };
+    let (version, unsaved) = buffer.read_with(cx, |buffer, cx| {
+        let unsaved = buffer
+            .is_dirty()
+            .then(|| (buffer.text(), suzuri_kept::KeptVersions::store(cx)));
+        (buffer.version(), unsaved)
+    });
+    if let Some((text, store)) = unsaved {
+        let path = project.read_with(cx, |project, cx| project.absolute_path(path, cx));
+        let Some((path, (store, fs))) = path.filter(|path| suzuri_kept::is_note(path)).zip(store)
+        else {
+            anyhow::bail!("Save the other open file first or choose another name.");
+        };
+        let kept = store
+            .keep(
+                fs.as_ref(),
+                &path,
+                text.as_bytes(),
+                None,
+                suzuri_kept::Why::NotOpened,
+            )
+            .await?;
+        cx.update(|_, cx| suzuri_kept::KeptVersions::tell(kept, cx))?;
+        anyhow::ensure!(
+            buffer.read_with(cx, |buffer, _| buffer.version() == version),
+            "The other note has changed. Save it first or choose another name."
+        );
+    }
+    Ok(Some((buffer, version)))
+}

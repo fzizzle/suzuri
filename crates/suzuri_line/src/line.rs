@@ -464,7 +464,7 @@ impl TheLine {
         self.wish = Some(ShownWish {
             wish: read.wish,
             rest: read.rest,
-            nothing: wishes::hindrance(read.wish.deed, note.as_ref(), window, cx),
+            nothing: wishes::hindrance(read.wish.deed, window, cx),
         });
         if wishes::is_quick(read.wish.deed) {
             self.grant(window, cx);
@@ -1809,7 +1809,12 @@ impl TheLine {
             });
         div()
             .debug_selector(|| QUESTION.into())
-            .key_context("TheLine")
+            // The same key closes an empty line. Once there are words, keep them until Escape.
+            .key_context(if self.input.read(cx).is_empty(cx) {
+                "TheLine"
+            } else {
+                "TheLine StudyDraft"
+            })
             .relative()
             .occlude()
             .w(column.width)
@@ -2413,6 +2418,10 @@ fn notes_kept_off(cx: &mut App) -> KeptOff {
     for note in note_editors(cx) {
         if is_partly_off_page(note.read(cx)) || under_sheet(&note, cx).is_some() {
             if let Some(path) = path_of(&note, cx) {
+                let project = note.read(cx).project();
+                kept_off
+                    .paths
+                    .insert(markdown_live_preview::note_path(&path, project, cx).into());
                 kept_off.paths.insert(path);
             } else if let Some(buffer) = note.read(cx).buffer().read(cx).as_singleton()
                 && buffer.read(cx).file().is_none()
@@ -2421,6 +2430,7 @@ fn notes_kept_off(cx: &mut App) -> KeptOff {
             }
         }
     }
+    crate::reader::include_other_names(&mut kept_off.paths, cx);
     kept_off
 }
 

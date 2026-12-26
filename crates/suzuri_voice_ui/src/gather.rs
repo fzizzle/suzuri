@@ -42,18 +42,75 @@ pub struct NoteView {
     pub situation: Situation,
 }
 
+// A sheet in an already open column can stand higher than this one.
+pub(crate) fn sheet_row(editor: &Editor, cx: &mut Context<Editor>) -> Option<u32> {
+    let mut edge = covered_from(editor, cx).map(|start| start.row);
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return edge;
+    };
+    for other in note_editors(cx) {
+        if other.entity_id() != cx.entity_id()
+            && markdown_live_preview::sheet_is_laid(other.read(cx))
+            && other.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
+            && let Some(from) = other.update(cx, |other, cx| covered_from(other, cx))
+        {
+            edge = Some(edge.map_or(from.row, |row| row.min(from.row)));
+        }
+    }
+    edge
+}
+
+// A caption can begin above the sheet and have its first words below
+// it. Do not let shortening a link lift these words onto a visible line.
+fn changes_above_sheet(text: &str, edge: Option<u32>) -> Vec<outgoing::Change> {
+    let mut changes = outgoing::talk_changes(text);
+    if let Some(row) = edge {
+        let start = line_start(text, row);
+        for (range, instead) in &mut changes {
+            if range.start < start && start < range.end {
+                instead.clear();
+            }
+        }
+    }
+    changes
+}
+
+fn line_start(text: &str, row: u32) -> usize {
+    text.split_inclusive('\n')
+        .take(row as usize)
+        .map(str::len)
+        .sum()
+}
+
+pub(crate) fn for_talk(text: &str, edge: Option<u32>) -> String {
+    let changes = changes_above_sheet(text, edge);
+    above_sheet(outgoing::keeping_lines(text, &changes), edge)
+}
+
+/// A covered formula may start partway through a line. Leave the entire
+/// line out, and give the partner a place for the cover instruction.
+fn above_sheet(mut text: String, edge: Option<u32>) -> String {
+    if let Some(row) = edge {
+        let start = line_start(&text, row);
+        text.truncate(start);
+        text.push_str("[Covered]");
+    }
+    text
+}
+
 /// Copies the whole text, so only for a question.
 pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Editor>) -> NoteView {
-    let covered_from = covered_from(editor, cx).map(|start| start.row);
+    let covered_from = sheet_row(editor, cx);
     let kept_from_view = rows_kept_from_view(editor, cx.entity_id(), cx);
     let text = editor.buffer().read(cx).snapshot(cx).text();
-    let changes = outgoing::talk_changes(&text);
+    let changes = changes_above_sheet(&text, covered_from);
     NoteView {
-        text: outgoing::keeping_lines(&text, &changes),
+        text: above_sheet(outgoing::keeping_lines(&text, &changes), covered_from),
         situation: Situation {
             on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,
-            selected: selected(editor, &text, &changes, cx),
+            selected: selected(editor, &text, &changes, cx)
+                .filter(|selection| covered_from.is_none_or(|from| *selection.rows.end() < from)),
             covered_from,
             kept_from_view,
         },
@@ -108,11 +165,11 @@ fn rows_kept_in(editor: &Editor, cx: &App) -> Vec<Rows> {
 /// The open note with its figures and the notes it links to. Files are found the
 /// way a click finds them.
 pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
-    let (text, on_screen) = editor.update(cx, |editor, cx| {
+    let (text, on_screen, covered) = editor.update(cx, |editor, cx| {
         let text = editor.buffer().read(cx).snapshot(cx).text();
-        let covered = covered_from(editor, cx).map(|start| start.row);
+        let covered = sheet_row(editor, cx);
         let kept = rows_kept_from_view(editor, cx.entity_id(), cx);
-        (text, rows_on_screen(editor, covered, &kept, cx))
+        (text, rows_on_screen(editor, covered, &kept, cx), covered)
     });
     let (title, own_path, fs) = {
         let editor = editor.read(cx);
@@ -131,8 +188,8 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
     cx.spawn(async move |cx| {
         let (text, found) = cx
             .background_spawn(async move {
-                let found = scan(&outgoing::for_local_lookup(&text));
-                (outgoing::for_talk(&text), found)
+                let found = scan(&above_sheet(outgoing::for_local_lookup(&text), covered));
+                (for_talk(&text, covered), found)
             })
             .await;
 
@@ -213,7 +270,9 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
         let linked = match fs.filter(|_| !linked.is_empty()) {
             Some(fs) => {
                 let edits = cx.update(|cx| unsaved_notes(cx));
-                cx.background_spawn(async move { read_notes(linked, own_path, fs, edits).await })
+                let mut skip = cx.update(|cx| covered_paths(cx));
+                skip.extend(own_path);
+                cx.background_spawn(async move { read_notes(linked, skip, fs, edits).await })
                     .await
             }
             None => Vec::new(),
@@ -261,10 +320,28 @@ fn unsaved_notes(cx: &App) -> Vec<(PathBuf, language::BufferSnapshot)> {
         .collect()
 }
 
+/// A link must not restore a note that a sheet hides. Resolve aliases
+/// together with the other paths, off the drawing thread.
+pub(crate) fn covered_paths(cx: &App) -> HashSet<PathBuf> {
+    note_editors(cx)
+        .into_iter()
+        .filter_map(|note| {
+            let editor = note.read(cx);
+            if !markdown_live_preview::is_partly_off_page(editor)
+                && !markdown_live_preview::sheet_is_laid(editor)
+            {
+                return None;
+            }
+            let buffer = editor.buffer().read(cx).as_singleton()?;
+            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+        })
+        .collect()
+}
+
 /// In the order given, each once and without the open note.
 async fn read_notes(
     paths: Vec<PathBuf>,
-    own_path: Option<PathBuf>,
+    skip: HashSet<PathBuf>,
     fs: Arc<dyn Fs>,
     edits: Vec<(PathBuf, language::BufferSnapshot)>,
 ) -> Vec<OtherNote> {
@@ -278,7 +355,7 @@ async fn read_notes(
             .or_insert(Some(snapshot));
     }
     let mut seen = HashSet::default();
-    if let Some(own_path) = own_path {
+    for own_path in skip {
         // A new note has a path before it has a file.
         seen.insert(fs.canonicalize(&own_path).await.unwrap_or(own_path));
     }
@@ -1245,6 +1322,61 @@ mod tests {
                 |part| matches!(part,MessagePart::Text(text) if text.contains("Covered: line 3."))
             ),
             "{sent:?}"
+        );
+    }
+
+    #[gpui::test]
+    async fn privacy_of_a_caption_crossing_the_sheet(cx: &mut TestAppContext) {
+        let note = "# Beam [\nSecret](Method.md)\n\nEnd.";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        vault.cx.dispatch_action(ToggleSheet);
+        vault.draw();
+        let now = vault.view();
+        assert_eq!(now.situation.covered_from, Some(1));
+        let source = vault.gather().await;
+        assert!(!source.text.contains("Secret"), "{}", source.text);
+        assert!(!now.text.contains("Secret"), "{}", now.text);
+    }
+
+    #[gpui::test]
+    async fn privacy_of_a_link_under_a_sheet(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", b"[[Method]]"),
+                ("Method.md", b"Visible\n\nSecret answer."),
+            ],
+            "Method.md",
+        )
+        .await;
+        let method = vault.note.clone();
+        vault.note = vault
+            .workspace
+            .update_in(vault.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    vault.folder.join("Beam.md"),
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("open the first note")
+            .downcast::<Editor>()
+            .expect("a note");
+        method.update_in(vault.cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let start = text.text().find("Visible").expect("the first line");
+            let anchor = text.anchor_before(multi_buffer::MultiBufferOffset(start));
+            markdown_live_preview::lay_sheet(note, anchor, window, cx);
+            assert!(covered_from(note, cx).is_some());
+        });
+        let source = vault.gather().await;
+        assert!(
+            source
+                .linked
+                .iter()
+                .all(|note| !note.text.contains("Secret"))
         );
     }
 }

@@ -1,5 +1,7 @@
 //! What is asked in a note, and what its keys do.
 
+mod sheet;
+
 use std::{
     any::Any,
     cell::Cell,
@@ -22,7 +24,7 @@ use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
     choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page, has_page_layer,
-    is_note_partly_off_page, layer_takes_click, light_formulas, ranges_kept_from_view,
+    layer_takes_click, light_formulas, ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -226,6 +228,7 @@ pub(crate) enum Stage {
     Offered,
     /// The chat can use the project folder. Enter opens it with this prior answer.
     Chat(Option<String>),
+    UnderSheet,
     /// The agent is asked.
     Waiting,
     Agent(AgentAnswer),
@@ -331,6 +334,8 @@ pub(crate) struct Question {
     /// How far from there it stands since something else was in its place.
     pub aside: Cell<Pixels>,
     pub typed: String,
+    undo: Vec<String>,
+    redo: Vec<String>,
     /// Why the row follows from the one above, and not what a sign is.
     pub is_about_row: bool,
     /// The signs of the line, each once.
@@ -391,6 +396,7 @@ pub(crate) struct NoteAsked {
     /// One that is closed, while it fades.
     pub going: Option<(Question, Task<()>)>,
     pub kept: Vec<KeptLine>,
+    edge: Option<usize>,
     is_reading: bool,
     is_hung: bool,
     asking: Option<Task<()>>,
@@ -453,7 +459,7 @@ pub(crate) fn lasting(time: Duration, cx: &App) -> Duration {
 
 impl NoteAsked {
     fn new(editor: &Entity<Editor>, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![cx.subscribe(editor, |note, _, event: &EditorEvent, cx| {
+        let mut subscriptions = vec![cx.subscribe(editor, |note, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
                 if let Some(question) = &mut note.question {
                     question.is_stale = true;
@@ -466,6 +472,7 @@ impl NoteAsked {
                 note.find_kept(cx);
             }
         })];
+        subscriptions.push(cx.observe(editor, |note, editor, cx| note.follow_sheet(&editor, cx)));
         cx.on_release(|note, cx| note.throw_away(cx)).detach();
         Self {
             editor: editor.downgrade(),
@@ -475,6 +482,7 @@ impl NoteAsked {
             question: None,
             going: None,
             kept: Vec::new(),
+            edge: None,
             is_reading: false,
             is_hung: false,
             asking: None,
@@ -499,6 +507,9 @@ impl NoteAsked {
     }
 
     fn set_reading(&mut self, is_reading: bool, cx: &mut Context<Self>) {
+        if is_reading && let Some(editor) = self.editor.upgrade() {
+            self.follow_sheet(&editor, cx);
+        }
         self.is_reading = is_reading;
         if !is_reading {
             self.question = None;
@@ -511,8 +522,9 @@ impl NoteAsked {
     /// An answer quotes the note, so while a part of it is kept from the reader, as during an
     /// exam, nothing is asked and nothing that was kept is shown.
     pub(crate) fn is_kept_from_view(&self, cx: &App) -> bool {
-        let editor = self.editor.upgrade();
-        editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+        self.editor
+            .upgrade()
+            .is_none_or(|editor| suzuri_study::help_is_blocked(&editor, cx))
     }
 
     // --- The question ---
@@ -530,7 +542,7 @@ impl NoteAsked {
             && question.visit.is_none()
             && !question.is_stale
         {
-            question.start_again(String::new());
+            question.clear_field();
             self.changed(cx);
             return;
         }
@@ -650,6 +662,8 @@ impl NoteAsked {
             y,
             aside: Cell::new(px(0.)),
             typed: String::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
             is_about_row: false,
             signs: Vec::new(),
             turned: None,
@@ -845,7 +859,7 @@ impl NoteAsked {
             Some(shown) => (shown as isize + by).rem_euclid(count),
             None => 0,
         };
-        question.start_again(String::new());
+        question.clear_field();
         question.turned = Some(next as usize);
         self.changed(cx);
     }
@@ -939,7 +953,7 @@ impl NoteAsked {
                 let answer = answer.clone();
                 self.keep_answer(&answer, window, cx);
             }
-            Stage::Waiting | Stage::Unsure => {}
+            Stage::Waiting | Stage::Unsure | Stage::UnderSheet => {}
         }
     }
 
@@ -966,14 +980,19 @@ impl NoteAsked {
         let at = question.line.as_ref().map_or(0, |line| line.at);
         let can_ask = answerer(editor.read(cx), cx).is_some();
         let offer = if can_ask { THEN_ENTER_ASKS } else { "" };
-        let reply = match &sign {
-            Some(sign) => reading.answer(sign, at),
-            None => {
+        let reply = match (&sign, self.edge) {
+            (Some(sign), Some(from)) => reading.above_sheet(sign, at, from),
+            (Some(sign), None) => Some(reading.answer(sign, at)),
+            (None, edge) => {
                 let kept = reading.kept(&signs::key(&question.typed), at);
-                kept.map_or(Reply::Silent, |entry| Reply::Kept(entry.clone()))
+                let reply = kept.map_or(Reply::Silent, |entry| Reply::Kept(entry.clone()));
+                (!edge.is_some_and(|from| reading.under_sheet(&reply, from))).then_some(reply)
             }
         };
         question.asked = sign;
+        let Some(reply) = reply else {
+            return self.under_sheet(cx);
+        };
         if let Reply::Kept(entry) = &reply {
             self.show_agent(entry.clone().into(), cx);
             return;
@@ -1057,6 +1076,15 @@ impl NoteAsked {
     }
 
     fn show_agent(&mut self, answer: AgentAnswer, cx: &mut Context<Self>) {
+        if let Some(from) = self.edge
+            && let Some(reading) = self
+                .question
+                .as_ref()
+                .and_then(|question| question.reading.as_ref())
+            && suzuri_study::SheetWords::new(&reading.text, from).hides(&answer.text)
+        {
+            return self.under_sheet(cx);
+        }
         let (words, line) = (answer.text.clone(), answer.line(self.has_chat(cx)));
         self.show(Stage::Agent(answer), words, Some(line), cx);
     }
@@ -1216,6 +1244,26 @@ impl NoteAsked {
         });
     }
 
+    /// The note has an undo history of its own. Leave it alone even at either end.
+    pub(crate) fn undo_typing(&mut self, again: bool, cx: &mut Context<Self>) {
+        let Some(question) = &mut self.question else {
+            return;
+        };
+        if question.visit.is_some() || question.is_aside() {
+            return;
+        }
+        let (from, to) = if again {
+            (&mut question.redo, &mut question.undo)
+        } else {
+            (&mut question.undo, &mut question.redo)
+        };
+        if let Some(typed) = from.pop() {
+            to.push(std::mem::take(&mut question.typed));
+            question.start_again(typed);
+            self.changed(cx);
+        }
+    }
+
     pub(crate) fn erase(&mut self, cx: &mut Context<Self>) {
         let Some(question) = &mut self.question else {
             return;
@@ -1224,7 +1272,10 @@ impl NoteAsked {
             return;
         }
         if question.stage == Stage::Asking {
-            question.typed.pop();
+            if !question.typed.is_empty() {
+                question.before_typing();
+                question.typed.pop();
+            }
             question.turned = None;
         } else {
             let typed = std::mem::take(&mut question.typed);
@@ -1244,6 +1295,7 @@ impl NoteAsked {
         if text.trim().is_empty() || question.visit.is_some() || question.is_aside() {
             return;
         }
+        question.before_typing();
         if question.stage == Stage::Asking {
             question.is_about_row = false;
             question.typed.push_str(&text);
@@ -1267,6 +1319,7 @@ impl NoteAsked {
         }
         if question.is_typed() {
             if !question.typed.ends_with(' ') {
+                question.before_typing();
                 question.typed.push(' ');
                 self.changed(cx);
             }
@@ -1506,6 +1559,10 @@ impl NoteAsked {
             let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
             let is_first = before.is_empty() && self.steps.is_empty();
             for kept in footnote::kept(&snapshot.text()) {
+                // Its row counts. What it says is at the end of the note, like every footnote.
+                if self.edge.is_some_and(|from| kept.at >= from) {
+                    continue;
+                }
                 let known = before.iter().position(|line| {
                     line.kept.name == kept.name
                         && line.kept.tex == kept.tex
@@ -1896,6 +1953,18 @@ pub(crate) fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
 }
 
 impl Question {
+    fn before_typing(&mut self) {
+        self.undo.push(self.typed.clone());
+        self.redo.clear();
+    }
+
+    fn clear_field(&mut self) {
+        if !self.typed.is_empty() {
+            self.before_typing();
+        }
+        self.start_again(String::new());
+    }
+
     /// Another sign at the same line.
     fn start_again(&mut self, typed: String) {
         self.typed = typed;
@@ -2004,7 +2073,7 @@ impl Question {
     }
 
     /// Whether the reader is writing what to ask about.
-    fn is_typed(&self) -> bool {
+    pub(crate) fn is_typed(&self) -> bool {
         self.stage == Stage::Asking && !self.typed.is_empty()
     }
 

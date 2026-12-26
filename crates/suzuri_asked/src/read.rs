@@ -223,7 +223,7 @@ impl Reading {
 
     /// What can be said of a sign that is asked about at a place in the note.
     pub fn answer(&self, sign: &Sign, at: usize) -> Reply {
-        let reply = self.says(sign, at);
+        let reply = self.says(sign, at, self.text.len());
         if !matches!(reply, Reply::Says(_))
             && let Some(entry) = self.kept(&sign.key, at)
         {
@@ -280,6 +280,42 @@ impl Reading {
             .flatten()
     }
 
+    /// A disagreement further down must not hide an answer the reader can still see.
+    pub fn above_sheet(&self, sign: &Sign, at: usize, from: usize) -> Option<Reply> {
+        let reply = self.says(sign, at, from);
+        if matches!(reply, Reply::Says(_) | Reply::Elsewhere(_)) {
+            return Some(reply);
+        }
+        let reply = self.answer(sign, at);
+        if self.under_sheet(&reply, from)
+            || matches!(reply, Reply::Silent | Reply::General(_))
+                && self
+                    .said
+                    .iter()
+                    .any(|said| said.key == sign.key && said.range.end > from)
+        {
+            return None;
+        }
+        Some(reply)
+    }
+
+    pub fn under_sheet(&self, reply: &Reply, from: usize) -> bool {
+        match reply {
+            Reply::Elsewhere(range) => range.end > from,
+            Reply::Says(answer) => match &answer.place {
+                Some(range) => range.end > from,
+                None => suzuri_study::SheetWords::new(&self.text, from).hides(&answer.words),
+            },
+            Reply::Kept(entry) => {
+                let words = suzuri_study::SheetWords::new(&self.text, from);
+                words.hides(&entry.row)
+                    || words.hides(&entry.says)
+                    || entry.name.as_deref().is_some_and(|name| words.hides(name))
+            }
+            Reply::Silent | Reply::General(_) => false,
+        }
+    }
+
     /// Why the row at a place follows, if the agent said it and it was kept.
     pub fn reason_at(&self, at: usize) -> Option<&KeptReason> {
         let row = self.row_at(at)?.place();
@@ -315,19 +351,31 @@ impl Reading {
             .cloned()
     }
 
-    fn says(&self, sign: &Sign, at: usize) -> Reply {
-        let from_list = |entry: usize| {
-            let words = self.study.names[entry].means.clone();
-            Reply::Says(Answer {
-                tex: sign.tex.clone(),
-                place: self.find_words(&words),
-                words,
+    fn says(&self, sign: &Sign, at: usize, end: usize) -> Reply {
+        let sheet = (end < self.text.len()).then(|| suzuri_study::SheetWords::new(&self.text, end));
+        let visible = |entry: usize| {
+            let name = &self.study.names[entry];
+            let is_hidden = sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.hides_meaning(&name.written, &name.means));
+            (!is_hidden).then(|| {
+                Reply::Says(Answer {
+                    tex: sign.tex.clone(),
+                    // Nobody is led under the sheet.
+                    place: self
+                        .find_words(&name.means)
+                        .filter(|place| place.end <= end),
+                    words: name.means.clone(),
+                })
             })
         };
-        if let Some(entry) = sign.entry {
-            return from_list(entry);
+        if let Some(answer) = sign.entry.and_then(visible) {
+            return answer;
         }
-        let of_sign = self.said.iter().filter(|said| said.key == sign.key);
+        let of_sign = self
+            .said
+            .iter()
+            .filter(|said| said.key == sign.key && said.range.end <= end);
         let (here, elsewhere): (Vec<_>, Vec<_>) =
             of_sign.partition(|said| self.parts.is_about(said.range.start, at));
         let agree = |said: &[&Said]| {
@@ -345,10 +393,16 @@ impl Reading {
             let all = here.iter().chain(&elsewhere).copied().collect::<Vec<_>>();
             !agree(&all)
         };
-        match (self.named.get(&sign.key), here.first()) {
-            // The list knows one meaning, but the note has more than one.
-            (Some(Some(entry)), _) if !has_two_meanings => from_list(*entry),
-            (_, Some(said)) if agree(&here) && !self.is_contested(said, at) => quote(said),
+        // The list knows one meaning, but the note may have more than one.
+        let named = self.named.get(&sign.key);
+        if !has_two_meanings
+            && let Some(Some(entry)) = named
+            && let Some(answer) = visible(*entry)
+        {
+            return answer;
+        }
+        match (named, here.first()) {
+            (_, Some(said)) if agree(&here) && !self.is_contested(said, at, end) => quote(said),
             (None, None) if !elsewhere.is_empty() && agree(&elsewhere) => {
                 Reply::Elsewhere(elsewhere[0].range.clone())
             }
@@ -358,11 +412,15 @@ impl Reading {
 
     /// Whether the note seems to use the sign for something else as well, where it
     /// speaks of `at`.
-    fn is_contested(&self, said: &Said, at: usize) -> bool {
+    fn is_contested(&self, said: &Said, at: usize, end: usize) -> bool {
         let meaning = meaning(&said.words);
         self.hinted
             .iter()
-            .filter(|hint| hint.key == said.key && self.parts.is_about(hint.range.start, at))
+            .filter(|hint| {
+                hint.key == said.key
+                    && hint.range.end <= end
+                    && self.parts.is_about(hint.range.start, at)
+            })
             .any(|hint| {
                 let other = self::meaning(&hint.words);
                 !meaning.starts_with(&other) && !other.starts_with(&meaning)
@@ -427,7 +485,11 @@ impl Reading {
     }
 
     /// Only definitions of signs visible on the page belong in the question.
-    pub fn names_list(&self, visible: impl Fn(&Range<usize>) -> bool) -> String {
+    pub fn names_list(
+        &self,
+        covered: &[Range<usize>],
+        visible: impl Fn(&Range<usize>) -> bool,
+    ) -> String {
         if self.study.names.is_empty() {
             return String::new();
         }
@@ -438,8 +500,14 @@ impl Reading {
             .filter(|sign| visible(&sign.range))
             .map(|sign| sign.key.as_str())
             .collect::<std::collections::HashSet<_>>();
+        let sheet = covered
+            .iter()
+            .map(|range| range.start)
+            .min()
+            .map(|from| suzuri_study::SheetWords::new(&self.text, from));
         let names = self.study.names.iter();
         names
+            .filter(|name| !sheet.as_ref().is_some_and(|sheet| sheet.hides(&name.means)))
             .filter(|name| {
                 !name.written.starts_with('@')
                     && !name.means.is_empty()

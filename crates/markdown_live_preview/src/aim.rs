@@ -200,8 +200,19 @@ impl PressedSign {
         cell_math_ranges(cell)
             .into_iter()
             .map(|(_, source)| source)
-            .filter(|source| cell.get(source.clone()) == Some(self.source.as_ref()))
+            .filter(|source| cell[source.clone()].replace(r"\|", "|") == self.source.as_ref())
             .nth(self.index)
-            .map(|source| source.start + self.offset)
+            .map(|source| {
+                // A table escape takes a byte in the note but none in the drawing.
+                // The left side of a bar still belongs before its backslash.
+                let mut offset = self.offset;
+                for (escape, _) in cell[source.clone()].match_indices(r"\|") {
+                    if escape >= offset {
+                        break;
+                    }
+                    offset += 1;
+                }
+                source.start + offset
+            })
     }
 }

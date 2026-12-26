@@ -204,6 +204,67 @@ async fn no_two_hairlines_of_a_row_touch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn pointing_inside_a_quantity_finds_the_mark_on_that_sign(cx: &mut TestAppContext) {
+    let note = r"$$
+\abs*{\vb*{x}} + \vb a*b = y
+$$
+
+$$
+\SI{3e5}{\square m} = y
+$$
+
+$$
+\numrange{3e2}{5e7} = y
+$$";
+    let file = r#"{"study":1,"list":["x  offset","a  first","b  second","y  result","@start  first digit","m  metre"],"rows":[
+        {"row":"\\SI{@start{3}e5}{\\square m} = y"},
+        {"row":"\\numrange{@start{3}e2}{5e7} = y"}
+    ]}"#;
+    let mut desk = Desk::open(cx, note, Some(file)).await;
+    let mut seen = Vec::new();
+    for (formula, sign) in [(0, "x"), (0, "a*"), (1, "3"), (1, "m}"), (2, "3")] {
+        desk.look_at(formula);
+        let editor = desk.editor.clone();
+        let drawn = desk
+            .cx
+            .update(|_, cx| formulas_on_page(&editor, cx).remove(formula));
+        let at = drawn.source.find(sign).expect("sign in the formula");
+        let place = math_render::sign_places(&drawn.source, math_render::MathStyle::Display)
+            .expect("drawn")
+            .into_iter()
+            .find(|p| p.source == (at..at + 1))
+            .expect("sign drawn");
+        let size = math_render::render_to_svg(
+            &drawn.source,
+            math_render::MathStyle::Display,
+            &math_render::MathTheme::default(),
+        )
+        .expect("drawn");
+        let scale = drawn.picture.size.width / size.width_em;
+        let point = drawn.picture.origin
+            + point(
+                scale * ((place.left_em + place.right_em) / 2.),
+                scale * ((place.top_em + place.bottom_em) / 2.),
+            );
+        desk.cx.simulate_mouse_move(point, None, Modifiers::none());
+        desk.draw();
+        desk.wait(250);
+        seen.push(desk.names());
+        desk.look_away();
+    }
+    assert_eq!(
+        seen,
+        [
+            Some((0, Some(0), 4)),
+            Some((0, Some(1), 4)),
+            Some((1, Some(0), 3)),
+            Some((1, Some(1), 3)),
+            Some((2, Some(0), 2))
+        ]
+    );
+}
+
+#[gpui::test]
 async fn lines_do_not_cross_when_a_sign_stands_twice(cx: &mut TestAppContext) {
     let names = r#"{"study": 1, "list": ["x  a first", "y  a second", "z  a third"], "rows": []}"#;
     // In the second one the line of `x` goes to where it stands last, past that of `y`.
@@ -991,4 +1052,342 @@ async fn near_the_top_names_stand_above_in_one_line(cx: &mut TestAppContext) {
     let names = desk.named_at();
     assert!(names.iter().any(|name| name.size.height > px(40.)));
     desk.look_away();
+}
+
+#[gpui::test]
+async fn shortening_the_window_while_space_is_down_keeps_names_in_sight(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, BEAM, Some(BEAM_NAMES)).await;
+    desk.cx.simulate_resize(size(px(700.), px(1200.)));
+    desk.wait(300);
+    let formula = desk.formula(1);
+    desk.look_at(1);
+    let names = desk.named_at();
+    assert!(names.iter().any(|name| name.top() > formula.bottom()));
+    let foot = formula.bottom() + px(42.);
+    desk.cx.simulate_resize(size(px(700.), foot));
+    desk.wait(300);
+    assert_eq!(desk.names().map(|(at, ..)| at), Some(1));
+    let names = desk.named_at();
+    assert_eq!(names.len(), 3);
+    assert!(
+        names
+            .iter()
+            .all(|name| name.top() >= px(0.) && name.bottom() <= foot),
+        "{foot:?}: {names:?}"
+    );
+    desk.assert_lines_are_clear(1, "after resizing");
+    desk.look_away();
+}
+
+#[gpui::test]
+async fn names_go_with_the_page_even_when_space_is_pressed_again(cx: &mut TestAppContext) {
+    let text = format!("{BEAM}{}", "The rest of the board.\n\n".repeat(1500));
+    let mut desk = Desk::open(cx, &text, Some(BEAM_NAMES)).await;
+    let note = desk.note();
+    let editor = desk.editor.clone();
+    desk.point_at_formula(0);
+    desk.down("space", false);
+    desk.wait(200);
+    desk.wait(220);
+    assert!(desk.names().is_some());
+    desk.up("space");
+    desk.wait(55);
+    desk.down("space", false);
+    desk.wait(700);
+    assert_eq!(desk.named_at().len(), 3);
+    desk.assert_lines_are_clear(0, "opened again");
+    desk.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_scroll_position(point(0., 2.), window, cx);
+        });
+    });
+    desk.wait(300);
+    assert!(desk.scrolled() > 0.);
+    assert!(desk.cx.read(|cx| note.read(cx).holds_nothing()));
+    desk.look_away();
+    desk.look_at(0);
+    assert!(desk.names().is_some());
+    desk.cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(MultiBufferOffset(0)..MultiBufferOffset(0), "More.\n\n")],
+                    None,
+                    cx,
+                )
+            })
+        })
+    });
+    desk.wait(300);
+    assert!(desk.cx.read(|cx| note.read(cx).holds_nothing()));
+    desk.look_away();
+}
+
+#[gpui::test]
+async fn a_sign_in_a_term_means_the_term_even_if_it_was_seen_before(cx: &mut TestAppContext) {
+    let text = "$$\nx + y = x z\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","y  width","z  height","@area  area"],
+        "rows":[{"row":"x + y = @area{x z}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    let mut signs = desk.inks(0);
+    signs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(signs.len(), 6);
+    let scale = desk.cx.update(|window, _| window.scale_factor());
+    for (index, lit) in [(0, 0), (4, 2), (5, 2)] {
+        let at = signs[index].center().map(|value| px(value / scale));
+        desk.cx.simulate_mouse_move(at, None, Modifiers::none());
+        desk.draw();
+        desk.wait(500);
+        assert_eq!(desk.names(), Some((0, Some(lit), 3)), "sign {index}");
+        if index == 4 {
+            let lines = desk.hairlines();
+            assert_eq!(lines.len(), 2);
+            assert!(lines.iter().all(|(line, _)| line[0].x > signs[3].right()));
+        }
+    }
+    desk.look_away();
+}
+
+/// With the term lit, the line for its last sign must get past the first one.
+#[gpui::test]
+async fn the_lines_of_a_term_stay_apart_when_its_last_sign_also_stands_alone(
+    cx: &mut TestAppContext,
+) {
+    let text = "$$\nx + y = z x\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","y  width","z  height","@area  area"],
+        "rows":[{"row":"x + y = @area{z x}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    desk.assert_lines_are_clear(0, "before Tab");
+    for _ in 0..3 {
+        desk.press("tab");
+        desk.wait(600);
+    }
+    assert_eq!(desk.names(), Some((0, Some(2), 3)));
+    assert_eq!(desk.hairlines().len(), 2);
+    desk.assert_lines_are_clear(0, "inside a term");
+    desk.look_away();
+}
+
+/// A single name cannot share a line with its value if that line runs off the page.
+#[gpui::test]
+async fn a_wide_name_at_the_top_has_room_for_its_words(cx: &mut TestAppContext) {
+    let note = "## A cut\n\nThe wall holds up the board:\n\n$$\nR = \\frac{q}{2}\n$$\n";
+    let names = r#"{"study":1,"list":["R  reaction",
+        "q  load on the board between the two supports including the weight of the board itself and everything that lies on it  value: $3$ kN"],"rows":[]}"#;
+    let mut desk = Desk::open(cx, note, Some(names)).await;
+    desk.set_like_a_book(true);
+    desk.cx.simulate_resize(size(px(700.), px(900.)));
+    desk.wait(300);
+    desk.look_at(0);
+    let labels = desk.named_at();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[1].size.height > px(40.), "{labels:?}");
+    assert!(labels[1].bottom() < px(900.));
+    desk.look_away();
+}
+
+/// A label may have only a second line beside a link to a figure.
+#[gpui::test]
+async fn a_short_line_above_the_formula_never_drops_the_only_words(cx: &mut TestAppContext) {
+    let note = "## A cut\n\nThe wall holds up the board:\n\n$$\nR = \\frac{q}{2}\n$$\n";
+    let names = r#"{"study":1,"list":["R  reaction",
+        "q  fig: board  sub: the weight of the board and the two loads that it carries all the way from one end to the other, between the two supports at the walls"],"rows":[]}"#;
+    let mut desk = Desk::open(cx, note, Some(names)).await;
+    desk.set_like_a_book(true);
+    desk.cx.simulate_resize(size(px(700.), px(900.)));
+    desk.wait(300);
+    desk.look_at(0);
+    let labels = desk.named_at();
+    assert_eq!(labels.len(), 2);
+    assert!(
+        labels[1].size.height > px(12.) && labels[1].size.width > px(20.),
+        "{labels:?}"
+    );
+    desk.look_away();
+}
+
+#[gpui::test]
+async fn many_names_use_both_sides_when_neither_alone_is_deep_enough(cx: &mut TestAppContext) {
+    let text = "# A board\n\nOne corner.\n\nA second corner.\n\nThe left side.\n\nThe right side.\n\nThe last side.\n\n$$\na+b+c+d+e+f=g+h+i+j+k+l\n$$\n";
+    let list = ('a'..='l')
+        .map(|letter| {
+            format!(
+                "{letter}  distance to the far end of this side  sub: from the corner  value: $4$ m"
+            )
+        })
+        .collect::<Vec<_>>();
+    let names = serde_json::json!({"study":1,"list":list,"rows":[]}).to_string();
+    let mut desk = Desk::open(cx, text, Some(&names)).await;
+    for width in [700., 2200.] {
+        desk.cx.simulate_resize(size(px(width), px(1200.)));
+        desk.wait(300);
+        let formula = desk.formula(0);
+        let foot = formula.bottom() + px(238.);
+        desk.cx.simulate_resize(size(px(width), foot));
+        desk.wait(300);
+        desk.look_at(0);
+        let labels = desk.named_at();
+        assert_eq!(labels.len(), 12);
+        above(&labels, formula);
+        for name in &labels {
+            assert!(
+                name.top() >= px(0.) && name.bottom() <= foot,
+                "{width} {formula:?} {foot:?}: {name:?}"
+            );
+            assert!(name.left() >= px(0.) && name.right() <= px(width));
+        }
+        desk.assert_lines_are_clear(0, "many names");
+        desk.look_away();
+    }
+}
+
+#[gpui::test]
+async fn lines_clear_the_signs_in_a_list_and_a_box(cx: &mut TestAppContext) {
+    let text = r"# Places
+
+Along one edge.
+
+1. The distances at the first corner.
+
+   $$
+   R = \sqrt{q L} + h^2
+   $$
+
+2. Along the other edge.
+
+> [!note] Two sides
+> $$
+> \begin{pmatrix} R & q \\ L & h \end{pmatrix}
+> $$
+> The points at each end of the edge are known.
+
+Done.
+";
+    let mut desk = Desk::open(cx, text, Some(BEAM_NAMES)).await;
+    for width in [700., 2200.] {
+        desk.cx.simulate_resize(size(px(width), px(1000.)));
+        desk.wait(300);
+        for formula in 0..2 {
+            desk.look_at(formula);
+            let labels = desk.named_at();
+            assert_eq!(labels.len(), 4, "{width} {formula}");
+            above(&labels, desk.formula(formula));
+            desk.assert_lines_are_clear(formula, &format!("{width} {formula}"));
+            desk.look_away();
+        }
+    }
+}
+
+/// Two products can name the same signs in opposite orders.
+#[gpui::test]
+async fn a_second_term_can_repeat_the_same_signs_in_reverse(cx: &mut TestAppContext) {
+    let text = "$$\nx z = z x\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","z  height","@left  first area","@right  second area"],
+        "rows":[{"row":"@left{x z} = @right{z x}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    for term in 0..2 {
+        desk.press("tab");
+        desk.wait(600);
+        assert_eq!(desk.names(), Some((0, Some(term), 2)));
+        assert_eq!(desk.named_at().len(), 2);
+        let lines = desk.hairlines();
+        assert!(!lines.is_empty());
+        if term == 0 {
+            assert_eq!(lines.len(), 2);
+        }
+        let scale = desk.cx.update(|window, _| window.scale_factor());
+        let middle = desk.formula(0).center().x.as_f32() * scale;
+        assert!(
+            lines
+                .iter()
+                .all(|(line, _)| (line[0].x < middle) == (term == 0))
+        );
+        desk.assert_lines_are_clear(0, "a repeated pair");
+    }
+    desk.look_away();
+}
+
+/// The line of a name that is left fades, also where the lines of the next one cross it.
+#[gpui::test]
+async fn a_line_that_is_left_fades_behind_the_next_ones(cx: &mut TestAppContext) {
+    let text = "$$\nx z + y = z x\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","z  height","y  what is left","@left  first area","@right  second area"],
+        "rows":[{"row":"@left{x z} + y = @right{z x}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    desk.press("tab");
+    desk.press("tab");
+    desk.wait(600);
+    let left = desk.hairlines();
+    assert_eq!(left.len(), 1, "only the line of y");
+    desk.press("tab");
+    desk.wait(40);
+    let turning = desk.hairlines();
+    desk.wait(600);
+    let next = desk.hairlines();
+    assert!(!next.is_empty() && next.iter().all(|(line, _)| *line != left[0].0));
+    let shown = |line: &Vec<Point<f32>>| {
+        let found = turning.iter().find(|(other, _)| other == line);
+        found.map(|(_, color)| color.a)
+    };
+    assert!(shown(&left[0].0).is_some_and(|share| 0. < share && share < 1.));
+    for (line, _) in &next {
+        assert!(shown(line).is_some(), "it is there from the start");
+    }
+    desk.look_away();
+}
+
+/// Where a sign stands more than once, the line that fades is the one that was there.
+#[gpui::test]
+async fn a_line_fades_from_the_place_where_it_was(cx: &mut TestAppContext) {
+    let text = "$$\nx z = z x + y\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","z  height","y  what is left","@left  first area","@right  second area"],
+        "rows":[{"row":"@left{x z} = @right{z x} + y"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    desk.press("tab");
+    desk.press("tab");
+    desk.wait(600);
+    let left = desk.hairlines();
+    desk.press("tab");
+    desk.wait(40);
+    let turning = desk.hairlines();
+    desk.wait(600);
+    let next = desk.hairlines();
+    assert!(
+        next.len() == 1 && next[0].0 != left[0].0,
+        "only the line of y"
+    );
+    let known = |line: &Vec<Point<f32>>| left.iter().chain(&next).any(|(other, _)| other == line);
+    assert!(turning.len() > 1 && turning.iter().all(|(line, _)| known(line)));
+    desk.look_away();
+}
+
+/// A value stands directly under its own name, however long the names beside it are.
+#[gpui::test]
+async fn a_value_stands_under_its_own_name(cx: &mut TestAppContext) {
+    let text = "# A board\n\nOne corner.\n\nA second corner.\n\nThe left side.\n\nThe right side.\n\n$$\na + b\n$$\n\nAnd on.\n\n$$\na + c\n$$\n\nAnd on.\n\n$$\n\\frac{a b}{2}\n$$\n\nAnd on.\n\n$$\n\\frac{a c}{2}\n$$\n";
+    let names = r#"{"study":1,"list":["a  length  value: $4$ m","b  distance from the left corner to the far end of the longest side of the board","c  height  value: $2$ m"],"rows":[]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    for (beside_long, beside_short, is_above) in [(0, 1, false), (2, 3, true)] {
+        let heights = [beside_long, beside_short].map(|formula| {
+            desk.look_at(formula);
+            let labels = desk.named_at();
+            assert_eq!(labels.len(), 2);
+            let middle = desk.formula(formula).center().y;
+            assert!(
+                labels
+                    .iter()
+                    .all(|label| (label.center().y < middle) == is_above)
+            );
+            desk.look_away();
+            (labels[0].size.height, labels[1].size.height)
+        });
+        let [(short, long), (alone, _)] = heights;
+        assert!(long > alone, "the name beside it is longer: {heights:?}");
+        assert!((short - alone).abs() < px(1.), "{heights:?}");
+    }
 }

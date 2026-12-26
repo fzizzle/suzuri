@@ -451,3 +451,486 @@ async fn test_a_second_view_of_an_older_text_shows_nothing_covered(cx: &mut Test
         assert!(there.contains("A copper rod"), "{cover:?}: {there}");
     }
 }
+
+fn focus_view(note: &Entity<Editor>, cx: &mut VisualTestContext) {
+    note.update_in(cx, |note, window, cx| {
+        window.focus(&note.focus_handle(cx), cx)
+    });
+    wait(300, cx);
+}
+
+#[gpui::test]
+async fn earlier_views_follow_paper_and_exams_but_keep_their_own_sheet(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let mut faults = Vec::new();
+    for way in [Way::SplitKey, Way::OtherWindow] {
+        let path = format!("{}/Prior{way:?}.md", path!("/course"));
+        add(
+            &desk,
+            &path,
+            &WORKBOOK.replace("## Tortoise ends", "## Question 2"),
+            cx,
+        )
+        .await;
+        let note = open_at(&desk, &path, cx).await;
+        if !note.read_with(cx, |note, _| is_reading(note)) {
+            cx.dispatch_action(ToggleReadingMode);
+            wait(500, cx);
+        }
+        let other = second_view(&desk, &note, &path, way, cx).await;
+        focus_view(&note, cx);
+        lay_sheet_at(&note, "It is $2", cx);
+        assert!(shown(&other, cx).contains("pelican"));
+        note.update_in(cx, |note, window, cx| uncover_below(note, window, cx));
+        wait(500, cx);
+        cx.dispatch_action(suzuri_paper::CoverThisStep);
+        wait(600, cx);
+        assert!(note.read_with(cx, |note, _| is_partly_off_page(note)));
+        let there = shown(&other, cx);
+        if there.contains("pelican") || !there.contains("walrus") {
+            faults.push(format!("{way:?} paper {there}"));
+        }
+        for _ in 0..3 {
+            press("space", cx);
+            wait(600, cx);
+        }
+        assert!(shown(&other, cx).contains("pelican"));
+        cx.dispatch_action(AnExam);
+        wait(600, cx);
+        press("enter", cx);
+        wait(600, cx);
+        assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+        let there = shown(&other, cx);
+        if there.contains("walrus") || !there.contains("How warm") {
+            faults.push(format!("{way:?} exam {there}"));
+        }
+        press("down", cx);
+        wait(600, cx);
+        let there = shown(&other, cx);
+        if there.contains("How warm") || !there.contains("Is the left one cold") {
+            faults.push(format!("{way:?} next {there}"));
+        }
+        press("escape", cx);
+        press("escape", cx);
+        wait(800, cx);
+        assert!(shown(&other, cx).contains("walrus"));
+        cx.dispatch_action(workspace::JoinAll);
+        wait(400, cx);
+    }
+    assert!(faults.is_empty(), "{faults:?}");
+}
+
+#[gpui::test]
+async fn two_covers_do_not_hold_each_other_down(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let note = desk.open_note(cx).await;
+    let other = second_view(&desk, &note, PATH, Way::SplitKey, cx)
+        .await
+        .upgrade()
+        .expect("the copy");
+    let hide = |note: &Entity<Editor>, start: &str, end: &str, cx: &mut VisualTestContext| {
+        let range = between(note, start, end, cx);
+        note.update_in(cx, |note, window, cx| {
+            hide_on_page(note, vec![range], window, cx)
+        });
+        wait(200, cx);
+    };
+    hide(&note, "The wall", "One is", cx);
+    hide(&other, "One is", "The flux", cx);
+    for view in [&note, &other] {
+        let there = shown(&view.downgrade(), cx);
+        assert!(
+            !there.contains("wall") && !there.contains("brick"),
+            "{there}"
+        );
+    }
+    for view in [&note, &other] {
+        view.update_in(cx, |note, window, cx| {
+            hide_on_page(note, vec![], window, cx)
+        });
+        wait(200, cx);
+    }
+    for view in [&note, &other] {
+        let there = shown(&view.downgrade(), cx);
+        assert!(there.contains("wall") && there.contains("brick"), "{there}");
+    }
+}
+
+#[gpui::test]
+async fn a_closed_exam_window_no_longer_covers_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Closed", cx).await;
+    let other = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+    assert!(!shown(&other, cx).contains("walrus"));
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(
+        other
+            .update(cx, |note, cx| note.display_text(cx))
+            .expect("other window")
+            .contains("walrus")
+    );
+}
+
+#[gpui::test]
+async fn a_saved_exam_runs_just_once(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Saved", cx).await;
+    let second = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+    assert!(!shown(&second, cx).contains("walrus"));
+    focus_view(&note, cx);
+    press("down", cx);
+    wait(600, cx);
+    let next = shown(&second, cx);
+    press("escape", cx);
+    press("escape", cx);
+    wait(1000, cx);
+    let end = shown(&second, cx);
+    assert!(
+        next.contains("Is the left one cold") && end.contains("walrus"),
+        "next {next} end {end}"
+    );
+}
+
+#[gpui::test]
+async fn a_following_view_cannot_switch_to_the_answers(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Writing", cx).await;
+    let other = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    for key in ["writing", "source"] {
+        if key == "writing" {
+            cx.dispatch_action(ToggleReadingMode);
+        } else {
+            cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+        }
+        wait(500, cx);
+        assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+        assert!(!shown(&other, cx).contains("walrus"), "{key}");
+    }
+}
+
+#[gpui::test]
+async fn source_does_not_open_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Source", cx).await;
+    let other = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+    wait(300, cx);
+    let there = shown(&other, cx);
+    focus_view(&note, cx);
+    cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+    wait(300, cx);
+    let here = shown(&note.downgrade(), cx);
+    assert!(
+        !here.contains("walrus") && !there.contains("walrus"),
+        "here {here} there {there}"
+    );
+}
+
+#[gpui::test]
+async fn a_second_sheet_tells_how_to_lift_it(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Sheet, "Edge", cx).await;
+    second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    assert!(cx.debug_bounds("sheet-hint").is_some());
+    press("down", cx);
+    wait(400, cx);
+    assert!(cx.debug_bounds("sheet-hint").is_none());
+}
+
+#[gpui::test]
+async fn a_sheet_kept_aside_in_a_split_explains_itself(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Sheet, "Aside", cx).await;
+    let range = between(&note, "Step 1", "Step 2", cx);
+    note.update_in(cx, |note, window, cx| {
+        hide_on_page(note, vec![range], window, cx)
+    });
+    wait(200, cx);
+    let second = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    note.update_in(cx, |note, window, cx| {
+        hide_on_page(note, vec![], window, cx)
+    });
+    wait(300, cx);
+    assert!(!shown(&second, cx).contains("walrus"));
+    assert!(cx.debug_bounds("sheet-hint").is_some());
+}
+
+#[gpui::test]
+async fn an_alias_does_not_uncover_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (_, path) = covered(&desk, Cover::Exam, "Original", cx).await;
+    let alias = path!("/course/Copy.md");
+    desk.file_system
+        .insert_symlink(alias, PathBuf::from(&path))
+        .await;
+    wait(1500, cx);
+    let search = asked(&desk, "walrus", cx);
+    let other = open_at(&desk, alias, cx).await;
+    let there = shown(&other.downgrade(), cx);
+    assert!(
+        !there.contains("walrus") && !search.contains(&"Copy".to_string()),
+        "{there} {search:?}"
+    );
+}
+
+#[gpui::test]
+async fn side_by_side_opens_a_covered_copy(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    for cover in [Cover::Sheet, Cover::Paper, Cover::Exam] {
+        let (note, path) = covered(&desk, cover, &format!("Beside{cover:?}"), cx).await;
+        ask(&desk, "side by side", cx);
+        press("enter", cx);
+        wait(1500, cx);
+        let other = active(&desk, cx);
+        assert_ne!(other, note, "{cover:?}");
+        assert_eq!(views(&path, cx).len(), 2);
+        assert!(!shown(&other.downgrade(), cx).contains("pelican"));
+        if matches!(cover, Cover::Sheet) {
+            assert!(cx.debug_bounds("sheet-hint").is_some());
+        }
+        cx.dispatch_action(workspace::JoinAll);
+        wait(500, cx);
+    }
+}
+
+#[gpui::test]
+async fn closing_the_owner_also_frees_search(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Copper", cx).await;
+    let other = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    assert!(!asked(&desk, "walrus", cx).contains(&"Copper".to_string()));
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.pane_for(&note).expect("pane");
+        pane.update(cx, |pane, cx| {
+            pane.close_item_by_id(note.entity_id(), workspace::SaveIntent::Skip, window, cx)
+        })
+        .detach();
+    });
+    wait(900, cx);
+    assert!(shown(&other, cx).contains("walrus"));
+    let found = asked(&desk, "walrus", cx);
+    assert!(found.contains(&"Copper".to_string()), "{found:?}");
+}
+
+#[gpui::test]
+async fn an_open_deleted_note_keeps_its_text_beside_the_list(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    let vessels = open_at(&desk, VESSELS, cx).await;
+    let kiln = desk.open_note(cx).await;
+    wait(600, cx);
+    assert_eq!(ask(&desk, "recent", cx), ["Vessels"]);
+    desk.file_system
+        .remove_file(Path::new(VESSELS), RemoveOptions::default())
+        .await
+        .expect("gone");
+    cx.simulate_keystrokes("secondary-enter");
+    wait(1200, cx);
+    let there = active(&desk, cx);
+    assert!(there == kiln || there.read_with(cx, |note, cx| note.text(cx)) == THREE_HEADINGS);
+    assert_eq!(
+        vessels.read_with(cx, |note, cx| note.text(cx)),
+        THREE_HEADINGS
+    );
+    assert!(!desk.file_system.is_file(Path::new(VESSELS)).await);
+}
+
+#[gpui::test]
+async fn a_preview_split_follows_an_exam_through_edits_and_a_rename(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Before", cx).await;
+    let opened = desk.workspace.update_in(cx, |workspace, window, cx| {
+        let place = workspace
+            .project()
+            .read(cx)
+            .project_path_for_absolute_path(Path::new(&path), cx)
+            .expect("worktree");
+        workspace.split_path_preview(place, true, Some(SplitDirection::Right), window, cx)
+    });
+    let second = opened
+        .await
+        .expect("preview")
+        .downcast::<Editor>()
+        .expect("second");
+    wait(500, cx);
+    let other = second.downgrade();
+    assert!(!shown(&other, cx).contains("walrus"));
+    let buffer = note.read_with(cx, |note, cx| {
+        note.buffer().read(cx).as_singleton().expect("workbook")
+    });
+    buffer.update(cx, |text, cx| {
+        text.edit([(0usize..0usize, "Notes.\n\n")], None, cx)
+    });
+    wait(400, cx);
+    assert!(!shown(&other, cx).contains("walrus"));
+    buffer.update(cx, |text, cx| text.undo(cx));
+    wait(400, cx);
+    assert!(!shown(&other, cx).contains("walrus"));
+    let after = Path::new(path!("/course/After.md"));
+    desk.file_system
+        .rename(Path::new(&path), after, fs::RenameOptions::default())
+        .await
+        .expect("renamed");
+    wait(1200, cx);
+    assert_eq!(
+        cx.update(|_, cx| path_of(&note, cx)).as_deref(),
+        Some(after)
+    );
+    assert!(!shown(&other, cx).contains("walrus"));
+    let changed = WORKBOOK
+        .replace("## Tortoise ends", "## Question 2")
+        .replace("walrus", "otter");
+    desk.file_system
+        .save(after, &changed.into(), Default::default())
+        .await
+        .expect("saved");
+    wait(1500, cx);
+    assert!(second.read_with(cx, |note, cx| note.text(cx).contains("otter")));
+    assert!(!shown(&other, cx).contains("otter"));
+    focus_view(&note, cx);
+    press("escape", cx);
+    press("escape", cx);
+    wait(500, cx);
+    assert!(shown(&other, cx).contains("otter"));
+}
+
+#[gpui::test]
+async fn a_different_case_does_not_uncover_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with_files(path!("/course"), false, cx, |cx| {
+        suzuri_clock::init(cx);
+        suzuri_lines::init(cx);
+    })
+    .await;
+    let original = path!("/course/Copper.md");
+    add(&desk, original, WORKBOOK, cx).await;
+    let alias = path!("/course/Copy.md");
+    desk.file_system
+        .insert_symlink(alias, PathBuf::from(path!("/course/copper.md")))
+        .await;
+    wait(1500, cx);
+    let before = asked(&desk, "walrus", cx);
+    assert!(before.contains(&"Copy".to_string()), "{before:?}");
+    let note = open_at(&desk, original, cx).await;
+    if !note.read_with(cx, |note, _| is_reading(note)) {
+        cx.dispatch_action(ToggleReadingMode);
+        wait(600, cx);
+    }
+    cx.dispatch_action(AnExam);
+    wait(600, cx);
+    press("enter", cx);
+    wait(1500, cx);
+    assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    let search = asked(&desk, "walrus", cx);
+    let other = open_at(&desk, alias, cx).await;
+    let there = shown(&other.downgrade(), cx);
+    assert!(
+        there.contains("How warm")
+            && !there.contains("walrus")
+            && !search.contains(&"Copy".to_string()),
+        "{there} {search:?}"
+    );
+}
+
+#[gpui::test]
+async fn source_already_open_follows_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let path = path!("/course/Source.md");
+    add(&desk, path, WORKBOOK, cx).await;
+    let note = open_at(&desk, path, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(400, cx);
+    let other = second_view(&desk, &note, path, Way::SplitKey, cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+    wait(500, cx);
+    assert!(
+        !other
+            .update(cx, |note, cx| is_live_preview_enabled(note, cx))
+            .expect("source")
+    );
+    focus_view(&note, cx);
+    cx.dispatch_action(AnExam);
+    wait(600, cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    let there = shown(&other, cx);
+    assert!(!there.contains("walrus"), "{there}");
+    press("escape", cx);
+    press("escape", cx);
+    wait(600, cx);
+    assert!(shown(&other, cx).contains("walrus"));
+    assert!(
+        !other
+            .update(cx, |note, cx| is_live_preview_enabled(note, cx))
+            .expect("source")
+    );
+}
+
+#[gpui::test]
+async fn finishing_an_exam_gives_the_other_window_back_its_page(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Answers", cx).await;
+    let other = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+    focus_view(&note, cx);
+    assert!(!shown(&other, cx).contains("walrus"));
+    for _ in 0..10 {
+        press("space", cx);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").expect("a key"),
+        });
+        wait(500, cx);
+        if !note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)) {
+            break;
+        }
+    }
+    assert!(!note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    assert!(shown(&note.downgrade(), cx).contains("walrus"));
+    let there = shown(&other, cx);
+    assert!(
+        there.contains("walrus")
+            && there.contains("pelican")
+            && there.contains("Is the left one cold"),
+        "{there}"
+    );
+}
+
+#[gpui::test]
+async fn the_line_hears_of_a_cover_in_a_window_opened_later(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let first = desk.open_note(cx).await;
+    let path = path!("/course/Beach.md");
+    add(&desk, path, WORKBOOK, cx).await;
+    assert!(ask(&desk, "walrus", cx).contains(&"Beach".to_string()));
+    let other = second_view(&desk, &first, path, Way::OtherWindow, cx)
+        .await
+        .upgrade()
+        .expect("other window");
+    lay_sheet_at(&other, "It is $2", cx);
+    wait(900, cx);
+    assert!(!shown(&other.downgrade(), cx).contains("walrus"));
+    let found = desk.found(cx);
+    assert!(!found.contains(&"Beach".to_string()), "{found:?}");
+    other.update_in(cx, |note, window, cx| uncover_below(note, window, cx));
+    wait(900, cx);
+    assert!(desk.found(cx).contains(&"Beach".to_string()));
+}
+
+#[gpui::test]
+async fn a_sheet_over_a_link_also_covers_the_original_in_the_line(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with_files(path!("/course"), false, cx, |_| {}).await;
+    let original = path!("/course/Copper.md");
+    let alias = path!("/course/Copy.md");
+    add(&desk, original, WORKBOOK, cx).await;
+    desk.file_system
+        .insert_symlink(alias, PathBuf::from(path!("/course/copper.md")))
+        .await;
+    wait(1500, cx);
+    let note = open_at(&desk, alias, cx).await;
+    assert!(asked(&desk, "walrus", cx).contains(&"Copper".to_string()));
+    lay_sheet_at(&note, "It is $2", cx);
+    let found = asked(&desk, "walrus", cx);
+    assert!(!found.contains(&"Copper".to_string()), "{found:?}");
+}

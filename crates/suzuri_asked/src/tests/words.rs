@@ -543,3 +543,45 @@ fn an_answer_is_kept_for_its_exercise_where_another_has_the_same_row() {
     assert!(kept("## Exercise 2"));
     assert!(!kept("## Exercise 1"));
 }
+
+#[test]
+fn study_keys_keep_a_visible_definition_even_when_the_list_quotes_a_hidden_one() {
+    let source = "Here $J$ is the inertia of the gate.\n\n$$\nJ = 8\n$$\n\nHere $J$ is the inertia of the wheel.";
+    let list = r#"{"study":1,"list":["J  inertia of the wheel"]}"#;
+    let reading = Reading::new(source.into(), Some(list));
+    let (sign, at) = sign(&reading, "J", "$$");
+    let from = source.rfind("Here").expect("the last paragraph");
+    let Some(Reply::Says(answer)) = reading.above_sheet(&sign, at, from) else {
+        panic!("the definition above the sheet is still there");
+    };
+    assert_eq!(answer.words, "is the inertia of the gate");
+}
+
+#[test]
+fn only_words_about_the_sign_are_an_answer_under_the_sheet() {
+    let list = r#"{"study":1,"list":["m  mass"]}"#;
+    let above = "The cart rolls.\n\n$$\nF = m a\n$$\n\nNow stop it.\n\n";
+    let answer = |below: &str| {
+        let reading = Reading::new(format!("{above}{below}"), Some(list));
+        let (sign, at) = sign(&reading, "m", "$$");
+        reading.above_sheet(&sign, at, above.len())
+    };
+    for below in [
+        "A massive wheel turns with $m$ on it.",
+        "The mass of the gate is not asked, and $t$ is a time.",
+        "The mass is in no \\min of $\\min t$.",
+        "And so on.\n\n[^sz-ask-1]: $m$ mass",
+    ] {
+        match answer(below) {
+            Some(Reply::Says(said)) => assert_eq!((&*said.words, said.place), ("mass", None)),
+            reply => panic!("{below}: {reply:?}"),
+        }
+    }
+    for below in [
+        "Here $m$ is the mass of the cart.",
+        "The mass:\n$$\nm = 4\n$$",
+        "It has the mass $\\hat m$.",
+    ] {
+        assert_eq!(answer(below), None, "{below}");
+    }
+}

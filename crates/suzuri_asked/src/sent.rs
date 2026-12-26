@@ -42,7 +42,7 @@ pub(crate) fn question(
             None => About::Row,
         },
         row: row(reading, &changes, at),
-        context: context(reading, &changes, at),
+        context: context(reading, &changes, at, covered),
     }
 }
 
@@ -70,7 +70,7 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
     }
 }
 
-fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
+fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<usize>]) -> String {
     let text = &reading.text;
     let sections = reading.sections();
     let own = sections.partition_point(|section| section.start <= at);
@@ -97,7 +97,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
             range.start..end
         })
         .collect::<Vec<_>>();
-    let names = reading.names_list(|sign| {
+    let names = reading.names_list(covered, |sign| {
         let before = hidden.partition_point(|range| range.start < sign.end);
         before == 0 || hidden[before - 1].end <= sign.start
     });

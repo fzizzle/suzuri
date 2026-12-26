@@ -733,7 +733,7 @@ async fn test_a_property_cannot_be_asked_about(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_the_box_leaves_the_line_in_view(cx: &mut TestAppContext) {
     let mut vault = open(NOTE, "", cx).await;
-    for (row, is_above) in [(0, false), (FLUX_ROW, true)] {
+    for row in [0, FLUX_ROW] {
         open_box(row, &mut vault);
         let cursor = vault
             .editor
@@ -748,11 +748,7 @@ async fn test_the_box_leaves_the_line_in_view(cx: &mut TestAppContext) {
                 .text
                 .line_height_in_pixels(window.rem_size())
         });
-        let gap = if is_above {
-            cursor.y - bounds.bottom()
-        } else {
-            bounds.top() - cursor.y
-        };
+        let gap = bounds.top() - cursor.y;
         assert!(
             gap > gpui::px(0.) && gap < line_height,
             "row {row}: the box is at {bounds:?}, the cursor at {cursor:?}"
@@ -1053,4 +1049,125 @@ async fn ask_me_later_stays_with_the_chosen_row(cx: &mut TestAppContext) {
     assert!(note.read_with(vault.cx, |note, cx| note.opening(cx).is_none()));
     reopen_at(START + WAIT_SECONDS, &mut vault).await;
     assert_eq!(question(&mut vault).as_deref(), Some("What changed here?"));
+}
+
+const KEPT: &str = "mdlp-question-kept";
+
+/// Where the line with `text` is drawn, in the note or in the text of a callout.
+fn drawn_line(text: &str, vault: &mut Vault<'_>) -> std::ops::Range<gpui::Pixels> {
+    let line = super::reading_behaviour::line_of(vault, text);
+    px(line.start)..px(line.end)
+}
+
+/// Asks about the chosen row, and looks whether the box and what it says then lie on `others`.
+#[track_caller]
+fn asks_beside_no_text(others: &[&str], vault: &mut Vault<'_>) {
+    use super::reading_behaviour::{frames, press as keys};
+    keys(vault, "shift-f7");
+    for selector in [BOX, KEPT] {
+        let field = vault.cx.debug_bounds(selector).expect(selector);
+        for text in others {
+            let line = drawn_line(text, vault);
+            assert!(
+                field.bottom() <= line.start + px(1.) || line.end <= field.top() + px(1.),
+                "{selector} at {field:?} lies on {text} at {line:?}"
+            );
+        }
+        if selector == BOX {
+            vault.cx.simulate_input("Why?");
+            keys(vault, "enter");
+        }
+    }
+    keys(vault, "up");
+    frames(vault);
+}
+
+fn choose(text: &str, vault: &mut Vault<'_>) {
+    let note = vault.editor.clone();
+    vault.cx.update(|window, cx| {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let offset = snapshot.text().find(text).expect("in the note");
+        let at = snapshot.anchor_after(MultiBufferOffset(offset));
+        assert!(crate::choose_row(&note, at..at, window, cx), "{text}");
+    });
+    super::reading_behaviour::frames(vault);
+}
+
+async fn open_reading<'a>(note: &str, cx: &'a mut TestAppContext) -> Vault<'a> {
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        cx.set_global(TestClock(START));
+    });
+    let mut vault = super::reading_behaviour::read(cx, &[("Note.md", note)], "Note.md").await;
+    super::reading_behaviour::switch(&mut vault);
+    vault
+}
+
+#[gpui::test]
+async fn test_the_box_covers_nothing_below_a_text_of_several_rows(cx: &mut TestAppContext) {
+    let long = "and it is written in many words so that it takes several rows ".repeat(6);
+    let note = format!("Above it.\n\nHere $x = 2$ holds {long} to the finish.\n\nBelow it.\n");
+    let mut vault = open_reading(&note, cx).await;
+    choose("x = 2", &mut vault);
+    asks_beside_no_text(
+        &["Above it", "x = 2", "to the finish", "Below it"],
+        &mut vault,
+    );
+}
+
+#[gpui::test]
+async fn test_the_box_covers_nothing_below_a_row_in_a_callout(cx: &mut TestAppContext) {
+    let note = "Above it.\n\n> [!note] Box\n> Here $x = 2$ holds.\n>\n> Then more words.\n>\n> And others.\n\nBelow it.\n";
+    let mut vault = open_reading(note, cx).await;
+    choose("x = 2", &mut vault);
+    asks_beside_no_text(
+        &["x = 2", "Then more", "And others", "Below it"],
+        &mut vault,
+    );
+}
+
+#[gpui::test]
+async fn test_the_words_after_asking_cover_no_text_without_a_chosen_row(cx: &mut TestAppContext) {
+    let note = "Above it.\n\nJust above.\nHere it is.\nJust below.\n\nBelow it.\n";
+    let others = [
+        "Above it",
+        "Just above",
+        "Here it is",
+        "Just below",
+        "Below it",
+    ];
+    let mut vault = open_reading(note, cx).await;
+    asks_beside_no_text(&others, &mut vault);
+    super::reading_behaviour::switch(&mut vault);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(3, 2)..Point::new(3, 2)]);
+        });
+    });
+    super::reading_behaviour::frames(&mut vault);
+    asks_beside_no_text(&others, &mut vault);
+}
+
+#[gpui::test]
+async fn test_escape_from_the_box_at_the_foot_leaves_the_page_where_it_was(
+    cx: &mut TestAppContext,
+) {
+    use super::reading_behaviour::press as keys;
+    let note = (0..40)
+        .map(|index| format!("In line{index:03} it is $x_{{{index}}}$.\n\n"))
+        .collect::<String>();
+    let mut vault = open_reading(&note, cx).await;
+    keys(&mut vault, "shift-tab");
+    let before = position(&mut vault).1;
+    keys(&mut vault, "shift-f7");
+    assert!(position(&mut vault).1 > before, "the box needs the room");
+    keys(&mut vault, "escape");
+    assert_eq!(position(&mut vault).1, before);
+}
+
+#[test]
+fn an_edited_line_stays_with_its_exercise_when_another_one_reads_as_it_did() {
+    let question = asked("The pressure is zero.", "Given", "## First", 2);
+    let text = "## First\nGiven\nThe pressure is low.\n\n## Second\nGiven\nThe pressure is zero.\n";
+    assert_eq!(place_of(text, &question), Some((2, true)));
 }

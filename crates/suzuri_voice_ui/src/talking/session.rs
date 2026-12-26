@@ -91,6 +91,8 @@ impl Talking {
         self.sessions += 1;
         let number = self.sessions;
         let edits = note.read(cx).buffer().read(cx).snapshot(cx).edit_count();
+        let covers = crate::gather::covered_paths(cx);
+        let edge = note.update(cx, |note, cx| crate::gather::sheet_row(note, cx));
         let source = gather(&note, cx);
         let note = note.downgrade();
         let earlier = earlier_text(running.talk.turns());
@@ -99,7 +101,7 @@ impl Talking {
             let open = async move { TalkContext::open(source, earlier.as_deref()) };
             let (context, opening) = cx.background_spawn(open).await;
             this.update(cx, |this, cx| {
-                if super::exam_in_progress(cx) {
+                if this.blocked(cx) {
                     this.handle(Input::End, cx);
                     return;
                 }
@@ -118,6 +120,8 @@ impl Talking {
                     return;
                 };
                 if current.downgrade() != note
+                    || crate::gather::covered_paths(cx) != covers
+                    || current.update(cx, |note, cx| crate::gather::sheet_row(note, cx)) != edge
                     || current.read(cx).buffer().read(cx).snapshot(cx).edit_count() != edits
                 {
                     this.read_for_talk(turn, question, cx);
@@ -156,7 +160,7 @@ impl Talking {
     }
 
     pub(super) fn ask(&mut self, turn: TurnId, mut question: Question, cx: &mut Context<Self>) {
-        if super::exam_in_progress(cx) {
+        if self.blocked(cx) {
             self.handle(Input::End, cx);
             return;
         }
@@ -204,7 +208,7 @@ impl Talking {
     /// Returns whether there is more to listen to. Events that were sent before
     /// the session was given up can come after that.
     fn partner_says(&mut self, number: usize, event: PartnerEvent, cx: &mut Context<Self>) -> bool {
-        if super::exam_in_progress(cx) {
+        if self.blocked(cx) {
             self.handle(Input::End, cx);
             return false;
         }

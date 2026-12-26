@@ -8,11 +8,12 @@ use std::{
     cell::Cell,
     collections::BTreeSet,
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
+use db::uuid::Uuid;
 use editor::{
     Addon, Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
     display_map::DisplayRow,
@@ -24,8 +25,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
-    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
-    lay_sheet_again, line_cut_at, note_editors,
+    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, lay_sheet_again,
+    line_cut_at, note_editors,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -159,6 +160,7 @@ impl Line {
 /// How far an exam has come.
 #[derive(Default)]
 struct Reached {
+    resuming: Option<ExamUnderWay>,
     current: usize,
     stage: Stage,
     compared: BTreeSet<usize>,
@@ -178,6 +180,9 @@ enum Press {
 }
 
 struct Exam {
+    id: Option<Uuid>,
+    /// A split column borrows this exam only while its owner is alive.
+    life: Rc<()>,
     questions: Vec<ExamQuestion>,
     /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
@@ -233,7 +238,7 @@ impl Exam {
     }
 
     fn has_answer_on_page(&self) -> bool {
-        self.shows_answer() && !self.is_held_back
+        self.shows_answer() && !self.is_held_back && !self.is_lost
     }
 
     /// What this question asks of its own, when what is given above that was on the page for the
@@ -404,10 +409,18 @@ impl Place {
     }
 }
 
+/// Only while the owner is still open and still taking the same exam.
+struct Following {
+    life: Weak<()>,
+    _closed: Subscription,
+    _cancel: Subscription,
+}
+
 /// What a note knows of exams.
 #[derive(Default)]
 pub(crate) struct Exams {
     exam: Option<Exam>,
+    following: Option<Following>,
     /// Said at the foot of a note without an exam.
     said: Option<Said>,
     /// Each editor looks up once what is kept about its note.
@@ -451,6 +464,11 @@ fn exam_mut(editor: &mut Editor) -> Option<&mut Exam> {
 
 pub fn is_under_way(editor: &Editor) -> bool {
     exam(editor).is_some()
+        || editor
+            .addon::<Exams>()
+            .and_then(|exams| exams.following.as_ref())
+            .and_then(|following| following.life.upgrade())
+            .is_some()
 }
 
 /// The path of a note on this computer, under which things about it are kept.
@@ -484,6 +502,10 @@ fn take_up(
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
     let seen = (timing.gone(cx), cx.background_executor().now());
+    let id = match &reached.resuming {
+        Some(saved) => saved.id,
+        None => Some(Uuid::now_v7()),
+    };
     let current = reached.current.min(questions.len().saturating_sub(1));
     let awake = (reached.stage == Stage::Running).then(|| {
         let awake = cx.prevent_idle_sleep("A practice exam is under way");
@@ -497,7 +519,10 @@ fn take_up(
         return;
     };
     exams.said = None;
+    exams.following = None;
     exams.exam = Some(Exam {
+        id,
+        life: Rc::new(()),
         questions,
         asked,
         is_lost: false,
@@ -526,7 +551,7 @@ fn take_up(
     }
     say_about_answer(editor);
     note_compared(editor, cx);
-    keep_under_way(editor, cx);
+    save_exam(editor, reached.resuming.is_none(), cx);
     show(editor, true, window, cx);
 }
 
@@ -562,7 +587,7 @@ fn tick(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
         exam.line = None;
         exam._awake = None;
     }
-    if gone > by_clock + SHORTEST_STEP {
+    if is_over || gone > by_clock + SHORTEST_STEP {
         // For a restart, which has nothing but the clock.
         keep_under_way(editor, cx);
     }
@@ -755,7 +780,9 @@ fn note_compared(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(exam) = exam_mut(editor) else { return };
+    let Some(exam) = exam_mut(editor).filter(|exam| !exam.is_lost) else {
+        return;
+    };
     let next = if is_forward {
         (exam.current + 1).min(exam.questions.len().saturating_sub(1))
     } else {
@@ -770,7 +797,9 @@ fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Con
 }
 
 fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(exam) = exam_mut(editor) else { return };
+    let Some(exam) = exam_mut(editor).filter(|exam| !exam.is_lost) else {
+        return;
+    };
     let is_last = exam.current + 1 >= exam.questions.len();
     let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
     if exam.is_held_back && has_answer {
@@ -819,38 +848,15 @@ fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
     cx.notify();
 }
 
-/// Ends the exam, in the other columns that have the note too.
+/// Other columns borrow the cover. Only its owner has a clock to stop.
 fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    give_page_back(editor, window, cx);
-    forget_under_way(editor, cx);
-    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
-        return;
-    };
-    // Once this one is no longer in an update.
-    cx.defer(move |cx| {
-        for other in note_editors(cx) {
-            let note = other.read(cx);
-            let is_same = note.buffer().read(cx).as_singleton().as_ref() == Some(&buffer);
-            let Some(exam) = exam(note).filter(|_| is_same) else {
-                continue;
-            };
-            exam.window
-                .update(cx, |_, window, cx| {
-                    other.update(cx, |other, cx| give_page_back(other, window, cx))
-                })
-                .log_err();
-        }
-    });
-}
-
-/// Puts the page back as it was before the exam.
-fn give_page_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(exam) = editor
         .addon_mut::<Exams>()
         .and_then(|exams| exams.exam.take())
     else {
         return;
     };
+    forget_under_way(editor, exam.id, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);
@@ -862,33 +868,50 @@ fn give_page_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
 // --- What is kept ---
 
 fn keep_under_way(editor: &Editor, cx: &App) {
+    save_exam(editor, false, cx);
+}
+
+/// Only a new exam may replace another window's place.
+fn save_exam(editor: &Editor, starting: bool, cx: &App) {
     let Some(exam) = exam(editor) else { return };
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let row = exam.question().map(|it| row_named_at(it, &snapshot));
+    let row = exam
+        .question()
+        .filter(|_| !exam.is_lost)
+        .map(|it| row_named_at(it, &snapshot));
     let answers = match exam.stage {
-        Stage::Running | Stage::Over => 0,
+        Stage::Running => 0,
+        Stage::Over => -1,
         Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
     };
     let gone = exam.gone(cx).as_secs() as i64;
     let under_way = ExamUnderWay {
+        id: exam.id,
         // As if it had begun by the clock as it is now.
         started_at: seconds(exam.timing.started_at).min(seconds(now(cx)) - gone),
         seconds: exam.timing.length.as_secs() as i64,
         question: exam.current as i64,
         asked: row.and_then(|row| LineMark::at(&snapshot.text(), row)),
         answers,
+        shown: exam.shows_answer().then(|| {
+            if exam.has_answer_on_page() {
+                exam.asked.get(exam.current).cloned().unwrap_or_default()
+            } else {
+                String::new()
+            }
+        }),
     };
     db::write_and_log(cx, move || async move {
-        database.save_under_way(path, under_way).await
+        database.save_under_way(path, under_way, starting).await
     });
 }
 
-fn forget_under_way(editor: &Editor, cx: &App) {
+fn forget_under_way(editor: &Editor, id: Option<Uuid>, cx: &App) {
     if let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) {
-        db::write_and_log(cx, move || async move { database.end(path).await });
+        db::write_and_log(cx, move || async move { database.end(path, id).await });
     }
 }
 
@@ -914,9 +937,10 @@ fn keep_differed(editor: &Editor, cx: &App) {
         .filter_map(|row| LineMark::at(&text, row))
         .collect();
     let due_at = next_day(seconds(now(cx)));
+    let exam_id = exam.id;
     db::write_and_log(cx, move || async move {
         database
-            .replace_differed(path, text, compared, differed, due_at)
+            .replace_differed(path, text, compared, differed, due_at, exam_id)
             .await
     });
 }
@@ -962,6 +986,58 @@ fn resume(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
+    // A second view follows the live exam. Starting a second clock from the saved place
+    // would leave it on that question even after the reader ends the exam.
+    if let Some(owner) = note_editors(cx).into_iter().find(|other| {
+        if other.entity_id() == cx.entity_id() {
+            return false;
+        }
+        let note = other.read(cx);
+        exam(note).is_some_and(|exam| exam.id == under_way.id)
+            && path(note, cx) == path(editor, cx)
+            && note
+                .workspace()
+                .is_some_and(|workspace| workspace.read(cx).pane_for(other).is_some())
+    }) {
+        // A split has the owner's cover from other_views. Give Escape to that
+        // same exam without starting a second clock or borrowing a later exam.
+        if let Some(owned) = exam(owner.read(cx))
+            && owned.window == window.window_handle()
+            && let Some(workspace) = owner.read(cx).workspace()
+        {
+            let life = Rc::downgrade(&owned.life);
+            let owner_id = owner.entity_id();
+            let closed = cx.subscribe_in(&workspace, window, move |editor, _, event, _, cx| {
+                // History can keep the editor alive after its cover is gone.
+                if let workspace::Event::ItemRemoved { item_id } = event
+                    && *item_id == owner_id
+                    && let Some(exams) = editor.addon_mut::<Exams>()
+                {
+                    exams.following = None;
+                    cx.notify();
+                }
+            });
+            let owner = owner.downgrade();
+            let active = life.clone();
+            let cancel = editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
+                if active.upgrade().is_none()
+                    || !owner
+                        .update(cx, |editor, cx| dismiss(editor, window, cx))
+                        .unwrap_or(false)
+                {
+                    cx.propagate();
+                }
+            });
+            if let Some(exams) = editor.addon_mut::<Exams>() {
+                exams.following = Some(Following {
+                    life,
+                    _closed: closed,
+                    _cancel: cancel,
+                });
+            }
+        }
+        return true;
+    }
     let timing = Timing {
         started_at: SystemTime::UNIX_EPOCH
             + Duration::from_secs(under_way.started_at.max(0) as u64),
@@ -971,11 +1047,11 @@ fn resume(
     let ends_at = under_way.started_at + under_way.seconds;
     let is_of_today = seconds(now(cx)) < next_day(ends_at).max(ends_at + SECONDS_IT_STAYS);
     let shows_answers = under_way.answers > 0;
-    let is_asked = !shows_answers && timing.gone(cx) < timing.length;
+    let is_asked = under_way.answers == 0 && timing.gone(cx) < timing.length;
     let text = editor.text(cx);
     let questions = questions::find(&text);
     if questions.is_empty() || (!is_asked && !is_of_today) {
-        forget_under_way(editor, cx);
+        forget_under_way(editor, under_way.id, cx);
         return false;
     }
     read(editor, window, cx);
@@ -992,6 +1068,9 @@ fn resume(
         current: found.flatten().unwrap_or(number).min(questions.len() - 1),
         ..Reached::default()
     };
+    if !is_asked {
+        reached.stage = Stage::Over;
+    }
     if shows_answers {
         let answers = (under_way.answers as usize + reached.current).saturating_sub(number);
         reached.stage = Stage::Answers;
@@ -1003,16 +1082,28 @@ fn resume(
             })
             .collect();
         // Where another question stands now, nobody has asked for its answer yet.
-        let is_new = found == Some(None) || !reached.compared.contains(&reached.current);
-        reached.is_held_back = is_new;
+        // A numbered heading can stay the same while its question changes.
+        // Saving this place must not count as having seen the replacement.
+        let changed = under_way.shown.as_ref().is_some_and(|shown| {
+            shown.is_empty() || words_asked(&text, &questions).get(reached.current) != Some(shown)
+        });
+        reached.is_held_back =
+            changed || found == Some(None) || !reached.compared.contains(&reached.current);
+        if reached.is_held_back {
+            reached.compared.remove(&reached.current);
+        }
         // What was marked in this exam. What is kept from another is about answers to come.
         reached.differed = kept
             .iter()
-            .filter(|differed| differed.due_at > under_way.started_at)
+            .filter(|differed| {
+                differed.exam_id == under_way.id
+                    && (under_way.id.is_some() || differed.due_at > under_way.started_at)
+            })
             .filter_map(|differed| index_of(&differed.asked))
             .filter(|index| reached.compared.contains(index))
             .collect();
     }
+    reached.resuming = Some(under_way);
     take_up(editor, questions, timing, reached, window, cx);
     true
 }
@@ -1122,12 +1213,12 @@ pub(crate) fn register(
         }),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| match event {
             editor::EditorEvent::Reparsed(_) => {
-                find_again(editor, window, cx);
+                find_again(editor, false, window, cx);
                 look_up(editor, window, cx);
             }
             // Before a frame is drawn, and not only once the text is parsed.
-            editor::EditorEvent::BufferEdited if is_text_from_elsewhere(editor, cx) => {
-                find_again(editor, window, cx);
+            editor::EditorEvent::BufferEdited => {
+                find_again(editor, true, window, cx);
             }
             _ => {}
         }),
@@ -1199,8 +1290,8 @@ pub(crate) fn register(
                 }
             });
             let weak_editor = weak_editor.clone();
-            window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble {
+            window.on_key_event(move |event: &KeyUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && event.keystroke.key == "space" {
                     weak_editor
                         .update(cx, |editor, cx| release(editor, window, cx))
                         .log_err();
@@ -1324,18 +1415,17 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     }
 }
 
-/// The note can change on disk while it is read.
-fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// The note can change on disk or in another view while it is read.
+fn find_again(editor: &mut Editor, edited: bool, window: &mut Window, cx: &mut Context<Editor>) {
     if exam(editor).is_none() {
         return;
     }
     let text = editor.text(cx);
     let questions = questions::find(&text);
-    // Not by the event: the text can be parsed before it is said to be edited.
-    let is_from_elsewhere = is_text_from_elsewhere(editor, cx);
-    let is_lost = is_from_elsewhere
-        && (questions.is_empty()
-            || exam(editor).is_some_and(|exam| shows_several(&exam.asked, &text, &questions)));
+    // This view cannot edit the note. An unsaved change in another view needs the same
+    // cover as a change on disk.
+    let is_lost = questions.is_empty()
+        || exam(editor).is_some_and(|exam| shows_several(&exam.asked, &text, &questions));
     // What came from elsewhere takes no cover away: all of it is kept off the page. What was
     // asked is remembered, to find it in the text that comes next.
     if is_lost {
@@ -1347,25 +1437,15 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
         }
         return;
     }
-    if questions.is_empty() {
-        end(editor, window, cx);
-        return;
-    }
     let asks = words_asked(&text, &questions);
     let Some(exam) = exam_mut(editor) else { return };
     // Text that was garbled for a while and is back as it was has to be put on the page again.
     let was_lost = std::mem::take(&mut exam.is_lost);
-    if exam.questions == questions && exam.asked == asks && !is_from_elsewhere && !was_lost {
+    if exam.questions == questions && exam.asked == asks && !edited && !was_lost {
         return;
     }
-    if is_from_elsewhere {
-        let asked = std::mem::take(&mut exam.asked);
-        exam.follow_text(&asked, &questions, &asks);
-    } else {
-        exam.current = exam.current.min(questions.len() - 1);
-        exam.compared.retain(|index| *index < questions.len());
-        exam.differed.retain(|index| *index < questions.len());
-    }
+    let asked = std::mem::take(&mut exam.asked);
+    exam.follow_text(&asked, &questions, &asks);
     exam.asked = asks;
     exam.questions = questions;
     keep_under_way(editor, cx);

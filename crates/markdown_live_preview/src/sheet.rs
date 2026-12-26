@@ -14,7 +14,8 @@ use editor::{
     scroll::{Autoscroll, AutoscrollStrategy},
 };
 use gpui::{
-    App, Context, DispatchPhase, Entity, EntityId, Global, SharedString, Subscription, Window,
+    App, Context, DispatchPhase, Entity, EntityId, Focusable as _, Global, SharedString,
+    Subscription, Window,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
@@ -42,6 +43,14 @@ pub(crate) struct Sheet {
     conservative: bool,
     /// Laid by another, such as an exam, and so not kept with the note as the reader's own.
     is_lent: bool,
+}
+
+/// The words at the edge of a sheet that was just laid, or that came back with the note. They stay
+/// until a key is pressed in the note.
+pub(crate) struct Hint {
+    /// Whether the page was moved for them already.
+    pub has_room: bool,
+    _until_key: Subscription,
 }
 
 /// The cursor as it was put on the last piece of a note when that was
@@ -291,23 +300,34 @@ pub(crate) fn toggle(
         let cursor = editor.selections.newest_anchor().head();
         lay_sheet(editor, cursor, window, cx);
         if reading::is_reading(editor) && is_laid(editor) {
-            let note = cx.weak_entity();
-            let here = window.window_handle();
-            let hint = cx.intercept_keystrokes(move |_, window, cx| {
-                if window.window_handle() == here {
-                    note.update(cx, |editor, cx| {
-                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                            addon.sheet_hint = None;
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }
-            });
-            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                addon.sheet_hint = Some(hint);
-            }
+            show_hint(editor, window, cx);
         }
+    }
+}
+
+fn show_hint(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    let note = cx.weak_entity();
+    let here = window.window_handle();
+    let until_key = cx.intercept_keystrokes(move |_, window, cx| {
+        if window.window_handle() != here {
+            return;
+        }
+        note.update(cx, |editor, cx| {
+            // A key for the note beside it, or on the way to this one, says nothing of these.
+            if editor.focus_handle(cx).contains_focused(window, cx)
+                && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+            {
+                addon.sheet_hint = None;
+                cx.notify();
+            }
+        })
+        .ok();
+    });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.sheet_hint = Some(Hint {
+            has_room: false,
+            _until_key: until_key,
+        });
     }
 }
 
@@ -528,6 +548,9 @@ pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Contex
         .to_offset(&editor.buffer().read(cx).snapshot(cx))
         .0;
     set_sheet(editor, Some(aside), None, cx);
+    if reading::is_reading(editor) {
+        show_hint(editor, window, cx);
+    }
     keep_selections_before(editor, from, window, cx);
 }
 
@@ -870,6 +893,7 @@ fn bring_back(
         addon.sheet = Some(provisional);
         addon.restoring_sheet = partial;
     }
+    show_hint(editor, window, cx);
     finish_restore(editor, cx);
     see_text(editor, cx);
     apply_decorations(editor, cx);

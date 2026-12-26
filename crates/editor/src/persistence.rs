@@ -23,11 +23,12 @@ pub(crate) struct SerializedEditor {
     pub(crate) contents: Option<String>,
     pub(crate) language: Option<String>,
     pub(crate) mtime: Option<MTime>,
+    pub(crate) base_digest: Option<String>,
 }
 
 impl StaticColumnCount for SerializedEditor {
     fn column_count() -> usize {
-        6
+        7
     }
 }
 
@@ -57,6 +58,7 @@ impl Bind for SerializedEditor {
                 statement.bind::<Option<i32>>(&None, start_index)?
             }
         };
+        let start_index = statement.bind(&self.base_digest, start_index)?;
         Ok(start_index)
     }
 }
@@ -76,6 +78,7 @@ impl Column for SerializedEditor {
         let (mtime_nanos, start_index): (Option<i32>, i32) =
             Column::column(statement, start_index)?;
 
+        let (base_digest, start_index) = Column::column(statement, start_index)?;
         let mtime = mtime_seconds
             .zip(mtime_nanos)
             .map(|(seconds, nanos)| MTime::from_seconds_and_nanos(seconds as u64, nanos as u32));
@@ -85,6 +88,7 @@ impl Column for SerializedEditor {
             contents,
             language,
             mtime,
+            base_digest,
         };
         Ok((editor, start_index))
     }
@@ -107,6 +111,7 @@ impl Domain for EditorDb {
     //   language: Option<String>,
     //   mtime_seconds: Option<i64>,
     //   mtime_nanos: Option<i32>,
+    //   base_digest: Option<String>,
     // )
     //
     // editor_selections(
@@ -227,6 +232,7 @@ impl Domain for EditorDb {
             CREATE INDEX editor_selections_editor_id_workspace_id
             ON editor_selections (editor_id, workspace_id);
         ),
+        sql!(ALTER TABLE editors ADD COLUMN base_digest TEXT;),
     ];
 }
 
@@ -240,7 +246,7 @@ const MAX_QUERY_PLACEHOLDERS: usize = 32000;
 impl EditorDb {
     query! {
         pub fn get_serialized_editor(item_id: ItemId, workspace_id: WorkspaceId) -> Result<Option<SerializedEditor>> {
-            SELECT path, buffer_path, contents, language, mtime_seconds, mtime_nanos FROM editors
+            SELECT path, buffer_path, contents, language, mtime_seconds, mtime_nanos, base_digest FROM editors
             WHERE item_id = ? AND workspace_id = ?
         }
     }
@@ -248,9 +254,9 @@ impl EditorDb {
     query! {
         pub async fn save_serialized_editor(item_id: ItemId, workspace_id: WorkspaceId, serialized_editor: SerializedEditor) -> Result<()> {
             INSERT INTO editors
-                (item_id, workspace_id, path, buffer_path, contents, language, mtime_seconds, mtime_nanos)
+                (item_id, workspace_id, path, buffer_path, contents, language, mtime_seconds, mtime_nanos, base_digest)
             VALUES
-                (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT DO UPDATE SET
                 item_id = ?1,
                 workspace_id = ?2,
@@ -259,7 +265,8 @@ impl EditorDb {
                 contents = ?5,
                 language = ?6,
                 mtime_seconds = ?7,
-                mtime_nanos = ?8
+                mtime_nanos = ?8,
+                base_digest = ?9
         }
     }
 
@@ -430,6 +437,7 @@ mod tests {
             contents: None,
             language: None,
             mtime: None,
+            base_digest: None,
         };
 
         editor_db
@@ -449,6 +457,7 @@ mod tests {
             contents: Some("Test".to_owned()),
             language: Some("Go".to_owned()),
             mtime: None,
+            base_digest: None,
         };
 
         editor_db
@@ -468,6 +477,7 @@ mod tests {
             contents: None,
             language: None,
             mtime: None,
+            base_digest: None,
         };
 
         editor_db
@@ -487,6 +497,7 @@ mod tests {
             contents: None,
             language: None,
             mtime: Some(MTime::from_seconds_and_nanos(100, 42)),
+            base_digest: Some("digest".into()),
         };
 
         editor_db
@@ -499,6 +510,30 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(have, serialized_editor);
+    }
+
+    /// Somebody can go back to a version that does not know the last column.
+    #[gpui::test]
+    async fn an_older_version_can_use_the_database_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let db = cx.update(|cx| workspace::WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        let editor_db = cx.update(|cx| EditorDb::global(cx));
+        let of_older = &EditorDb::MIGRATIONS[..EditorDb::MIGRATIONS.len() - 1];
+        assert!(!of_older.concat().contains("base_digest"));
+        let write = editor_db.write(move |connection| {
+            connection.migrate(EditorDb::NAME, of_older, &mut |_, _, _| false)?;
+            for contents in ["A draft.", "Another."] {
+                connection.exec_bound::<(WorkspaceId, &str)>(
+                    "INSERT INTO editors(item_id, workspace_id, contents) VALUES (7, ?1, ?2)
+                    ON CONFLICT DO UPDATE SET contents = ?2",
+                )?((workspace_id, contents))?;
+            }
+            anyhow::Ok(())
+        });
+        write.await.unwrap();
+        let draft = editor_db.get_serialized_editor(7, workspace_id).unwrap();
+        assert_eq!(draft.unwrap().contents.as_deref(), Some("Another."));
     }
 
     // NOTE: The fingerprint search logic (finding content at new offsets when file

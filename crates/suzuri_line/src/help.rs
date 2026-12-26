@@ -348,7 +348,7 @@ pub fn why_not_wish(
         return Some("Open a note first.");
     }
     if wishes::is_possible(wish.deed, note, window, cx) {
-        return wishes::hindrance(wish.deed, note, window, cx);
+        return wishes::hindrance(wish.deed, window, cx);
     }
     Some(match wish.deed {
         Deed::Uncover => "Nothing is covered.",
