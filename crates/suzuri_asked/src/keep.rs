@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::Result;
 use chrono::Local;
-use fs::{Fs, RenameOptions};
+use fs::Fs;
 use gpui::{AppContext as _, AsyncWindowContext, Context, WeakEntity, Window};
 use language::TransactionId;
 use serde::{Deserialize, Serialize, de};
@@ -359,6 +359,7 @@ impl NoteAsked {
             if let Err(problem) = written {
                 let words = match problem {
                     Problem::Changed => FILE_CHANGED,
+                    Problem::Aside => "Another version was left beside the note. Check both files.",
                     Problem::Unreadable => UNREADABLE,
                     Problem::Cannot(error) => {
                         log::error!("the second file was not written: {error:#}");
@@ -440,6 +441,7 @@ fn is_written(
 enum Problem {
     /// The file is not what was read.
     Changed,
+    Aside,
     Unreadable,
     Cannot(anyhow::Error),
 }
@@ -467,11 +469,11 @@ async fn replace(
         }
         let beside = fs::path_beside(path, LIST);
         let to = to.unwrap_or_default().as_bytes();
-        file_system.write_beside(&beside, None, to).await?;
-        // Nobody else can have made one meanwhile.
-        let made = file_system
-            .rename(&beside, path, RenameOptions::default())
-            .await;
+        file_system
+            .write_beside(&beside, None, to)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("cannot make a second file"))?;
+        let made = file_system.move_aside(&beside, path, None).await;
         if made.is_err() {
             remove(file_system, &beside).await;
         }
@@ -484,35 +486,52 @@ async fn replace(
         return Err(Problem::Cannot(anyhow::anyhow!("it is read-only")));
     }
     let Some(to) = to else {
-        // It was made here, and nobody has changed it.
-        return Ok(file_system.remove_file(path, Default::default()).await?);
+        // Undo of a creation. Check what actually left the name, and
+        // never put it back over a third writer.
+        let aside = path.with_added_extension("saved");
+        file_system.move_aside(path, &aside, None).await?;
+        if file_system
+            .load(&aside)
+            .await
+            .is_ok_and(|text| text == from)
+        {
+            return Ok(file_system.remove_file(&aside, Default::default()).await?);
+        }
+        file_system
+            .move_aside(&aside, path, None)
+            .await
+            .map_err(|_| Problem::Aside)?;
+        return Err(Problem::Changed);
     };
     // A link stays one.
     let path = &file_system.canonicalize(path).await?;
     let beside = fs::path_beside(path, LIST);
-    let new = file_system
+    file_system
         .write_beside(&beside, Some(path), to.as_bytes())
-        .await?;
-    if new.is_some() {
-        if file_system.change_places(&beside, path).await.is_ok() {
-            // What was in the file until this moment.
-            let old = file_system.load(&beside).await;
-            let is_as_read = old.is_ok_and(|old| old == from);
-            if !is_as_read {
-                file_system.change_places(&beside, path).await?;
-            }
-            remove(file_system, &beside).await;
-            return if is_as_read {
-                Ok(())
-            } else {
-                Err(Problem::Changed)
-            };
-        }
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("cannot safely replace the second file"))?;
+    if let Err(error) = file_system.change_places(&beside, path).await {
+        // Writing in place after a failed exchange would lose changes
+        // made while the new file was being flushed.
         remove(file_system, &beside).await;
+        return Err(error.into());
     }
-    // Not every disk can do that.
-    file_system.overwrite(path, to.as_bytes()).await?;
-    Ok(())
+    if file_system.load(&beside).await.is_ok_and(|old| old == from) {
+        remove(file_system, &beside).await;
+        return Ok(());
+    }
+    // Even the rollback can displace a third version.
+    if file_system.change_places(&beside, path).await.is_ok()
+        && file_system.load(&beside).await.is_ok_and(|old| old == to)
+    {
+        remove(file_system, &beside).await;
+        return Err(Problem::Changed);
+    }
+    file_system
+        .move_aside(&beside, &path.with_added_extension("saved"), None)
+        .await
+        .log_err();
+    Err(Problem::Aside)
 }
 
 async fn remove(file_system: &Arc<dyn Fs>, beside: &Path) {

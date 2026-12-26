@@ -397,6 +397,23 @@ async fn notes_safe_retry_undo_after_a_full_disk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn notes_safe_a_change_while_keeping_an_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.have_answered(&claude);
+    desk.fs.set_flushing_takes(Duration::from_secs(2));
+    desk.keys("enter");
+    desk.fs.set_cannot_change_places(true);
+    let other = r#"{"study":1,"list":["c  drag"]}"#;
+    desk.fs
+        .insert_file(second_file(), other.as_bytes().to_vec())
+        .await;
+    desk.wait(Duration::from_secs(3));
+    assert_eq!(desk.second_file().await.as_deref(), Some(other));
+    assert!(desk.is_shown("asked-notice"));
+}
+
+#[gpui::test]
 async fn notes_safe_two_lists_in_the_second_file(cx: &mut TestAppContext) {
     let before = r#"{"study":1,"list":["b  arm of the push"],"list":["P  push of the hand"]}"#;
     let mut desk = Desk::open_with(cx, NOTE, before).await;
