@@ -137,13 +137,22 @@ pub(crate) fn parts(side: &Side, is_given: impl Fn(usize) -> bool) -> Parts {
         })
     };
     for (index, label) in labels.iter().enumerate() {
-        if label.places.iter().all(|place| in_a_term(place)) {
+        // An occurrence inside a term belongs to that term even if the same sign stands alone
+        // elsewhere. Only the free occurrences take a turn of their own.
+        let signs = label
+            .places
+            .iter()
+            .filter(|place| !in_a_term(place))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        if signs.is_empty() {
             continue;
         }
         things.push(Thing {
             entry: label.entry,
             is_term: false,
-            signs: signs_of(label.entry),
+            signs,
             labels: vec![index],
         });
     }

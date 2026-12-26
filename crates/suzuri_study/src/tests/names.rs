@@ -1061,3 +1061,29 @@ async fn names_go_with_the_page_even_when_space_is_pressed_again(cx: &mut TestAp
     assert!(desk.cx.read(|cx| note.read(cx).holds_nothing()));
     desk.look_away();
 }
+
+#[gpui::test]
+async fn a_sign_in_a_term_means_the_term_even_if_it_was_seen_before(cx: &mut TestAppContext) {
+    let text = "$$\nx + y = x z\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","y  width","z  height","@area  area"],
+        "rows":[{"row":"x + y = @area{x z}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    let mut signs = desk.inks(0);
+    signs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(signs.len(), 6);
+    let scale = desk.cx.update(|window, _| window.scale_factor());
+    for (index, lit) in [(0, 0), (4, 2), (5, 2)] {
+        let at = signs[index].center().map(|value| px(value / scale));
+        desk.cx.simulate_mouse_move(at, None, Modifiers::none());
+        desk.draw();
+        desk.wait(500);
+        assert_eq!(desk.names(), Some((0, Some(lit), 3)), "sign {index}");
+        if index == 4 {
+            let lines = desk.hairlines();
+            assert_eq!(lines.len(), 2);
+            assert!(lines.iter().all(|(line, _)| line[0].x > signs[3].right()));
+        }
+    }
+    desk.look_away();
+}
