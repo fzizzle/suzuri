@@ -4067,6 +4067,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 "A drawing that cannot be read".into(),
                 Some(svg_block::written_drawing(&source)),
                 false,
+                place.is_none(),
                 image_cache.clone(),
                 drawing_cache.clone(),
             ),
@@ -4099,6 +4100,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     SharedString::from(alt.clone()),
                     None,
                     // Its line is moved with it.
+                    place.is_none(),
                     place.is_none(),
                     image_cache.clone(),
                     drawing_cache.clone(),
@@ -9961,6 +9963,56 @@ fn select_image(
     });
 }
 
+/// The cursors in front of a picture and after it, on the side where the next letter goes. The
+/// editor draws none on a line that the picture stands in place of.
+fn picture_cursors(
+    editor: &WeakEntity<Editor>,
+    range: &Range<Anchor>,
+    block_cx: &mut editor::display_map::BlockContext,
+) -> Vec<gpui::Div> {
+    let line_height = block_cx.line_height;
+    let color = block_cx.app.theme().players().local().cursor;
+    let Some(editor) = editor.upgrade() else {
+        return Vec::new();
+    };
+    let is_shown = editor.update(block_cx.app, |editor, cx| {
+        editor.show_local_cursors(block_cx.window, cx)
+    });
+    if !is_shown {
+        return Vec::new();
+    }
+    let editor = editor.read(block_cx.app);
+    let snapshot = editor.buffer().read(block_cx.app).snapshot(block_cx.app);
+    let start = range.start.to_point(&snapshot);
+    let end = range.end.to_point(&snapshot);
+    let has_cursor = |is_there: &dyn Fn(text::Point) -> bool| {
+        let selections = editor.selections.disjoint_anchors();
+        selections.iter().any(|selection| {
+            let head = selection.head().to_point(&snapshot);
+            selection.tail().to_point(&snapshot) == head && is_there(head)
+        })
+    };
+    let is_before = has_cursor(&|head| head.row == start.row && head <= start);
+    let is_after = has_cursor(&|head| head.row == end.row && head >= end);
+    let cursor = || {
+        div()
+            .debug_selector(|| "mdlp-picture-cursor".into())
+            .absolute()
+            .bottom_0()
+            .w(IMAGE_BORDER)
+            .h(line_height)
+            .max_h_full()
+            .bg(color)
+    };
+    // Just outside the frame that a picture has when it is selected.
+    let outside = -IMAGE_BORDER * 2.;
+    is_before
+        .then(|| cursor().left(outside))
+        .into_iter()
+        .chain(is_after.then(|| cursor().right(outside)))
+        .collect()
+}
+
 /// An Obsidian-style image widget: click to select, showing a border, a
 /// corner drag handle that resizes by rewriting `|width` into the source,
 /// and a code button that reveals the raw markdown.
@@ -9976,6 +10028,8 @@ fn render_image_block(
     // What the picture is, where that is not in a file.
     written: Option<suzuri_ink::WrittenDrawing>,
     can_be_moved: bool,
+    // It stands in place of its line, and not under it.
+    is_its_line: bool,
     image_cache: Entity<RetainAllImageCache>,
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
@@ -10175,6 +10229,9 @@ fn render_image_block(
                     })
             });
 
+        if is_its_line {
+            content = content.children(picture_cursors(&editor, &range, block_cx));
+        }
         if selected {
             content = content
                 .child(

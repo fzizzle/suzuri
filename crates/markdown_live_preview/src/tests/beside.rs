@@ -184,6 +184,68 @@ async fn test_a_letter_typed_after_a_click_on_a_picture(cx: &mut TestAppContext)
     assert_eq!(finished_note(&mut vault), "top\n\n![shot](a.png)x\n\nend\n");
 }
 
+/// A picture stands in place of its line, so the cursor on that line is drawn beside it.
+#[gpui::test]
+async fn test_the_cursor_is_seen_beside_a_picture(cx: &mut TestAppContext) {
+    const CURSOR: &str = "mdlp-picture-cursor";
+    let mut vault = open(cx, "").await;
+    for (side, typed) in [
+        (Some(Left), "x![shot](a.png)"),
+        (Some(Right), "![shot](a.png)x"),
+        (None, "![shot](a.png)x"),
+    ] {
+        set_note(&mut vault, "top\n\n![shot](a.png)\n\nend\n");
+        assert_eq!(vault.cx.debug_bounds(CURSOR), None);
+        let picture = bounds(&mut vault, "MDLP-IMAGE-a.png");
+        let at = match side {
+            Some(side) => margin_beside(&mut vault, side, 0.5),
+            None => picture.center(),
+        };
+        vault.cx.simulate_click(at, Modifiers::none());
+        draw(&mut vault);
+        let cursor = bounds(&mut vault, CURSOR);
+        assert!(cursor.size.width >= px(1.) && cursor.size.height >= px(10.));
+        assert!(picture.top() <= cursor.top() && cursor.bottom() <= picture.bottom());
+        if matches!(side, Some(Left)) {
+            assert!(
+                (cursor.right() - picture.left()).abs() < px(3.),
+                "{cursor:?}"
+            );
+        } else {
+            assert!(
+                (cursor.left() - picture.right()).abs() < px(3.),
+                "{cursor:?}"
+            );
+        }
+        type_text(&mut vault, "x");
+        assert_eq!(
+            finished_note(&mut vault),
+            format!("top\n\n{typed}\n\nend\n")
+        );
+        // The line itself is there now, with the cursor in it.
+        assert_eq!(vault.cx.debug_bounds(CURSOR), None);
+    }
+
+    // Selected text needs none, and a page that is read has no cursor.
+    set_note(&mut vault, "![shot](a.png)\n\nend\n");
+    assert!(vault.cx.debug_bounds(CURSOR).is_some());
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([MultiBufferOffset(0)..MultiBufferOffset(18)]);
+        });
+    });
+    draw(&mut vault);
+    assert_eq!(vault.cx.debug_bounds(CURSOR), None);
+    set_note(&mut vault, "![shot](a.png)\n\nend\n");
+    vault.cx.dispatch_action(crate::reading::ToggleReadingMode);
+    draw(&mut vault);
+    let is_reading = vault
+        .editor
+        .read_with(vault.cx, |editor, _| crate::reading::is_reading(editor));
+    assert!(is_reading);
+    assert_eq!(vault.cx.debug_bounds(CURSOR), None);
+}
+
 /// Dragging from the margin still selects text, and opens no cell.
 #[gpui::test]
 async fn test_text_is_selected_from_beside_a_table(cx: &mut TestAppContext) {
