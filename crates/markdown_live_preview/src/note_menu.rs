@@ -278,10 +278,14 @@ impl WaysOn {
         }
     }
 
-    fn lines(self, menu: ContextMenu) -> ContextMenu {
+    pub(crate) fn lines(self, menu: ContextMenu) -> ContextMenu {
         let other_view = if self.is_read { "Write" } else { "Read" };
         menu.separator()
-            .when(self.can_undo, |menu| menu.action("Undo", Box::new(Undo)))
+            // It keeps its line when nothing is left to undo. "Redo" would come under the mouse
+            // there, and take back what the last click did.
+            .when(self.can_undo || self.can_redo, |menu| {
+                menu.action_disabled_when(!self.can_undo, "Undo", Box::new(Undo))
+            })
             .when(self.can_redo, |menu| menu.action("Redo", Box::new(Redo)))
             .action(other_view, Box::new(reading::ToggleReadingMode))
             .when(self.has_note_before, |menu| {

@@ -931,8 +931,12 @@ async fn test_the_menu_leads_on_from_a_note(cx: &mut TestAppContext) {
     assert_eq!(ways_on(vault.cx), ["Undo", "Read"]);
     choose("MENU_ITEM-Undo", vault.cx);
     assert!(!text(&mut vault).contains("new "));
+    // What is left there does nothing, however often it is clicked.
     right_click("top", &note, &mut vault);
-    assert_eq!(ways_on(vault.cx), ["Redo", "Read"]);
+    assert_eq!(ways_on(vault.cx), ["Undo", "Redo", "Read"]);
+    let undone = text(&mut vault);
+    choose("MENU_ITEM-Undo", vault.cx);
+    assert_eq!(text(&mut vault), undone);
     choose("MENU_ITEM-Redo", vault.cx);
     assert_eq!(text(&mut vault), written);
 }
@@ -945,7 +949,7 @@ async fn test_the_menu_of_a_page_of_a_pdf(cx: &mut TestAppContext) {
     let note = format!("top\n\n{source}\n\nend\n");
     let pdf = super::pdf_page::sheet(&[(300, 100), (300, 100)]);
     let files = [("Note.md", note.as_str()), ("sheet.pdf", &pdf)];
-    let mut vault = Vault::open(cx, &files, "Note.md", "").await;
+    let vault = Vault::open(cx, &files, "Note.md", "").await;
     draw(vault.cx);
     for part in ["mdlp-pdf-page-1", "mdlp-pdf-pages-words"] {
         right_click_on(part, vault.cx);
