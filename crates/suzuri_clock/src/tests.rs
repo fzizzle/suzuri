@@ -3691,3 +3691,21 @@ async fn the_exam_card_leaves_the_drawing_whole(cx: &mut TestAppContext) {
         assert_eq!(drawing(cx), before);
     }
 }
+
+#[gpui::test]
+async fn the_number_on_the_thread_takes_me_to_that_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for width in [1500., 500.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        draw(cx);
+        let thread = cx.debug_bounds(THREAD).expect("time line");
+        assert_eq!(thread.size.height > thread.size.width, width > 1000.);
+        click_words("exam-question-2", cx);
+        assert!(page(&note, cx).contains("Which"), "{width}");
+        click_words("exam-question-0", cx);
+        assert!(page(&note, cx).contains("flies"), "{width}");
+        assert!(!page(&note, cx).contains("namely"));
+    }
+}
