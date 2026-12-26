@@ -8078,3 +8078,32 @@ async fn test_anchors_of_a_singleton_lead_to_the_same_place(
         "{resolved_in_buffer} of {looked_up}"
     );
 }
+
+#[gpui::test]
+fn test_whole_buffer_anchors_across_wide_text_and_deletion(cx: &mut App) {
+    let buffer = cx.new(|cx| Buffer::local("🫐\r\nαé中\r\n", cx));
+    let multi = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+    let mut anchors = vec![Anchor::Min, Anchor::Max];
+    for replacement in ["", "漢字\r\n👩‍🔬", "é", ""] {
+        let snapshot = multi.read(cx).snapshot(cx);
+        let text = snapshot.text();
+        for offset in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            anchors.push(snapshot.anchor_before(MultiBufferOffset(offset)));
+            anchors.push(snapshot.anchor_after(MultiBufferOffset(offset)));
+        }
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(0..text.len(), replacement)], None, cx);
+        });
+        let snapshot = multi.read(cx).snapshot(cx);
+        for anchor in &anchors {
+            assert_eq!(
+                vec![anchor.to_offset(&snapshot)],
+                snapshot.summaries_for_anchors::<MultiBufferOffset, _>([anchor])
+            );
+            assert_eq!(
+                vec![anchor.to_point(&snapshot)],
+                snapshot.summaries_for_anchors::<Point, _>([anchor])
+            );
+        }
+    }
+}
