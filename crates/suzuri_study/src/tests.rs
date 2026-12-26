@@ -1847,3 +1847,105 @@ async fn the_second_file_finds_the_formulas_of_the_page(cx: &mut TestAppContext)
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[gpui::test]
+async fn a_power_lights_the_base_and_exponent_in_both_directions(cx: &mut TestAppContext) {
+    let source = r"$$
+\begin{aligned}
+A &= b t \\
+A &= b t^{2} \\
+A &= b t
+\end{aligned}
+$$";
+    let study = json!({"study":1,"rows":[
+        {"row": r"\begin{aligned} @area{A} &= @factor{b} @time{t}", "nth":[1,2]},
+        {"row": r"@area{A} &= @factor{b} @time{t^{@new{2}}}", "why":""},
+        {"row": r"@area{A} &= @factor{b} @time{t} \end{aligned}", "why":"", "nth":[2,2]}
+    ]});
+    let mut desk = Desk::open(cx, source, Some(&study.to_string())).await;
+    for row in [1, 2] {
+        desk.point_at(row);
+        desk.look();
+        assert_eq!(desk.step(), Some(row - 1));
+        let ends: [&[usize]; 3] = [&[3], &[3, 4], &[3]];
+        assert_lit_signs(&mut desk, row - 1, [ends[row - 1], ends[row]]);
+        desk.up("space");
+        desk.wait(300);
+    }
+}
+
+#[gpui::test]
+async fn a_factor_taken_out_lights_where_it_was(cx: &mut TestAppContext) {
+    let source = r"$$
+\begin{aligned}
+B &= a c + b c \\
+B &= c (a + b)
+\end{aligned}
+$$";
+    let study = json!({"study":1,"rows":[
+        {"row": r"\begin{aligned} @result{B} &= @one{a} @first{c} + @two{b} @last{c}"},
+        {"row": r"@result{B} &= @new{c} (@one{a} + @two{b}) \end{aligned}", "why":""}
+    ]});
+    let mut desk = Desk::open(cx, source, Some(&study.to_string())).await;
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    assert_lit_signs(&mut desk, 0, [&[3, 6], &[2]]);
+}
+
+/// Compare the actual ink of the lit sprites, so an unlit sign between two lit ones is noticed.
+fn assert_lit_signs(desk: &mut Desk, first: usize, wanted: [&[usize]; 2]) {
+    let (picture, scale) = desk.cx.update(|window, cx| {
+        (
+            formulas_on_page(&desk.editor, cx).remove(0),
+            window.scale_factor(),
+        )
+    });
+    let cut = Arc::new(look::cut(&picture.source, false, Vec::new()).expect("cut"));
+    let rows = desk.rows();
+    let expected = wanted
+        .into_iter()
+        .enumerate()
+        .map(|(i, indices)| {
+            let row = first + i;
+            let side = Side::new(cut.clone(), picture.picture, rows[row], row, scale);
+            let mut signs = side.signs.clone();
+            signs.sort_by(|&a, &b| side.sign_box(a).left().total_cmp(&side.sign_box(b).left()));
+            let signs = indices
+                .iter()
+                .map(|&index| signs[index])
+                .collect::<Vec<_>>();
+            crate::moves::Sprite::new(&side, &signs).expect("ink").name
+        })
+        .collect::<Vec<_>>();
+    let lit = desk.lit_color();
+    let shown = desk
+        .drawn()
+        .into_iter()
+        .filter_map(|stroke| match stroke {
+            Stroke::Sign { sprite, color, .. } if color == lit => Some(sprite.name),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(shown, expected);
+}
+
+#[gpui::test]
+async fn changing_the_marks_alone_does_not_light_the_signs(cx: &mut TestAppContext) {
+    let source = r"$$
+\begin{aligned}
+P &= F v \\
+P &= F v + 0
+\end{aligned}
+$$";
+    let study = json!({"study":1,"rows":[
+        {"row": r"\begin{aligned} P &= @force{F} @speed{v}"},
+        {"row": r"@power{P} &= F @velocity{v} + 0 \end{aligned}", "why":""}
+    ]});
+    let mut desk = Desk::open(cx, source, Some(&study.to_string())).await;
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    let lit = desk.lit_color();
+    assert!(!desk.signs().iter().any(|(_, colour)| *colour == lit));
+}
