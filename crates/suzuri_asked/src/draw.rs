@@ -1,14 +1,14 @@
 //! Draws a question beside its line, or at the foot of a narrow page, and the
 //! answers that were kept.
 
-use std::{ops::Range, time::Instant};
+use std::{ops::Range, rc::Rc, time::Instant};
 
 use editor::{Editor, TextOverlayContext};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Div, ElementInputHandler, Entity, Font,
-    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
-    Stateful, Styled as _, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px,
-    relative, size,
+    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
+    Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill,
+    point, prelude::FluentBuilder as _, px, relative, size,
 };
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, chosen_row, drawn_beside,
@@ -68,6 +68,67 @@ impl Pen {
             .text_size(size)
             .line_height(relative(1.36))
             .child(text.render(self.column, font, size, color, size * 0.25, window, cx))
+    }
+
+    /// Only the words of the offer take a click, even when the line wraps.
+    fn hint(
+        &self,
+        text: &str,
+        share: f32,
+        enabled: bool,
+        answer: Rc<FormulaText>,
+        cx: &Context<NoteAsked>,
+    ) -> Div {
+        let size = self.size * share;
+        let mut line = div().flex().flex_wrap().gap_x(size * 0.25);
+        let mut action = None;
+        for (index, word) in text.split_whitespace().enumerate() {
+            if matches!(word, "Enter" | "Enter:" | "A") {
+                action = Some((word == "A", index));
+            }
+            let Some((chat, start)) = action.filter(|_| enabled) else {
+                line = line.child(self.said(word, true, share, self.quiet));
+                continue;
+            };
+            let shown = answer.clone();
+            let id = if chat {
+                "asked-chat"
+            } else if text.contains("keeps it") {
+                "asked-keep"
+            } else {
+                "asked-confirm"
+            };
+            let word = self
+                .said(word, true, share, self.quiet)
+                .id((id, index))
+                .when(start == index, |word| {
+                    word.debug_selector(move || id.into())
+                })
+                .block_mouse_except_scroll()
+                .cursor_pointer()
+                .hover(|word| word.text_color(self.ink))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(
+                    cx.listener(move |note, event: &gpui::ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        let current = note.question.as_ref().and_then(|q| q.texts.answer.as_ref());
+                        if !window.is_window_active()
+                            || event.click_count() != 1
+                            || event.modifiers().modified()
+                            || !current.is_some_and(|current| Rc::ptr_eq(current, &shown))
+                        {
+                            return;
+                        }
+                        if chat {
+                            note.open_chat(false, window, cx);
+                        } else {
+                            note.confirm(window, cx);
+                        }
+                    }),
+                );
+            line = line.child(word);
+        }
+        line
     }
 
     fn said(&self, text: &str, is_italic: bool, share: f32, color: Hsla) -> Div {
@@ -391,7 +452,7 @@ impl NoteAsked {
         pen: &Pen,
         now: Instant,
         window: &Window,
-        cx: &App,
+        cx: &Context<Self>,
     ) -> Div {
         let is_asked = question.stage != Stage::Asking;
         let is_meant = question.is_meant();
@@ -439,6 +500,12 @@ impl NoteAsked {
             asks
         };
         let comes = question.answer_show.at(now);
+        let hint = |size| {
+            let text = question.texts.hint.as_deref()?;
+            let answer = question.texts.answer.clone()?;
+            let enabled = self.question.is_some() && comes > 0. && question.show.at(now) > 0.;
+            Some(pen.hint(text, size, enabled, answer, cx))
+        };
         let answer = question.texts.answer.as_ref().map(|answer| {
             let words = match question.stage {
                 Stage::Answered(_) => pen
@@ -451,8 +518,8 @@ impl NoteAsked {
                 Stage::Agent(_) => pen
                     .words(answer, true, 1., pen.ink.opacity(NOT_THE_NOTE), window, cx)
                     .debug_selector(|| "asked-answer".into()),
-                _ => pen
-                    .words(answer, true, 0.92, pen.quiet, window, cx)
+                _ => hint(0.92)
+                    .unwrap_or_else(|| pen.words(answer, true, 0.92, pen.quiet, window, cx))
                     .debug_selector(|| "asked-silent".into()),
             };
             words.mt(pen.size * 0.35).opacity(comes)
@@ -464,8 +531,13 @@ impl NoteAsked {
             "asked-from"
         };
         let place = question.texts.place.as_ref().map(|place| {
-            pen.words(place, true, 0.82, pen.quiet, window, cx)
-                .debug_selector(|| from.into())
+            let words = || pen.words(place, true, 0.82, pen.quiet, window, cx);
+            let line = match &question.stage {
+                Stage::Agent(_) => hint(0.82).unwrap_or_else(words),
+                Stage::Elsewhere(_) | Stage::General => words().children(hint(0.82)),
+                _ => words(),
+            };
+            line.debug_selector(|| from.into())
                 .mt(pen.size * 0.3)
                 .opacity(comes)
         });
@@ -499,6 +571,15 @@ impl NoteAsked {
             KEY_CONTEXT
         };
         this.debug_selector(|| "asked".into())
+            // The foot can stand over a different formula.
+            .block_mouse_except_scroll()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|note, _, window, cx| {
+                    cx.stop_propagation();
+                    note.go_home(window, cx);
+                }),
+            )
             .key_context(context)
             .track_focus(&self.focus)
             .on_action(cx.listener(|note, _: &editor::actions::Undo, _, cx| {

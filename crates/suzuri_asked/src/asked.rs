@@ -61,8 +61,6 @@ pub(crate) const NO_PLACE: &str = "This line has no place for a footnote.";
 const GENERAL: &str = "In general, not from this note.";
 const ELSEWHERE: &str = "This part of the note does not say it. Another one does:";
 pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
-/// After a line, where the agent can be asked.
-const THEN_ENTER_ASKS: &str = " Enter asks Claude.";
 /// Where nothing says what the sign is, in the place of the answer.
 pub(crate) const ENTER_ASKS: &str = "Enter asks Claude.";
 pub(crate) const ASKING: &str = "Asking Claude…";
@@ -324,6 +322,8 @@ pub(crate) struct Texts {
     pub sign: Option<Rc<FormulaText>>,
     pub answer: Option<Rc<FormulaText>>,
     pub place: Option<Rc<FormulaText>>,
+    /// Only words supplied by the app can offer an action.
+    pub hint: Option<String>,
 }
 
 pub(crate) struct Question {
@@ -975,6 +975,7 @@ impl NoteAsked {
                 _ => return,
             };
             question.texts.answer = Some(formula_text(again));
+            question.texts.hint = Some(again.into());
             self.changed(cx);
             return;
         }
@@ -1047,7 +1048,6 @@ impl NoteAsked {
         };
         let at = question.line.as_ref().map_or(0, |line| line.at);
         let can_ask = answerer(editor.read(cx), cx).is_some();
-        let offer = if can_ask { THEN_ENTER_ASKS } else { "" };
         let reply = match (&sign, self.edge) {
             (Some(sign), Some(from)) => reading.above_sheet(sign, at, from),
             (Some(sign), None) => Some(reading.answer(sign, at)),
@@ -1092,11 +1092,11 @@ impl NoteAsked {
         question.texts.place = match &place {
             Some(place) if !is_answer && can_ask => {
                 let name = reading.name_of(place, at);
-                Some(formula_text(&format!("{name}.{offer}")))
+                Some(formula_text(&format!("{name}.")))
             }
             Some(place) => Some(formula_text(&reading.name_of(place, at))),
             None if is_answer => Some(formula_text("from the names kept with the note")),
-            None if stage == Stage::General => Some(formula_text(&format!("{GENERAL}{offer}"))),
+            None if stage == Stage::General => Some(formula_text(GENERAL)),
             None => None,
         };
         question.said_at = place
@@ -1110,6 +1110,8 @@ impl NoteAsked {
         question.answer_show = Tween::still(0., now);
         let begins = if has_thread { now + THREAD } else { now };
         question.answer_show.go(1., begins, come, now);
+        question.texts.hint = (can_ask && matches!(stage, Stage::Elsewhere(_) | Stage::General))
+            .then(|| ENTER_ASKS.into());
         question.offered_claude = can_ask;
         question.stage = stage;
         question.stands_since = now;
@@ -1133,6 +1135,12 @@ impl NoteAsked {
         };
         question.texts.answer = Some(formula_text(&words));
         question.texts.place = line.as_deref().map(formula_text);
+        question.texts.hint = match &stage {
+            Stage::Offered | Stage::Chat(_) | Stage::Trouble(_) => Some(words),
+            Stage::Unsure if words == UNSURE_OR_CHAT => Some(words),
+            Stage::Agent(_) => line.filter(|line| line.contains("Enter ")),
+            _ => None,
+        };
         question.said_at = None;
         question.thread = None;
         question.notice = None;
@@ -2131,6 +2139,7 @@ impl Question {
     /// The words under the answer.
     pub(crate) fn set_line(&mut self, line: &str) {
         self.texts.place = Some(formula_text(line));
+        self.texts.hint = line.contains("Enter ").then(|| line.to_string());
     }
 
     /// The sign that was asked, or what was typed.

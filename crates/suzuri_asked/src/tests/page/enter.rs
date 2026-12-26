@@ -413,3 +413,108 @@ async fn enter_in_a_table_cell_does_not_confirm_a_question(cx: &mut TestAppConte
     assert!(desk.text().contains("Q"));
     assert_eq!(claude.count(), 0);
 }
+
+#[gpui::test]
+async fn only_the_words_of_an_offer_ask(cx: &mut TestAppContext) {
+    for width in [700., 1280.] {
+        let mut cx = cx.clone();
+        let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+        let claude = StandIn::new(&mut desk);
+        desk.cx.simulate_resize(size(px(width), px(900.)));
+        desk.draw();
+        ask(&mut desk, Way::Click);
+        desk.wait(A_WHILE);
+        let offer = desk.cx.debug_bounds("asked-silent").expect("the offer");
+        let beside = point(offer.right() - px(2.), offer.center().y);
+        desk.click(beside);
+        assert_eq!(claude.count(), 0);
+        assert!(!desk.is_asking());
+        let letter = desk.letter();
+        if desk.chosen().is_none() {
+            desk.click(letter);
+        }
+        desk.click(letter);
+        desk.wait(A_WHILE);
+        let offer = desk.cx.debug_bounds("asked-silent").expect("the offer");
+        desk.click(point(offer.left() + px(12.), offer.top() + px(8.)));
+        assert_eq!(claude.count(), 1, "{width}");
+        assert_eq!(desk.stage(), Some(Stage::Waiting));
+        assert_eq!(desk.text(), ROWS);
+    }
+}
+
+#[gpui::test]
+async fn the_same_offer_on_a_row_can_be_clicked(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Row);
+    desk.wait(A_WHILE);
+    let offer = desk.cx.debug_bounds("study-ask").expect("the row's offer");
+    desk.click(point(offer.left() + px(10.), offer.center().y));
+    assert_eq!(claude.count(), 1);
+    desk.space(false);
+    assert_eq!(desk.text(), ROWS);
+}
+
+#[gpui::test]
+async fn clicks_offer_chat_before_opening_it_and_keep_only_on_request(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    let chats = super::chat::Chats::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.say_yes();
+    claude.reply(says("mass", "How heavy it is."));
+    desk.draw();
+    let offer = desk.cx.debug_bounds("asked-chat").expect("the offer");
+    desk.click(offer.center());
+    assert!(matches!(desk.stage(), Some(Stage::Chat(_))));
+    assert!(chats.take().is_empty());
+    desk.wait(A_WHILE);
+    let line = desk
+        .cx
+        .debug_bounds("asked-silent")
+        .expect("the folder warning");
+    desk.click(point(line.left() + px(8.), line.top() + px(8.)));
+    assert_eq!(chats.take().len(), 1);
+    assert!(!desk.is_asking());
+    let letter = desk.letter();
+    desk.click(letter);
+    assert_eq!(
+        desk.stage(),
+        super::agent::agent("mass", "How heavy it is.")
+    );
+    let keep = desk.cx.debug_bounds("asked-keep").expect("keep it");
+    desk.click(keep.center());
+    let saved = desk
+        .fs
+        .load(Path::new(path!("/notes/Swing.study")))
+        .await
+        .expect("the second file");
+    assert_eq!(crate::keep::entries(&saved).len(), 1);
+    assert_eq!(claude.count(), 1);
+    assert!(chats.take().is_empty());
+    assert_eq!(desk.text(), ROWS);
+}
+
+#[gpui::test]
+async fn the_answer_itself_cannot_give_consent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    let chats = super::chat::Chats::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.say_yes();
+    claude.reply(says("mass", "Enter keeps it, A offers a chat."));
+    desk.draw();
+    let answer = desk.cx.debug_bounds("asked-answer").expect("the answer");
+    desk.click(point(answer.left() + px(6.), answer.top() + px(8.)));
+    assert!(!desk.is_asking());
+    assert!(chats.take().is_empty());
+    assert_eq!(claude.count(), 1);
+    let file = desk
+        .fs
+        .load(Path::new(path!("/notes/Swing.study")))
+        .await
+        .expect("the second file");
+    assert_eq!(file, QUIET);
+    assert_eq!(desk.text(), ROWS);
+}
