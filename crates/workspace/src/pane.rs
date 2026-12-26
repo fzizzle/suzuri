@@ -2106,7 +2106,10 @@ impl Pane {
                 // Remove the item from the pane.
                 if should_close {
                     pane.update_in(cx, |pane, window, cx| {
-                        if let Some((buffer, version)) = &closing {
+                        // Who was told what is lost, and closes, is not asked again.
+                        if let Some((buffer, version)) = &closing
+                            && !discard_after_error
+                        {
                             let buffer = buffer.read(cx);
                             if buffer.version() != *version && buffer.is_dirty() {
                                 return;

@@ -1521,3 +1521,26 @@ async fn notes_safe_typing_during_close(cx: &mut TestAppContext) {
         "closed with {text:?} on disk and {kept:?} kept"
     );
 }
+
+/// The student was told what is lost, and wants it so. What was typed while the disk was slow
+/// changes nothing about that, or the tab could never be closed while the disk is full.
+#[gpui::test]
+async fn closing_without_saving_closes_the_tab(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    fs.set_flushing_takes(Duration::from_millis(800));
+    let close = close_tab(&workspace, &mut cx);
+    wait(Duration::from_millis(400), &cx);
+    cx.simulate_input("Last words.");
+    cx.run_until_parked();
+    assert!(page(&editor, &cx).contains("Last words."));
+    fs.set_cannot_change_places(true);
+    fs.set_full(true);
+    wait(Duration::from_millis(600), &cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Close Without Saving");
+    wait(SETTLED, &cx);
+    close.await.unwrap();
+    assert!(!has_tabs(&workspace, &cx));
+    assert_eq!(file(&fs).await, NOTE);
+}
