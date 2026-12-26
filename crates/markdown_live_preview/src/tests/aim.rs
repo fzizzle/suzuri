@@ -942,3 +942,95 @@ async fn a_cell_menu_does_not_send_keys_to_an_open_formula(cx: &mut TestAppConte
     vault.cx.simulate_input("QQ");
     assert_eq!(super::beside::finished_note(&mut vault), ABOVE_TABLE);
 }
+
+#[gpui::test]
+async fn enter_after_a_new_table_row_at_the_end_keeps_the_next_text_outside(
+    cx: &mut TestAppContext,
+) {
+    let mut vault = column::open(cx, ABOVE_TABLE.trim_end_matches("\n\n## End\n")).await;
+    open_six(&mut vault);
+    click_control(&mut vault, "mdlp-cell-1-1");
+    vault.cx.dispatch_action(editor::actions::Tab);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("99");
+    vault.cx.dispatch_action(editor::actions::Newline);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("QQ");
+    let note = super::beside::finished_note(&mut vault);
+    assert!(note.ends_with("| 99 |   |\n\nQQ"), "{note}");
+}
+
+#[gpui::test]
+async fn undo_in_a_new_cell_takes_its_own_text_back_first(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, ABOVE_TABLE).await;
+    click_control(&mut vault, "mdlp-cell-1-1");
+    vault.cx.dispatch_action(editor::actions::Tab);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("9");
+    vault.cx.dispatch_action(editor::actions::Undo);
+    column::draw(&mut vault);
+    assert_eq!(
+        vault
+            .editor
+            .read_with(vault.cx, |editor, cx| {
+                active_cell_editor(editor).map(|field| field.read(cx).text(cx))
+            })
+            .as_deref(),
+        Some("")
+    );
+    column::bounds(&mut vault, "mdlp-cell-2-0");
+    vault.cx.dispatch_action(editor::actions::Undo);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("Z");
+    let note = super::beside::finished_note(&mut vault);
+    assert_eq!(note, ABOVE_TABLE.replace(" 4 |", " 4Z |"));
+}
+
+#[gpui::test]
+async fn deleting_a_column_waits_for_a_new_cursor(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, ABOVE_TABLE).await;
+    open_six(&mut vault);
+    click_control(&mut vault, "mdlp-column-handle-1");
+    click_control(&mut vault, "mdlp-unit-delete");
+    vault.cx.dispatch_action(editor::actions::Newline);
+    vault.cx.dispatch_action(editor::actions::Backspace);
+    vault.cx.simulate_input("QQ");
+    column::draw(&mut vault);
+    let note = super::beside::finished_note(&mut vault);
+    assert!(
+        !note.contains("$x$") && note.contains("Force $F = 6$"),
+        "{note}"
+    );
+    vault.cx.dispatch_action(editor::actions::MoveRight);
+    column::draw(&mut vault);
+    vault.cx.simulate_input("Z");
+    let note = super::beside::finished_note(&mut vault);
+    assert!(note.contains("Force $F = 6Z$"), "{note}");
+}
+
+#[gpui::test]
+async fn tab_in_a_short_last_row_adds_a_row_and_keeps_other_edits_on_undo(cx: &mut TestAppContext) {
+    let source = ABOVE_TABLE.replace("| 3 | 4 |", "| 3 |");
+    let mut vault = column::open(cx, &source).await;
+    click_control(&mut vault, "mdlp-cell-1-0");
+    vault.cx.dispatch_action(editor::actions::Tab);
+    column::draw(&mut vault);
+    column::bounds(&mut vault, "mdlp-cell-2-0");
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit(
+                [(MultiBufferOffset(0)..MultiBufferOffset(0), "Other ")],
+                None,
+                cx,
+            )
+        });
+    });
+    column::draw(&mut vault);
+    vault.cx.dispatch_action(editor::actions::Undo);
+    column::draw(&mut vault);
+    let note = super::beside::finished_note(&mut vault);
+    assert!(
+        note.starts_with("Other Readings") && note.contains("|   |   |"),
+        "{note}"
+    );
+}
