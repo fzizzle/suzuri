@@ -14823,6 +14823,45 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn two_windows_asking_for_a_chat_offline(cx: &mut TestAppContext) {
+        let mut first = FreshComputer::new(None, cx).await;
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/other", json!({ "Heat.md": "" })).await;
+        let project = Project::test(fs, [Path::new("/other")], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi, _| multi.workspace().clone())
+            .expect("second window");
+        let mut second = VisualTestContext::from_window(window.into(), cx);
+        let panel = workspace.update_in(&mut second, |workspace, window, cx| {
+            let panel = cx.new(|cx| AgentPanel::new(workspace, window, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        have_a_note(&first.workspace, &mut first.cx);
+        have_a_note(&workspace, &mut second);
+        first.press_a();
+        second.update(|window, cx| {
+            crate::open_chat_about_note(Path::new(""), "The kiln".into(), window, cx)
+        });
+        second.run_until_parked();
+        assert_eq!(first.asked(), 2);
+        first.answer(None);
+        assert_eq!(first.asked(), 2, "one failed request serves both windows");
+        assert!(first.cx.debug_bounds("agent-not-fetched").is_some());
+        assert!(second.debug_bounds("agent-not-fetched").is_some());
+        first.cx.simulate_keystrokes("escape");
+        assert_eq!(
+            chat_and_note(&first.workspace, &first.panel, &mut first.cx),
+            (false, true)
+        );
+        assert_eq!(
+            chat_and_note(&workspace, &panel, &mut second),
+            (true, false)
+        );
+    }
+
+    #[gpui::test]
     async fn esc_leaves_a_chat_about_a_note(cx: &mut TestAppContext) {
         let mut computer = FreshComputer::new(None, cx).await;
         let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
