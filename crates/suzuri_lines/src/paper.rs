@@ -390,6 +390,8 @@ fn with_keys(sheet: gpui::Div, lines: &Entity<Lines>) -> gpui::Div {
     let lift = |lines: &mut Lines, window: &mut Window, cx: &mut gpui::Context<Lines>| {
         lines.lift(window, cx);
     };
+    // While the note is written, it does not say of itself that a line has the keys.
+    let sheet = sheet.key_context("WorkedLine");
     let sheet = key!(sheet, Newline, Lines::enter);
     let sheet = key!(sheet, NewlineAbove, Lines::enter);
     let sheet = key!(sheet, NewlineBelow, Lines::enter);

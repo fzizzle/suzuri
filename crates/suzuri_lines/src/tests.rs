@@ -593,25 +593,30 @@ async fn study_keys_type_on_the_paper_in_reading(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn closing_the_note_keeps_the_attempt(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
-    desk.cx.dispatch_action(ToggleReadingMode);
-    desk.rest();
     desk.press("f7");
     desk.press("a b");
-    for system in ["linux", "windows", "macos"] {
-        desk.cx.update(|_, cx| {
-            let path = format!("keymaps/default-{system}.json");
-            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
-                .expect("the shipped keys");
-            cx.clear_key_bindings();
-            cx.bind_keys(keys);
-        });
-        // Closing the note would throw the attempt away.
-        let close = if system == "macos" { "cmd-w" } else { "ctrl-w" };
-        desk.press(close);
-        assert_eq!(desk.typed().as_deref(), Some("ab"), "{system}");
-        desk.press("c");
-        assert_eq!(desk.typed().as_deref(), Some("abc"), "{system}");
-        desk.press("backspace");
+    for is_read in [false, true] {
+        if is_read {
+            desk.cx.dispatch_action(ToggleReadingMode);
+            desk.rest();
+        }
+        for system in ["linux", "windows", "macos"] {
+            desk.cx.update(|_, cx| {
+                let path = format!("keymaps/default-{system}.json");
+                let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                    .expect("the shipped keys");
+                cx.clear_key_bindings();
+                cx.bind_keys(keys);
+            });
+            // Closing the note would throw the attempt away.
+            let close = if system == "macos" { "cmd-w" } else { "ctrl-w" };
+            let place = format!("{system}, read: {is_read}");
+            desk.press(close);
+            assert_eq!(desk.typed().as_deref(), Some("ab"), "{place}");
+            desk.press("c");
+            assert_eq!(desk.typed().as_deref(), Some("abc"), "{place}");
+            desk.press("backspace");
+        }
     }
 }
 

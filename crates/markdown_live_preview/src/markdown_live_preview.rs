@@ -6831,7 +6831,12 @@ fn start_cell_edit(
     let Some((_, structure)) = parse_table_at(&snapshot, stale_start) else {
         return;
     };
-    let all_cells = structure.cells_in_order();
+    // A short row has places without a cell.
+    let all_cells = structure
+        .cells_in_order()
+        .into_iter()
+        .filter(|cell| *cell != (Anchor::Min..Anchor::Min))
+        .collect::<Vec<_>>();
     let Some(cell_range) = all_cells
         .iter()
         .find(|candidate| {
@@ -6882,7 +6887,7 @@ fn start_cell_edit(
         // A table escape is not a TeX command. Only a backslash the reader
         // puts back into this field can mean a double bar.
         let field = text.trim().replace(r"\|", "|");
-        editor.set_text(field.as_str(), window, cx);
+        fill_field(&mut editor, &field, window, cx);
         if let Some(place) = pressed.and_then(|pressed| pressed.place_in(&field)) {
             let place = MultiBufferOffset(place);
             editor.change_selections(Default::default(), window, cx, |selections| {
@@ -6960,13 +6965,11 @@ fn start_cell_edit(
         ));
     });
 
-    let next_cell = all_cells
-        .iter()
-        .position(|candidate| {
-            candidate.start.to_offset(&snapshot) == start
-                && candidate.end.to_offset(&snapshot) == end
-        })
-        .and_then(|index| all_cells.get(index + 1).cloned());
+    let place = all_cells.iter().position(|candidate| {
+        candidate.start.to_offset(&snapshot) == start && candidate.end.to_offset(&snapshot) == end
+    });
+    let next_cell = place.and_then(|index| all_cells.get(index + 1).cloned());
+    let previous_cell = place.and_then(|index| all_cells.get(index.checked_sub(1)?).cloned());
 
     cell_editor.update(cx, |editor, cx| {
         subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
@@ -6983,20 +6986,27 @@ fn start_cell_edit(
         let weak = weak_editor.clone();
         subscriptions.push(
             editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
-                let next = next_cell.clone();
-                weak.update(cx, |editor, cx| {
-                    commit_active_cell(editor, cx);
-                })
-                .log_err();
-                match next {
-                    Some(next) => start_cell_edit(weak.clone(), next, None, window, cx),
+                match next_cell.clone() {
+                    Some(cell) => go_to_cell(&weak, cell, window, cx),
+                    // After the last cell.
                     None => {
-                        weak.update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
-                            .log_err();
+                        weak.update(cx, |editor, cx| {
+                            leave_table_cell(editor, window, cx);
+                        })
+                        .log_err();
                     }
                 }
             }),
         );
+        let weak = weak_editor.clone();
+        subscriptions.push(editor.register_action::<editor::actions::Backtab>(
+            move |_, window, cx| {
+                // The first cell keeps the keys. The cursor of the note is out of sight.
+                if let Some(cell) = previous_cell.clone() {
+                    go_to_cell(&weak, cell, window, cx);
+                }
+            },
+        ));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
@@ -7029,6 +7039,32 @@ fn start_cell_edit(
         }
         cx.notify();
     });
+}
+
+/// Writes what is in the open cell, and opens another one.
+fn go_to_cell(
+    weak_editor: &WeakEntity<Editor>,
+    cell: Range<Anchor>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    weak_editor
+        .update(cx, |editor, cx| commit_active_cell(editor, cx))
+        .log_err();
+    start_cell_edit(weak_editor.clone(), cell, None, window, cx);
+}
+
+/// Puts what is to be changed in a field. Undo in the field does not take it away: an empty field
+/// would be written into the note.
+fn fill_field(field: &mut Editor, text: &str, window: &mut Window, cx: &mut Context<Editor>) {
+    let filled = field.transact(window, cx, |field, window, cx| {
+        field.set_text(text, window, cx);
+    });
+    if let Some(filled) = filled {
+        field
+            .buffer()
+            .update(cx, |buffer, cx| buffer.forget_transaction(filled, cx));
+    }
 }
 
 fn active_cell_editor(editor: &Editor) -> Option<Entity<Editor>> {
@@ -12784,7 +12820,7 @@ fn start_property_edit(
 
     let property_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
-        editor.set_text(raw_value.trim(), window, cx);
+        fill_field(&mut editor, raw_value.trim(), window, cx);
         editor
     });
     install_property_editor(
@@ -12895,15 +12931,27 @@ fn install_property_editor(
             },
         ));
         let weak = weak_editor.clone();
-        subscriptions.push(
-            editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
-                weak.update(cx, |editor, cx| {
-                    commit_active_property(editor, cx);
-                    refocus_main_editor(editor, window, cx);
-                })
-                .log_err();
+        let leave = move |window: &mut Window, cx: &mut App| {
+            weak.update(cx, |editor, cx| {
+                commit_active_property(editor, cx);
+                refocus_main_editor(editor, window, cx);
+            })
+            .log_err();
+        };
+        let leave_back = leave.clone();
+        subscriptions.extend([
+            editor.register_action(move |_: &editor::actions::Tab, window, cx| leave(window, cx)),
+            editor.register_action(move |_: &editor::actions::Backtab, window, cx| {
+                leave_back(window, cx)
             }),
-        );
+            // A field of one line hands these on, and they would change the note at a cursor that
+            // nobody sees.
+            editor.register_action(|_: &editor::actions::Indent, _, _| {}),
+            editor.register_action(|_: &editor::actions::Outdent, _, _| {}),
+            editor.register_action(|_: &editor::actions::AutoIndent, _, _| {}),
+            editor.register_action(|_: &editor::actions::MoveLineUp, _, _| {}),
+            editor.register_action(|_: &editor::actions::MoveLineDown, _, _| {}),
+        ]);
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {

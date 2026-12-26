@@ -166,6 +166,8 @@ impl DoubleStrokes {
                 window.on_action(page_down, move |_, phase, _, cx| {
                     // Before the page is turned.
                     if phase != DispatchPhase::Capture {
+                        // Or the editor under this never hears of the key.
+                        cx.propagate();
                         return;
                     }
                     let is_space = is_page && sight.is_space.get();
@@ -179,7 +181,11 @@ impl DoubleStrokes {
                 let turns = spread.clone();
                 let page_up = TypeId::of::<editor::actions::MovePageUp>();
                 window.on_action(page_up, move |_, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && turns.is_open(cx) {
+                    if phase != DispatchPhase::Capture {
+                        cx.propagate();
+                        return;
+                    }
+                    if turns.is_open(cx) {
                         turns.turn_page(false, cx);
                         cx.stop_propagation();
                     }
