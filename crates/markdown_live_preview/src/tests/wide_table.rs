@@ -216,3 +216,24 @@ async fn even_a_formula_wider_than_the_page_stays_inside_its_column(cx: &mut Tes
     }
     unchanged(&mut vault, &note);
 }
+
+#[gpui::test]
+async fn the_last_cells_padding_does_not_suggest_another_column(cx: &mut TestAppContext) {
+    let note = "Weather\n\n| Northeast | Northwest | Southeast | Southwest |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n";
+    let mut vault = open(cx, note).await;
+    for _ in 0..2 {
+        let first = bounds(&mut vault, "mdlp-cell-h-0");
+        let last = bounds(&mut vault, "mdlp-cell-h-3");
+        let width = f32::from(last.right() - first.left());
+        // The text takes 84% of the window at this width.
+        super::column::resize(&mut vault, (width - 4.) / 0.84);
+        let frame = bounds(&mut vault, "mdlp-cell-h-3").right();
+        let edge = bounds(&mut vault, "mdlp-table-scroll").right();
+        assert!(
+            frame <= edge && vault.cx.debug_bounds("mdlp-more-right").is_none(),
+            "frame {frame:?}, visible to {edge:?}"
+        );
+        super::column::resize(&mut vault, 900.);
+        toggle_reading(&mut vault);
+    }
+}

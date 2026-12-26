@@ -9019,10 +9019,26 @@ fn render_table_block(
             *width = block_cx.window.pixel_snap(*width);
         }
         let fallback_column_width = column_width(8.);
-        let table_width = column_widths
+        let mut table_width = column_widths
             .iter()
             .fold(gpui::px(0.), |total, width| total + *width)
             + gpui::px(if look.is_reading() { 1. } else { 0. });
+        // If only the last padding and border would be hidden, bring the
+        // frame in without taking any space from the text.
+        let padding = measures.as_ref().map_or_else(
+            || block_cx.window.rem_size() / 2.,
+            |measures| measures.cell_padding().0,
+        );
+        let excess = (table_width - room.width).ceil();
+        let mut last_padding = padding;
+        if excess > px(0.)
+            && excess <= padding + px(1.)
+            && let Some(last) = column_widths.last_mut()
+        {
+            *last -= excess;
+            table_width -= excess;
+            last_padding -= excess / 2.;
+        }
         // The grid needs its explicit content width: fixed-width cells only
         // overflow their rows visually, so without it the scroll container
         // measures no overflow and refuses to scroll.
@@ -9115,17 +9131,16 @@ fn render_table_block(
                 })
                 .flex_none()
                 .w(width)
+                .px(if column + 1 == column_widths.len() {
+                    last_padding
+                } else {
+                    padding
+                })
                 .map(|this| match &measures {
-                    None => this
-                        .px_2()
-                        .py_1()
-                        .min_h(block_cx.line_height + gpui::px(10.)),
-                    Some(measures) => {
-                        let (beside, above) = measures.cell_padding();
-                        this.px(beside)
-                            .py(above)
-                            .line_height(gpui::relative(measures.tight_line_height()))
-                    }
+                    None => this.py_1().min_h(block_cx.line_height + gpui::px(10.)),
+                    Some(measures) => this
+                        .py(measures.cell_padding().1)
+                        .line_height(gpui::relative(measures.tight_line_height())),
                 })
                 .border_r_1()
                 .border_b_1()
