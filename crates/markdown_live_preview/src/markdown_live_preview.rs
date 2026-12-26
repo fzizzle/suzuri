@@ -1310,13 +1310,19 @@ fn step_past_edge_widget_on<A: Action>(
     editor.register_action::<A>(move |_, window, cx| {
         let is_vertical = TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveUp>()
             || TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveDown>();
+        let mut cell = None;
         let is_done = weak_editor
             .update(cx, |editor, cx| {
-                step_past_edge_widget(step, editor, window, cx)
-                    || step_over_table(step, is_vertical, editor, window, cx)
+                if step_past_edge_widget(step, editor, window, cx) {
+                    return true;
+                }
+                cell = cell_to_enter(step, is_vertical, editor, cx);
+                cell.is_some()
             })
             .unwrap_or(false);
-        if !is_done {
+        if let Some(cell) = cell {
+            table_arrows::enter(&weak_editor, cell, step.onward, window, cx);
+        } else if !is_done {
             cx.propagate();
         }
     })
@@ -1424,28 +1430,26 @@ fn step_past_edge_widget(
     is_moved || step.onward || step.extends_selection
 }
 
-/// A table is one row to the cursor, and a letter typed there would go before
-/// its first `|`. So the cursor goes on to the line after it, or before it.
-///
-/// Returns whether there was a table to step over.
-fn step_over_table(
+/// The near end of a table, when the next step reaches it.
+fn cell_to_enter(
     step: Step,
     is_vertical: bool,
     editor: &mut Editor,
-    window: &mut Window,
     cx: &mut Context<Editor>,
-) -> bool {
+) -> Option<Range<Anchor>> {
     use editor::{DisplayPoint, RowExt as _, display_map::ToDisplayPoint as _, movement};
 
     if step.extends_selection || editor.selections.count() != 1 {
-        return false;
+        return None;
     }
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return false;
-    };
+    let addon = editor.addon::<LivePreviewAddon>()?;
     // As in `step_past_edge_widget`.
-    if addon.sheet.is_some() || addon.reveal_requires_focus {
-        return false;
+    if addon.sheet.is_some()
+        || addon.reveal_requires_focus
+        || addon.reading.on
+        || editor.read_only(cx)
+    {
+        return None;
     }
     let tables = addon
         .applied_blocks
@@ -1454,14 +1458,14 @@ fn step_over_table(
         .map(|block| block.range.clone())
         .collect::<Vec<_>>();
     if tables.is_empty() {
-        return false;
+        return None;
     }
     let map = editor.display_snapshot(cx);
     let snapshot = map.buffer_snapshot();
     let selection = editor.selections.newest_anchor();
     let cursor = selection.head().to_point(snapshot);
     if selection.tail().to_point(snapshot) != cursor {
-        return false;
+        return None;
     }
     let from = cursor.to_display_point(&map);
     let to = match (is_vertical, step.onward) {
@@ -1471,49 +1475,23 @@ fn step_over_table(
         (false, false) => movement::left(&map, from),
     };
     if to.row() == from.row() || to.row() > map.max_point().row() {
-        return false;
+        return None;
     }
     let reached = map.display_point_to_point(to, text::Bias::Left);
-    let Some(table) = tables
-        .iter()
-        .map(|table| table.start.to_point(snapshot)..table.end.to_point(snapshot))
-        .find(|table| {
-            let rows = table.start.row..=table.end.row;
-            rows.contains(&reached.row) && !rows.contains(&cursor.row)
-        })
-    else {
-        return false;
-    };
-    let last_row = snapshot.max_point().row;
-    let is_at_edge = if step.onward {
-        table.end.row >= last_row
+    let table = tables.iter().find(|table| {
+        let rows = table.start.to_point(snapshot).row..=table.end.to_point(snapshot).row;
+        rows.contains(&reached.row) && !rows.contains(&cursor.row)
+    })?;
+    let (_, structure) = parse_table_at(snapshot, table.start.to_offset(snapshot))?;
+    let mut cells = structure
+        .cells_in_order()
+        .into_iter()
+        .filter(|cell| *cell != (Anchor::Min..Anchor::Min));
+    if step.onward {
+        cells.next()
     } else {
-        table.start.row == 0
-    };
-    if is_vertical && !is_at_edge {
-        // The first step is to the table and keeps the column, the next one is
-        // the editor's own.
-        if step.onward {
-            editor.move_down(&Default::default(), window, cx);
-        } else {
-            editor.move_up(&Default::default(), window, cx);
-        }
-        let head = editor.selections.newest_anchor().head().to_point(snapshot);
-        return !(table.start.row..=table.end.row).contains(&head.row);
+        cells.next_back()
     }
-    let place = match (step.onward, is_at_edge) {
-        (true, false) => Point::new(table.end.row + 1, 0),
-        (true, true) => snapshot.max_point(),
-        (false, false) => {
-            let row = table.start.row - 1;
-            Point::new(row, snapshot.line_len(MultiBufferRow(row)))
-        }
-        (false, true) => Point::zero(),
-    };
-    editor.change_selections(Default::default(), window, cx, |selections| {
-        selections.select_ranges([place..place]);
-    });
-    true
 }
 
 /// Where a motion of `selection` starts. In Vim's visual mode that is on the
@@ -6942,7 +6920,8 @@ fn start_cell_edit(
         })
         .and_then(|index| all_cells.get(index + 1).cloned());
 
-    cell_editor.update(cx, |editor, _| {
+    cell_editor.update(cx, |editor, cx| {
+        subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
@@ -16617,6 +16596,7 @@ mod sheet;
 mod spaces;
 mod still_page;
 mod svg_block;
+mod table_arrows;
 mod title_press;
 
 #[cfg(test)]

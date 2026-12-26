@@ -137,7 +137,8 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
     let first = format!("{table}\n\nend\n");
     set_note(&mut vault, &first);
     put_cursor(&mut vault, first.len() - 2);
-    for _ in 0..3 {
+    // The blank line, both table rows, then the edge of the note.
+    for _ in 0..4 {
         vault.cx.dispatch_action(MoveUp);
         draw(&mut vault);
     }
@@ -146,7 +147,7 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
 
     let last = format!("top\n\n{table}");
     set_note(&mut vault, &last);
-    for _ in 0..3 {
+    for _ in 0..4 {
         vault.cx.dispatch_action(MoveDown);
         draw(&mut vault);
     }
@@ -321,45 +322,77 @@ async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut Test
 }
 
 #[gpui::test]
-async fn test_the_arrow_keys_step_over_a_table(cx: &mut TestAppContext) {
+async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
-    let table_start = NOTE.find('|').expect("a table");
-    let table_end = NOTE.rfind('|').expect("a table") + 1;
-    // The empty lines before and after the table.
-    let (above, below) = (table_start - 1, table_end + 1);
-    for (from, step, to) in [
-        (above, &MoveDown as &dyn gpui::Action, below),
-        (above, &MoveRight, below),
-        (below, &MoveUp, above),
-        (below, &MoveLeft, above),
+    let above = NOTE.find('|').expect("a table") - 1;
+    let below = NOTE.rfind('|').expect("a table") + 2;
+    for (from, step, back, cell) in [
+        (
+            above,
+            &MoveDown as &dyn gpui::Action,
+            &MoveUp as &dyn gpui::Action,
+            "a",
+        ),
+        (above, &MoveRight, &MoveLeft, "a"),
+        (below, &MoveUp, &MoveDown, "4"),
+        (below, &MoveLeft, &MoveRight, "4"),
     ] {
         set_note(&mut vault, NOTE);
-        vault.editor.update_in(vault.cx, |editor, window, cx| {
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([MultiBufferOffset(from)..MultiBufferOffset(from)]);
-            });
-        });
-        draw(&mut vault);
+        put_cursor(&mut vault, from);
         vault
             .cx
             .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
         draw(&mut vault);
         type_text(&mut vault, "x");
+        vault.cx.dispatch_action(Newline);
+        draw(&mut vault);
+        let expected = NOTE.replace(cell, if from == above { "xa" } else { "4x" });
+        assert_eq!(
+            super::deleting::saved(&mut vault).await,
+            expected,
+            "{}",
+            step.name()
+        );
+
+        set_note(&mut vault, NOTE);
+        put_cursor(&mut vault, from);
+        for key in [step, back] {
+            vault
+                .cx
+                .update(|window, cx| window.dispatch_action(key.boxed_clone(), cx));
+            draw(&mut vault);
+        }
+        type_text(&mut vault, "z");
         let mut expected = NOTE.to_string();
-        expected.insert(to, 'x');
-        assert_eq!(text(&mut vault), expected, "{}", step.name());
+        expected.insert(from, 'z');
+        assert_eq!(
+            super::deleting::saved(&mut vault).await,
+            expected,
+            "{}",
+            back.name()
+        );
     }
 
-    // The column is kept on the way.
     set_note(&mut vault, NOTE);
+    put_cursor(&mut vault, above);
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
     vault.cx.dispatch_action(MoveRight);
+    draw(&mut vault);
     vault.cx.dispatch_action(MoveRight);
+    draw(&mut vault);
+    type_text(&mut vault, "x");
     for _ in 0..3 {
         vault.cx.dispatch_action(MoveDown);
         draw(&mut vault);
     }
-    type_text(&mut vault, "x");
-    assert_eq!(text(&mut vault), NOTE.replace("end", "enxd"));
+    type_text(&mut vault, "y");
+    let mut expected = NOTE.to_string();
+    expected.insert(below, 'y');
+    assert_eq!(
+        super::deleting::saved(&mut vault).await,
+        expected.replace("b", "xb")
+    );
 }
 
 const SMALL_TABLE: &str = "| a | b |\n| - | - |\n| CH4 | 2 |\n";
@@ -424,6 +457,13 @@ async fn test_a_cell_that_is_written_grows_and_wraps_in_the_letter_of_the_note(
         wrapped.size.height > closed.size.height,
         "the cell is taller: {closed:?} {wrapped:?}"
     );
+    let field = cell_editor(&mut vault);
+    vault.cx.dispatch_action(MoveUp);
+    draw(&mut vault);
+    assert_eq!(field, cell_editor(&mut vault), "up within the cell");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(field, cell_editor(&mut vault), "down within the cell");
     vault.cx.dispatch_action(Newline);
     draw(&mut vault);
     let written = text(&mut vault);
