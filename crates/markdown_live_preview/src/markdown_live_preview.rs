@@ -595,14 +595,12 @@ fn attach_live_preview(
         ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::Backtab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::DeleteLine>(editor, cx),
-        deleting::guard_deletion::<editor::actions::DeleteToBeginningOfLine>(editor, false, cx),
-        deleting::guard_deletion::<editor::actions::DeleteToEndOfLine>(editor, true, cx),
-        deleting::guard_deletion::<editor::actions::DeleteToPreviousWordStart>(editor, false, cx),
-        deleting::guard_deletion::<editor::actions::DeleteToNextWordEnd>(editor, true, cx),
-        deleting::guard_deletion::<editor::actions::DeleteToPreviousSubwordStart>(
-            editor, false, cx,
-        ),
-        deleting::guard_deletion::<editor::actions::DeleteToNextSubwordEnd>(editor, true, cx),
+        deleting::guard_deletion(editor, false, Editor::delete_to_beginning_of_line, cx),
+        deleting::guard_deletion(editor, true, Editor::delete_to_end_of_line, cx),
+        deleting::guard_deletion(editor, false, Editor::delete_to_previous_word_start, cx),
+        deleting::guard_deletion(editor, true, Editor::delete_to_next_word_end, cx),
+        deleting::guard_deletion(editor, false, Editor::delete_to_previous_subword_start, cx),
+        deleting::guard_deletion(editor, true, Editor::delete_to_next_subword_end, cx),
     ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and
@@ -648,14 +646,20 @@ fn attach_live_preview(
     // instead of editing text; without a selection they pass through.
     let weak_editor = cx.weak_entity();
     subscriptions.push(editor.register_action::<editor::actions::Backspace>(
-        move |_, window, cx| {
+        move |action, window, cx| {
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
-                    && !deleting::protects_block(&weak_editor, false, cx)
+                    && !deleting::handle_deletion(
+                        &weak_editor,
+                        false,
+                        false,
+                        window,
+                        cx,
+                        |editor, window, cx| editor.backspace(action, window, cx),
+                    )
                     && !delete_adjacent_citation(&weak_editor, false, cx)
-                    && !deleting::enter_inline(&weak_editor, false, false, window, cx)
                     && !delete_adjacent_to_block(&weak_editor, false, cx)
             {
                 cx.propagate();
@@ -663,21 +667,27 @@ fn attach_live_preview(
         },
     ));
     let weak_editor = cx.weak_entity();
-    subscriptions.push(
-        editor.register_action::<editor::actions::Delete>(move |_, window, cx| {
+    subscriptions.push(editor.register_action::<editor::actions::Delete>(
+        move |action, window, cx| {
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
-                    && !deleting::protects_block(&weak_editor, true, cx)
+                    && !deleting::handle_deletion(
+                        &weak_editor,
+                        true,
+                        false,
+                        window,
+                        cx,
+                        |editor, window, cx| editor.delete(action, window, cx),
+                    )
                     && !delete_adjacent_citation(&weak_editor, true, cx)
-                    && !deleting::enter_inline(&weak_editor, true, false, window, cx)
                     && !delete_adjacent_to_block(&weak_editor, true, cx)
             {
                 cx.propagate();
             }
-        }),
-    );
+        },
+    ));
 
     // A vertical motion into a rendered quote must resolve against its source
     // rows, so the quote is revealed before the editor's own handler runs. These

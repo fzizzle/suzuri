@@ -299,7 +299,6 @@ async fn backspace_reaches_nested_ends_and_can_cross_the_line(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: entering a formula cancels deletion at another cursor"]
 async fn a_second_cursor_can_erase_a_plain_letter(cx: &mut TestAppContext) {
     let source = "A $x$ and ABC.\n";
     let mut vault = open(cx, source).await;
@@ -567,4 +566,19 @@ async fn enter_leaves_only_the_link_among_two_automatic_pairs(cx: &mut TestAppCo
     key(&mut vault, "enter");
     key(&mut vault, "Q");
     assert_eq!(saved(&mut vault).await, "[a](x)\nQ\nB(x\nQ)\n");
+}
+
+#[gpui::test]
+async fn a_selection_and_a_formula_can_share_a_delete(cx: &mut TestAppContext) {
+    let source = "A $x$ and ABC.\n";
+    let mut vault = open(cx, source).await;
+    for (action, place, inside) in [("delete", 2, 3), ("ctrl-delete", 2, 3), ("ctrl-back", 5, 4)] {
+        select(&mut vault, &[place..place, 10..13]);
+        key(&mut vault, action);
+        assert_eq!(saved(&mut vault).await, "A $x$ and .\n");
+        assert_eq!(cursors(&mut vault), [inside..inside, 10..10]);
+        key(&mut vault, "undo");
+        assert_eq!(saved(&mut vault).await, source);
+        assert_eq!(cursors(&mut vault), [place..place, 10..13]);
+    }
 }

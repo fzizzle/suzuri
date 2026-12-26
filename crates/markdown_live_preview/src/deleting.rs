@@ -9,49 +9,94 @@ use multi_buffer::{
 };
 
 use crate::{
-    BlockRenderKind, InlineKind, InlineMarker, LivePreviewAddon, is_selected_in_table,
-    selection_offset_ranges, still_page,
+    BlockRenderKind, InlineKind, InlineMarker, LivePreviewAddon, is_selected_in_table, still_page,
 };
 
 pub(crate) fn guard_deletion<A: Action>(
     editor: &mut Editor,
     forward: bool,
+    delete: fn(&mut Editor, &A, &mut Window, &mut Context<Editor>),
     cx: &mut Context<Editor>,
 ) -> Subscription {
     let weak = cx.weak_entity();
-    editor.register_action::<A>(move |_, window, cx| {
+    editor.register_action::<A>(move |action, window, cx| {
         let in_table = weak.read_with(cx, is_selected_in_table).unwrap_or(false);
         if !in_table
-            && !protects_block(&weak, forward, cx)
-            && !enter_inline(&weak, forward, true, window, cx)
+            && !handle_deletion(&weak, forward, true, window, cx, |editor, window, cx| {
+                delete(editor, action, window, cx)
+            })
         {
             cx.propagate();
         }
     })
 }
 
-/// A drawn block needs its own line. Joining a heading onto the closing
-/// fence of the properties turns the properties into ordinary text.
-pub(crate) fn protects_block(weak: &WeakEntity<Editor>, forward: bool, cx: &App) -> bool {
-    weak.read_with(cx, |editor, cx| {
+/// Keep the cursors entering a mark or stopped at a block out of this
+/// deletion. Run the editor's own command at the others so that indentation,
+/// paired brackets and word boundaries still work. One undo restores them all.
+pub(crate) fn handle_deletion(
+    weak: &WeakEntity<Editor>,
+    forward: bool,
+    word: bool,
+    window: &mut Window,
+    cx: &mut App,
+    delete: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>),
+) -> bool {
+    weak.update(cx, |editor, cx| {
         let Some(addon) = editor.addon::<LivePreviewAddon>() else {
             return false;
         };
-        if addon.reading.on || addon.applied_blocks.is_empty() || editor.read_only(cx) {
+        if addon.reading.on || editor.read_only(cx) || editor.selections.pending_anchor().is_some()
+        {
             return false;
         }
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let selections = selection_offset_ranges(editor, &snapshot);
-        addon.applied_blocks.iter().any(|block| {
-            if block.below || matches!(block.kind, BlockRenderKind::Heading { .. }) {
-                return false;
+        let mut held = Vec::new();
+        let mut ordinary = Vec::new();
+        let reveal = still_page::selections_open_source(editor);
+        for &selection in editor.selections.disjoint_anchors() {
+            let offsets = selection.map(|anchor| anchor.to_offset(&snapshot));
+            let range = offsets.start.0..offsets.end.0;
+            if addon.applied_blocks.iter().any(|block| {
+                if block.below || matches!(block.kind, BlockRenderKind::Heading { .. }) {
+                    return false;
+                }
+                let start = block.range.start.to_offset(&snapshot).0;
+                let end = block.range.end.to_offset(&snapshot).0;
+                breaks_block(&range, start..end, forward, &snapshot)
+            }) {
+                held.push(selection);
+            } else if range.is_empty()
+                && reveal
+                && let Some(markers) = &addon.markers
+                && let Some(place) = inside(&markers.inline, range.start, forward, word, &snapshot)
+            {
+                let mut entered = selection;
+                entered.collapse_to(
+                    snapshot.anchor_before(MultiBufferOffset(place)),
+                    language::SelectionGoal::None,
+                );
+                held.push(entered);
+            } else {
+                ordinary.push(offsets);
             }
-            let start = block.range.start.to_offset(&snapshot).0;
-            let end = block.range.end.to_offset(&snapshot).0;
-            selections
-                .iter()
-                .any(|selection| breaks_block(selection, start..end, forward, &snapshot))
-        })
+        }
+        if held.is_empty() {
+            return false;
+        }
+        if ordinary.is_empty() {
+            if held != editor.selections.disjoint_anchors() {
+                editor.change_selections(Default::default(), window, cx, |s| s.select(held));
+            }
+        } else {
+            editor.transact(window, cx, |editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |s| s.select(ordinary));
+                delete(editor, window, cx);
+                held.extend_from_slice(editor.selections.disjoint_anchors());
+                editor.change_selections(Default::default(), window, cx, |s| s.select(held));
+            });
+        }
+        true
     })
     .unwrap_or(false)
 }
@@ -89,80 +134,40 @@ fn breaks_block(
     false
 }
 
-/// From outside a drawn expression, take the first step into its words.
-/// Once inside, the usual keys can edit the source.
-pub(crate) fn enter_inline(
-    weak: &WeakEntity<Editor>,
+fn inside(
+    markers: &[InlineMarker],
+    at: usize,
     forward: bool,
     word: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    weak.update(cx, |editor, cx| {
-        let Some(markers) = editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.markers.as_ref())
-        else {
-            return false;
-        };
-        if markers.inline.is_empty()
-            || editor.read_only(cx)
-            || !still_page::selections_open_source(editor)
-        {
-            return false;
+    snapshot: &MultiBufferSnapshot,
+) -> Option<usize> {
+    let side = |edge| {
+        if forward {
+            snapshot.chars_at(MultiBufferOffset(edge)).next()
+        } else {
+            snapshot.reversed_chars_at(MultiBufferOffset(edge)).next()
         }
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let mut selections = selection_offset_ranges(editor, &snapshot);
-        let mut entered = false;
-        for selection in &mut selections {
-            if selection.start != selection.end {
-                continue;
-            }
-            let at = selection.start;
-            let side = |edge| {
-                if forward {
-                    snapshot.chars_at(MultiBufferOffset(edge)).next()
-                } else {
-                    snapshot.reversed_chars_at(MultiBufferOffset(edge)).next()
-                }
-            };
-            let edge = if word && matches!(side(at), Some(' ' | '\t')) {
-                if forward { at + 1 } else { at - 1 }
-            } else {
-                at
-            };
-            if !matches!(
-                side(edge),
-                Some('$' | '\\' | ')' | ']' | '[' | '<' | '>' | '*' | '_' | '~' | '`')
-            ) {
-                continue;
-            }
-            let place = markers.inline.iter().find_map(|marker| {
-                let span = marker.reveal_span();
-                let boundary = if forward { span.start } else { span.end };
-                if boundary.to_offset(&snapshot).0 != edge {
-                    return None;
-                }
-                let body = inline_body(marker, &snapshot)?;
-                Some(if forward { body.start } else { body.end })
-            });
-            if let Some(place) = place {
-                *selection = place..place;
-                entered = true;
-            }
+    };
+    let edge = if word && matches!(side(at), Some(' ' | '\t')) {
+        if forward { at + 1 } else { at - 1 }
+    } else {
+        at
+    };
+    if !matches!(
+        side(edge),
+        Some('$' | '\\' | ')' | ']' | '[' | '<' | '>' | '*' | '_' | '~' | '`')
+    ) {
+        return None;
+    }
+    markers.iter().find_map(|marker| {
+        let span = marker.reveal_span();
+        let boundary = if forward { span.start } else { span.end };
+        if boundary.to_offset(snapshot).0 != edge {
+            return None;
         }
-        if entered {
-            editor.change_selections(Default::default(), window, cx, |selected| {
-                selected.select_ranges(
-                    selections
-                        .into_iter()
-                        .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end)),
-                );
-            });
-        }
-        entered
+        let body = inline_body(marker, snapshot)?;
+        Some(if forward { body.start } else { body.end })
     })
-    .unwrap_or(false)
 }
 
 fn inline_body(marker: &InlineMarker, snapshot: &MultiBufferSnapshot) -> Option<Range<usize>> {

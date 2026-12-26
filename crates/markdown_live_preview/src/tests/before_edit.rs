@@ -307,12 +307,21 @@ async fn test_deleting_below_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
     let mut commands = commands_that_delete_backwards();
     assert_same_as_in_the_source(&notes, commands, None, &mut cx);
 
-    check_edge(
-        "<!-- a\nb -->\nˇ## Head «6ˇ»\n",
-        At::After,
-        commands_that_delete_backwards(),
-        &mut cx,
-    );
+    // The cursor just below the block is guarded. The other selection
+    // must still delete exactly as it would in the source.
+    let both = "<!-- a\nb -->\nˇ## Head «6ˇ»\n";
+    let just_the_digit = "<!-- a\nb -->\n## Head «6ˇ»\n";
+    let mut backward = commands_that_delete_backwards();
+    let other = backward.split_off(4);
+    for command in backward {
+        assert_eq!(
+            run(both, command.as_ref(), true, &mut cx),
+            run(just_the_digit, command.as_ref(), false, &mut cx),
+            "{}",
+            command.name(),
+        );
+    }
+    assert_same_as_in_the_source(&[both], other, None, &mut cx);
 
     // And the second time the cursor has only the line break before it.
     commands = commands_that_delete_backwards();
