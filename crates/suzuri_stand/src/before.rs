@@ -257,6 +257,14 @@ impl<'a> Facts<'a> {
         }
         let mut add = |sign: String, cell: &str, unit: &str| {
             let value = number_at(cell).to_string();
+            let rest = cell
+                .trim()
+                .trim_start_matches('$')
+                .strip_prefix(&value)
+                .unwrap_or_default()
+                .trim_start_matches('$')
+                .trim();
+            let unit = if rest.is_empty() { unit } else { "" };
             self.facts.push(Fact {
                 left: Left::new(&sign),
                 all: format!("{sign} = {value}"),

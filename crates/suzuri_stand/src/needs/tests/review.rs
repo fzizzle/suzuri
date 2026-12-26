@@ -193,3 +193,13 @@ fn a_table_and_a_label_from_the_file_cannot_reveal_the_same_result() {
     );
     assert!(!format!("{:?}", rows[0]).contains("759"), "{rows:?}");
 }
+
+#[test]
+fn a_unit_is_not_appended_to_a_cell_that_already_has_one() {
+    let note = "## Question\n\n| $L$ (mm) | $H$ (m) |\n| --- | --- |\n| 35 mm | 48 |\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
+    let rows = side(note);
+    assert!(
+        !rows[0].contains("mm mm") && rows[0].contains("35 mm"),
+        "{rows:?}"
+    );
+}
