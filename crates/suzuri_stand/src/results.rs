@@ -46,7 +46,7 @@ pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
                 PieceKind::Text(text) => Some(text),
                 _ => None,
             })
-            .flat_map(|text| inline_formulas(text))
+            .flat_map(|text| equations(text))
             .flat_map(|(_, latex)| statements(&latex))
             .collect();
     }
@@ -197,9 +197,34 @@ fn lefts(statements: &[Statement]) -> Vec<Left> {
     said.map(|(left, _)| Left::new(left)).collect()
 }
 
+/// A sign may stand alone between dollars, followed by its value in words
+/// or in another formula. Read both parts together when checking answers.
+fn equations(markdown: &str) -> Vec<(Range<usize>, String)> {
+    let mut formulas = inline_formulas(markdown).into_iter().peekable();
+    let mut equations = Vec::new();
+    while let Some((mut range, mut latex)) = formulas.next() {
+        if let Some(after) = markdown[range.end..].trim_start().strip_prefix('=') {
+            let after = after.trim_start();
+            let at = markdown.len() - after.len();
+            if let Some((value, right)) = formulas.next_if(|(next, _)| next.start == at) {
+                range.end = value.end;
+                latex = format!("{latex} = {right}");
+            } else {
+                let number = number_at(after).trim_end_matches([',', '.']);
+                if !number.is_empty() && after.starts_with(number) {
+                    range.end = at + number.len();
+                    latex = format!("{latex} = {number}");
+                }
+            }
+        }
+        equations.push((range, latex));
+    }
+    equations
+}
+
 /// Whether a formula in this text says one of the results.
 pub(crate) fn tells(markdown: &str, results: &[Found]) -> bool {
-    let mut formulas = inline_formulas(markdown).into_iter();
+    let mut formulas = equations(markdown).into_iter();
     formulas.any(|(_, latex)| formula_tells(&latex, results))
 }
 
@@ -234,7 +259,7 @@ pub(crate) fn question_without_results(markdown: &str, results: &[Found]) -> Str
 
 fn hide_values(markdown: &str, results: &[Found], blank: &str) -> String {
     let mut text = markdown.to_string();
-    for (range, latex) in inline_formulas(markdown).into_iter().rev() {
+    for (range, latex) in equations(markdown).into_iter().rev() {
         if formula_tells(&latex, results)
             && let Some(statement) = statements(&latex).first()
         {

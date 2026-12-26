@@ -304,3 +304,21 @@ fn lookup_in_three_thousand_lines() {
         assert_eq!(rows.len(), count);
     }
 }
+
+#[test]
+fn the_words_either_side_of_a_formula_can_tell_an_answer() {
+    for warning in ["$D$ = 385 mm", "$D$ = $385$ mm", "$D=385$ mm"] {
+        let note = format!(
+            "## Question\n\nFind the diameter.\n\n### Step 1: Measure\n\n> [!warning] Check\n> {warning}.\n\n$$\nD=385\n$$"
+        );
+        let all = exercises(&note);
+        assert!(all[0].steps[0].clue.is_none(), "{warning}: {all:?}");
+    }
+}
+
+#[test]
+fn a_table_of_givens_cannot_tell_the_answer_in_a_split_equation() {
+    let note = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 244 |\n\n### Step 1: Begin\n\n$$\nP = 2 S\n$$\n\n### Step 2: Find the area\n\n$$\nS=244\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("244"), "{rows:?}");
+}
