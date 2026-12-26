@@ -642,3 +642,62 @@ async fn test_a_pdf_link_opens_the_page(cx: &mut TestAppContext) {
             .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
     );
 }
+
+#[gpui::test]
+async fn test_a_whole_pdf_embed_shows_its_page_count_when_more_than_one(cx: &mut TestAppContext) {
+    let two_pages = sheet(&[(200, 120), (200, 120)]);
+    let one_page = sheet(&[(200, 120)]);
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[two.pdf|200]]\n\nEnd\n"),
+            ("two.pdf", &two_pages),
+            ("one.pdf", &one_page),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    draw(&mut vault);
+    draw(&mut vault);
+
+    let page = bounds(&mut vault, "mdlp-pdf-page-1");
+    let note = bounds(&mut vault, "mdlp-pdf-pages-note");
+    assert!(
+        note.top() >= page.bottom(),
+        "the page count stands under the page: {note:?} vs {page:?}"
+    );
+    assert_eq!(
+        crate::pdf_page::pdf_embed_target("two.pdf|200"),
+        Some(("two.pdf", 0, true))
+    );
+    assert_eq!(
+        crate::pdf_page::pdf_embed_target("two.pdf#page=1|200"),
+        Some(("two.pdf", 0, false))
+    );
+
+    let set_text = |vault: &mut Vault, text: &str| {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.set_text(text, window, cx);
+            recompute(editor, cx);
+        });
+        draw(vault);
+        draw(vault);
+    };
+
+    // An explicit page asks for that page alone, so no "page 1 of N" note is shown.
+    set_text(&mut vault, "Intro\n\n![[two.pdf#page=1|200]]\n\nEnd\n");
+    assert!(vault.cx.debug_bounds("mdlp-pdf-page-1").is_some());
+    assert!(
+        vault.cx.debug_bounds("mdlp-pdf-pages-note").is_none(),
+        "an explicit page should not show the whole-file note"
+    );
+
+    // A single-page PDF has no further pages to mention.
+    set_text(&mut vault, "Intro\n\n![[one.pdf|200]]\n\nEnd\n");
+    assert!(vault.cx.debug_bounds("mdlp-pdf-page-1").is_some());
+    assert!(
+        vault.cx.debug_bounds("mdlp-pdf-pages-note").is_none(),
+        "a one-page PDF should not show a page count note"
+    );
+}

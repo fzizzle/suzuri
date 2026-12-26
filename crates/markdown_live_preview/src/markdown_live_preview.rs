@@ -1910,6 +1910,7 @@ enum BlockRenderKind {
     PdfPage {
         target: String,
         page_index: usize,
+        whole_file: bool,
         display_width: Option<f32>,
     },
     /// A page of drawings with a slider, or the line that stands for a page
