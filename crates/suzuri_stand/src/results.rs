@@ -302,8 +302,7 @@ pub(crate) fn hide_formula(latex: &mut String, results: &[Found], question: bool
         let Some(right) = source.get(relation.end..statement.end) else {
             continue;
         };
-        let start = statement.end - right.trim_start().len();
-        let mut end = statement.end;
+        let mut value = trimmed(right);
         // A unit and tolerance belong to the question. Only split at a unit
         // when what precedes it is itself the result.
         for (at, _) in right.match_indices(['\\', '±']) {
@@ -313,12 +312,14 @@ pub(crate) fn hide_formula(latex: &mut String, results: &[Found], question: bool
                 .any(|mark| suffix.starts_with(mark))
                 && is_same_value(&right[..at], nominal(&result.value))
             {
-                end = start + trimmed(&right[..at]).len();
+                value = trimmed(&right[..at]);
                 break;
             }
         }
         if question || statement.is_boxed {
-            latex.replace_range(start..end, "?");
+            // The value can have a spacing command on either side.
+            let start = relation.end + right.find(value).unwrap_or_default();
+            latex.replace_range(start..start + value.len(), "?");
         } else {
             let from = source[..relation.start].trim_end().len();
             latex.replace_range(from..statement.end, "");

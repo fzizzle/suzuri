@@ -734,3 +734,20 @@ fn masking_keeps_the_other_rows_of_a_display() {
         "{shown}"
     );
 }
+
+#[test]
+fn masking_keeps_spacing_around_the_answer() {
+    for (written, expected) in [
+        (r"D=\,385\,\mathrm{mm}", r"D=\,?\,\mathrm{mm}"),
+        (r"D=\boxed{385}\,\mathrm{mm}", r"D=\boxed{?}\,\mathrm{mm}"),
+        (r"D=385\,\mathrm{mm},\ S = 5", r"D=?\,\mathrm{mm},\ S = 5"),
+    ] {
+        let note =
+            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        assert_eq!(
+            exercises(&note)[0].steps[0].ask,
+            format!("Show that ${expected}$."),
+            "{written}"
+        );
+    }
+}
