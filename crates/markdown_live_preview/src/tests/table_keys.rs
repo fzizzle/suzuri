@@ -681,3 +681,55 @@ async fn adding_a_row_keeps_the_rest_of_the_page_drawn(cx: &mut TestAppContext) 
     assert!(after.ends_with(second), "{after}");
     check(&mut vault);
 }
+
+#[gpui::test]
+async fn leaving_a_cell_draws_the_formula_just_written(cx: &mut TestAppContext) {
+    use gpui::InputEvent as _;
+    let mut vault = open(cx, &NOTE.replace("| 2 |", "|   |")).await;
+    click(&mut vault, "mdlp-cell-0-1");
+    type_text(&mut vault, "$z^2$");
+    let (top, bottom) = super::column::line_of(&mut vault, "end");
+    let position = point(px(225.), px((top + bottom) / 2.));
+    // Draw the first frame after the click, before a new task can run.
+    for event in [
+        MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Modifiers::none(),
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Modifiers::none(),
+        }
+        .to_platform_input(),
+    ] {
+        vault.cx.update(|window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    }
+    assert!(text(&mut vault).contains("| $z^2$ |"));
+    vault.cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        vault.cx.debug_bounds("mdlp-formula-z^2").is_some(),
+        "still showing source"
+    );
+    draw(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-formula-z^2").is_some());
+    vault.cx.update(|_, cx| {
+        let key = MathKey {
+            source: "z^2".into(),
+            style: MathStyle::Inline,
+        };
+        assert_eq!(
+            cx.global::<MathCache>().readers[&key],
+            [vault.editor.downgrade()]
+        );
+    });
+}
