@@ -186,16 +186,6 @@ impl<'a> Facts<'a> {
         is_asked || path.any(|part| states_problem(&self.parts[part].title))
     }
 
-    /// What the exercise says itself. It is no secret, also if a step finds it again.
-    pub fn is_stated_fact(&self, left: &Left, value: &str) -> bool {
-        self.facts.iter().any(|fact| {
-            matches!(fact.home, Home::Above(_))
-                && !fact.is_doubtful
-                && fact.left.is(left)
-                && is_same_value(&fact.value, value)
-        })
-    }
-
     fn read_piece(
         &mut self,
         piece: &'a Piece,

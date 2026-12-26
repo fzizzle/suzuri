@@ -173,3 +173,10 @@ fn a_summary_heading_is_not_the_question() {
     let all = exercises(note);
     assert!(!all[0].steps[0].ask.contains("894"), "{all:?}");
 }
+
+#[test]
+fn a_warning_after_the_fact_is_not_a_given() {
+    let note = "## Question\n\nFind the area.\n\n> [!warning] Check\n> The result is $S=759$.\n\n### Step 1: Begin\n\n$$\nx=2S\n$$\n\n### Step 2: Count\n\n$$\nS=759\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("759"), "{rows:?}");
+}

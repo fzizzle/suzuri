@@ -17,8 +17,8 @@ use suzuri_study::{Place, Shown, Study, entries_of, read};
 use crate::{
     before::{Facts, Given, Needed},
     results::{
-        Found, finds, formula_tells, inline_formulas, passes, results, says, sentence_at,
-        table_tells, tells,
+        Found, finds, formula_tells, inline_formulas, passes, results, sentence_at, table_tells,
+        tells,
     },
     statements::{Left, signs, starts_with_a_sign},
     steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises},
@@ -120,7 +120,7 @@ pub fn needs(
     let steps = exercises.iter().flat_map(|exercise| &exercise.steps);
     let all_steps = steps.cloned().collect::<Vec<_>>();
     let facts = Facts::new(note, &blocks, &exercises, &all_steps);
-    let answers = Answers::new(&all_steps, exercise, &facts);
+    let answers = Answers::new(&all_steps, exercise);
     let places = answers.first..answers.first + exercise.steps.len();
     (0..exercise.steps.len())
         .map(|step| {
@@ -203,7 +203,6 @@ fn also(left: &[Need], names: &HashMap<NeedKey, String>) -> Option<Need> {
 
 /// What all steps of the note find, so that nothing says it before.
 struct Answers<'a> {
-    steps: &'a [Step],
     /// Where the steps of the exercise begin in `steps`.
     first: usize,
     question: &'a [Piece],
@@ -211,23 +210,20 @@ struct Answers<'a> {
     /// Every sign that a step says the value of, in its result or on the way to it.
     finds: Vec<Vec<Left>>,
     passes: Vec<Vec<String>>,
-    facts: &'a Facts<'a>,
 }
 
 impl<'a> Answers<'a> {
-    fn new(steps: &'a [Step], exercise: &'a Exercise, facts: &'a Facts<'a>) -> Self {
+    fn new(steps: &'a [Step], exercise: &'a Exercise) -> Self {
         let first = exercise.steps.first().map(|step| step.range.start);
         let first = steps
             .iter()
             .position(|step| Some(step.range.start) == first);
         Self {
-            steps,
             first: first.unwrap_or_default(),
             question: &exercise.question,
             results: steps.iter().map(|step| results(&step.worked)).collect(),
             finds: steps.iter().map(|step| finds(&step.worked)).collect(),
             passes: steps.iter().map(|step| passes(&step.worked)).collect(),
-            facts,
         }
     }
 
@@ -247,31 +243,14 @@ impl<'a> Answers<'a> {
         (!need.says(&later)).then_some(need)
     }
 
-    /// What the steps after this one find, and nobody has said before it.
+    /// Repeating an answer in a table or warning does not make it safe.
     fn later(&self, step: usize) -> Vec<Found> {
-        let later = self.results.iter().skip(step + 1).flatten();
-        later
-            .filter(|found| !self.is_known(found, step))
+        self.results
+            .iter()
+            .skip(step + 1)
+            .flatten()
             .cloned()
             .collect()
-    }
-
-    fn is_known(&self, found: &Found, step: usize) -> bool {
-        if self.facts.is_stated_fact(&found.left, &found.value) {
-            return true;
-        }
-        let steps = self.steps.iter().take(step);
-        let mut before = steps
-            .flat_map(|step| step.say.iter().chain(&step.worked))
-            .chain(self.question);
-        before.any(|piece| match &piece.kind {
-            PieceKind::Text(text) => {
-                let mut formulas = inline_formulas(text).into_iter();
-                formulas.any(|(_, latex)| says(&latex, found))
-            }
-            PieceKind::Formula(latex) => says(latex, found),
-            _ => false,
-        })
     }
 
     /// A sign used elsewhere as an unknown can have a value here. Check the
