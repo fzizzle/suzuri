@@ -11,7 +11,8 @@ impl Bench<'_> {
             return true;
         };
         let start = band.top();
-        let gap = 16. * self.unit;
+        // Leave room for the visible end, its gap from the name, and a roundoff.
+        let gap = (Laid::SEEN + Laid::STOP + 6.) * self.unit;
         let mut pieces = work.to_vec();
         if side.is_above {
             pieces.sort_by(|a, b| b.bottom().total_cmp(&a.bottom()));

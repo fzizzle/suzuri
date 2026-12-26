@@ -1726,9 +1726,9 @@ impl Laid {
     /// How far from the letters of a line of text a hairline stops, and how much of it is to be
     /// seen at least on each side of them.
     const STOP: f32 = 2.;
-    const SEEN: f32 = 3.;
+    const SEEN: f32 = 9.;
     /// How much of it there should be between a line of text and the name.
-    const TO_NAME: [f32; 2] = [7., 4.];
+    const TO_NAME: [f32; 2] = [12., Self::SEEN];
     /// How far the ground of a box goes on past the last name in it.
     const FOOT: f32 = 10.;
     /// What stands nearer than this over or under a name steps aside too. Its letters do
@@ -2287,5 +2287,17 @@ fn cubic_in_out(x: f32) -> f32 {
         4. * x * x * x
     } else {
         1. - (-2. * x + 2.).powi(3) / 2.
+    }
+}
+
+#[test]
+fn no_short_stroke_is_left_above_a_heading() {
+    // Two lines run up from their signs, under a heading, to the names above it.
+    let heading = Bounds::new(point(0., 20.), size(100., 24.));
+    for left in [4., 8.] {
+        let wire = [point(24., 68.), point(24., 20. - left)];
+        let pieces = between_letters(&wire, &[heading], Laid::SEEN);
+        assert_eq!(pieces.len(), 1, "{pieces:?}");
+        assert_eq!(pieces[0][0], wire[0]);
     }
 }
