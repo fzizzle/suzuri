@@ -1935,7 +1935,12 @@ async fn only_a_short_tail_can_give_way_to_a_heading_in_the_top_third(cx: &mut T
         let ahead = |line, height| {
             let at = buffer.anchor_before(Point::new(line, 0));
             let y = map.visual_y_for_row(f64::from(at.to_display_point(&map).row().0));
-            crate::question_strip::after_short_tail(&map, at, y..y + height, next)
+            crate::question_strip::after_short_tail(
+                &map,
+                at.to_display_point(&map).row(),
+                y..y + height,
+                next,
+            )
         };
         assert_eq!(ahead(1, 30.), None);
         assert_eq!(ahead(2, 30.), Some(next));
@@ -1981,4 +1986,57 @@ async fn a_folded_question_does_not_name_unrelated_boxes(cx: &mut TestAppContext
             cx.dispatch_action(crate::reading::ToggleReadingMode);
         }
     }
+}
+
+#[gpui::test]
+async fn a_heading_just_below_the_tail_of_a_figure_names_the_new_part(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.cx
+        .simulate_resize(gpui::size(gpui::px(700.), gpui::px(900.)));
+    let work = "Working steadily.\n".repeat(48);
+    let figure = super::writing_pages::drawing(250);
+    cx.set_state(&format!("## Problem statement\n\n1. Find the rate.\n2. Find the time.\n\n## 1. Rate\n\n{work}\n{figure}## 2. Time\n\n{work}ˇEnd."));
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    for _ in 0..3 {
+        draw_frame(&mut cx);
+    }
+    // The line puts the cursor at the heading and scrolls it to the
+    // place where the reader chose it, near the top of the window.
+    let at = line_height(&mut cx) * 4.6;
+    let heading = cx.update_editor(|editor, window, cx| {
+        let offset = editor.text(cx).find("## 2. Time").expect("heading");
+        let map = editor.display_snapshot(cx);
+        let heading = map
+            .buffer_snapshot()
+            .anchor_after(MultiBufferOffset(offset));
+        editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |all| {
+            all.select_anchor_ranges([heading..heading])
+        });
+        editor.scroll_text_to_window_y(heading, at, cx);
+        heading
+    });
+    for _ in 0..8 {
+        cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(heading, at, cx));
+        draw_frame(&mut cx);
+    }
+    let (text, drawn_at) = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let position = editor
+            .window_y_of_text(heading, &map, window, cx)
+            .expect("position")
+            .start;
+        (
+            editor
+                .addon::<LivePreviewAddon>()
+                .expect("note")
+                .question_strip
+                .drawn
+                .clone(),
+            position,
+        )
+    });
+    assert!((drawn_at - at).abs() < gpui::px(2.), "{drawn_at:?} {at:?}");
+    assert!(cx.cx.debug_bounds(STRIP).is_some());
+    assert_eq!(text.as_deref(), Some("2. Find the time."));
 }

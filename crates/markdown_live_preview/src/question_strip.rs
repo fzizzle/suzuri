@@ -550,13 +550,40 @@ fn strip_at(
     };
     let question = question_at(&strip.questions, offset).filter(has_gone)?;
     let next = if let Some((line, page)) = page {
-        after_short_tail(&snapshot, line, page, question.scope_end)
+        after_short_tail(
+            &snapshot,
+            line.to_display_point(&snapshot).row(),
+            page,
+            question.scope_end,
+        )
     } else {
-        written_under_strip(&snapshot, top_row).max(near_the_top(
+        let near = written_under_strip(&snapshot, top_row).max(near_the_top(
             &snapshot,
             top_row,
             y + ROWS_TO_NEXT,
-        ))
+        ));
+        // A jump from the line can leave the bottom of a drawing
+        // above the chosen heading. It belongs to the previous part.
+        if let Some(context) = context
+            && let Some(row) = after_cut_block(&snapshot, top_row)
+            && editor
+                .selections
+                .newest_anchor()
+                .head()
+                .to_point(buffer)
+                .row
+                == clipped(question.scope_end, buffer).to_point(buffer).row
+        {
+            let height = f64::from(context.text_bounds.size.height / context.line_height);
+            near.max(after_short_tail(
+                &snapshot,
+                row,
+                y..y + height,
+                question.scope_end,
+            ))
+        } else {
+            near
+        }
     };
     let question = match next
         // Below the last line the map points at the end of the buffer,
@@ -582,26 +609,37 @@ fn strip_at(
     Some(Strip::PinnedQuestion(question.clone()))
 }
 
+fn after_cut_block(snapshot: &DisplaySnapshot, top_row: f64) -> Option<DisplayRow> {
+    let top = DisplayRow(top_row as u32);
+    let (start, block) = snapshot
+        .blocks_in_range(top..DisplayRow(top.0 + 1))
+        .find(|(start, block)| f64::from(start.0) < top_row && start.0 + block.height() > top.0)?;
+    Some(DisplayRow(start.0 + block.height()))
+}
+
 /// Keep even a short section that starts here. Only pass over its last
 /// one or two lines when the next heading is in the top third.
 pub(super) fn after_short_tail(
     snapshot: &DisplaySnapshot,
-    line: Anchor,
+    start: DisplayRow,
     page: Range<f64>,
     next: usize,
 ) -> Option<usize> {
     let buffer = snapshot.buffer_snapshot();
     let heading = clipped(next, buffer);
-    if buffer.chars_at(heading).next() != Some('#')
-        || buffer.chars_at(line.to_offset(buffer)).next() == Some('#')
-    {
+    if buffer.chars_at(heading).next() != Some('#') {
         return None;
     }
-    let start = line.to_display_point(snapshot).row();
     let end = heading.to_point(buffer).to_display_point(snapshot).row();
     let y = snapshot.visual_y_for_row(f64::from(end.0)) + f64::from(snapshot.row_space(end).above);
-    if start >= end || y > page.start + (page.end - page.start) / 3. + ROW_TOLERANCE {
+    if start > end || y > page.start + (page.end - page.start) / 3. + ROW_TOLERANCE {
         return None;
+    }
+    if start < end {
+        let first = snapshot.display_point_to_point(DisplayPoint::new(start, 0), Bias::Left);
+        if buffer.chars_at(first).next() == Some('#') {
+            return None;
+        }
     }
     let mut written = (start.0..end.0).filter(|&row| {
         let point =
