@@ -321,6 +321,232 @@ fn test_the_words_beside_the_flame_break_evenly() {
     assert_eq!(even_lines("one minute is left", 18), ["one minute is left"]);
 }
 
+/// Below "Question 1": the answer stands between `‹` and `›`, and all the rest is to show.
+const WORDINGS: &[&str] = &[
+    // Right behind the question.
+    "What is the pressure? ‹It is 3 bar.›",
+    "What is the pressure?\n‹It is 3 bar.›",
+    "What is the pressure? ‹3 bar.›",
+    "What is the pressure?\n‹3 bar›",
+    "What is the pressure\n‹It is 3 bar›",
+    "Compute the pressure\n\n‹It is 3 bar›",
+    "Compute the pressure.\n\n‹The pump gives 3 bar.›",
+    "**What is the pressure?** ‹It is 3 bar.›",
+    "Why does it float?\n\n‹Because it is light.›",
+    "Is it stable? ‹Yes, for the weight is low.›",
+    "What holds it? ‹The bolt.›\n\n‹It is of steel.›",
+    "What is the slope? ‹$p = 3$.›",
+    "Find the slope.\n\n‹$$p = 3$$›",
+    "Find the slope\n\n‹$$p = 2 \\cdot 3 = 6$$›",
+    "Find the slope:\n\n‹$$p = 3\\,\\text{m}$$›",
+    // Marked, in many ways.
+    "What is the pressure? ‹Answer: 3 bar.›",
+    "What is the pressure? ‹*Answer:* 3 bar.›",
+    "What is the pressure? ‹**Answer:** 3 bar.›",
+    "What is the pressure? ‹(answer: 3 bar)›",
+    "What is the pressure? ‹Solution: take the sum. Use $a = 2$.›",
+    "What is the pressure? ‹Ans: 3 bar›",
+    "Find the pressure.\n‹Result: 3 bar›",
+    "Find the pressure. The pipe is long.\n\n‹Answer: 3 bar.›\n\n‹Use the table.›",
+    "Quelle est la pression ? ‹Réponse : 3 bar.›",
+    "Quelle est la pression ? ‹*Réponse :* 3 bar.›",
+    "Calculer la pression.\n\n‹Solution : on prend la somme.›",
+    "Calculer la pression.\n‹Corrigé : 3 bar.›",
+    // French.
+    "Quelle est la pression ? ‹Elle vaut 3 bar.›",
+    "Quelle est la pression ?\n‹C'est 3 bar.›",
+    "Pourquoi flotte-t-il ? ‹Parce qu'il est léger.›",
+    "Calculer la force.\n\n‹On obtient 3 N.›",
+    "Déterminer la force $F$. Données : $E = 210$ GPa, $L = 2$ m.\n\n‹On trouve $F = 3$ N.›",
+    "Calculer la force $F$ avec $E = 210$ GPa.\n\n‹$F = 3$ N.›",
+    "Calculer la force.\n\nOn donne $E = 210$ GPa.\n\n‹Donc 3 N.›",
+    "Calculer la force. On néglige le poids.\n\n‹La somme donne 3 N.›",
+    "Montrer que $F = 3$ N.\n\n‹On prend la somme.›",
+    "Tracer la courbe. Préciser les axes. ‹Une droite.›",
+    // What is given goes on showing.
+    "Compute the force with $E = 210$ GPa.\n\n‹The sum gives 3 N.›",
+    "Compute the force\nwith $E = 210$ GPa. ‹It is 3 N.›",
+    "What is the force? with $E = 210$ GPa ‹\n\nIt is 3 N.›",
+    "Compute the force, where $L$ is the length of the bar.\n\n‹It is 3 N.›",
+    "Compute the force.\n\nwhere $L$ is the length of the bar.\n\n‹It is 3 N.›",
+    "Compute the force $F$.\n\n$E = 210$ GPa, $L = 2$ m.\n\n‹$F = 3$ N.›",
+    "Compute the force $F$.\n\n- $E = 210$ GPa\n- $L = 2$ m\n\n‹$F = 3$ N.›",
+    "Compute the force.\n\n- length: 2 m\n- width: 3 cm\n\n‹It is 3 N.›",
+    "Compute the force.\n\nGiven:\n\n- length: 2 m\n- width: 3 cm\n\n‹It is 3 N.›",
+    "Compute the force.\n\n**Given.** The bar is 2 m long.\n\n‹It is 3 N.›",
+    "Compute the force.\n\nData: the bar is 2 m long. The rod is 3 m long.\n\n‹It is 3 N.›",
+    "Compute the force.\n\n| Part | Length |\n| --- | --- |\n| bar | 2 m |\n\n‹It is 3 N.›",
+    "Compute the force with the values\n\n$$E = 210\\,\\text{GPa}$$\n\n‹It is 3 N.›",
+    "Compute the force of this bar.\n\n![[bar.png]]\n\n‹It is 3 N.›",
+    "Compute the force.\n\n> [!hint]\n> Take the sum.\n\n‹It is 3 N.›",
+    "Compute the force.\n\n> [!info] Data\n> The bar is 2 m long.\n\n‹It is 3 N.›",
+    "Compute the force. Take $g = 9.81$ and neglect the weight of the rod.\n\n‹It is 3 N.›",
+    "Compute the force.\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
+    "Compute the force. Use the balance of forces.\n\n‹The sum gives 3 N.›",
+    "Compute the force. Assume that the rod is rigid. ‹It is 3 N.›",
+    "Compute the force (2 points). ‹It is 3 N.›",
+    "Compute the force. (2 points)\n\n‹It is 3 N.›",
+    "Compute the force. (See figure 2.) ‹It is 3 N.›",
+    "Compute the force, see Fig. 2. Round to 2 digits. ‹It is 3 N.›",
+    // Several sentences and several questions.
+    "A bar is 2 m long. It is made of steel. What is its weight? ‹It is 3 N.›",
+    "A bar is 2 m long.\n\nIt is made of steel.\n\nWhat is its weight?\n\n‹It is 3 N.›",
+    "What is the weight? Explain why. ‹It is 3 N.›",
+    "Find the weight. Then find the force. Justify.\n\n‹The sum says it.›",
+    "Find the weight.\n\nDeduce the force.\n\n‹The sum gives 3 N.›",
+    "What is the weight? ‹It is 3 N.› What is the force? ‹It is 4 N.›",
+    "What is the weight?\n\n‹It is 3 N.›\n\nWhat is the force?\n\n‹It is 4 N.›",
+    "What is the weight?\n\n‹It is 3 N. Is 3 N too much? No.›",
+    // A formula that is a part of the question.
+    "Show that\n\n$$a = b + c$$\n\nholds for all bars.\n\n‹Take the sum.›",
+    "Solve the equation:\n\n$$x^2 = 4$$\n\n‹The roots are 2 and -2.›",
+    "Compute the integral\n\n$$I = \\int_0^1 x\\,dx$$\n\n‹$$I = 1/2$$›",
+    "Find:\n\n- the force\n- the moment\n\n‹The sum gives both.›",
+    // Work that sounds like a request or like something given.
+    "Compute the force.\n\n‹Take the sum along the bar: it is 3 N.›",
+    "Compute the force.\n\n‹Use the balance, which gives 3 N.›",
+    "Compute the force.\n\n‹Assume it is at rest, so it is 3 N.›",
+    "Compute the force.\n\n‹Using the balance, $F = 3$ N.›",
+    "Compute $u$ and $v$ for $x = 2$.\n\n‹- $u = 1$\n- $v = 3$›",
+    "What is the pressure at the inlet and at the outlet?\n\n‹- inlet: 3 bar\n- outlet: 2 bar›",
+    "Compute the force.\n\n‹> [!note] Result\n> It is 3 N.›",
+    "Compute the force.\n\n‹> [!example] In short\n> The sum gives 3 N.›",
+    "Sketch the moment along the bar.\n\n‹![[moment.svg]]›",
+    "Write a program that adds.\n\n‹```\na + b\n```›",
+    "What does the program print?\n\n```\n1 + 2\n```\n\n‹It prints 3.›",
+    // Others, which the rule was not made for.
+    "How long does the pump run? ‹About 3 hours.›",
+    "How long does the pump run?\n\n‹From noon to three.›",
+    "Which gas is it? ‹Helium.›\n\n‹The others are too heavy.›",
+    "Name two gases.\n\n‹- helium\n- argon›",
+    "Name two gases.\n\n‹1. Helium\n2. Argon›",
+    "Give the three laws.\n\n‹**First law.** A body stays at rest.›\n\n‹**Second law.** $F = m a$.›",
+    "Define the stress. ‹The stress is a force on an area.›",
+    "Define the stress.\n\n‹Force on an area: $\\sigma = F / A$.›",
+    "State the law of the spring.\n\n‹$$F = k x$$›\n\n‹where $k$ is the stiffness.›",
+    "Derive the law.\n\n‹We begin with the balance.›\n\n‹$$F = k x$$›",
+    "What is $2 + 2$? ‹$4$›",
+    "What is $x$ in $x + 2 = 4$? ‹$x = 2$›",
+    "Find $x$:\n\n$$x + 2 = 4$$\n\n‹$$x = 2$$›",
+    "Find $x$ when $x + 2 = 4$.\n\n‹Subtract 2 from both sides.›",
+    "Evaluate $f(2)$, where $f(x) = x^2$.\n\n‹$f(2) = 4$›",
+    "Compute the drag of the car.\n‹The car moves at 3 m/s.›\n\nHow long does it take?\n\n‹It takes an hour.›",
+    "A pump runs at 3 bar. How much power does it need if the flow is 2 l/s? ‹600 W.›",
+    "The pump runs. Its flow is 2 l/s.\n\nCompute:\n\n1. the power,\n2. the speed.\n\n‹The power is 600 W.›",
+    "Compute the power of the pump (efficiency 80 %).\n\n‹$P = 3$ W›",
+    "Is the claim true or false: heat flows up?\n\n‹False.›",
+    "Vrai ou faux ? ‹Faux.›",
+    "True or false? The bar bends.\n\n‹False, it does not.›",
+    "Quel est le débit ? On prendra $g = 9.81$. ‹Le débit est de 2 l/s.›",
+    "Quel est le débit ?\n\nHypothèses :\n\n- écoulement permanent\n- fluide parfait\n\n‹On applique Bernoulli.›",
+    "Déterminer le débit, sachant que $p = 3$ bar.\n\n‹Le débit vaut 2 l/s.›",
+    "Déterminer le débit. Prendre $g = 9.81$.\n\n‹Il vient $q = 2$.›",
+    "Donner la définition du débit.\n\n‹C’est un volume par seconde.›",
+    "Que vaut le débit ? ‹Il vaut 2 l/s.›",
+    "Démontrer que le débit est constant.\n\n‹**Démonstration.** On prend un volume.›",
+    "Calculez la vitesse. Indication : utiliser la continuité.\n\n‹La vitesse est de 2 m/s.›",
+    "En déduire la vitesse.\n\n‹$v = 2$ m/s›",
+    "On demande la vitesse.\n\n‹Elle est de 2 m/s.›",
+    "Compute the speed; give it in m/s.\n\n‹2 m/s›",
+    "Explain, in your own words, why it floats.\n\n‹Its weight is low.›",
+    "Explain why it floats ‹– because it is light.›",
+    "What is the speed? ‹→ 2 m/s›",
+    "What is the speed?\n‹= 2 m/s›",
+    "What is the speed?  \n‹Two metres each second›",
+    "Compute the speed. ‹The speed is $v = 2$ m/s.›\n\n‹Check: $2 \\cdot 3 = 6$.›",
+    "Compute the speed.\n\n‹**Step 1.** Take the length.›\n\n‹**Step 2.** Divide by the time.›",
+    "Compute the speed.\n\nLet $v$ be the speed. ‹Then $v = 2$ m/s.›",
+    "Compute the speed.\n\n‹> The bar is slow.\n\nIt is 2 m/s.›",
+    "Read the text:\n\n> The bar is 2 m long.\n\nHow long is it? ‹Two metres.›",
+    "Compute the speed of the bar in the figure.\n\n![A bar](bar.png)\n\n‹![The answer](answer.png)›",
+];
+
+#[test]
+fn test_what_follows_a_question_shows_unless_it_answers() {
+    // Quote marks say nothing here.
+    let squeeze = |text: &str| {
+        let words = text.split([' ', '\n', '>']).filter(|word| !word.is_empty());
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let moved_in = |text: &str, by: &str| text.replace('\n', &format!("\n{by}"));
+    let mut wrong = Vec::new();
+    for (title, by, end) in [
+        ("## Question 1\n\n", "", ""),
+        ("**Question 1.** ", "", ""),
+        ("> [!question] Question 1\n> ", "> ", ""),
+        ("## Questions\n\n1. ", "   ", "\n2. Why does the wind blow?"),
+    ] {
+        for wording in WORDINGS {
+            let text = moved_in(&wording.replace(['‹', '›'], ""), by);
+            let note = format!("{title}{text}{end}\n");
+            let (first, rest) = wording.split_once('‹').unwrap_or((wording, ""));
+            let after = rest.split('‹').map(|part| {
+                let (_, after) = part.split_once('›').unwrap_or_default();
+                after
+            });
+            let to_show = [first].into_iter().chain(after).collect::<Vec<_>>();
+            let asked = asked(&note);
+            let shown = asked.first().map_or("", |asked| asked.shown.as_str());
+            let title = title.trim_start_matches("## Questions");
+            let expected = squeeze(&format!("{title}{}", to_show.join("\n")));
+            if squeeze(shown) != expected {
+                wrong.push(format!("{note:?}\n   shows {shown:?}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} are wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn test_parts_that_are_answered_where_they_are_asked() {
+    let check = |note: &str, expected: &[(&str, &str, &str)]| {
+        let asked = asked(note);
+        let read: Vec<_> = asked
+            .iter()
+            .map(|it| (it.name.as_str(), it.shown.as_str(), it.answer.as_str()))
+            .collect();
+        assert_eq!(read, expected);
+    };
+    check(
+        "## Question 1\n\nStudy the pump.\n\na) What is the pressure?\n   It is 3 bar.\n\
+         b) Find the flow.\n\n   It is 2 litres.\n",
+        &[
+            (
+                "1 a",
+                "## Question 1\n\nStudy the pump.\na) What is the pressure?",
+                "   It is 3 bar.",
+            ),
+            (
+                "1 b",
+                "## Question 1\n\nStudy the pump.\nb) Find the flow.",
+                "   It is 2 litres.",
+            ),
+        ],
+    );
+    // The steps of the work have numbers too.
+    check(
+        "## Question 1\n\nCompute the stress.\n\n1. The area is 3.\n2. Divide the force: 2.\n",
+        &[(
+            "1",
+            "## Question 1\n\nCompute the stress.",
+            "1. The area is 3.\n2. Divide the force: 2.",
+        )],
+    );
+    check(
+        "> [!question] Question 1\n> What is the pressure? It is 3 bar.\n",
+        &[(
+            "1",
+            "> [!question] Question 1\n> What is the pressure?",
+            "It is 3 bar.",
+        )],
+    );
+}
+
 // --- An exam ---
 
 struct Desk {
@@ -1787,4 +2013,249 @@ async fn separate_exams(delay: u64, cx: &mut TestAppContext) {
     assert!(takes_exam(&note, other));
     assert!(page(&note, other).contains("Compute"));
     assert!(!page(&note, other).contains("namely"));
+}
+
+// --- Answers and restarts ---
+
+/// What of these questions shows although it is the answer. Every answer says "namely".
+fn told_too_early<'a>(notes: &[(&'a str, &str)]) -> Vec<&'a str> {
+    let tells = |note: &str| {
+        let asked = asked(note);
+        assert!(!asked.is_empty(), "nothing is asked in {note}");
+        asked.iter().any(|asked| asked.shown.contains("namely"))
+    };
+    let told = notes.iter().filter(|(_, note)| tells(note));
+    told.map(|(name, _)| *name).collect()
+}
+
+#[test]
+fn test_an_answer_right_below_its_question_is_covered() {
+    let told = told_too_early(&[
+        (
+            "the next line",
+            "## Question 1\n\nWhat is the pressure at the inlet?\nIt is namely 3 bar.\n",
+        ),
+        (
+            "the same line",
+            "## Question 1\n\nWhat is the pressure at the inlet? It is namely 3 bar.\n",
+        ),
+        (
+            "under a number",
+            "## Questions\n\n1. What is the pressure?\n   It is namely 3 bar.\n\
+             2. What is the flow?\n   It is namely 2 litres.\n",
+        ),
+    ]);
+    assert!(told.is_empty(), "the answer shows: {told:?}");
+}
+
+#[test]
+fn test_an_answer_that_is_marked_in_the_line_is_covered() {
+    let told = told_too_early(&[
+        (
+            "a plain word",
+            "## Question 1\n\nWhat is the pressure? Answer: namely 3 bar.\n",
+        ),
+        (
+            "a slanted word",
+            "## Question 1\n\nWhat is the pressure? *Answer:* namely 3 bar.\n",
+        ),
+    ]);
+    assert!(told.is_empty(), "the answer shows: {told:?}");
+}
+
+#[test]
+fn test_working_that_begins_with_take_or_use_is_covered() {
+    let told = told_too_early(&[
+        (
+            "take",
+            "## Question 1\n\nCompute the force.\n\nTake the sum along the bar: it is namely 3 N.\n",
+        ),
+        (
+            "use",
+            "## Question 1\n\nCompute the force.\n\nUse the balance, which gives namely 3 N.\n",
+        ),
+        (
+            "assume",
+            "## Question 1\n\nCompute the force.\n\nAssume it is at rest, so it is namely 3 N.\n",
+        ),
+        (
+            "a callout",
+            "## Question 1\n\nCompute the force.\n\n> [!note] Result\n> It is namely 3 N.\n",
+        ),
+    ]);
+    assert!(told.is_empty(), "the answer shows: {told:?}");
+}
+
+#[gpui::test]
+async fn test_a_clock_that_is_put_back_gives_no_time(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    // Three questions make 45 minutes.
+    set_clock(60 * MINUTE, cx);
+    begin(cx);
+    set_clock(100 * MINUTE, cx);
+    wait(Duration::from_secs(30), cx);
+    assert!(!is_drawn(LINE, cx), "five minutes are left");
+    // An hour back, also for the note when it is opened again, and the five minutes pass.
+    set_clock(40 * MINUTE, cx);
+    wait(Duration::from_secs(2 * MINUTE), cx);
+    desk.close(note, cx);
+    desk.open("note.md", cx).await;
+    assert!(is_drawn(THREAD, cx) && !is_drawn(LINE, cx));
+    wait(Duration::from_secs(4 * MINUTE), cx);
+    assert!(is_drawn(LINE, cx), "the time is over");
+}
+
+#[gpui::test]
+async fn test_an_exam_that_ends_after_midnight_is_still_there(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let midnight = crate::time::next_day(NOON as i64) as u64 - NOON;
+    let note = desk.read("note.md", cx).await;
+    set_clock(midnight - 30 * MINUTE, cx);
+    begin(cx);
+    tap("space", cx);
+    set_clock(midnight - 20 * MINUTE, cx);
+    desk.close(note, cx);
+    // The time ended at a quarter past midnight. By day the reader comes back to the end of it.
+    set_clock(midnight + 16 * MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+    // The answers come after midnight too, in an exam that was over a little before it.
+    tap("escape", cx);
+    set_clock(midnight - 50 * MINUTE, cx);
+    begin(cx);
+    desk.close(note, cx);
+    set_clock(midnight + 10 * MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+}
+
+#[gpui::test]
+async fn test_the_answers_are_there_after_a_restart(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    assert!(page(&note, cx).contains("second zero"));
+    desk.close(note, cx);
+    set_clock(MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx), "two answers are not compared yet");
+    let shown = page(&note, cx);
+    assert!(shown.contains("second zero"), "{shown}");
+
+    // What was marked is marked still, and can be taken back.
+    tap("tab", cx);
+    tap("space", cx);
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(page(&note, cx).contains("times the flight"));
+    assert!(!is_drawn(PAPER, cx));
+    tap("up", cx);
+    assert!(is_drawn(PAPER, cx) && page(&note, cx).contains("second zero"));
+    tap("tab", cx);
+    tap("down", cx);
+    tap("up", cx);
+    assert!(!is_drawn(PAPER, cx) && page(&note, cx).contains("second zero"));
+
+    // Once it is ended there is nothing to come back to.
+    tap("escape", cx);
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(!takes_exam(&note, cx) && sheet_from(&note, cx).is_none());
+}
+
+#[gpui::test]
+async fn test_what_differed_is_kept_until_it_is_compared_again(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..5 {
+        tap("space", cx);
+    }
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    tap("escape", cx);
+    // Another exam, which is left at its first answer.
+    begin(cx);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(!takes_exam(&note, cx));
+    let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
+    assert!(is_covered, "the second question is asked again");
+}
+
+#[gpui::test]
+async fn test_a_restart_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let project = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let file_system = project.read_with(cx, |project, _| project.fs().clone());
+    let written = async |text: &str, cx: &mut VisualTestContext| {
+        let path = Path::new(path!("/notes/note.md")).to_path_buf();
+        let written = file_system.atomic_write(path, text.to_string()).await;
+        written.expect("the note is written");
+        draw(cx);
+    };
+    let new = "## Question 9\n\nName the units.\n\n### Answer\n\nThey are namely new.\n\n";
+    let with_new = HEADINGS.replace("## Question 2", &format!("{new}## Question 2"));
+
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    assert!(page(&note, cx).contains("Compute"));
+    desk.close(note, cx);
+    written(&with_new, cx).await;
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
+    let shown = page(&note, cx);
+    assert!(shown.contains("Compute"), "{shown}");
+
+    // Among the answers it is the same, and what stands there instead keeps its answer.
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    assert!(page(&note, cx).contains("namely new"));
+    desk.close(note, cx);
+    written(HEADINGS, cx).await;
+    let note = desk.open("note.md", cx).await;
+    let shown = page(&note, cx);
+    assert!(
+        takes_exam(&note, cx) && !shown.contains("namely"),
+        "{shown}"
+    );
+    tap("space", cx);
+    assert!(page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_a_second_view_shows_no_answer_and_ends_with_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let views = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>()
+    });
+    assert_eq!(views.len(), 2);
+    let second = views.into_iter().find(|view| *view != first);
+    let second = second.expect("the second view");
+    let shown = page(&second, cx);
+    assert!(!shown.contains("namely"), "{shown}");
+    let both = [takes_exam(&first, cx), takes_exam(&second, cx)];
+    tap("escape", cx);
+    tap("escape", cx);
+    let after = [takes_exam(&first, cx), takes_exam(&second, cx)];
+    assert_eq!((both, after), ([true, true], [false, false]));
 }

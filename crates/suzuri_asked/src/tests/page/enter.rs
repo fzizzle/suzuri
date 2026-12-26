@@ -1,0 +1,259 @@
+//! Nothing of a note goes to Claude before Enter says yes, however the question was asked.
+
+use pretty_assertions::assert_eq;
+
+use super::{
+    agent::{StandIn, says},
+    *,
+};
+use crate::AskHere;
+
+/// Whoever reads the offer has had the time to.
+const A_WHILE: Duration = Duration::from_secs(10);
+const QUIET: &str = r#"{"study": 1}"#;
+/// Nothing says what the letters are, nor why a row follows.
+const ROWS: &str = "# Swing\n\nBalance $m a$ on it:\n\n$$\nm \\cdot a = q\n$$\n\nThen:\n\n$$\na = q / m\n$$\n\nThat is all.\n";
+
+impl Desk<'_> {
+    fn hold_enter(&mut self, is_first: bool, is_told: bool) {
+        self.cx.update(|window, cx| {
+            let event = KeyDownEvent {
+                keystroke: Keystroke::parse("enter").expect("a key"),
+                is_held: !is_first && is_told,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(PlatformInput::KeyDown(event), cx);
+        });
+        self.draw();
+    }
+
+    fn letter(&mut self) -> Point<Pixels> {
+        let formula = self.formula();
+        point(formula.left() + px(4.), formula.center().y)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    Key,
+    KeyAndTab,
+    KeyAndTyped,
+    KeyAndTypedUnknown,
+    Command,
+    Click,
+    ClickOnChosen,
+    DoubleClick,
+    DoubleClickOnChosen,
+    ClickInText,
+    Row,
+}
+
+/// Asks in one of the ways, up to where the note has no answer.
+fn ask(desk: &mut Desk, way: Way) {
+    let letter = desk.letter();
+    match way {
+        Way::Key | Way::KeyAndTab | Way::KeyAndTyped | Way::KeyAndTypedUnknown => {
+            desk.point_at(letter);
+            desk.keys("?");
+            match way {
+                Way::KeyAndTab => desk.keys("tab"),
+                Way::KeyAndTyped => desk.write("q"),
+                Way::KeyAndTypedUnknown => desk.write("Z"),
+                _ => {}
+            }
+            desk.keys("enter");
+        }
+        // As Ctrl+P and the menus do it.
+        Way::Command => {
+            desk.point_at(letter);
+            desk.cx.dispatch_action(AskHere);
+            desk.draw();
+            desk.keys("enter");
+        }
+        Way::Click => desk.click_sign(letter),
+        Way::ClickOnChosen => {
+            desk.click(letter);
+            desk.wait(A_WHILE);
+            desk.click(letter);
+        }
+        Way::DoubleClick => desk.double_click(letter),
+        Way::DoubleClickOnChosen => {
+            desk.click(letter);
+            desk.wait(A_WHILE);
+            desk.double_click(letter);
+        }
+        Way::ClickInText => {
+            let note = desk.note.clone();
+            let place = desk.cx.update(|window, cx| {
+                let at = ROWS.find("m a").expect("the formula in the text");
+                crate::page::formula_in_text(&note, &(at..at + 3), window, cx)
+            });
+            let place = place.expect("it is in sight");
+            desk.click_sign(point(place.left() + px(4.), place.center().y));
+        }
+        Way::Row => {
+            desk.click(letter);
+            desk.space(true);
+            desk.wait(Duration::from_secs(1));
+            assert!(desk.is_shown("study-ask"), "Enter would ask");
+        }
+    }
+}
+
+#[gpui::test]
+async fn nothing_is_handed_over_before_enter_by_the_key(cx: &mut TestAppContext) {
+    nothing_is_handed_over_before_enter(&[Way::Key, Way::KeyAndTab, Way::KeyAndTyped], cx).await;
+}
+
+#[gpui::test]
+async fn nothing_is_handed_over_before_enter_by_command(cx: &mut TestAppContext) {
+    nothing_is_handed_over_before_enter(&[Way::KeyAndTypedUnknown, Way::Command, Way::Row], cx)
+        .await;
+}
+
+#[gpui::test]
+async fn nothing_is_handed_over_before_enter_by_a_click(cx: &mut TestAppContext) {
+    let ways = [Way::Click, Way::ClickOnChosen, Way::ClickInText];
+    nothing_is_handed_over_before_enter(&ways, cx).await;
+}
+
+#[gpui::test]
+async fn nothing_is_handed_over_before_enter_by_a_double_click(cx: &mut TestAppContext) {
+    let ways = [Way::DoubleClick, Way::DoubleClickOnChosen];
+    nothing_is_handed_over_before_enter(&ways, cx).await;
+}
+
+async fn nothing_is_handed_over_before_enter(ways: &[Way], cx: &mut TestAppContext) {
+    for way in ways.iter().copied() {
+        let mut cx = cx.clone();
+        let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+        let claude = StandIn::new(&mut desk);
+        // Escape and a click elsewhere leave it.
+        for leaves in ["escape", "click"] {
+            ask(&mut desk, way);
+            desk.wait(A_WHILE);
+            assert_eq!(claude.count(), 0, "{way:?}");
+            let is_row = matches!(way, Way::Row);
+            if !is_row {
+                assert!(desk.is_shown("asked-silent"), "{way:?}: it is offered");
+            }
+            match leaves {
+                "escape" => desk.keys("escape"),
+                _ => {
+                    let formula = desk.formula();
+                    desk.click(point(formula.left() + px(4.), formula.top() - px(60.)));
+                }
+            }
+            if is_row {
+                desk.space(false);
+            }
+            desk.wait(A_WHILE);
+            assert!(!desk.is_asking(), "{way:?} {leaves}");
+            assert_eq!(claude.count(), 0, "{way:?} {leaves}");
+            desk.keys("escape");
+            desk.wait(A_WHILE);
+        }
+
+        // Enter sends once, also when it is pressed again and again.
+        ask(&mut desk, way);
+        desk.wait(A_WHILE);
+        desk.keys("enter");
+        assert_eq!(claude.count(), 1, "{way:?}");
+        desk.space(false);
+        for _ in 0..3 {
+            desk.keys("enter");
+            desk.wait(A_WHILE);
+        }
+        assert_eq!(claude.count(), 1, "{way:?}");
+        claude.reply(says("mass", "How heavy it is."));
+        desk.draw();
+        assert!(desk.is_shown("asked-by-agent"), "{way:?}");
+        assert_eq!(claude.count(), 1, "{way:?}");
+        assert_eq!(desk.text(), ROWS);
+    }
+}
+
+/// The key that asked the note goes on to repeat. Not every system tells that it does.
+#[gpui::test]
+async fn an_enter_that_is_held_down_sends_nothing(cx: &mut TestAppContext) {
+    for is_told in [true, false] {
+        for way in [Way::Key, Way::Row] {
+            let mut cx = cx.clone();
+            let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+            let claude = StandIn::new(&mut desk);
+            let letter = desk.letter();
+            if matches!(way, Way::Row) {
+                desk.click(letter);
+                desk.space(true);
+                desk.wait(Duration::from_millis(200));
+                assert!(desk.is_shown("study-ask"));
+            } else {
+                desk.point_at(letter);
+                desk.keys("?");
+            }
+            desk.hold_enter(true, is_told);
+            desk.wait(Duration::from_millis(600));
+            for _ in 0..60 {
+                desk.hold_enter(false, is_told);
+                desk.wait(Duration::from_millis(33));
+            }
+            assert_eq!(claude.count(), 0, "{way:?} {is_told}");
+            desk.keys("enter");
+            desk.wait(A_WHILE);
+            assert_eq!(claude.count(), 0, "{way:?}: it was only let go of");
+            desk.keys("enter");
+            assert_eq!(claude.count(), 1, "{way:?}: and this one is meant");
+            desk.space(false);
+        }
+    }
+}
+
+#[gpui::test]
+async fn an_enter_that_was_on_its_way_sends_nothing(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    let letter = desk.letter();
+    desk.point_at(letter);
+    // Some of these are pressed before the note is read.
+    desk.keys("? enter enter enter");
+    desk.wait(Duration::from_millis(300));
+    desk.keys("enter");
+    desk.wait(Duration::from_millis(300));
+    desk.keys("enter");
+    desk.wait(A_WHILE);
+    assert_eq!(claude.count(), 0);
+    desk.keys("escape");
+
+    desk.click(letter);
+    desk.space(true);
+    desk.wait(Duration::from_millis(200));
+    assert!(desk.is_shown("study-ask"));
+    desk.keys("enter");
+    desk.wait(A_WHILE);
+    assert_eq!((claude.count(), desk.is_asking()), (0, false));
+    desk.space(false);
+}
+
+/// In the writing view the note has the keys, and Enter is a new line.
+#[gpui::test]
+async fn enter_in_the_writing_view_only_writes(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Key);
+    desk.wait(A_WHILE);
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    assert!(!desk.is_asking());
+    let note = desk.note.clone();
+    desk.cx.update(|window, cx| {
+        let focus = note.focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    desk.draw();
+    for _ in 0..3 {
+        desk.keys("enter");
+        desk.wait(A_WHILE);
+    }
+    assert_eq!(claude.count(), 0);
+    assert_eq!(desk.text().len(), ROWS.len() + 3);
+}

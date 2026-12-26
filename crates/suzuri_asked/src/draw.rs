@@ -488,7 +488,7 @@ impl NoteAsked {
             .track_focus(&self.focus)
             .on_action(cx.listener(|note, _: &NextSign, _, cx| note.turn(1, cx)))
             .on_action(cx.listener(|note, _: &PreviousSign, _, cx| note.turn(-1, cx)))
-            .on_action(cx.listener(|note, _: &Confirm, window, cx| note.confirm(window, cx)))
+            .on_action(cx.listener(|note, _: &Confirm, window, cx| note.enter(window, cx)))
             .on_action(cx.listener(|note, _: &Erase, _, cx| note.erase(cx)))
             .on_action(cx.listener(|note, _: &LookThere, window, cx| {
                 note.look_there(window, cx);

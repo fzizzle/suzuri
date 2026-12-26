@@ -238,12 +238,21 @@ impl<'a> Desk<'a> {
         opened.expect("it was opened").partner.is_only_handle()
     }
 
+    /// Nothing before a session is open, which the first question does.
     fn asked(&self) -> Vec<(TurnId, String)> {
-        let asked = self.session().partner.asked();
+        let opened = self.outside.borrow().opened.last().cloned();
+        let asked = opened.map_or(Vec::new(), |opened| opened.partner.asked());
         asked
             .into_iter()
             .map(|(turn, message)| (turn, text_of(&message)))
             .collect()
+    }
+
+    /// How many questions were asked in all the sessions there were.
+    fn questions(&self) -> usize {
+        let outside = self.outside.borrow();
+        let opened = outside.opened.iter();
+        opened.map(|opened| opened.partner.asked().len()).sum()
     }
 
     fn event(&mut self, event: PartnerEvent) {
@@ -820,6 +829,7 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
             },
         },
         Output::StopPartner,
+        Output::Open,
         Output::MoveLine(At {
             note: None,
             line: "5".parse().expect("the label of a line"),
@@ -856,8 +866,9 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
             Output::Listen(_) | Output::GoesOn | Output::Say { .. } | Output::StopSound => {}
             Output::Microphone(_) => assert_eq!(look(&mut desk), None, "{story}"),
             Output::Open => {
-                assert_eq!(sessions, 2, "{story}");
-                assert!(desk.is_dropped(0), "{story}");
+                // The next one gets the note with its first question.
+                assert_eq!(sessions, desk.questions(), "{story}");
+                assert!((0..sessions).all(|session| desk.is_dropped(session)));
             }
             Output::Ask { turn, question } => {
                 let (asked, text) = desk.asked().pop().expect("it was asked");

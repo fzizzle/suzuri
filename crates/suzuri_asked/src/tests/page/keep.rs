@@ -1,6 +1,7 @@
 //! Answers of the agent that are remembered on the computer, and kept in the second file.
 
 use pretty_assertions::assert_eq;
+use suzuri_study::BEFORE_YES;
 
 use super::{
     agent::{StandIn, agent, says},
@@ -8,7 +9,6 @@ use super::{
 };
 use crate::{
     agent::{About, AgentQuestion, AgentReply},
-    asked::AGENT_AFTER,
     keep::{Entry, entries, with_entry},
     remembered::{PER_NOTE, recall, remember},
 };
@@ -27,7 +27,6 @@ impl Desk<'_> {
     /// Asks about the second sign and has it answered.
     fn have_answered(&mut self, claude: &StandIn) {
         self.ask_the_unsaid();
-        self.wait(AGENT_AFTER);
         claude.reply(says("angular acceleration", TEXT));
         self.draw();
         assert_eq!(self.stage(), agent("angular acceleration", TEXT));
@@ -60,7 +59,7 @@ async fn the_same_question_is_asked_once(cx: &mut TestAppContext) {
         assert!(desk.is_shown("asked-by-agent"));
     }
     desk.keys("escape");
-    desk.wait(AGENT_AFTER);
+    desk.wait(BEFORE_YES);
     assert_eq!(claude.count(), 1);
 
     let other = NOTE.replace("= P b", "= P b + J");
@@ -69,7 +68,6 @@ async fn the_same_question_is_asked_once(cx: &mut TestAppContext) {
     desk.draw();
     assert_eq!(desk.text(), other);
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     assert_eq!(claude.count(), 2);
     claude.reply(Ok(AgentReply::Unsure));
     desk.draw();
@@ -150,7 +148,7 @@ async fn enter_keeps_it_in_the_second_file_only(cx: &mut TestAppContext) {
     desk.keys("enter");
     assert_eq!(desk.second_file().await.as_ref(), Some(&after));
     desk.keys("tab tab enter");
-    desk.wait(AGENT_AFTER);
+    desk.say_yes();
     claude.reply(says("speed", "How fast it swings."));
     desk.draw();
     desk.keys("enter");
@@ -347,6 +345,11 @@ fn a_sign_stands_once_in_the_list() {
         r#"{"sign": "u_2", "row": "k u_2 = F", "says": "New.", "by": "agent", "on": "2026-12-25"}"#,
     );
     assert_eq!(file, expected);
+    // What another list has and cannot be read stays as well.
+    let lists = "\"list\": [\n 7,\n \"k  stiffness\"],\n\"rows\": [\n {\"row\": 3}]";
+    let file = format!("{{{lists}}}");
+    let file = with_entry(Some(&file), &entry("k", "Stiff.")).expect("a file");
+    assert!(file.contains(lists), "{file}");
     for broken in ["[]", "{", "{\"asked\": 3}", ""] {
         assert_eq!(with_entry(Some(broken), &entry("k", "x")), None, "{broken}");
     }

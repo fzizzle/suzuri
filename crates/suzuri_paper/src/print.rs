@@ -195,16 +195,13 @@ pub(crate) fn cover_kept(
     }
 }
 
-/// The answers of the second file, and whether it could be read. A note without one has none.
+/// The answers of the second file, and whether all of it could be read. A note without one has none.
 fn read_answers(second_file: &Path) -> (Vec<Answer>, bool) {
     match std::fs::read_to_string(second_file) {
-        Ok(file) => match answers_in(&file)
+        Ok(file) => answers_in(&file)
             .with_context(|| format!("reading {}", second_file.display()))
             .log_err()
-        {
-            Some(answers) => (answers, true),
-            None => (Vec::new(), false),
-        },
+            .unwrap_or_default(),
         Err(error) => (Vec::new(), error.kind() == std::io::ErrorKind::NotFound),
     }
 }

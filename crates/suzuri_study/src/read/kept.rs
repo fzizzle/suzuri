@@ -22,7 +22,8 @@ pub(super) struct Entry {
     /// The day, such as 2026-12-25.
     #[serde(default)]
     on: String,
-    /// Which of the rows that read the same, and how many those are.
+    /// Which of the rows that read the same, and how many those are. With a sign it is there
+    /// only where the others stand in other exercises.
     nth: Option<[usize; 2]>,
 }
 
@@ -63,9 +64,22 @@ impl Rows {
         Self(all)
     }
 
-    fn has(&self, row: &str) -> bool {
+    /// Those that read like this one, or the one of them that is meant.
+    fn with(&self, row: &str, nth: Option<[usize; 2]>) -> Vec<RowAt> {
+        if let Some([nth, of]) = nth {
+            let same = self.like(row);
+            let meant = nth.checked_sub(1).and_then(|index| same.get(index));
+            return meant
+                .filter(|_| same.len() == of)
+                .copied()
+                .into_iter()
+                .collect();
+        }
         let row = one_line(row);
-        !row.is_empty() && self.0.iter().any(|(.., written)| *written == row)
+        let same = self.0.iter();
+        same.filter(|(.., written)| !row.is_empty() && *written == row)
+            .map(|(at, ..)| *at)
+            .collect()
     }
 
     /// The rows in `$$` that read like this one.
@@ -90,17 +104,35 @@ fn row_text(
     one_line(&note[if is_alone { whole } else { own }])
 }
 
-/// Which of the rows that read like this one it is, where there are several.
-pub fn which_of(study: &Study, note: &str, at: RowAt) -> Option<[usize; 2]> {
+fn rows_of(study: &Study, note: &str) -> Rows {
     let mut all = Vec::new();
     for (formula, read) in study.formulas.iter().enumerate() {
+        if read.rows.is_empty() {
+            let whole = one_line(&note[read.range.clone()]);
+            all.push((RowAt { formula, row: 0 }, read.display, whole));
+        }
         for (row, written) in read.rows.iter().enumerate() {
             let (own, whole) = (written.range.clone(), read.range.clone());
             let text = row_text(note, own, whole, read.rows.len(), read.display);
             all.push((RowAt { formula, row }, read.display, text));
         }
     }
-    let all = Rows(all);
+    Rows(all)
+}
+
+/// For the row that each answer about a sign was kept with, where it stands in the note.
+pub fn rows_with<'a>(
+    study: &Study,
+    note: &str,
+    kept: impl Iterator<Item = (&'a str, Option<[usize; 2]>)>,
+) -> Vec<Vec<RowAt>> {
+    let rows = rows_of(study, note);
+    kept.map(|(row, nth)| rows.with(row, nth)).collect()
+}
+
+/// Which of the rows that read like this one it is, where there are several.
+pub fn which_of(study: &Study, note: &str, at: RowAt) -> Option<[usize; 2]> {
+    let all = rows_of(study, note);
     let (.., row) = all.0.iter().find(|(other, ..)| *other == at)?;
     let same = all.like(row);
     let which = same.iter().position(|other| *other == at)?;
@@ -108,7 +140,8 @@ pub fn which_of(study: &Study, note: &str, at: RowAt) -> Option<[usize; 2]> {
 }
 
 /// The signs that were kept, for behind the names of the list. That has the last word on its own.
-pub(super) fn names(entries: &[Entry], listed: &[Name], rows: &Rows) -> Vec<Name> {
+/// With each come the places of the formulas that have its row.
+pub(super) fn names(entries: &[Entry], listed: &[Name], rows: &Rows) -> Vec<(Name, Vec<usize>)> {
     let tokens = |sign: &str| {
         let source = tex::loosen(sign);
         let rows = tex::parse(&source)?;
@@ -122,13 +155,14 @@ pub(super) fn names(entries: &[Entry], listed: &[Name], rows: &Rows) -> Vec<Name
         .iter()
         .filter_map(|name| tokens(&name.written))
         .collect::<Vec<_>>();
-    let mut names: Vec<(Vec<String>, Name)> = Vec::new();
+    let mut names: Vec<(Vec<String>, Vec<RowAt>, Name)> = Vec::new();
     for entry in entries {
         let Some(sign) = entry.sign.as_deref().map(str::trim) else {
             continue;
         };
         // A name with an `@` is the tool's that writes the file.
-        if sign.starts_with('@') || !rows.has(&entry.row) {
+        let places = rows.with(&entry.row, entry.nth);
+        if sign.starts_with('@') || places.is_empty() {
             continue;
         }
         let Some(tokens) = tokens(sign).filter(|tokens| !listed.contains(tokens)) else {
@@ -136,10 +170,11 @@ pub(super) fn names(entries: &[Entry], listed: &[Name], rows: &Rows) -> Vec<Name
         };
         let name = entry.name.as_deref().filter(|name| !name.trim().is_empty());
         let means = name.map_or_else(|| shortened(&entry.says, LONGEST_NAME), str::to_string);
-        // The one kept last counts.
-        names.retain(|(other, _)| *other != tokens);
+        // Of one row the one kept last counts.
+        names.retain(|(other, at, _)| *other != tokens || *at != places);
         names.push((
             tokens,
+            places,
             Name {
                 written: sign.to_string(),
                 means,
@@ -150,7 +185,10 @@ pub(super) fn names(entries: &[Entry], listed: &[Name], rows: &Rows) -> Vec<Name
             },
         ));
     }
-    names.into_iter().map(|(_, name)| name).collect()
+    let names = names.into_iter();
+    names
+        .map(|(_, places, name)| (name, places.into_iter().map(|row| row.formula).collect()))
+        .collect()
 }
 
 /// The reasons that were kept. Of rows that read the same it must be told which one is meant.

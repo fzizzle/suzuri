@@ -8,7 +8,7 @@ use std::{
     cell::Cell,
     collections::BTreeSet,
     ops::Range,
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -19,18 +19,18 @@ use editor::{
     display_map::DisplayRow,
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
-    KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString, Subscription, Task,
-    WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
+    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity,
+    Focusable as _, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString,
+    Subscription, Task, WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
     drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, lay_sheet_again,
-    line_cut_at,
+    line_cut_at, note_editors,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
 use text::Selection;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -40,7 +40,7 @@ use crate::{
         self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys, window_y_below,
     },
     questions::{self, ExamQuestion, all_but},
-    storage::{ExamUnderWay, ExamsDb},
+    storage::{Differed, ExamUnderWay, ExamsDb},
     time::{left_in_words, next_day, now, seconds},
 };
 
@@ -96,6 +96,8 @@ const SHORTEST_STEP: Duration = Duration::from_secs(3);
 const LONGEST_STEP: Duration = Duration::from_secs(30);
 /// Over the last minute the flame sinks into the end of its thread.
 const FLAME_SINKS: f32 = 60.;
+/// For so long after its end an exam is there also when midnight has passed.
+const SECONDS_IT_STAYS: i64 = 4 * 60 * 60;
 const LINE_STAYS: Duration = Duration::from_secs(5);
 const AROUND_PAPER: Pixels = px(10.);
 const FRAMES_TO_SETTLE: usize = 4;
@@ -112,14 +114,15 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    fn left(&self, cx: &App) -> Duration {
-        let gone = now(cx).duration_since(self.started_at).unwrap_or_default();
-        self.length.saturating_sub(gone)
+    /// By the clock alone, which can have been put back.
+    fn gone(&self, cx: &App) -> Duration {
+        now(cx).duration_since(self.started_at).unwrap_or_default()
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
+    #[default]
     Running,
     /// The thread has burned down, and the last question still shows.
     Over,
@@ -154,6 +157,17 @@ impl Line {
     }
 }
 
+/// How far an exam has come.
+#[derive(Default)]
+struct Reached {
+    resuming: Option<ExamUnderWay>,
+    current: usize,
+    stage: Stage,
+    compared: BTreeSet<usize>,
+    differed: BTreeSet<usize>,
+    is_held_back: bool,
+}
+
 /// Space, from when it goes down until it comes up.
 enum Press {
     Down {
@@ -167,6 +181,8 @@ enum Press {
 
 struct Exam {
     id: Option<Uuid>,
+    /// A split column borrows this exam only while its owner is alive.
+    life: Rc<()>,
     questions: Vec<ExamQuestion>,
     /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
@@ -175,8 +191,13 @@ struct Exam {
     is_lost: bool,
     current: usize,
     timing: Timing,
+    /// The most time that was seen to have gone, and when that was.
+    seen: (Duration, Instant),
     stage: Stage,
     line: Option<Line>,
+    /// The questions whose answers have been on the page.
+    compared: BTreeSet<usize>,
+    /// Those of them whose answer was not the reader's.
     differed: BTreeSet<usize>,
     /// After the exam: the question that showed is gone from the text, and the answer of the one
     /// that stands there now stays off the page until the reader asks for it.
@@ -189,12 +210,25 @@ struct Exam {
     /// Whether the note shows it. The window can turn to writing in the meantime.
     is_on_page: bool,
     place_before: Place,
+    /// Where the note is, which can have another column in another window.
+    window: AnyWindowHandle,
     _clock: Option<Task<()>>,
     /// Keeps the computer from falling asleep.
     _awake: Option<Task<()>>,
 }
 
 impl Exam {
+    /// Never less than was seen before, whatever becomes of the clock.
+    fn gone(&self, cx: &App) -> Duration {
+        let (seen, at) = self.seen;
+        let since = cx.background_executor().now().saturating_duration_since(at);
+        self.timing.gone(cx).max(seen + since)
+    }
+
+    fn left(&self, cx: &App) -> Duration {
+        self.timing.length.saturating_sub(self.gone(cx))
+    }
+
     fn question(&self) -> Option<&ExamQuestion> {
         self.questions.get(self.current)
     }
@@ -255,11 +289,9 @@ impl Exam {
                 self.paper_moves = false;
             }
         }
-        self.differed = self
-            .differed
-            .iter()
-            .filter_map(|index| found(*index))
-            .collect();
+        for questions in [&mut self.compared, &mut self.differed] {
+            *questions = questions.iter().filter_map(|index| found(*index)).collect();
+        }
     }
 }
 
@@ -381,6 +413,7 @@ impl Place {
 #[derive(Default)]
 pub(crate) struct Exams {
     exam: Option<Exam>,
+    following: Option<Weak<()>>,
     /// Said at the foot of a note without an exam.
     said: Option<Said>,
     /// Each editor looks up once what is kept about its note.
@@ -424,6 +457,11 @@ fn exam_mut(editor: &mut Editor) -> Option<&mut Exam> {
 
 pub fn is_under_way(editor: &Editor) -> bool {
     exam(editor).is_some()
+        || editor
+            .addon::<Exams>()
+            .and_then(|exams| exams.following.as_ref())
+            .and_then(Weak::upgrade)
+            .is_some()
 }
 
 /// The path of a note on this computer, under which things about it are kept.
@@ -440,45 +478,63 @@ pub(crate) fn begin(
     editor: &mut Editor,
     questions: Vec<ExamQuestion>,
     timing: Timing,
-    resuming: Option<ExamUnderWay>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    take_up(editor, questions, timing, Reached::default(), window, cx);
+}
+
+fn take_up(
+    editor: &mut Editor,
+    questions: Vec<ExamQuestion>,
+    timing: Timing,
+    reached: Reached,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
-    let (id, current) = match resuming {
-        Some(saved) => (saved.id, saved.question.max(0) as usize),
-        None => (Some(Uuid::now_v7()), 0),
+    let seen = (timing.gone(cx), cx.background_executor().now());
+    let id = match &reached.resuming {
+        Some(saved) => saved.id,
+        None => Some(Uuid::now_v7()),
     };
-    let current = current.min(questions.len().saturating_sub(1));
-    let awake = cx.prevent_idle_sleep("A practice exam is under way");
-    let awake = cx.spawn(async move |_, _| {
-        if let Some(_guard) = awake.await.log_err() {
-            std::future::pending::<()>().await;
-        }
+    let current = reached.current.min(questions.len().saturating_sub(1));
+    let awake = (reached.stage == Stage::Running).then(|| {
+        let awake = cx.prevent_idle_sleep("A practice exam is under way");
+        cx.spawn(async move |_, _| {
+            if let Some(_guard) = awake.await.log_err() {
+                std::future::pending::<()>().await;
+            }
+        })
     });
     let Some(exams) = editor.addon_mut::<Exams>() else {
         return;
     };
     exams.said = None;
+    exams.following = None;
     exams.exam = Some(Exam {
         id,
+        life: Rc::new(()),
         questions,
         asked,
         is_lost: false,
         current,
         timing,
-        stage: Stage::Running,
+        seen,
+        stage: reached.stage,
         line: None,
-        differed: BTreeSet::new(),
-        is_held_back: false,
+        compared: reached.compared,
+        differed: reached.differed,
+        is_held_back: reached.is_held_back,
         paper_moves: false,
         press: None,
         typed_at: None,
         is_on_page: true,
         place_before,
+        window: window.window_handle(),
         _clock: None,
-        _awake: Some(awake),
+        _awake: awake,
     });
     if tick(editor, cx) {
         let clock = run_clock(timing, window, cx);
@@ -486,11 +542,9 @@ pub(crate) fn begin(
             exam._clock = Some(clock);
         }
     }
-    if resuming.is_none()
-        && let Some(id) = id
-    {
-        save_start(editor, id, timing, cx);
-    }
+    say_about_answer(editor);
+    note_compared(editor, cx);
+    save_exam(editor, reached.resuming.is_none(), cx);
     show(editor, true, window, cx);
 }
 
@@ -499,9 +553,8 @@ fn run_clock(timing: Timing, window: &Window, cx: &mut Context<Editor>) -> Task<
     let step = (timing.length / STEPS_OF_THREAD).clamp(SHORTEST_STEP, LONGEST_STEP);
     cx.spawn_in(window, async move |editor, cx| {
         loop {
-            let Ok(left) = editor.read_with(cx, |_, cx| timing.left(cx)) else {
-                return;
-            };
+            let left = editor.read_with(cx, |editor, cx| Some(exam(editor)?.left(cx)));
+            let Ok(Some(left)) = left else { return };
             cx.background_executor()
                 .timer(left.clamp(Duration::from_millis(1), step))
                 .await;
@@ -514,14 +567,22 @@ fn run_clock(timing: Timing, window: &Window, cx: &mut Context<Editor>) -> Task<
 
 /// Returns whether there is time left.
 fn tick(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
-    let Some(exam) = exam_mut(editor).filter(|exam| exam.stage == Stage::Running) else {
+    let gone_now = exam(editor).map(|exam| (exam.gone(cx), exam.timing.gone(cx)));
+    let now = cx.background_executor().now();
+    let running = exam_mut(editor).filter(|exam| exam.stage == Stage::Running);
+    let Some((exam, (gone, by_clock))) = running.zip(gone_now) else {
         return false;
     };
-    let is_over = exam.timing.left(cx).is_zero();
+    exam.seen = (gone, now);
+    let is_over = gone >= exam.timing.length;
     if is_over {
         exam.stage = Stage::Over;
         exam.line = None;
         exam._awake = None;
+    }
+    if gone > by_clock + SHORTEST_STEP {
+        // For a restart, which has nothing but the clock.
+        keep_under_way(editor, cx);
     }
     cx.notify();
     !is_over
@@ -682,12 +743,33 @@ fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Con
     exam.current = question;
     exam.paper_moves = false;
     exam.is_held_back = false;
-    let has_answer = exam
-        .question()
-        .is_some_and(|question| !question.answer.is_empty());
-    exam.line = (exam.shows_answer() && !has_answer).then_some(Line::NoAnswer);
+    say_about_answer(editor);
+    note_compared(editor, cx);
     keep_under_way(editor, cx);
     show(editor, true, window, cx);
+}
+
+/// Says that a question has no answer, or how to mark one before the first is marked.
+fn say_about_answer(editor: &mut Editor) {
+    let Some(exam) = exam_mut(editor) else { return };
+    let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+    let is_first = exam.compared.is_empty();
+    exam.line = match exam.stage {
+        Stage::Answers if !has_answer => Some(Line::NoAnswer),
+        Stage::Answers if is_first => Some(Line::HowToMark),
+        _ => None,
+    };
+}
+
+/// What is kept from another exam about the question on the page is over once its answer shows.
+fn note_compared(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.has_answer_on_page()) else {
+        return;
+    };
+    let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+    if has_answer && exam.compared.insert(exam.current) {
+        keep_differed(editor, cx);
+    }
 }
 
 fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Context<Editor>) {
@@ -715,6 +797,8 @@ fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
     if exam.is_held_back && has_answer {
         exam.is_held_back = false;
+        note_compared(editor, cx);
+        keep_under_way(editor, cx);
         show(editor, false, window, cx);
         bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
         cx.notify();
@@ -737,14 +821,7 @@ fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     exam.stage = Stage::Answers;
     exam._clock = None;
     exam._awake = None;
-    let id = exam.id;
-    forget_under_way(editor, id, cx);
-    // What differed the last time has been asked again now.
-    keep_differed(editor, cx);
     go_to(editor, 0, window, cx);
-    if let Some(exam) = exam_mut(editor) {
-        exam.line.get_or_insert(Line::HowToMark);
-    }
 }
 
 fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -764,7 +841,7 @@ fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
     cx.notify();
 }
 
-/// Gives the page back as it was.
+/// Other columns borrow the cover. Only its owner has a clock to stop.
 fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(exam) = editor
         .addon_mut::<Exams>()
@@ -772,10 +849,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     else {
         return;
     };
-    // Showing the answers already ended this exam. Another window may have begun a new one.
-    if !exam.shows_answer() {
-        forget_under_way(editor, exam.id, cx);
-    }
+    forget_under_way(editor, exam.id, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);
@@ -786,30 +860,34 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 
 // --- What is kept ---
 
-/// Only a new exam can replace the one kept for this note.
-fn save_start(editor: &Editor, id: Uuid, timing: Timing, cx: &App) {
-    let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
-        return;
-    };
-    let started_at = seconds(timing.started_at);
-    let length = timing.length.as_secs() as i64;
-    db::write_and_log(cx, move || async move {
-        database.save_under_way(path, id, started_at, length).await
-    });
+fn keep_under_way(editor: &Editor, cx: &App) {
+    save_exam(editor, false, cx);
 }
 
-/// Another window may have started a later exam on the same note.
-fn keep_under_way(editor: &Editor, cx: &App) {
-    let Some(exam) = exam(editor).filter(|exam| !exam.shows_answer()) else {
-        return;
-    };
+/// Only a new exam may replace another window's place.
+fn save_exam(editor: &Editor, starting: bool, cx: &App) {
+    let Some(exam) = exam(editor) else { return };
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
-    let id = exam.id;
-    let question = exam.current as i64;
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let row = exam.question().map(|it| row_named_at(it, &snapshot));
+    let answers = match exam.stage {
+        Stage::Running | Stage::Over => 0,
+        Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
+    };
+    let gone = exam.gone(cx).as_secs() as i64;
+    let under_way = ExamUnderWay {
+        id: exam.id,
+        // As if it had begun by the clock as it is now.
+        started_at: seconds(exam.timing.started_at).min(seconds(now(cx)) - gone),
+        seconds: exam.timing.length.as_secs() as i64,
+        question: exam.current as i64,
+        asked: row.and_then(|row| LineMark::at(&snapshot.text(), row)),
+        answers,
+    };
     db::write_and_log(cx, move || async move {
-        database.keep_place(question, path, id).await
+        database.save_under_way(path, under_way, starting).await
     });
 }
 
@@ -819,6 +897,11 @@ fn forget_under_way(editor: &Editor, id: Option<Uuid>, cx: &App) {
     }
 }
 
+fn row_named_at(question: &ExamQuestion, snapshot: &MultiBufferSnapshot) -> u32 {
+    let named_at = MultiBufferOffset(question.named_at);
+    named_at.to_point(snapshot).row
+}
+
 fn keep_differed(editor: &Editor, cx: &App) {
     let Some(exam) = exam(editor) else { return };
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
@@ -826,17 +909,20 @@ fn keep_differed(editor: &Editor, cx: &App) {
     };
     let text = editor.text(cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let differed = exam
-        .differed
-        .iter()
-        .filter_map(|index| {
-            let named_at = MultiBufferOffset(exam.questions.get(*index)?.named_at);
-            LineMark::at(&text, named_at.to_point(&snapshot).row)
-        })
+    let row = |index: &usize| {
+        let question = exam.questions.get(*index)?;
+        Some(row_named_at(question, &snapshot))
+    };
+    let compared = exam.compared.iter().filter_map(row).collect();
+    let differed = exam.differed.iter().filter_map(row);
+    let differed = differed
+        .filter_map(|row| LineMark::at(&text, row))
         .collect();
     let due_at = next_day(seconds(now(cx)));
     db::write_and_log(cx, move || async move {
-        database.replace_differed(path, differed, due_at).await
+        database
+            .replace_differed(path, text, compared, differed, due_at)
+            .await
     });
 }
 
@@ -863,7 +949,7 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
                 return;
             }
             if let Some(under_way) = under_way
-                && resume(editor, under_way, window, cx)
+                && resume(editor, under_way, &differed, window, cx)
             {
                 return;
             }
@@ -877,25 +963,44 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
 fn resume(
     editor: &mut Editor,
     under_way: ExamUnderWay,
+    kept: &[Differed],
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
     // A second view follows the live exam. Starting a second clock from the saved place
     // would leave it on that question even after the reader ends the exam.
-    if markdown_live_preview::note_editors(cx)
-        .into_iter()
-        .any(|other| {
-            if other.entity_id() == cx.entity_id() {
-                return false;
-            }
-            let note = other.read(cx);
-            exam(note).is_some_and(|exam| exam.id == under_way.id)
-                && path(note, cx) == path(editor, cx)
-                && note
-                    .workspace()
-                    .is_some_and(|workspace| workspace.read(cx).pane_for(&other).is_some())
-        })
-    {
+    if let Some(owner) = note_editors(cx).into_iter().find(|other| {
+        if other.entity_id() == cx.entity_id() {
+            return false;
+        }
+        let note = other.read(cx);
+        exam(note).is_some_and(|exam| exam.id == under_way.id)
+            && path(note, cx) == path(editor, cx)
+            && note
+                .workspace()
+                .is_some_and(|workspace| workspace.read(cx).pane_for(other).is_some())
+    }) {
+        // A split has the owner's cover from other_views. Give Escape to that
+        // same exam without starting a second clock or borrowing a later exam.
+        if let Some(owned) = exam(owner.read(cx))
+            && owned.window == window.window_handle()
+            && let Some(exams) = editor.addon_mut::<Exams>()
+        {
+            let life = Rc::downgrade(&owned.life);
+            exams.following = Some(life.clone());
+            let owner = owner.downgrade();
+            editor
+                .register_action::<editor::actions::Cancel>(move |_, window, cx| {
+                    if life.upgrade().is_none()
+                        || !owner
+                            .update(cx, |editor, cx| dismiss(editor, window, cx))
+                            .unwrap_or(false)
+                    {
+                        cx.propagate();
+                    }
+                })
+                .detach();
+        }
         return true;
     }
     let timing = Timing {
@@ -903,20 +1008,60 @@ fn resume(
             + Duration::from_secs(under_way.started_at.max(0) as u64),
         length: Duration::from_secs(under_way.seconds.max(0) as u64),
     };
-    let is_of_today = seconds(now(cx)) < next_day(under_way.started_at);
-    let questions = questions::find(&editor.text(cx));
-    if questions.is_empty() || (timing.left(cx).is_zero() && !is_of_today) {
+    // An exam can begin on one day and end on the next.
+    let ends_at = under_way.started_at + under_way.seconds;
+    let is_of_today = seconds(now(cx)) < next_day(ends_at).max(ends_at + SECONDS_IT_STAYS);
+    let shows_answers = under_way.answers > 0;
+    let is_asked = !shows_answers && timing.gone(cx) < timing.length;
+    let text = editor.text(cx);
+    let questions = questions::find(&text);
+    if questions.is_empty() || (!is_asked && !is_of_today) {
         forget_under_way(editor, under_way.id, cx);
         return false;
     }
     read(editor, window, cx);
-    begin(editor, questions, timing, Some(under_way), window, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    // The number of a question changes with the note.
+    let index_of = |asked: &LineMark| {
+        let row = asked.find(&text)?;
+        let mut questions = questions.iter();
+        questions.position(|question| row_named_at(question, &snapshot) == row)
+    };
+    let number = under_way.question.max(0) as usize;
+    let found = under_way.asked.as_ref().map(index_of);
+    let mut reached = Reached {
+        current: found.flatten().unwrap_or(number).min(questions.len() - 1),
+        ..Reached::default()
+    };
+    if shows_answers {
+        let answers = (under_way.answers as usize + reached.current).saturating_sub(number);
+        reached.stage = Stage::Answers;
+        reached.compared = (0..answers.min(questions.len()))
+            .filter(|index| {
+                questions
+                    .get(*index)
+                    .is_some_and(|it| !it.answer.is_empty())
+            })
+            .collect();
+        // Where another question stands now, nobody has asked for its answer yet.
+        let is_new = found == Some(None) || !reached.compared.contains(&reached.current);
+        reached.is_held_back = is_new;
+        // What was marked in this exam. What is kept from another is about answers to come.
+        reached.differed = kept
+            .iter()
+            .filter(|differed| differed.due_at > under_way.started_at)
+            .filter_map(|differed| index_of(&differed.asked))
+            .filter(|index| reached.compared.contains(index))
+            .collect();
+    }
+    reached.resuming = Some(under_way);
+    take_up(editor, questions, timing, reached, window, cx);
     true
 }
 
 fn ask_again(
     editor: &mut Editor,
-    differed: Vec<crate::storage::Differed>,
+    differed: Vec<Differed>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -929,9 +1074,9 @@ fn ask_again(
         .filter(|differed| differed.due_at <= now)
         .filter_map(|differed| {
             let row = differed.asked.find(&text)?;
-            let question = questions.iter().find(|question| {
-                MultiBufferOffset(question.named_at).to_point(&snapshot).row == row
-            })?;
+            let question = questions
+                .iter()
+                .find(|question| row_named_at(question, &snapshot) == row)?;
             Some((question, differed))
         })
         .min_by_key(|(question, _)| question.named_at);
@@ -1312,7 +1457,7 @@ impl PageLayer for ExamLayer {
             };
         };
 
-        let left = exam.timing.left(cx);
+        let left = exam.left(cx);
         let burned = 1. - left.as_secs_f32() / exam.timing.length.as_secs_f32().max(1.);
         let thread = Thread::new(
             &exam.questions,

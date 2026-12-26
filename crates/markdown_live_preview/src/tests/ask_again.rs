@@ -1,12 +1,12 @@
 use super::note_files::Vault;
 use super::*;
 use crate::{
-    ask_again::{AskedLine, TestClock, WAIT_SECONDS, find_line},
+    ask_again::{AskedLine, TestClock, WAIT_SECONDS, find_line, place_of},
     question_strip::Strip,
 };
 use editor::{SelectionEffects, actions::Cancel};
 use gpui::VisualTestContext;
-use workspace::CloseActiveItem;
+use workspace::{CloseActiveItem, Item as _};
 use zed_actions::editor::MoveDown;
 
 const STRIP: &str = "mdlp-question-strip";
@@ -217,7 +217,7 @@ async fn test_a_question_waits_seven_days(cx: &mut TestAppContext) {
     ask(FLUX_ROW, "why does it go to 0?", &mut vault);
     assert_eq!(question(&mut vault), None);
 
-    reopen_at(START + WAIT_SECONDS - 1, &mut vault).await;
+    reopen_at(START + WAIT_SECONDS - DAY, &mut vault).await;
     assert_eq!(question(&mut vault), None);
     let without_question = (display_text(&mut vault), position(&mut vault));
 
@@ -234,10 +234,83 @@ async fn test_a_question_waits_seven_days(cx: &mut TestAppContext) {
     );
     assert!(!has_sheet(&vault));
 
-    reopen_at(due + WAIT_SECONDS - 1, &mut vault).await;
+    reopen_at(due + WAIT_SECONDS - DAY, &mut vault).await;
     assert_eq!(question(&mut vault), None, "it waits another week");
     reopen_at(due + WAIT_SECONDS, &mut vault).await;
     assert!(question(&mut vault).is_some());
+}
+
+/// It says "It comes back on Sunday", so it is there on Sunday morning, whenever it was asked.
+#[gpui::test]
+async fn test_a_question_comes_back_with_the_day(cx: &mut TestAppContext) {
+    use chrono::{Local, TimeZone as _};
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    let due = Local.timestamp_opt(START + WAIT_SECONDS, 0).single();
+    let midnight = due.and_then(|due| due.date_naive().and_hms_opt(0, 0, 0));
+    let midnight = midnight.and_then(|midnight| Local.from_local_datetime(&midnight).single());
+    let midnight = midnight.expect("that day has a midnight").timestamp();
+    reopen_at(midnight - 1, &mut vault).await;
+    assert_eq!(question(&mut vault), None, "the evening before");
+    reopen_at(midnight, &mut vault).await;
+    assert_eq!(question(&mut vault).as_deref(), Some("why?"));
+}
+
+#[gpui::test]
+async fn test_a_question_stays_when_its_line_is_edited(cx: &mut TestAppContext) {
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    ask(STILL_ROW, "for how long?", &mut vault);
+    let edit = |range: Range<Point>, text: &str, vault: &mut Vault<'_>| {
+        vault.editor.update(vault.cx, |editor, cx| {
+            editor.edit([(range, text)], cx);
+        });
+        draw(vault.cx);
+    };
+    // One line has another end, and the other one is gone.
+    edit(Point::new(4, 20)..Point::new(4, 21), "zero", &mut vault);
+    edit(Point::new(6, 0)..Point::new(8, 0), "", &mut vault);
+    let text = vault.editor.read_with(vault.cx, |note, cx| note.text(cx));
+    assert!(text.contains("goes to zero.\n\n$$"), "{text}");
+    vault
+        .editor
+        .update_in(vault.cx, |editor, window, cx| {
+            let project = editor.project().expect("the note has one").clone();
+            editor.save(Default::default(), project, window, cx)
+        })
+        .await
+        .expect("the note is saved");
+
+    // The box still knows it.
+    open_box(FLUX_ROW, &mut vault);
+    press(menu::Confirm, &mut vault);
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    let mut asked = vec![question(&mut vault)];
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    asked.push(question(&mut vault));
+    asked.sort();
+    let gone = "for how long? (The text here has changed.)".to_string();
+    assert_eq!(asked, [Some(gone), Some("why?".into())]);
+}
+
+#[test]
+fn test_the_nearest_place_of_an_edited_line() {
+    let place = |text: &str, asked: &AskedLine| place_of(text, asked);
+    let edited = asked("so x = 0", "first", "# One", 2);
+    let text = "# One\nfirst\nso x = 1\nlast\n";
+    assert_eq!(place(text, &edited), Some((2, true)));
+    // It moved as well.
+    let text = "# One\nfirst\nnew\n\nso x = 1\nlast\n";
+    assert_eq!(place(text, &edited), Some((4, true)));
+    // A row of a table is no other row because both have bars.
+    let row = asked("| speed | 12 |", "| --- | --- |", "# One", 4);
+    let text = "# One\n| a | b |\n| --- | --- |\n| time | 3 |\n| speed | 13 |\n";
+    assert_eq!(place(text, &row), Some((4, true)));
+    // All of it is new, or nothing is left.
+    assert_eq!(place("# One\nfirst\nend\n", &edited), Some((2, true)));
+    assert_eq!(place("# Two\nend\n", &edited), Some((1, true)));
+    assert_eq!(place("\n\n", &edited), None);
+    assert_eq!(place("# One\nso x = 0\n", &edited), Some((1, false)));
 }
 
 #[gpui::test]
@@ -838,6 +911,10 @@ async fn test_answering_unfolds_what_holds_the_line(cx: &mut TestAppContext) {
         assert_eq!(is_folded(&mut vault), unfolded, "{note}");
         assert!(question(&mut vault).is_some());
         press(Cancel, &mut vault);
+        // It would be asked in the next note as well, which has the same name.
+        open_box(row, &mut vault);
+        press(editor::actions::Backspace, &mut vault);
+        press(menu::Confirm, &mut vault);
     }
 }
 
