@@ -721,3 +721,31 @@ fn a_kept_sign_takes_none_from_the_list() {
     };
     assert_eq!(own(read(&file)), own(read(&without)));
 }
+
+#[test]
+#[ignore = "shows a fault: the M of a derivative is given the name of M"]
+fn the_sign_of_a_derivative_is_not_the_sign() {
+    let file = file(&["M  bending moment"], &[]);
+    let wrong = [
+        r"$$\frac{d^2 M}{dx^2} = q$$",
+        r"$$\frac{d^{2} M}{dx^2} = q$$",
+        r"$$\text{d}M = V$$",
+        r"$$\mathrm{d}^2 M = q$$",
+        r"$$\partial^2 M = q$$",
+    ]
+    .into_iter()
+    .filter(|note| !marks(note, &read(note, &file).formulas[0].rows[0]).is_empty())
+    .collect::<Vec<_>>();
+    assert_eq!(wrong, Vec::<&str>::new());
+}
+
+#[test]
+#[ignore = "shows a fault: the T of a transpose is given the name of the temperature"]
+fn the_mark_of_a_transpose_has_no_name() {
+    let note = r"$$K^{T} u = K^T v$$";
+    let study = read(note, &file(&["T  temperature"], &[]));
+    assert_eq!(
+        marks(note, &study.formulas[0].rows[0]),
+        Vec::<String>::new()
+    );
+}

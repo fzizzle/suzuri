@@ -48,21 +48,32 @@ const MAX_OFF_SCREEN_BYTES: usize = 32 * 1024 * 1024;
 /// already has a picture is drawn again.
 const REDRAW_DELAY: Duration = Duration::from_millis(200);
 
+/// Room reserved for the quiet "page 1 of N" line under a whole-file embed.
+const PAGE_NOTE_HEIGHT: Pixels = px(20.);
+
 /// Splits what a link names into a PDF file and a page, counted from 0:
 /// `a.pdf#page=3&width=2` is page 2 of `a.pdf`. `None` if it is not a PDF.
 pub(crate) fn pdf_target(target: &str) -> Option<(&str, usize)> {
+    let (file, page_index, _) = pdf_embed_target(target)?;
+    Some((file, page_index))
+}
+
+/// Like [`pdf_target`], and also reports whether the embed named the whole file
+/// (no `#page=` parameter) rather than a single page.
+pub(crate) fn pdf_embed_target(target: &str) -> Option<(&str, usize, bool)> {
     let target = target.split_once('|').map_or(target, |(target, _)| target);
     let (file, fragment) = target.split_once('#').unwrap_or((target, ""));
     let file = file.trim();
     if !pdf_viewer::is_pdf_path(Path::new(file)) {
         return None;
     }
-    let page_number = fragment
+    let explicit_page = fragment
         .split('&')
-        .find_map(|parameter| parameter.trim().strip_prefix("page="))
+        .find_map(|parameter| parameter.trim().strip_prefix("page="));
+    let page_number = explicit_page
         .and_then(|number| number.parse::<usize>().ok())
         .unwrap_or(1);
-    Some((file, page_number.saturating_sub(1)))
+    Some((file, page_number.saturating_sub(1), explicit_page.is_none()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +86,7 @@ struct PageKey {
 #[derive(Clone)]
 pub(crate) struct PageBlock {
     page: PageKey,
+    whole_file: bool,
     display_width: Option<f32>,
     indent_columns: u32,
 }
@@ -87,6 +99,7 @@ impl PageBlock {
     ) -> Option<Self> {
         let BlockRenderKind::PdfPage {
             page_index,
+            whole_file,
             display_width,
             ..
         } = kind
@@ -101,6 +114,7 @@ impl PageBlock {
                 path: path.clone(),
                 index: *page_index,
             },
+            whole_file: *whole_file,
             display_width: *display_width,
             indent_columns,
         })
@@ -181,6 +195,8 @@ pub(crate) struct PageStore {
     /// The aspect of the last page drawn from each file, which its other pages
     /// most likely have too.
     aspects: HashMap<PathBuf, f32>,
+    /// The number of pages last seen in each PDF file.
+    page_counts: HashMap<PathBuf, usize>,
     /// The pages the current frame has asked for so far, and how many pixels
     /// wide.
     asked: Vec<(PageKey, u32)>,
@@ -233,8 +249,22 @@ impl PageStore {
             return 1;
         }
         let line_height = self.metrics(editor).line_height;
-        let height = f32::from(self.page_size(editor, block).height);
+        let note_height = if self.page_note(block).is_some() {
+            f32::from(PAGE_NOTE_HEIGHT)
+        } else {
+            0.
+        };
+        let height = f32::from(self.page_size(editor, block).height) + note_height;
         ((height / line_height).ceil() as u32).max(1)
+    }
+
+    /// Quiet line under a whole-file PDF embed when the file has more than one page.
+    fn page_note(&self, block: &PageBlock) -> Option<String> {
+        if !block.whole_file {
+            return None;
+        }
+        let page_count = *self.page_counts.get(&block.page.path)?;
+        (page_count > 1).then(|| format!("page {} of {page_count}", block.page.index + 1))
     }
 
     fn metrics(&self, editor: &WeakEntity<Editor>) -> TextMetrics {
@@ -422,6 +452,7 @@ impl PageStore {
                     image: drawn.image,
                     pixel_width,
                 });
+                self.page_counts.insert(key.path.clone(), drawn.page_count);
                 self.aspects.insert(key.path, aspect);
                 return replaced.map(|picture| picture.image);
             }
@@ -636,20 +667,24 @@ fn render_page(
     let size = store.update(block_cx.app, |store, cx| {
         store.ask(editor, metrics, block, block_cx.window, cx)
     });
-    let (image, problem) = store
-        .read(block_cx.app)
-        .pages
-        .get(&block.page)
-        .map(|page| {
-            let image = page.picture.as_ref().map(|picture| picture.image.clone());
-            (image, page.problem.clone())
-        })
-        .unwrap_or_default();
+    let (image, problem, page_note) = {
+        let store = store.read(block_cx.app);
+        let (image, problem) = store
+            .pages
+            .get(&block.page)
+            .map(|page| {
+                let image = page.picture.as_ref().map(|picture| picture.image.clone());
+                (image, page.problem.clone())
+            })
+            .unwrap_or_default();
+        (image, problem, store.page_note(block))
+    };
     let colors = block_cx.app.theme().colors();
+    let muted = colors.text_muted;
     if let Some(problem) = problem {
         return div()
             .debug_selector(|| "mdlp-pdf-problem".into())
-            .text_color(colors.text_muted)
+            .text_color(muted)
             .child(problem)
             .into_any_element();
     }
@@ -659,7 +694,7 @@ fn render_page(
     let paper = lamp_pictures::paper(block_cx.app);
     let rim = lamp_pictures::rim(block_cx.app, colors.border_variant);
     let shown = image.map(|image| lamp_pictures::show(&image, block_cx.app));
-    div()
+    let page_element = div()
         .id(block_cx.block_id)
         .debug_selector(|| format!("mdlp-pdf-page-{}", page.index + 1))
         .relative()
@@ -690,7 +725,23 @@ fn render_page(
                     open_page(&workspace, page.path, page.index, OpenIn::Place, cx).await
                 })
                 .detach_and_log_err(cx);
-        })
+        });
+    let Some(page_note) = page_note else {
+        return page_element.into_any_element();
+    };
+    v_flex()
+        .items_center()
+        .child(page_element)
+        .child(
+            div()
+                .debug_selector(|| "mdlp-pdf-pages-note".into())
+                .h(PAGE_NOTE_HEIGHT)
+                .flex()
+                .items_center()
+                .text_xs()
+                .text_color(muted)
+                .child(page_note),
+        )
         .into_any_element()
 }
 
