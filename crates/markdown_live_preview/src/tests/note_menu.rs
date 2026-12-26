@@ -786,3 +786,24 @@ async fn test_the_menu_of_a_title_works_where_it_was_clicked(cx: &mut TestAppCon
     choose("MENU_ITEM-Paste", &mut cx.cx);
     cx.assert_editor_state("top\n\n> [!note] Box [new ˇhere](a.md)\n> with words\n\nend\n");
 }
+
+#[gpui::test]
+async fn the_sheet_in_writing_names_both_clicks(cx: &mut TestAppContext) {
+    let mut cx = open("ˇtop\n\none\n\ntwo\n\nend\n", cx).await;
+    let top = cx.pixel_position("tˇop\n\none\n\ntwo\n\nend\n");
+    click(top, MouseButton::Right, &mut cx.cx);
+    choose("MENU_ITEM-Cover the Page Below", &mut cx.cx);
+    assert!(!cx.display_text().contains("one"));
+    choose("sheet-next", &mut cx.cx);
+    assert!(cx.display_text().contains("one") && !cx.display_text().contains("two"));
+    let at = top + gpui::point(gpui::px(5.), gpui::px(200.));
+    click(at, MouseButton::Left, &mut cx.cx);
+    assert!(cx.display_text().contains("two") && !cx.display_text().contains("end"));
+    click(top, MouseButton::Right, &mut cx.cx);
+    choose("MENU_ITEM-Uncover the Page", &mut cx.cx);
+    click(top, MouseButton::Right, &mut cx.cx);
+    choose("MENU_ITEM-Cover the Page Below", &mut cx.cx);
+    choose("sheet-lift", &mut cx.cx);
+    assert!(cx.display_text().contains("end"));
+    cx.assert_editor_state("tˇop\n\none\n\ntwo\n\nend\n");
+}

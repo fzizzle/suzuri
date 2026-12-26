@@ -1146,14 +1146,17 @@ async fn test_the_words_of_the_sheet_are_in_sight_at_the_foot(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn test_the_words_of_the_sheet_are_only_for_reading(cx: &mut TestAppContext) {
+async fn test_the_words_of_the_sheet_work_in_both_views(cx: &mut TestAppContext) {
     let mut vault = open(cx).await;
     click(&mut vault, "So $x");
     press(&mut vault, "f7");
     assert!(hint(&mut vault).is_some());
     vault.cx.dispatch_action(crate::reading::ToggleReadingMode);
     frames(&mut vault);
-    assert!(has_sheet(&mut vault) && hint(&mut vault).is_none());
+    assert!(has_sheet(&mut vault) && hint(&mut vault).is_some());
+    let lift = vault.cx.debug_bounds("sheet-lift").expect("lift the sheet");
+    click_at(&mut vault, lift.center());
+    assert!(!has_sheet(&mut vault) && hint(&mut vault).is_none());
 }
 
 /// The sheet is there again with the note, and so is the riddle why the page ends.
@@ -1278,7 +1281,7 @@ async fn test_the_words_of_the_sheet_name_the_plain_key(cx: &mut TestAppContext)
     let words = vault.cx.update(|window, cx| {
         let down = ui::text_for_keystroke(&Default::default(), "down", cx);
         let words = crate::page_layer::sheet_words(note.read(cx), window, cx);
-        (words, down)
+        (words[0].clone(), down)
     });
     assert!(
         words.0.starts_with(&format!("{} shows", words.1)),
@@ -1308,4 +1311,20 @@ async fn a_click_on_the_sheet_only_uncovers_one_piece(cx: &mut TestAppContext) {
         active(&mut vault).read_with(vault.cx, |note, cx| note.text(cx)),
         note()
     );
+}
+
+/// The line uses cover_below for the chosen place, which need not be the cursor.
+#[gpui::test]
+async fn the_sheet_from_the_line_can_be_clicked_for_one_more_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    let below = at(&mut vault, ROWS[1]);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        crate::cover_below(note, below, window, cx);
+    });
+    frames(&mut vault);
+    assert_covered_from(&mut vault, ROWS[2]);
+    let next = vault.cx.debug_bounds("sheet-next").expect("one more row");
+    assert!(next.top() >= row(&mut vault, ROWS[1]).bottom() - px(1.));
+    click_at(&mut vault, next.center());
+    assert_covered_from(&mut vault, ROWS[3]);
 }

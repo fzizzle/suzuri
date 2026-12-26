@@ -298,10 +298,7 @@ pub(crate) fn toggle(
             None => reading::settle_cursor(editor, window, cx),
         }
         let cursor = editor.selections.newest_anchor().head();
-        lay_sheet(editor, cursor, window, cx);
-        if reading::is_reading(editor) && is_laid(editor) {
-            show_hint(editor, window, cx);
-        }
+        cover_below(editor, cursor, window, cx);
     }
 }
 
@@ -341,6 +338,9 @@ pub fn cover_below(
 ) {
     lift_sheet(editor, window, cx);
     lay_sheet(editor, below, window, cx);
+    if is_laid(editor) {
+        show_hint(editor, window, cx);
+    }
 }
 
 /// Takes the sheet away. Returns whether there was one.
@@ -548,9 +548,7 @@ pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Contex
         .to_offset(&editor.buffer().read(cx).snapshot(cx))
         .0;
     set_sheet(editor, Some(aside), None, cx);
-    if reading::is_reading(editor) {
-        show_hint(editor, window, cx);
-    }
+    show_hint(editor, window, cx);
     keep_selections_before(editor, from, window, cx);
 }
 
