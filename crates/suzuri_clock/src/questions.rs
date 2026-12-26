@@ -313,7 +313,14 @@ impl AnswerName {
             }
             return Some(Self { naming, path });
         }
-        let first = title.split_whitespace().next()?;
+        let mut words = title.split_whitespace();
+        let first = words.next()?;
+        if words
+            .next()
+            .is_some_and(|word| matches!(word.trim_end_matches(['.', ':']), "step" | "etape"))
+        {
+            return None;
+        }
         let is_bare = first.bytes().all(|byte| byte.is_ascii_digit());
         let naming = if is_bare {
             Naming::BareNumber

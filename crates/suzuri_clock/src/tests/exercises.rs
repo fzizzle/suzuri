@@ -232,3 +232,14 @@ fn broken_formulas_and_a_last_heading_leave_valid_ranges() {
         }
     }
 }
+
+#[test]
+fn same_numbered_steps() {
+    exercise(
+        "## Questions\n\n1. Find the shear.\n2. Compute the rotation.\n\n## Solution\n\n### 1. Step 1\n\nResolve both forces.\n\n### 2. Step 2\n\nBoth follow from the balance.",
+        &[
+            ("1", "Find the shear.", "Both follow"),
+            ("2", "Compute the rotation.", "Both follow"),
+        ],
+    );
+}
