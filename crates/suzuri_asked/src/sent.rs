@@ -286,8 +286,9 @@ fn omissions(
             at += length;
             continue;
         }
-        let starts_word = !text[..at].ends_with(|before: char| before.is_alphanumeric());
-        if starts_word && let Some(length) = length_of_address(rest) {
+        if begins_word(text, at)
+            && let Some(length) = length_of_address(rest)
+        {
             changes.push((at..at + length, String::new()));
             at += length;
             continue;
@@ -369,11 +370,31 @@ fn omissions(
 /// starts a comment up to the line break, unless escaped.
 fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
     let mut at = range.start;
+    // The braces that are open, and whether words stand in them.
+    let mut braces: Vec<bool> = Vec::new();
     while let Some(ch) = text[at..range.end].chars().next() {
         let rest = &text[at..range.end];
         if ch == '\\' {
-            at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+            let name = rest[1..].trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            let name = &rest[1..rest.len() - name.len()];
+            if name.is_empty() {
+                at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            at += 1 + name.len();
+            if holds_words(name) && text[at..range.end].starts_with('{') {
+                braces.push(true);
+                at += 1;
+            }
             continue;
+        }
+        let in_words = braces.last().is_some_and(|words| *words);
+        match ch {
+            '{' => braces.push(in_words),
+            '}' => {
+                braces.pop();
+            }
+            _ => {}
         }
         let length = if rest.starts_with("<!--") {
             Some(length_to(rest, 4, "-->"))
@@ -387,8 +408,10 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
                 continue;
             }
             Some(line.len())
-        } else if at == range.start || !text[..at].ends_with(char::is_alphanumeric) {
+        } else if at == range.start || begins_word(text, at) {
+            // As in "f:\mathbb{R}", which is no drive.
             length_of_address(rest)
+                .filter(|_| in_words || !rest[ch.len_utf8()..].starts_with(":\\"))
         } else {
             None
         };
@@ -495,6 +518,26 @@ fn length_of_reference(rest: &str) -> Option<usize> {
     (!target.is_empty() && is_title).then_some(line.len())
 }
 
+/// A command with words in its braces, or with an address.
+fn holds_words(command: &str) -> bool {
+    command.starts_with("text")
+        || matches!(
+            command,
+            "mbox" | "hbox" | "tag" | "href" | "url" | "includegraphics"
+        )
+}
+
+/// Whether an address could begin here. A slash behind a word or a bracket means "over", as in
+/// `\text{J}/kg/K`.
+fn begins_word(text: &str, at: usize) -> bool {
+    let before = &text[..at];
+    if !text[at..].starts_with('/') {
+        return !before.ends_with(char::is_alphanumeric);
+    }
+    let before = before.trim_end_matches(['*', '_', '~']);
+    !before.ends_with(|c: char| c.is_alphanumeric() || ")]}$`".contains(c))
+}
+
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
 /// `/srv/a.pdf` or `C:\a.pdf`. What ends the sentence is not part of it.
 fn length_of_address(rest: &str) -> Option<usize> {
@@ -505,17 +548,20 @@ fn length_of_address(rest: &str) -> Option<usize> {
     let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
     let word = &rest[..end.unwrap_or(rest.len())];
     let word = word.split('}').next().unwrap_or(word);
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
     let has_name = |after: &str| after.starts_with(|c: char| c.is_alphanumeric() || c == '.');
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
         || scheme.is_some_and(|end| word[end..].starts_with("://"))
         || word.strip_prefix("~/").is_some_and(has_name)
-        // One slash alone may be meant as "over".
+        // One slash alone may be meant as "over", and so may two before units.
         || word.strip_prefix('/').is_some_and(|path| {
             path.split_once('/').is_some_and(|(folder, name)| has_name(folder) && has_name(name))
+                && path.split('/').any(|part| {
+                    part.contains('.') || part.chars().filter(|c| c.is_alphabetic()).count() > 3
+                })
         })
-        || (first.is_ascii_alphabetic() && word[1..].starts_with(":\\"));
-    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+        || (first.is_ascii_alphabetic() && word[1..].strip_prefix(":\\").is_some_and(has_name));
     (is_address || is_file(word)).then_some(word.len())
 }
 

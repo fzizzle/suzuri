@@ -395,3 +395,39 @@ fn outgoing_names_belong_to_visible_signs() {
     assert!(!message(&sent).contains("secret"), "{sent:?}");
     assert!(sent.context.contains("distance"));
 }
+
+/// Asks about the first formula of a note with only this line, and gives the row that is sent.
+fn row_sent(line: &str) -> String {
+    let reading = Reading::new(line.into(), None);
+    question(&reading, None, line.find('$').map_or(0, |at| at + 1), &[]).row
+}
+
+#[test]
+fn a_colon_or_a_slash_in_a_formula_begins_no_path() {
+    for line in [
+        r"$f:\mathbb{R}\to\mathbb{R}$ maps it.",
+        r"The set $\{x:\ x>0\}$.",
+        r"$c = 4185\,\text{J}/kg/K$ and $(a+b)/c/d$ and $\frac{a}{b}/c/d$.",
+        r"In $E$/$m$/$s$, or $E$/kg/K, or (m)/s/s, or **J**/kg/K, or 5 /m/s.",
+    ] {
+        assert_eq!(row_sent(line), line);
+    }
+    let reading = Reading::new("$x$".into(), None);
+    let map = r"f:\mathbb{R}\to\mathbb{R}".to_string();
+    let About::Sign { tex } = question(&reading, Some(map.clone()), 1, &[]).about else {
+        panic!("it is about a sign");
+    };
+    assert_eq!(tex, map);
+    // Among the words of a formula it is one.
+    for line in [
+        r"$x \text{/srv/secret/a}$",
+        r"$x \text{see /srv/secret/a}$",
+        r"$x \href{/srv/secret/a}{y}$",
+        r"$x \textbf{C:\secret\a}$",
+        r"$x \href{https://example.org/secret}{y}$",
+        "Of **/srv/secret/a** and (/srv/secret/b) $x$",
+        "Of J/srv/secret.md $x$",
+    ] {
+        assert!(!row_sent(line).contains("secret"), "{line}");
+    }
+}
