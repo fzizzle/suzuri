@@ -3391,3 +3391,203 @@ async fn escape_works_in_a_view_opened_through_a_link(cx: &mut TestAppContext) {
     assert!(!takes_exam(&note, cx));
     assert!(page(&link, cx).contains("namely") && page(&note, cx).contains("namely"));
 }
+
+mod chat {
+    use super::*;
+    use gpui::AppContext as _;
+    use gpui::{
+        App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+        Pixels, Render, Styled as _, Window, div,
+    };
+    use pretty_assertions::assert_eq;
+    use workspace::dock::{DockPosition, Panel, PanelEvent};
+
+    struct Chat(FocusHandle);
+
+    impl Focusable for Chat {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for Chat {}
+
+    impl Render for Chat {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.0)
+                .debug_selector(|| "chat-beside-note".into())
+        }
+    }
+
+    impl Panel for Chat {
+        fn persistent_name() -> &'static str {
+            "AgentPanel"
+        }
+        fn panel_key() -> &'static str {
+            "agent_panel"
+        }
+        fn position(&self, _: &Window, _: &App) -> DockPosition {
+            DockPosition::Right
+        }
+        fn position_is_valid(&self, _: DockPosition) -> bool {
+            true
+        }
+        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+        fn default_size(&self, _: &Window, _: &App) -> Pixels {
+            px(340.)
+        }
+        fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
+            None
+        }
+        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+            None
+        }
+        fn toggle_action(&self) -> Box<dyn gpui::Action> {
+            Box::new(workspace::CloseActiveDock)
+        }
+        fn activation_priority(&self) -> u32 {
+            0
+        }
+    }
+
+    #[gpui::test]
+    async fn an_exam_closes_the_chat_beside_the_note(cx: &mut TestAppContext) {
+        let (desk, cx) = Desk::new(&[("Rod.md", HEADINGS)], cx).await;
+        let note = desk.read("Rod.md", cx).await;
+        desk.workspace.update_in(cx, |workspace, window, cx| {
+            let chat = cx.new(|cx| Chat(cx.focus_handle()));
+            workspace.add_panel(chat, window, cx);
+            workspace.focus_panel::<Chat>(window, cx);
+        });
+        draw(cx);
+        assert!(is_drawn("chat-beside-note", cx));
+        cx.simulate_click(point(px(300.), px(130.)), gpui::Modifiers::default());
+        draw(cx);
+        assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+        begin(cx);
+        assert!(takes_exam(&note, cx));
+        assert!(!is_drawn("chat-beside-note", cx));
+        let open = |cx: &mut VisualTestContext| {
+            desk.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.focus_panel::<Chat>(window, cx);
+            });
+            draw(cx);
+        };
+        open(cx);
+        assert!(!is_drawn("chat-beside-note", cx));
+        tap("escape", cx);
+        tap("escape", cx);
+        assert!(!takes_exam(&note, cx));
+        open(cx);
+        assert!(is_drawn("chat-beside-note", cx));
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), HEADINGS);
+    }
+}
+
+fn click_words(name: &'static str, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    draw(cx);
+}
+
+#[gpui::test]
+async fn the_mouse_can_begin_an_exam_or_give_the_page_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let before = view(&note, cx);
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    click_words("exam-cancel", cx);
+    assert!(!is_drawn(PROMPT, cx));
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(view(&note, cx), before);
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    click_words("exam-begin", cx);
+    assert!(!is_drawn(PROMPT, cx));
+    assert!(takes_exam(&note, cx));
+    assert!(page(&note, cx).contains("flies"));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+}
+
+fn right_click(at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    draw(cx);
+}
+
+#[gpui::test]
+async fn the_mouse_turns_the_exam_page_and_its_menu_asks_before_ending(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let at = note.read_with(cx, |note, _| note.last_bounds().expect("page").center());
+    cx.simulate_click(at, gpui::Modifiers::none());
+    draw(cx);
+    assert!(page(&note, cx).contains("comes"));
+    right_click(at, cx);
+    click_words("MENU_ITEM-Back", cx);
+    assert!(page(&note, cx).contains("flies"));
+    right_click(at, cx);
+    assert!(!is_drawn("MENU_ITEM-Back", cx));
+    click_words("MENU_ITEM-On", cx);
+    assert!(page(&note, cx).contains("comes"));
+    right_click(at, cx);
+    click_words("MENU_ITEM-End the exam…", cx);
+    assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+    assert!(!page(&note, cx).contains("namely"));
+    right_click(at, cx);
+    click_words("MENU_ITEM-End the exam", cx);
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+}
+
+#[gpui::test]
+async fn the_mouse_can_use_the_foot_from_the_first_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    begin(cx);
+    click_words("exam-on", cx);
+    assert!(page(&note, cx).contains("comes"));
+    click_words("exam-close", cx);
+    assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+    click_words("exam-close", cx);
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+}
+
+#[gpui::test]
+async fn the_mouse_can_read_more_and_mark_an_answer_at_the_foot(cx: &mut TestAppContext) {
+    let given = "A description of the bench.\n\n".repeat(16);
+    let text = format!(
+        "# A bench\n\n## Question 1\n\n{given}How high is it?\n\n**Answer.** It is namely low.\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(500.)));
+    begin(cx);
+    draw(cx);
+    let on = cx.debug_bounds("exam-on").expect("go on");
+    let close = cx.debug_bounds("exam-close").expect("end");
+    let more = cx.debug_bounds(MORE).expect("the rest");
+    assert_eq!(on.top(), close.top());
+    assert_eq!(on.top(), more.top());
+    assert!(on.right() <= close.left() && close.right() <= more.left() && more.right() <= px(700.));
+    let before = view(&note, cx).2.y;
+    click_words(MORE, cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(view(&note, cx).2.y > before);
+    click_words("exam-on", cx);
+    click_words("exam-on", cx);
+    assert!(page(&note, cx).contains("namely"));
+    click_words("exam-mark", cx);
+    assert!(is_drawn(PAPER, cx));
+    click_words("exam-close", cx);
+    assert!(!takes_exam(&note, cx));
+}

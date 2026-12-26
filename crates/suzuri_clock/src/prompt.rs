@@ -9,7 +9,7 @@ use gpui::{
     App, Bounds, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, FontStyle,
     Hsla, Pixels, Render, Rgba, Subscription, TextStyleRefinement, Window, canvas, px,
 };
-use markdown_live_preview::text_font;
+use markdown_live_preview::{hint_words, text_font};
 use multi_buffer::Anchor;
 use ui::prelude::*;
 use workspace::{DismissDecision, ModalView};
@@ -189,14 +189,40 @@ impl Render for Prompt {
             });
         });
         let answer = match self.length(cx) {
-            Length::Minutes(minutes) => format!(
-                "{} **Enter** begins it, **Esc** gives the page back.",
-                next_in_words(minutes)
-            ),
-            Length::TooShortOrLong => {
-                "An exam here takes from five minutes to five hours.".to_string()
+            Length::Minutes(minutes) => {
+                let begin = cx.weak_entity();
+                let cancel = cx.weak_entity();
+                let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_1()
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(next_in_words(minutes))
+                    .child(hint_words(
+                        "exam-begin",
+                        format!("{} begins it,", key("enter")),
+                        cx,
+                        move |window, cx| {
+                            begin
+                                .update(cx, |prompt, cx| prompt.confirm(&menu::Confirm, window, cx))
+                                .ok();
+                        },
+                    ))
+                    .child(hint_words(
+                        "exam-cancel",
+                        format!("{} gives the page back.", key("escape")),
+                        cx,
+                        move |window, cx| {
+                            cancel
+                                .update(cx, |prompt, cx| prompt.cancel(&menu::Cancel, window, cx))
+                                .ok();
+                        },
+                    ))
             }
-            Length::Unclear => "How long is it? One hour, or 90 minutes.".to_string(),
+            Length::TooShortOrLong => {
+                line_of_keys("An exam here takes from five minutes to five hours.", cx)
+            }
+            Length::Unclear => line_of_keys("How long is it? One hour, or 90 minutes.", cx),
         };
         let prompt = cx.weak_entity();
         let lowered = self.lowered;
@@ -230,7 +256,7 @@ impl Render for Prompt {
             .font(font)
             .text_size(font_size)
             .child(self.input.clone())
-            .child(line_of_keys(&answer, cx))
+            .child(answer)
     }
 }
 

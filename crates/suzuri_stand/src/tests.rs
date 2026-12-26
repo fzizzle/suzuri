@@ -1616,3 +1616,54 @@ async fn test_the_choice_is_there_after_the_stand(cx: &mut TestAppContext) {
     assert!(chosen_text(&note, cx).is_some_and(|text| text.contains(step_2)));
     assert!(has_row_line(&note, step_2, cx));
 }
+
+fn click_words(name: &'static str, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    draw(cx);
+}
+
+fn right_click(at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    draw(cx);
+}
+
+#[gpui::test]
+async fn the_mouse_takes_one_step_at_a_time_on_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    click_words("stand-step-1", cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    click_words("stand-on", cx);
+    assert_eq!(shown(cx), (vec![1], true, true));
+    click_words("stand-close", cx);
+    assert!(!is_open(cx));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), ROD);
+}
+
+#[gpui::test]
+async fn the_mouse_menu_on_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let at = cx.debug_bounds("stand").expect("page").center();
+    for (name, expected) in [
+        ("MENU_ITEM-Clue", 1),
+        ("MENU_ITEM-On", 2),
+        ("MENU_ITEM-Back", 1),
+    ] {
+        right_click(at, cx);
+        click_words(name, cx);
+        let (step, clue, result) = TAPS[expected];
+        assert_eq!(shown(cx), (vec![step], clue, result));
+    }
+    right_click(at, cx);
+    click_words("MENU_ITEM-Close", cx);
+    assert!(!is_open(cx));
+    assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+}

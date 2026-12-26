@@ -2,7 +2,10 @@
 //! agent to ask if there is one, or that the row above is off the page. It stands beside the row,
 //! or at the foot of a narrow window, for as long as Space is down.
 
-use gpui::{InteractiveElement as _, prelude::FluentBuilder as _};
+use gpui::{
+    InteractiveElement as _, MouseButton, StatefulInteractiveElement as _,
+    prelude::FluentBuilder as _,
+};
 use markdown_live_preview::{ThingKind, bounds_of};
 use project::DisableAiSettings;
 
@@ -201,8 +204,9 @@ impl NoteStudy {
         let size = note_size * 0.9 * 0.92;
         let colors = cx.theme().colors();
         let ink = colors.text_muted;
+        let hover = colors.text;
         let (words, can_ask) = (nothing.words, nothing.can_ask);
-        let say = || {
+        let say = |cx: &Context<Self>| {
             div()
                 .font(font.clone())
                 .italic()
@@ -212,19 +216,44 @@ impl NoteStudy {
                 .debug_selector(|| "study-nothing".into())
                 .when(!can_ask, |line| line.child(words))
                 .when(can_ask, |line| {
-                    line.child(div().debug_selector(|| "study-ask".into()).child(words))
+                    line.flex().child(
+                        div()
+                            .id("study-ask")
+                            .debug_selector(|| "study-ask".into())
+                            .child(words)
+                            .when(nothing.is_open() && presence > 0., |offer| {
+                                offer
+                                    .block_mouse_except_scroll()
+                                    .cursor_pointer()
+                                    .hover(|word| word.text_color(hover))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(
+                                        |note, event: &gpui::ClickEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            if event.click_count() == 1
+                                                && !event.modifiers().modified()
+                                            {
+                                                note.ask_the_agent(window, cx);
+                                                note.let_go_of_enter();
+                                            }
+                                        },
+                                    ))
+                            }),
+                    )
                 })
         };
         let beside = column.left + column.width + BESIDE;
         let width = (room.size.width - beside - RIGHT).min(MOST_WIDTH);
         if width < LEAST_WIDTH {
-            let words = say().flex().flex_row().flex_wrap().gap_x(size * 0.4);
+            let words = say(cx).flex().flex_row().flex_wrap().gap_x(size * 0.4);
             let foot = reason::foot(words, column, room, cx).opacity(presence);
             under.foot = Some(foot.into_any_element());
             return under;
         }
         let available = gpui::size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
-        let extent = say()
+        let extent = say(cx)
             .w(width)
             .into_any_element()
             .layout_as_root(available, window, cx);
@@ -236,7 +265,7 @@ impl NoteStudy {
             gpui::size(width, extent.height),
         );
         self.beside.push(bounds);
-        let line = say()
+        let line = say(cx)
             .absolute()
             .left(beside)
             .top(top - room.top())

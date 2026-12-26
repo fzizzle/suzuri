@@ -1766,3 +1766,277 @@ async fn the_strip_ignores_a_folded_example(cx: &mut TestAppContext) {
         cx.dispatch_action(crate::reading::ToggleReadingMode);
     }
 }
+
+fn question_on_page(vault: &mut super::note_files::Vault) -> Option<String> {
+    super::reading_behaviour::active(vault).read_with(vault.cx, |editor, _| {
+        let strip = &editor
+            .addon::<LivePreviewAddon>()
+            .expect("a note")
+            .question_strip;
+        (strip.covered() > gpui::px(0.))
+            .then(|| strip.drawn.clone())
+            .flatten()
+    })
+}
+
+#[gpui::test]
+async fn the_strip_stays_on_a_short_last_page(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{frames, line_of, press, read, switch};
+    let mut note = String::from("## Problem statement\n\nFind the rate.\n\n## Solution\n\n");
+    note += &"Working steadily.\n".repeat(44);
+    note += "Last step.\n\n";
+    let mut vault = read(cx, &[("Test.md", &note)], "Test.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(680.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    for _ in 0..8 {
+        press(&mut vault, "pagedown");
+        assert_eq!(
+            question_on_page(&mut vault).as_deref(),
+            Some("Find the rate.")
+        );
+        if line_of(&mut vault, "Last step.").end <= 680. {
+            return;
+        }
+    }
+    panic!("did not reach the last step");
+}
+
+#[gpui::test]
+async fn a_check_after_the_result_does_not_put_every_part_in_the_strip(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{active, frames, line_of, press, read, switch};
+    let mut note = String::from(
+        "# Exercise 7\n\n> [!question] Task\n> A spring holds a weight.\n> 1. Find the force.\n> 2. Find the length.\n> 3. Find the energy.\n\n## 1. Force\n\n",
+    );
+    note += &"Work on the first part.\n".repeat(12);
+    note += "\n## 2. Length\n\n";
+    note += &"Work on the second part.\n".repeat(12);
+    note += "\n## 3. Energy\n\n";
+    note += &"Work on the third part.\n".repeat(17);
+    note += "\nFinal value.\n\n> [!summary] Results\n> The spring stores energy.\n\n## Check\n\n";
+    note += &"A different method.\n".repeat(15);
+    let mut vault = read(cx, &[("Test.md", &note)], "Test.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(630.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    let editor = active(&mut vault);
+    for _ in 0..6 {
+        press(&mut vault, "pagedown");
+        let page = vault
+            .cx
+            .read(|cx| crate::page::page_in_sight(&editor, cx))
+            .expect("page");
+        let result = line_of(&mut vault, "Final value.");
+        if result.start >= f32::from(page.top()) - 1. && result.end <= f32::from(page.bottom()) + 1.
+        {
+            assert!(line_of(&mut vault, "## Check").start < f32::from(page.bottom()));
+            assert_eq!(
+                question_on_page(&mut vault).as_deref(),
+                Some("3. Find the energy.")
+            );
+            return;
+        }
+    }
+    panic!("did not see the result");
+}
+
+#[gpui::test]
+async fn the_strip_follows_the_first_work_on_each_page_in_both_directions(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{active, frames, line_of, press, read, switch};
+    let mut note = String::from("# Test\n\n## Problem statement\n\n");
+    let counts = [22, 7, 28, 12, 21, 17];
+    let mut lines = Vec::new();
+    for i in 1..=counts.len() {
+        note += &format!("{i}. Find the load at point {i}.\n");
+    }
+    note += "\n## Solution\n";
+    for (index, count) in counts.into_iter().enumerate() {
+        let part = index + 1;
+        note += &format!("\n### {part}. Point {part}\n\n");
+        for step in 1..=count {
+            let line = format!("Measurement {part}-{step}.");
+            note += &format!("{line}\n");
+            lines.push((part, line));
+        }
+    }
+    let mut vault = read(cx, &[("Test.md", &note)], "Test.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(630.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    let editor = active(&mut vault);
+    let mut seen = Vec::new();
+    let mut shared = 0;
+    for key in ["pagedown", "pageup"] {
+        for _ in 0..15 {
+            let before = super::writing_pages::scrolled(&mut vault);
+            press(&mut vault, key);
+            let after = super::writing_pages::scrolled(&mut vault);
+            if (after - before).abs() < 0.05 || after < 0.05 {
+                break;
+            }
+            let page = vault
+                .cx
+                .read(|cx| crate::page::page_in_sight(&editor, cx))
+                .expect("page");
+            let visible = lines
+                .iter()
+                .filter(|(_, name)| {
+                    let at = line_of(&mut vault, name);
+                    at.start >= f32::from(page.top()) - 1.
+                        && at.end <= f32::from(page.bottom()) + 1.
+                })
+                .map(|(part, _)| *part)
+                .collect::<Vec<_>>();
+            let text = question_on_page(&mut vault);
+            if let Some(&first) = visible.first()
+                && visible.iter().take_while(|&&part| part == first).count() >= 3
+            {
+                if visible.last() != Some(&first) {
+                    shared += 1;
+                }
+                seen.push((key, first, text));
+            }
+        }
+    }
+    for key in ["pagedown", "pageup"] {
+        assert!(seen.iter().any(|&(direction, _, _)| direction == key));
+    }
+    assert!(
+        shared >= 2,
+        "two questions share a page on the way down and back"
+    );
+    for (key, part, text) in &seen {
+        assert_eq!(
+            text.as_deref(),
+            Some(format!("{part}. Find the load at point {part}.").as_str()),
+            "{key} {seen:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn only_a_short_tail_can_give_way_to_a_heading_in_the_top_third(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("## 1. First\nFirst step\nAnother step\nResult\n\n## 2. Next\nˇWork");
+    draw_frame(&mut cx);
+    cx.update_editor(|editor, _, cx| {
+        let next = editor.text(cx).find("## 2.").expect("heading");
+        let map = editor.display_snapshot(cx);
+        let buffer = map.buffer_snapshot();
+        let ahead = |line, height| {
+            let at = buffer.anchor_before(Point::new(line, 0));
+            let y = map.visual_y_for_row(f64::from(at.to_display_point(&map).row().0));
+            crate::question_strip::after_short_tail(
+                &map,
+                at.to_display_point(&map).row(),
+                y..y + height,
+                next,
+            )
+        };
+        assert_eq!(ahead(1, 30.), None);
+        assert_eq!(ahead(2, 30.), Some(next));
+        assert_eq!(ahead(2, 6.), None);
+    });
+}
+
+#[gpui::test]
+async fn a_folded_question_does_not_name_unrelated_boxes(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let boxes = "> [!tip] Tools\n> Always clean the ruler.\n\n".repeat(36);
+    for fold in ["-", "+", ""] {
+        let work = "Use the measured distance.\n".repeat(90);
+        cx.set_state(&format!("# Box samples\n\n> [!question]{fold} A sample\n> What is the rate?\n\n{boxes}## Solution\n\n{work}ˇEnd."));
+        for _ in 0..2 {
+            for _ in 0..3 {
+                draw_frame(&mut cx);
+            }
+            cx.update_editor(|editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., 16.), window, cx);
+            });
+            draw_frame(&mut cx);
+            assert_eq!(cx.cx.debug_bounds(STRIP), None);
+            let at = cx.update_editor(|editor, _, cx| {
+                let offset = editor.text(cx).find("## Solution").expect("heading");
+                let map = editor.display_snapshot(cx);
+                let heading = map
+                    .buffer_snapshot()
+                    .anchor_before(MultiBufferOffset(offset));
+                f64::from(heading.to_display_point(&map).row().0)
+            });
+            let top = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
+            assert!(
+                (8. ..at).contains(&top),
+                "inside the other boxes: {top} {at}"
+            );
+            cx.update_editor(|editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., at + 8.), window, cx)
+            });
+            draw_frame(&mut cx);
+            assert!(cx.cx.debug_bounds(STRIP).is_some());
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_heading_just_below_the_tail_of_a_figure_names_the_new_part(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.cx
+        .simulate_resize(gpui::size(gpui::px(700.), gpui::px(900.)));
+    let work = "Working steadily.\n".repeat(48);
+    let figure = super::writing_pages::drawing(250);
+    cx.set_state(&format!("## Problem statement\n\n1. Find the rate.\n2. Find the time.\n\n## 1. Rate\n\n{work}\n{figure}## 2. Time\n\n{work}ˇEnd."));
+    cx.dispatch_action(crate::reading::ToggleReadingMode);
+    for _ in 0..3 {
+        draw_frame(&mut cx);
+    }
+    // The line puts the cursor at the heading and scrolls it to the
+    // place where the reader chose it, near the top of the window.
+    let at = line_height(&mut cx) * 4.6;
+    let heading = cx.update_editor(|editor, window, cx| {
+        let offset = editor.text(cx).find("## 2. Time").expect("heading");
+        let map = editor.display_snapshot(cx);
+        let heading = map
+            .buffer_snapshot()
+            .anchor_after(MultiBufferOffset(offset));
+        editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |all| {
+            all.select_anchor_ranges([heading..heading])
+        });
+        editor.scroll_text_to_window_y(heading, at, cx);
+        heading
+    });
+    for _ in 0..8 {
+        cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(heading, at, cx));
+        draw_frame(&mut cx);
+    }
+    let (text, drawn_at) = cx.update_editor(|editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let position = editor
+            .window_y_of_text(heading, &map, window, cx)
+            .expect("position")
+            .start;
+        (
+            editor
+                .addon::<LivePreviewAddon>()
+                .expect("note")
+                .question_strip
+                .drawn
+                .clone(),
+            position,
+        )
+    });
+    assert!((drawn_at - at).abs() < gpui::px(2.), "{drawn_at:?} {at:?}");
+    assert!(cx.cx.debug_bounds(STRIP).is_some());
+    assert_eq!(text.as_deref(), Some("2. Find the time."));
+}

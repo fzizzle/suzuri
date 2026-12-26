@@ -6,7 +6,7 @@ use std::{borrow::Cow, ops::RangeInclusive};
 
 use editor::{
     Bias, DisplayPoint, SelectionEffects, TextOverlayContext,
-    display_map::{DisplayRow, DisplaySnapshot},
+    display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
     scroll::Autoscroll,
 };
 use gpui::{ClickEvent, px};
@@ -84,6 +84,8 @@ pub(crate) struct QuestionStrip {
     /// In the order they are worked on. A question whose parts are worked on
     /// under headings of their own is here once for each.
     pub(crate) questions: Vec<Question>,
+    /// Where work can start after a question in a run of separate boxes.
+    after_boxes: HashMap<usize, usize>,
     /// Shown in place of a pinned question.
     pub(crate) asked_again: Option<Strip>,
     /// What to draw for each text the strip can show.
@@ -168,6 +170,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     let strip = &addon.question_strip;
+    let mut after_boxes = HashMap::default();
     let questions = if addon.markers.is_some() && addon.callout.is_none() && strip.is_pinned(cx) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let hidden = addon
@@ -175,7 +178,16 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             .as_ref()
             .map(|markers| markers.hidden_offsets(&snapshot))
             .unwrap_or_default();
-        let mut questions = questions(&comments::blank_ranges(&snapshot.text(), &hidden));
+        let source = snapshot.text();
+        let text = comments::blank_ranges(&source, &hidden);
+        let mut questions = questions(&text);
+        for question in &questions {
+            if !after_boxes.contains_key(&question.source.start)
+                && let Some(start) = after_sibling_boxes(&text, question)
+            {
+                after_boxes.insert(question.source.start, start);
+            }
+        }
         // A gap in place of a comment could split a word or undo its emphasis.
         for question in &mut questions {
             question
@@ -194,8 +206,30 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.question_strip.questions = questions;
+        addon.question_strip.after_boxes = after_boxes;
         addon.question_strip.words = words;
     }
+}
+
+/// Boxes following a question box are not in it. The question can
+/// still be the statement for work after them, even when folded.
+fn after_sibling_boxes(text: &str, question: &Question) -> Option<usize> {
+    let source = text.get(question.source.clone())?;
+    if unquoted(source.lines().next()?, 2).0 != 1 {
+        return None;
+    }
+    let rest = text
+        .get(question.source.end..question.scope_end)?
+        .trim_start();
+    parse_callout_header(rest.lines().next()?)?;
+    let mut start = question.scope_end - rest.len();
+    for line in rest.split_inclusive('\n') {
+        if !line.trim().is_empty() && !line.trim_start().starts_with('>') {
+            break;
+        }
+        start += line.len();
+    }
+    Some(start)
 }
 
 /// Shows a question about a line in the strip, or puts it away with `None`.
@@ -464,9 +498,8 @@ fn strip_at(
 
     let snapshot = editor.display_snapshot(cx);
     let buffer = snapshot.buffer_snapshot();
-    // A turn leaves room above the first line for the strip and the page
-    // margin. Follow the part occupying the middle of the page. A free
-    // scroll still changes the question when a heading reaches the top.
+    // A turned page already knows its first line. The margin above
+    // it can still map to the end of the previous section.
     let y = snapshot.visual_y_for_row(top_row);
     let page = context.and_then(|context| {
         reading::turned_page(
@@ -476,18 +509,13 @@ fn strip_at(
             f64::from(context.text_bounds.size.height / context.line_height),
         )
     });
-    let first = page.as_ref().map_or(y, |page| page.start);
-    let through = page.map_or(y + ROWS_TO_NEXT, |page| (page.start + page.end) / 2.);
-    let top_row = if first == y {
-        top_row
+    let first = page.as_ref().map_or(y, |(_, page)| page.start);
+    let mut top = if let Some((line, _)) = &page {
+        line.to_point(buffer)
     } else {
-        snapshot.row_for_visual_y(first)
+        let row = DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row());
+        snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Left)
     };
-    let top = DisplayPoint::new(
-        DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row()),
-        0,
-    );
-    let mut top = snapshot.display_point_to_point(top, Bias::Left);
     let addon = editor.addon::<LivePreviewAddon>()?;
     let strip = &addon.question_strip;
     // The display map gives only the first line of a box. The drawn
@@ -512,21 +540,113 @@ fn strip_at(
     {
         top = point;
     }
-    let has_gone =
-        |question: &&Question| top.row > clipped(question.source.end, buffer).to_point(buffer).row;
     let offset = top.to_offset(buffer).0;
+    let has_gone = |question: &&Question| {
+        top.row > clipped(question.source.end, buffer).to_point(buffer).row
+            && strip
+                .after_boxes
+                .get(&question.source.start)
+                .is_none_or(|start| offset >= *start)
+    };
     let question = question_at(&strip.questions, offset).filter(has_gone)?;
-    // The strip lies over the first row of the page, so the heading of what comes next has reached
-    // the top once it is right under that row. A little below that, the page is about it already.
-    let under_strip = written_under_strip(&snapshot, top_row);
-    let question = match under_strip
-        .max(near_the_top(&snapshot, top_row, through))
-        .filter(|next| *next > offset)
+    let next = if let Some((line, page)) = page {
+        after_short_tail(
+            &snapshot,
+            line.to_display_point(&snapshot).row(),
+            page,
+            question.scope_end,
+        )
+    } else {
+        let near = written_under_strip(&snapshot, top_row).max(near_the_top(
+            &snapshot,
+            top_row,
+            y + ROWS_TO_NEXT,
+        ));
+        // A jump from the line can leave the bottom of a drawing
+        // above the chosen heading. It belongs to the previous part.
+        if let Some(context) = context
+            && let Some(row) = after_cut_block(&snapshot, top_row)
+            && editor
+                .selections
+                .newest_anchor()
+                .head()
+                .to_point(buffer)
+                .row
+                == clipped(question.scope_end, buffer).to_point(buffer).row
+        {
+            let height = f64::from(context.text_bounds.size.height / context.line_height);
+            near.max(after_short_tail(
+                &snapshot,
+                row,
+                y..y + height,
+                question.scope_end,
+            ))
+        } else {
+            near
+        }
+    };
+    let question = match next
+        // Below the last line the map points at the end of the buffer,
+        // outside every question. There is no new work there.
+        .filter(|next| *next > offset && *next < buffer.len().0)
     {
-        Some(offset) => question_at(&strip.questions, offset).filter(has_gone)?,
+        Some(offset) => {
+            let next = question_at(&strip.questions, offset).filter(has_gone)?;
+            // A check or summary can belong to the exercise as a whole.
+            // While the result of one part stands first, keep that part.
+            if next.source == question.source
+                && next.text != question.text
+                && question_at(&strip.questions, next.source.start)
+                    .is_some_and(|whole| whole.text == next.text)
+            {
+                question
+            } else {
+                next
+            }
+        }
         None => question,
     };
     Some(Strip::PinnedQuestion(question.clone()))
+}
+
+fn after_cut_block(snapshot: &DisplaySnapshot, top_row: f64) -> Option<DisplayRow> {
+    let top = DisplayRow(top_row as u32);
+    let (start, block) = snapshot
+        .blocks_in_range(top..DisplayRow(top.0 + 1))
+        .find(|(start, block)| f64::from(start.0) < top_row && start.0 + block.height() > top.0)?;
+    Some(DisplayRow(start.0 + block.height()))
+}
+
+/// Keep even a short section that starts here. Only pass over its last
+/// one or two lines when the next heading is in the top third.
+pub(super) fn after_short_tail(
+    snapshot: &DisplaySnapshot,
+    start: DisplayRow,
+    page: Range<f64>,
+    next: usize,
+) -> Option<usize> {
+    let buffer = snapshot.buffer_snapshot();
+    let heading = clipped(next, buffer);
+    if buffer.chars_at(heading).next() != Some('#') {
+        return None;
+    }
+    let end = heading.to_point(buffer).to_display_point(snapshot).row();
+    let y = snapshot.visual_y_for_row(f64::from(end.0)) + f64::from(snapshot.row_space(end).above);
+    if start > end || y > page.start + (page.end - page.start) / 3. + ROW_TOLERANCE {
+        return None;
+    }
+    if start < end {
+        let first = snapshot.display_point_to_point(DisplayPoint::new(start, 0), Bias::Left);
+        if buffer.chars_at(first).next() == Some('#') {
+            return None;
+        }
+    }
+    let mut written = (start.0..end.0).filter(|&row| {
+        let point =
+            snapshot.display_point_to_point(DisplayPoint::new(DisplayRow(row), 0), Bias::Left);
+        !buffer.is_line_blank(MultiBufferRow(point.row))
+    });
+    written.nth(2).is_none().then_some(next)
 }
 
 /// Where the first line with something on it starts, from the row under a strip of one row down.

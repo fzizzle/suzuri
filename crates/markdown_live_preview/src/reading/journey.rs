@@ -317,13 +317,13 @@ fn stands_on(editor: &mut Editor, y: f64, cx: &mut Context<Editor>) -> Option<Sp
         .filter(|spot| (spot.y(&map) - y).abs() < NEAR)
 }
 
-/// The part of a turned page that belongs to this screen, in lines.
+/// The first line chosen for this screen, and the part of the page it owns, in lines.
 pub(crate) fn turned_page(
     editor: &Editor,
     map: &DisplaySnapshot,
     y: f64,
     height: f64,
-) -> Option<Range<f64>> {
+) -> Option<(Anchor, Range<f64>)> {
     let edge = &editor.addon::<LivePreviewAddon>()?.reading.edge;
     let cover = edge.travel.left.as_ref()?;
     if edge.travel.journey.is_some() || (cover.at.y(map) - y).abs() > NEAR {
@@ -333,7 +333,7 @@ pub(crate) fn turned_page(
     let end = cover
         .ends
         .map_or(y + height, |spot| spot.y(map).min(y + height));
-    Some(top..end)
+    Some((cover.begins.unwrap_or(cover.at).line, top..end))
 }
 
 /// A drawing may have grown while the page was on its way. Use the

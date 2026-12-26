@@ -19,7 +19,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     AskMeLater, FormulaText, TextColumn, ToggleSheet, bounds_of, cached_display_formula,
-    display_formula, paint_figure, picture_source,
+    display_formula, hint_words, paint_figure, picture_source,
     reading::{
         ToggleReadingMode, is_reading,
         measures::{Measures, formula_scale},
@@ -637,7 +637,9 @@ impl Stand {
             return None;
         }
         let now = cx.background_executor().now();
-        let room = page.text_bounds.size;
+        let mut room = page.text_bounds.size;
+        let foot = window.rem_size() * 1.5;
+        room.height = (room.height - foot).max(px(0.));
         let origin = page.text_bounds.origin;
         let column = text_column(page, editor, window, cx);
         self.refit(room, column, editor, window, cx);
@@ -682,38 +684,106 @@ impl Stand {
             window.request_animation_frame();
         }
 
+        let stand = cx.weak_entity();
+        let on = move |window: &mut Window, cx: &mut App| {
+            stand
+                .update(cx, |stand, cx| stand.click(false, window, cx))
+                .ok();
+        };
+        let stand = cx.weak_entity();
+        let close = move |window: &mut Window, cx: &mut App| {
+            stand.update(cx, |stand, cx| stand.close(window, cx)).ok();
+        };
+        let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
+        let hint = h_flex()
+            .absolute()
+            .bottom_0()
+            .w_full()
+            .h(foot)
+            .justify_center()
+            .text_sm()
+            .gap_2()
+            .child(hint_words(
+                "stand-on",
+                format!("Click or press {} to go on.", key("space")),
+                cx,
+                on.clone(),
+            ))
+            .child(hint_words(
+                "stand-close",
+                format!("{} closes.", key("escape")),
+                cx,
+                close.clone(),
+            ));
+        let stand = cx.weak_entity();
+        let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
+        let clue = self.at.shows == Shows::Task && self.texts[self.at.step].clue.is_some();
+        let menu = ui::right_click_menu("stand-menu").menu(move |window, cx| {
+            ui::ContextMenu::build(window, cx, |menu, _, _| {
+                let previous = stand.clone();
+                let show = stand.clone();
+                menu.entry("On", None, on.clone())
+                    .when(back, |menu| {
+                        menu.entry("Back", None, move |_, cx| {
+                            previous.update(cx, |stand, cx| stand.go_back(cx)).ok();
+                        })
+                    })
+                    .when(clue, |menu| {
+                        menu.entry("Clue", None, move |window, cx| {
+                            show.update(cx, |stand, cx| stand.click(true, window, cx))
+                                .ok();
+                        })
+                    })
+                    .entry("Close", None, close.clone())
+            })
+        });
+        let surface = div()
+            .id("suzuri-stand")
+            .debug_selector(|| "stand".into())
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|stand, _: &GoOn, window, cx| {
+                stand.space_down(window, cx);
+            }))
+            .on_action(cx.listener(|stand, _: &GoBack, _, cx| stand.go_back(cx)))
+            .on_action(cx.listener(|stand, _: &CoverAgain, window, cx| {
+                stand.tab(window, cx);
+            }))
+            .on_action(cx.listener(|stand, _: &Close, window, cx| stand.close(window, cx)))
+            .on_action(cx.listener(|stand, _: &TheStand, window, cx| {
+                stand.close(window, cx);
+            }))
+            // The page is still in the path of a key while the stand has focus.
+            .on_action(|_: &ToggleSheet, _, _| {})
+            .on_action(|_: &AskMeLater, _, _| {})
+            .on_action(|_: &ToggleReadingMode, _, _| {})
+            .on_key_up(cx.listener(|stand, event, window, cx| {
+                stand.key_up(event, window, cx);
+            }))
+            .cursor(CursorStyle::Arrow)
+            .w_full()
+            .h(page.text_bounds.size.height)
+            .relative()
+            .overflow_hidden()
+            .when(is_closing, |this| this.opacity(page_shows))
+            // The focused element also receives clicks from Enter and Space.
+            .child(
+                div()
+                    .id("stand-page")
+                    .size_full()
+                    .on_click(cx.listener(|stand, _, window, cx| {
+                        cx.stop_propagation();
+                        stand.click(false, window, cx);
+                    }))
+                    .children(covers(hole, page.text_bounds.size, cover, look))
+                    .child(div().relative().w_full().h(room.height).children(things)),
+            )
+            .child(hint);
         Some(
             div()
-                .id("suzuri-stand")
-                .debug_selector(|| "stand".into())
-                .key_context(KEY_CONTEXT)
-                .track_focus(&self.focus)
-                .on_action(cx.listener(|stand, _: &GoOn, window, cx| {
-                    stand.space_down(window, cx);
-                }))
-                .on_action(cx.listener(|stand, _: &GoBack, _, cx| stand.go_back(cx)))
-                .on_action(cx.listener(|stand, _: &CoverAgain, window, cx| {
-                    stand.tab(window, cx);
-                }))
-                .on_action(cx.listener(|stand, _: &Close, window, cx| stand.close(window, cx)))
-                .on_action(cx.listener(|stand, _: &TheStand, window, cx| {
-                    stand.close(window, cx);
-                }))
-                // The page is still in the path of a key while the stand has focus.
-                .on_action(|_: &ToggleSheet, _, _| {})
-                .on_action(|_: &AskMeLater, _, _| {})
-                .on_action(|_: &ToggleReadingMode, _, _| {})
-                .on_key_up(cx.listener(|stand, event, window, cx| {
-                    stand.key_up(event, window, cx);
-                }))
-                .occlude()
-                .cursor(CursorStyle::Arrow)
                 .size_full()
-                .relative()
-                .overflow_hidden()
-                .when(is_closing, |this| this.opacity(page_shows))
-                .children(covers(hole, room, cover, look))
-                .children(things)
+                .occlude()
+                .child(menu.trigger(move |_, _, _| surface))
                 .into_any_element(),
         )
     }

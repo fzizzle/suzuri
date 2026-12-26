@@ -658,3 +658,20 @@ fn only_words_about_the_sign_are_an_answer_under_the_sheet() {
         assert_eq!(answer(below), None, "{below}");
     }
 }
+
+#[test]
+fn a_list_of_names_is_not_a_list_of_instructions_or_results() {
+    for sentence in [
+        "$P$ grows, $A$ decreases.",
+        "$P$ doubles the load, $A$ halves the area.",
+        "$P$ positive, $A$ negative.",
+        "$P$ load, $A$ area?",
+        "If $P$ load, $A$ area.",
+        "Compare $P$ load, $A$ area.",
+        "$P$ load, $A$ area. $P$ is the power.",
+        "> [!warning]\n> $P$ load, $A$ area.",
+    ] {
+        let reading = Reading::new(format!("$$P = A$$\n\n{sentence}"), None);
+        assert_eq!(says(&reading, "P", "P = A"), None, "{sentence}");
+    }
+}

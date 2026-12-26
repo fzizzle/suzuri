@@ -23,8 +23,8 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaOnPage, FormulaText, LayerElements, LayerOwner, LitFormula, LitPart, PageLayer, RowLine,
-    TextPart, Thing, bounds_of, choose_row, chosen_row, covered_from, dismiss_page_layer,
-    formulas_on_page, has_page_layer, layer_takes_click, light_formulas, ranges_kept_from_view,
+    TextPart, Thing, bounds_of, choose_row, covered_from, dismiss_page_layer, formulas_on_page,
+    has_page_layer, layer_takes_click, light_formulas, ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -61,8 +61,6 @@ pub(crate) const NO_PLACE: &str = "This line has no place for a footnote.";
 const GENERAL: &str = "In general, not from this note.";
 const ELSEWHERE: &str = "This part of the note does not say it. Another one does:";
 pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
-/// After a line, where the agent can be asked.
-const THEN_ENTER_ASKS: &str = " Enter asks Claude.";
 /// Where nothing says what the sign is, in the place of the answer.
 pub(crate) const ENTER_ASKS: &str = "Enter asks Claude.";
 pub(crate) const ASKING: &str = "Asking Claude…";
@@ -300,8 +298,8 @@ enum Pressed {
 /// The button that is down on the page.
 struct Press {
     at: Point<Pixels>,
-    /// On the chosen row while a question holds that.
-    is_on_held_row: bool,
+    /// With an answer already open, one click can ask on any row.
+    was_open: bool,
     /// What the question was about.
     asked: Option<Sign>,
 }
@@ -324,6 +322,8 @@ pub(crate) struct Texts {
     pub sign: Option<Rc<FormulaText>>,
     pub answer: Option<Rc<FormulaText>>,
     pub place: Option<Rc<FormulaText>>,
+    /// Only words supplied by the app can offer an action.
+    pub hint: Option<String>,
 }
 
 pub(crate) struct Question {
@@ -453,6 +453,7 @@ pub(crate) struct NoteAsked {
     pub line_height: Pixels,
     /// The question stands at the foot of the page, and not beside it.
     pub is_at_foot: bool,
+    pub foot_height: markdown_live_preview::FootHeight,
     _subscriptions: Vec<Subscription>,
     watching: Vec<Subscription>,
     /// Set once a question was open: keys that come back to one that is closed
@@ -533,6 +534,7 @@ impl NoteAsked {
             window: None,
             line_height: px(24.),
             is_at_foot: false,
+            foot_height: Default::default(),
             _subscriptions: subscriptions,
             watching: Vec::new(),
             returning: None,
@@ -973,6 +975,7 @@ impl NoteAsked {
                 _ => return,
             };
             question.texts.answer = Some(formula_text(again));
+            question.texts.hint = Some(again.into());
             self.changed(cx);
             return;
         }
@@ -1045,7 +1048,6 @@ impl NoteAsked {
         };
         let at = question.line.as_ref().map_or(0, |line| line.at);
         let can_ask = answerer(editor.read(cx), cx).is_some();
-        let offer = if can_ask { THEN_ENTER_ASKS } else { "" };
         let reply = match (&sign, self.edge) {
             (Some(sign), Some(from)) => reading.above_sheet(sign, at, from),
             (Some(sign), None) => Some(reading.answer(sign, at)),
@@ -1090,11 +1092,11 @@ impl NoteAsked {
         question.texts.place = match &place {
             Some(place) if !is_answer && can_ask => {
                 let name = reading.name_of(place, at);
-                Some(formula_text(&format!("{name}.{offer}")))
+                Some(formula_text(&format!("{name}.")))
             }
             Some(place) => Some(formula_text(&reading.name_of(place, at))),
             None if is_answer => Some(formula_text("from the names kept with the note")),
-            None if stage == Stage::General => Some(formula_text(&format!("{GENERAL}{offer}"))),
+            None if stage == Stage::General => Some(formula_text(GENERAL)),
             None => None,
         };
         question.said_at = place
@@ -1108,6 +1110,8 @@ impl NoteAsked {
         question.answer_show = Tween::still(0., now);
         let begins = if has_thread { now + THREAD } else { now };
         question.answer_show.go(1., begins, come, now);
+        question.texts.hint = (can_ask && matches!(stage, Stage::Elsewhere(_) | Stage::General))
+            .then(|| ENTER_ASKS.into());
         question.offered_claude = can_ask;
         question.stage = stage;
         question.stands_since = now;
@@ -1131,6 +1135,12 @@ impl NoteAsked {
         };
         question.texts.answer = Some(formula_text(&words));
         question.texts.place = line.as_deref().map(formula_text);
+        question.texts.hint = match &stage {
+            Stage::Offered | Stage::Chat(_) | Stage::Trouble(_) => Some(words),
+            Stage::Unsure if words == UNSURE_OR_CHAT => Some(words),
+            Stage::Agent(_) => line.filter(|line| line.contains("Enter ")),
+            _ => None,
+        };
         question.said_at = None;
         question.thread = None;
         question.notice = None;
@@ -1852,7 +1862,7 @@ impl NoteAsked {
 
     // --- The click ---
 
-    fn press(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.press = None;
         let Some(editor) = self.editor.upgrade() else {
             return;
@@ -1870,16 +1880,24 @@ impl NoteAsked {
         {
             return;
         }
-        let is_on_held_row = self.question.is_some()
-            && chosen_row(note)
-                .and_then(|row| bounds_of(&editor, row, cx))
-                .is_some_and(|row| row.contains(&at));
-        let question = self.question.as_ref().filter(|_| is_on_held_row);
+        let was_open = self.question.is_some();
+        let asked = self
+            .question
+            .as_ref()
+            .and_then(|question| question.asked.clone());
         self.press = Some(Press {
             at,
-            is_on_held_row,
-            asked: question.and_then(|question| question.asked.clone()),
+            was_open,
+            asked,
         });
+        // A click can bring the window forward without a blur. Free the row
+        // now, before the page acts on the same click.
+        if was_open {
+            self.close(cx);
+            if self.focus.is_focused(window) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        }
     }
 
     /// A click on a sign of the chosen row asks what it is. The first click on a row chooses it,
@@ -1898,7 +1916,7 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        if !press.is_on_held_row && !was_pressed_when_chosen(editor.read(cx)) {
+        if !press.was_open && !was_pressed_when_chosen(editor.read(cx)) {
             return;
         }
         let position = event.position;
@@ -1906,8 +1924,14 @@ impl NoteAsked {
         if !is_at_formula && !is_on_dollars(&editor, position, cx) {
             return;
         }
+        // The second half of a double click is not a request to close.
+        let asked = if event.click_count == 1 {
+            press.asked
+        } else {
+            None
+        };
         self.read_note(window, cx, move |note, reading, window, cx| {
-            note.clicked(reading, position, press.asked, window, cx);
+            note.clicked(reading, position, asked, window, cx);
         });
     }
 
@@ -1964,8 +1988,14 @@ impl NoteAsked {
                 if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
                     // Once more on a letter of a derivative means the whole of that.
                     let is_again = asked.is_some_and(|asked| asked.range == sign.range);
-                    let whole = is_again.then(|| reading.derivative_around(&sign)).flatten();
-                    let sign = whole.unwrap_or(sign);
+                    let sign = if is_again {
+                        let Some(whole) = reading.derivative_around(&sign) else {
+                            return;
+                        };
+                        whole
+                    } else {
+                        sign
+                    };
                     note.ask_for(reading, sign, position, window, cx);
                 }
             });
@@ -2140,6 +2170,7 @@ impl Question {
     /// The words under the answer.
     pub(crate) fn set_line(&mut self, line: &str) {
         self.texts.place = Some(formula_text(line));
+        self.texts.hint = line.contains("Enter ").then(|| line.to_string());
     }
 
     /// The sign that was asked, or what was typed.

@@ -257,3 +257,33 @@ async fn a_kept_answer_makes_way_for_what_is_from_elsewhere(cx: &mut TestAppCont
     desk.wait(Duration::from_secs(1));
     assert_eq!(desk.kept(), kept);
 }
+
+#[gpui::test]
+async fn a_small_page_ends_with_a_whole_line_above_the_answer(cx: &mut TestAppContext) {
+    let source = format!("$$x = y$$\n\n{}", "One more line.  \n".repeat(60));
+    let mut desk = Desk::open_with(cx, &source, LEVER_NAMES).await;
+    desk.cx.simulate_resize(size(px(700.), px(900.)));
+    desk.draw();
+    let formula = desk.formula();
+    desk.click_sign(point(formula.left() + px(4.), formula.center().y));
+    let mut cuts = 0;
+    for height in [900., 885., 870., 856.] {
+        desk.cx.simulate_resize(size(px(700.), px(height)));
+        desk.draw();
+        let answer = desk.cx.debug_bounds("asked").expect("answer at the foot");
+        let note = desk.note.clone();
+        if let Some(cut) = desk
+            .cx
+            .read(|cx| markdown_live_preview::line_cut_at(&note, answer.top(), cx))
+        {
+            cuts += 1;
+            let rest = desk
+                .cx
+                .debug_bounds("suzuri-rest-of-line")
+                .expect("the cut line is covered");
+            assert!((rest.top() + cut - answer.top()).abs() <= px(1.));
+        }
+    }
+    assert!(cuts > 0);
+    assert_eq!(desk.text(), source);
+}
