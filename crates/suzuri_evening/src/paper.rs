@@ -13,7 +13,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_as_drawn,
-    evening_line_bounds, sheet_is_laid, text_column, text_font, tinted_boxes,
+    evening_line_bounds, hint_words, note_font, sheet_is_laid, text_column, text_font,
+    tinted_boxes,
 };
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
@@ -25,6 +26,11 @@ pub(super) const GAP: Pixels = px(10.);
 const INSET: Pixels = px(3.);
 const BAND_FADE: Pixels = px(40.);
 const CORNER: Pixels = px(16.);
+/// Between the words and what is said under them about the keys.
+const HINT_GAP: Pixels = px(8.);
+const HINT_SIZE: Pixels = px(15.);
+const HINT_ROW: Pixels = px(20.);
+const HINT_BETWEEN: Pixels = px(14.);
 /// The least width of a margin that takes words, in ems of the text.
 const MARGIN_EMS: f32 = 12.;
 
@@ -36,6 +42,72 @@ pub(super) enum Scene {
         dusk: f32,
         cross_fade: bool,
     },
+}
+
+/// How wide the two things are that the hint says.
+#[derive(Clone, Copy)]
+struct Hint([Pixels; 2]);
+
+impl Hint {
+    fn words(cx: &App) -> [String; 2] {
+        let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
+        [
+            format!("{} ends the evening here.", key("enter")),
+            format!("{} goes back to the note.", key("escape")),
+        ]
+    }
+
+    fn measure(window: &Window, cx: &App) -> Self {
+        Self(Self::words(cx).map(|words| {
+            let run = TextRun {
+                len: words.len(),
+                font: note_font(cx),
+                color: transparent_black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let system = window.text_system();
+            system
+                .shape_line(words.into(), HINT_SIZE, &[run], None)
+                .width
+        }))
+    }
+
+    fn height(self, width: Pixels) -> Pixels {
+        let [end, back] = self.0;
+        let rows = if end + HINT_BETWEEN + back <= width {
+            1.
+        } else {
+            2.
+        };
+        HINT_GAP + HINT_ROW * rows
+    }
+
+    fn draw(evening: WeakEntity<super::Evening>, cx: &App) -> AnyElement {
+        let [end, back] = Self::words(cx);
+        let leaving = evening.clone();
+        div()
+            .flex()
+            .flex_wrap()
+            .w_full()
+            .gap_x(HINT_BETWEEN)
+            .font(note_font(cx))
+            .text_size(HINT_SIZE)
+            .line_height(HINT_ROW)
+            .child(hint_words("evening-end", end, cx, move |window, cx| {
+                evening
+                    .update(cx, |evening, cx| {
+                        evening.confirm(window, cx);
+                        cx.notify();
+                    })
+                    .ok();
+            }))
+            .child(hint_words("evening-back", back, cx, move |_, cx| {
+                leaving.update(cx, |_, cx| cx.emit(gpui::DismissEvent)).ok();
+            }))
+            .into_any_element()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +129,8 @@ pub(super) struct Placement {
     /// The page must open below the step for the words.
     is_over_the_page: bool,
     em: Pixels,
+    /// What is said under the words. Its room is kept when it has gone, so that the page is still.
+    hint: Option<Hint>,
 }
 
 impl Placement {
@@ -64,6 +138,12 @@ impl Placement {
     /// free place if there is one.
     pub(super) fn wants_room(self) -> bool {
         self.step.is_none() || self.is_over_the_page || self.has_room
+    }
+
+    /// Where the words end, with what is said under them.
+    pub(super) fn foot(self) -> Pixels {
+        let hint = self.hint;
+        self.field.bottom() + hint.map_or(px(0.), |hint| hint.height(self.field.size.width))
     }
 
     pub(super) fn pen(self) -> Bounds<Pixels> {
@@ -111,7 +191,7 @@ impl Placement {
         let below = self.field;
         let (words, height) = shape(self);
         self.field.size.height = height;
-        if self.field.bottom() <= step.next_top.unwrap_or(self.page.bottom()) {
+        if self.foot() <= step.next_top.unwrap_or(self.page.bottom()) {
             return words;
         }
         let left = self.column_right + GAP;
@@ -120,7 +200,7 @@ impl Placement {
             self.field = Bounds::new(point(left, self.line.top()), size(width, height));
             let (words, height) = shape(self);
             self.field.size.height = height;
-            if self.field.bottom() <= self.page.bottom() {
+            if self.foot() <= self.page.bottom() {
                 return words;
             }
         }
@@ -233,6 +313,7 @@ impl Paper {
         scene: Scene,
         words: SharedString,
         input: Option<Entity<Editor>>,
+        evening: WeakEntity<super::Evening>,
         window: &mut Window,
         cx: &mut App,
     ) -> Frame {
@@ -251,12 +332,14 @@ impl Paper {
             light_page: ground.l > ink.l,
             accent,
             field: None,
+            hint: None,
             words: Words::default(),
             pen_from: self.pen_from.get(),
         };
         if let Some(mut place) = self.place.get()
             && let Some((font, font_size)) = self.face.borrow().clone()
         {
+            place.hint = Some(Hint::measure(window, cx));
             if let Some(input) = input {
                 let written = input.read(cx).text(cx);
                 let shown = if written.is_empty() {
@@ -288,6 +371,18 @@ impl Paper {
                     )
                     .height;
                 field.prepaint_at(place.field.origin, window, cx);
+                let mut hint = Hint::draw(evening, cx);
+                hint.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(place.field.size.width),
+                        AvailableSpace::MaxContent,
+                    ),
+                    window,
+                    cx,
+                );
+                let under = point(place.field.left(), place.field.bottom() + HINT_GAP);
+                hint.prepaint_at(under, window, cx);
+                frame.hint = Some(hint);
                 // On a page set like a book the words stand in a free place, if there is one.
                 if let Some(note) = self.note.upgrade()
                     && place.wants_room()
@@ -408,6 +503,7 @@ impl PageLayer for Paper {
         let Some((words, mut place)) = resting.zip(place) else {
             return LayerElements::default();
         };
+        place.hint = Some(Hint::measure(window, cx));
         let ink = cx.theme().colors().editor_foreground;
         let layout = place.set_words(|place| {
             let layout = Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
@@ -490,6 +586,7 @@ pub(super) fn placement(
         step,
         is_over_the_page: false,
         em,
+        hint: None,
         ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
         tint,
         has_sheet: sheet_is_laid(note.read(cx)),
@@ -584,6 +681,7 @@ pub(super) struct Frame {
     light_page: bool,
     accent: Hsla,
     field: Option<AnyElement>,
+    hint: Option<AnyElement>,
     words: Words,
     pen_from: Option<Point<Pixels>>,
 }
@@ -601,6 +699,9 @@ impl Frame {
                 paint_band(place, 1., window);
                 if let Some(field) = &mut self.field {
                     field.paint(window, cx);
+                }
+                if let Some(hint) = &mut self.hint {
+                    hint.paint(window, cx);
                 }
             }
             Scene::Wash {
@@ -710,18 +811,14 @@ pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
                 // Behind all of the words, also where the page ends right below the step.
                 (
                     top.min(place.field.top()),
-                    next.max(place.field.bottom()),
+                    next.max(place.foot()),
                     place.column_right,
                 )
             } else {
                 (top, next, place.column_right)
             }
         }
-        None => (
-            place.line.bottom(),
-            place.field.bottom(),
-            place.field.right(),
-        ),
+        None => (place.line.bottom(), place.foot(), place.field.right()),
     };
     let bottom = bottom.min(place.page.bottom());
     let left = place.column_left - INSET;

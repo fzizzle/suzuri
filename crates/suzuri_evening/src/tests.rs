@@ -1452,3 +1452,41 @@ async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppCont
     frames(cx);
     assert_eq!(row_and_field(&desk, cx).0, read);
 }
+
+/// Under the field it says how to go on, and both can be clicked.
+#[gpui::test]
+async fn the_evening_says_how_to_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.at(2, cx);
+    for width in [900., 420.] {
+        cx.simulate_resize(size(px(width), px(650.)));
+        frames(cx);
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        let field = row_and_field(&desk, cx).1;
+        let end = cx.debug_bounds("evening-end").expect("it is said");
+        let back = cx.debug_bounds("evening-back").expect("it is said");
+        let next = rows_of(&desk.note, "Compare the two readings.", cx)[0];
+        assert!(field.bottom() <= end.top(), "{width}: {field:?} {end:?}");
+        assert!(end.bottom() <= next.top() && back.bottom() <= next.top());
+        assert!(back.right() <= px(width), "{width}: {back:?}");
+
+        cx.simulate_click(back.center(), gpui::Modifiers::default());
+        frames(cx);
+        assert!(desk.evening(cx).is_none());
+        assert_eq!(desk.words(cx), None);
+        assert!(!has_room(&desk.note, cx));
+    }
+
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    cx.simulate_input("check the sum");
+    frames(cx);
+    let end = cx.debug_bounds("evening-end").expect("it is said");
+    let next = rows_of(&desk.note, "Compare the two readings.", cx);
+    cx.simulate_click(end.center(), gpui::Modifiers::default());
+    frames(cx);
+    assert_eq!(desk.words(cx).as_deref(), Some("check the sum"));
+    assert!(cx.debug_bounds("evening-end").is_none());
+    assert_eq!(rows_of(&desk.note, "Compare the two readings.", cx), next);
+}

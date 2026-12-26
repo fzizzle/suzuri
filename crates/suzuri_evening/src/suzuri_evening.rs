@@ -416,6 +416,7 @@ impl Render for Evening {
         let paper = self.paper.clone();
         let words = self.words.clone();
         let this = cx.weak_entity();
+        let evening = this.clone();
         div()
             .track_focus(&self.focus)
             .key_context("StudyDraft")
@@ -428,7 +429,7 @@ impl Render for Evening {
             }))
             .child(
                 canvas(
-                    move |_, window, cx| paper.prepaint(scene, words, input, window, cx),
+                    move |_, window, cx| paper.prepaint(scene, words, input, evening, window, cx),
                     move |_, frame, window, cx| {
                         let mut frame = frame;
                         frame.paint(window, cx);
