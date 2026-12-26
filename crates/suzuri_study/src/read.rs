@@ -637,34 +637,42 @@ fn read_name(line: &str) -> Option<Name> {
 /// Words that are drawn as they are, without the marks that make them bold, slanted or bright in a
 /// note. The sign of a product and that of an index stay, and so do the formulas.
 fn without_marks(words: &str) -> String {
-    let signs = words.chars().collect::<Vec<_>>();
     let mut read = String::with_capacity(words.len());
-    let mut is_formula = false;
-    let mut at = 0;
-    while let Some(&sign) = signs.get(at) {
-        let count = signs[at..].iter().take_while(|&&next| next == sign).count();
-        let sides = [
-            at.checked_sub(1).and_then(|before| signs.get(before)),
-            signs.get(at + count),
-        ];
-        let is_between = |is: fn(&char) -> bool| sides.iter().all(|side| side.is_some_and(is));
-        let is_mark = match sign {
-            _ if is_formula => false,
-            '`' => true,
-            '*' | '_' | '=' if sign != '=' || count == 2 => {
-                !is_between(|side| side.is_alphanumeric())
-                    && !sides
-                        .iter()
-                        .all(|side| side.is_none_or(|side| side.is_whitespace()))
-                    && !sides.iter().flatten().any(|side| "\\^{}".contains(**side))
+    let mut open = Vec::new();
+    let mut formula = None;
+    let mut rest = words;
+    while let Some(sign) = rest.chars().next() {
+        let before = words[..words.len() - rest.len()].chars().next_back();
+        let after = rest.trim_start_matches(sign);
+        let run = &rest[..rest.len() - after.len()];
+        let next = after.chars().next();
+        rest = after;
+        if sign == '$' && before != Some('\\') {
+            if formula.is_none() {
+                formula = Some(run);
+            } else if formula == Some(run) {
+                formula = None;
             }
-            _ => false,
-        };
-        if !is_mark {
-            read.extend(&signs[at..at + count]);
         }
-        is_formula ^= sign == '$' && count % 2 == 1;
-        at += count;
+        let mark = matches!(sign, '*' | '_' | '`') || run == "==";
+        if mark && formula.is_none() && before != Some('\\') {
+            // Leave an unmatched mark in place. A product such as a*(b+c)
+            // has no opening mark at a word boundary.
+            let boundary = |c: char| !c.is_alphanumeric() && !"\\^{}".contains(c);
+            if before.is_some_and(|c| !c.is_whitespace())
+                && next.is_none_or(boundary)
+                && let Some(&(start, left)) = open.last()
+                && left == run
+            {
+                read.replace_range(start..start + run.len(), "");
+                open.pop();
+                continue;
+            }
+            if before.is_none_or(boundary) && next.is_some_and(|c| !c.is_whitespace()) {
+                open.push((read.len(), run));
+            }
+        }
+        read.push_str(run);
     }
     read
 }

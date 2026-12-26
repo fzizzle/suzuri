@@ -1037,3 +1037,14 @@ fn a_name_comes_without_the_marks_around_its_words() {
     assert_eq!(name("p").means, "2 * 3 of R_1");
     assert_eq!(name("a").means, "the arm");
 }
+
+#[test]
+fn a_star_on_a_value_is_not_emphasis() {
+    let file = serde_json::json!({"study":1,"list":["F  product a*(b+c)  value: 3*(x+1)  sub: x*","T  **the time** of $x_i$"]});
+    let study = read("$$F=T$$", &file.to_string());
+    let f = &study.names[0];
+    assert_eq!(f.means, "product a*(b+c)");
+    assert_eq!(f.value.as_deref(), Some("3*(x+1)"));
+    assert_eq!(f.sub.as_deref(), Some("x*"));
+    assert_eq!(study.names[1].means, "the time of $x_i$");
+}
