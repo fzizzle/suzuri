@@ -1270,3 +1270,44 @@ async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
         assert_eq!(finished_note(&mut vault), note);
     }
 }
+
+#[gpui::test]
+async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppContext) {
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    let mut vault = open(cx, &note).await;
+    let (frontmatter, cell) = vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("note");
+        let range = addon
+            .applied_blocks
+            .iter()
+            .find(|block| block.kind == BlockRenderKind::Frontmatter)
+            .expect("properties")
+            .range
+            .clone();
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let (_, table) = parse_table_at(
+            &snapshot,
+            MultiBufferOffset(note.find("| 1 |").expect("row")),
+        )
+        .expect("table");
+        lay_sheet(editor, Anchor::Min, window, cx);
+        assert!(covered_from(editor, cx).is_some());
+        (range, table.rows[0][0].clone())
+    });
+    let weak = vault.editor.downgrade();
+    // A click can still arrive from the last frame before the cover.
+    vault.cx.update(|window, cx| {
+        start_cell_edit(weak.clone(), cell, None, window, cx);
+    });
+    assert!(active_text(&mut vault).is_none());
+    vault.cx.update(|window, cx| {
+        start_property_edit(weak, frontmatter, "title".into(), window, cx);
+    });
+    assert!(vault.editor.read_with(vault.cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .active_property
+            .is_none()
+    }));
+}

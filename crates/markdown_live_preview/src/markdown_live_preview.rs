@@ -8860,10 +8860,7 @@ fn render_table_block(
         // blocks never extend the editor's own scroll range, so content past
         // the viewport would be unreachable.
         let room = TextRoom::of(&editor, indent_columns, block_cx);
-        let editable = !look.is_reading()
-            && editor
-                .upgrade()
-                .is_some_and(|entity| !entity.read(block_cx.app).read_only(block_cx.app));
+        let editable = !look.is_reading() && !is_locked(&editor, block_cx.app);
         let colors = block_cx.app.theme().colors().clone();
         let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
@@ -12826,11 +12823,11 @@ fn resolve_property_value_span(
     Some((span, text))
 }
 
-/// Whether nothing can be written in the note, which is read or whose file is write protected.
+/// Do not offer a field whose letters could not be written into the note.
 fn is_locked(editor: &WeakEntity<Editor>, cx: &App) -> bool {
     editor
         .upgrade()
-        .is_some_and(|editor| editor.read(cx).read_only(cx))
+        .is_none_or(|editor| !field_source::can_write(editor.read(cx), cx))
 }
 
 /// Rewrites `key`'s value in place; used by the bool checkbox toggle.
