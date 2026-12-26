@@ -2231,3 +2231,32 @@ async fn the_next_size_command_starts_afresh(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+async fn first_save_with_the_same_name_in_two_panes(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    for (key, result) in [("enter", "new: airship"), ("secondary-enter", "airship")] {
+        assert_eq!(ask(&desk, "airship", cx), [result]);
+        press(key, cx);
+        wait(500, cx);
+        if key == "enter" {
+            cx.simulate_input("It floats.");
+        }
+    }
+    let note = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).expect("the note")
+    });
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), "It floats.");
+    cx.dispatch_action(workspace::CloseActiveItem::default());
+    wait(500, cx);
+    assert!(!cx.has_pending_prompt());
+    cx.dispatch_action(workspace::CloseActiveItem::default());
+    wait(500, cx);
+    assert!(!cx.has_pending_prompt());
+    let made = Path::new(path!("/course/airship.md"));
+    assert_eq!(
+        desk.file_system.load(made).await.unwrap().trim_end(),
+        "It floats."
+    );
+}
