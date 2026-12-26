@@ -1204,6 +1204,13 @@ impl Bench<'_> {
                 })
             })
             .collect::<Vec<_>>();
+        // A single label also has to fit. In two lines it would still be the only one on
+        // the first line, with its words running past both ends of the slot.
+        let gaps = self.room.gap * (labels.len() - 1) as f32;
+        let width = labels.iter().map(|&label| natural[label]).sum::<f32>() + gaps;
+        if width > self.room.edges.1 - self.room.edges.0 {
+            return None;
+        }
         let bench = Bench {
             natural: &natural,
             room: Room {
@@ -1214,8 +1221,7 @@ impl Bench<'_> {
             flat: Some(has_value),
             ..*self
         };
-        let side = bench.lay(labels, is_above, window, cx);
-        (!side.has_two_lines).then_some(side)
+        Some(bench.lay(labels, is_above, window, cx))
     }
 
     /// What steps aside for these names, side by side with them: only what a name, its hairline or

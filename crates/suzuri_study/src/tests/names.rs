@@ -1108,3 +1108,21 @@ async fn the_lines_of_a_term_stay_apart_when_its_last_sign_also_stands_alone(
     desk.assert_lines_are_clear(0, "inside a term");
     desk.look_away();
 }
+
+/// A single name cannot share a line with its value if that line runs off the page.
+#[gpui::test]
+async fn a_wide_name_at_the_top_has_room_for_its_words(cx: &mut TestAppContext) {
+    let note = "## A cut\n\nThe wall holds up the board:\n\n$$\nR = \\frac{q}{2}\n$$\n";
+    let names = r#"{"study":1,"list":["R  reaction",
+        "q  load on the board between the two supports including the weight of the board itself and everything that lies on it  value: $3$ kN"],"rows":[]}"#;
+    let mut desk = Desk::open(cx, note, Some(names)).await;
+    desk.set_like_a_book(true);
+    desk.cx.simulate_resize(size(px(700.), px(900.)));
+    desk.wait(300);
+    desk.look_at(0);
+    let labels = desk.named_at();
+    assert_eq!(labels.len(), 2);
+    assert!(labels[1].size.height > px(40.), "{labels:?}");
+    assert!(labels[1].bottom() < px(900.));
+    desk.look_away();
+}
