@@ -89,7 +89,11 @@ fn is_quiet(editor: &Editor, cx: &Context<Editor>) -> bool {
     let Some(edit) = Edit::since(read, &now) else {
         return false;
     };
-    if !edit.changes_only_words(read, &now) {
+    // The pinned wording comes from the question itself, even in a plain paragraph.
+    if addon.question_strip.questions.iter().any(|question| {
+        question.source.start <= edit.old.start && edit.old.start <= question.source.end
+    }) || !edit.changes_only_words(read, &now)
+    {
         return false;
     }
     let snapshot = multibuffer.snapshot(cx);

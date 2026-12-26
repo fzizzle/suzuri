@@ -2200,3 +2200,23 @@ fn test_top_exercise_stops_after_a_flat_solution_and_check() {
     assert!(question_for(text, &found, "Check it.").is_some());
     assert_eq!(question_for(text, &found, "Conduction."), None);
 }
+
+#[gpui::test]
+async fn test_a_pin_follows_an_edit_to_what_is_asked_before_the_timer(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise().replace('ˇ', "").replace("force.", "forceˇ."));
+    draw_frame(&mut cx);
+    cx.cx.simulate_input("s");
+    cx.executor().run_until_parked();
+    strip_after_scrolling_to(40., &mut cx).expect("a question");
+    let drawn = cx.update_editor(|editor, _, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .question_strip
+            .drawn
+            .clone()
+    });
+    assert_eq!(drawn.as_deref(), Some("Find the forces."));
+}
