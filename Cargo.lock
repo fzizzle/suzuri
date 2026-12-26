@@ -13230,6 +13230,7 @@ dependencies = [
  "futures 0.3.34",
  "fuzzy",
  "gpui",
+ "language",
  "menu",
  "picker",
  "project",

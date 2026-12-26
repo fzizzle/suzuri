@@ -401,6 +401,8 @@ impl fmt::Debug for Event {
 // SUZURI: What puts both versions of a note on its page. The crate that does it depends on this
 // one, so it tells every pane of a window.
 pub trait KeepsBoth {
+    fn deleted_elsewhere(&self, item: &dyn ItemHandle, cx: &App) -> bool;
+
     fn can_keep_both(&self, item: &dyn ItemHandle, cx: &App) -> bool;
 
     /// Resolves to whether both are in the file.
@@ -1942,7 +1944,11 @@ impl Pane {
                 continue;
             }
 
-            if let Some(true) = self.items.get(index).map(|item| item.is_dirty(cx)) {
+            if self
+                .items
+                .get(index)
+                .is_some_and(|item| item.is_dirty(cx) || self.deleted_elsewhere(item.as_ref(), cx))
+            {
                 continue;
             }
 
@@ -1961,6 +1967,13 @@ impl Pane {
             .iter()
             .rev()
             .for_each(|&index| self._remove_item(index, false, false, None, window, cx));
+    }
+
+    // SUZURI: The last tab may have the only copy of a clean note.
+    fn deleted_elsewhere(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        self.keeps_both
+            .as_ref()
+            .is_some_and(|keeper| keeper.deleted_elsewhere(item, cx))
     }
 
     // Usually when you close an item that has unsaved changes, we prompt you to
@@ -2059,7 +2072,8 @@ impl Pane {
                     .collect::<Vec<_>>()
             })?;
 
-            if save_intent == SaveIntent::Close && dirty_items.len() > 1 {
+            let closing_tabs = save_intent == SaveIntent::Close;
+            if closing_tabs && dirty_items.len() > 1 {
                 let answer = pane.update_in(cx, |_, window, cx| {
                     let detail = Self::file_names_for_prompt(&mut dirty_items.iter(), cx);
                     window.prompt(
@@ -2082,10 +2096,25 @@ impl Pane {
                 let mut should_close = true;
                 let mut should_save = true;
                 let mut discard_after_error = false;
-                if save_intent == SaveIntent::Close {
+                let mut item_intent = save_intent;
+                if closing_tabs {
                     workspace.update(cx, |workspace, cx| {
-                        if Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx) {
-                            should_save = false;
+                        let item = item_to_close.as_ref();
+                        // SUZURI: A clean page with no file was not in the list of
+                        // changes above. Ask about it on the last tab only.
+                        if !item.is_dirty(cx)
+                            && workspace
+                                .pane_for(item)
+                                .is_some_and(|pane| pane.read(cx).deleted_elsewhere(item, cx))
+                        {
+                            item_intent = SaveIntent::Close;
+                            let buffer = item.read_only_toggle_buffer(cx);
+                            should_save = !workspace.items(cx).any(|other| {
+                                other.item_id() != item.item_id()
+                                    && other.read_only_toggle_buffer(cx) == buffer
+                            });
+                        } else if save_intent == SaveIntent::Close {
+                            should_save = !Self::skip_save_on_close(item, workspace, cx);
                         }
                     })?;
                 }
@@ -2104,7 +2133,7 @@ impl Pane {
                         project.clone(),
                         pane_handle,
                         &*item_to_close,
-                        save_intent,
+                        item_intent,
                         cx,
                     )
                     .await
@@ -2135,7 +2164,10 @@ impl Pane {
                                 return;
                             }
                         }
-                        if !should_save || discard_after_error {
+                        if !should_save
+                            || discard_after_error
+                            || pane.deleted_elsewhere(item_to_close.as_ref(), cx)
+                        {
                             item_to_close.give_up_unsaved(false, cx);
                         }
                         pane.remove_item(item_to_close.item_id(), false, true, window, cx);
@@ -2424,8 +2456,12 @@ impl Pane {
         let should_format = save_intent != SaveIntent::SaveWithoutFormat;
         let force_format = save_intent == SaveIntent::FormatAndSave;
 
-        if has_conflict && can_save {
-            if has_deleted_file && is_singleton {
+        // SUZURI: Ordinary deletion does not count as a conflict in a clean buffer.
+        let missing_note = !is_dirty
+            && save_intent == SaveIntent::Close
+            && pane.read_with(cx, |pane, cx| pane.deleted_elsewhere(item, cx));
+        if (has_conflict || missing_note) && can_save {
+            if (has_deleted_file || missing_note) && is_singleton {
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
                     window.prompt(
@@ -2438,10 +2474,18 @@ impl Pane {
                 })?;
                 match answer.await {
                     Ok(0) => {
+                        if missing_note {
+                            cx.update(|_, cx| item.look_at_files(cx))?.await;
+                            if !pane.read_with(cx, |pane, cx| {
+                                !item.is_dirty(cx) && pane.deleted_elsewhere(item, cx)
+                            }) {
+                                return Ok(false);
+                            }
+                        }
                         pane.update_in(cx, |_, window, cx| {
                             item.save(
                                 SaveOptions {
-                                    format: should_format,
+                                    format: should_format && !missing_note,
                                     force_format,
                                     autosave: false,
                                 },
@@ -2452,6 +2496,8 @@ impl Pane {
                         })?
                         .await?
                     }
+                    // The close loop checks the version once more after the question.
+                    Ok(1) if missing_note => return Ok(true),
                     Ok(1) => {
                         cx.update(|_window, cx| item.give_up_unsaved(false, cx))?; // SUZURI
                         pane.update_in(cx, |pane, window, cx| {

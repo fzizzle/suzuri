@@ -274,33 +274,117 @@ impl OpenPathDelegate {
         resolve_relative_path(path, &self.relative_to, self.path_style)
     }
 
-    /// SUZURI: Asks before a folder is made that nobody may have meant: `what?/is this` names one.
-    fn ask_for_folder(
+    // The listing can be older than the file we are about to replace.
+    fn path_is_dir(&self, path: &Path, cx: &App) -> Task<anyhow::Result<Option<bool>>> {
+        match &self.lister {
+            DirectoryLister::Project(project) => project
+                .read(cx)
+                .host_path_is_dir(path, cx)
+                .unwrap_or_else(|| Task::ready(Err(anyhow::anyhow!("Cannot check this path.")))),
+            DirectoryLister::Local(_, fs) => {
+                let fs = fs.clone();
+                let path = path.to_path_buf();
+                cx.background_spawn(async move {
+                    Ok(fs.metadata(&path).await?.map(|entry| entry.is_dir))
+                })
+            }
+        }
+    }
+
+    fn confirm_name(
         &mut self,
+        path: PathBuf,
+        open_in_new_window: bool,
         folder: &str,
-        chosen: OpenPathPromptResult,
+        missing: bool,
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
         self.should_dismiss = false;
-        let folder = folder.trim_end_matches(self.path_style.separators_ch());
-        let answer = window.prompt(
-            gpui::PromptLevel::Warning,
-            &format!("There is no folder “{folder}”. Make it?"),
-            None,
-            &["Make it", "Cancel"],
-            cx,
-        );
+        let folder = if folder.is_empty() {
+            self.relative_to.display().to_string()
+        } else {
+            folder
+                .trim_end_matches(self.path_style.separators_ch())
+                .to_string()
+        };
+        let ask = move |window: &mut Window, cx: &mut App| {
+            window.prompt(
+                gpui::PromptLevel::Warning,
+                &format!("There is no folder “{folder}”. Make it?"),
+                None,
+                &["Make it", "Cancel"],
+                cx,
+            )
+        };
+        let make_folder = missing.then(|| ask(window, cx));
+        let parent = self
+            .path_style
+            .parent(&path)
+            .filter(|_| !missing)
+            .map(|path| self.path_is_dir(path, cx));
+        let cancelled = self.cancel_flag.clone();
         self.replace_prompt = cx.spawn_in(window, async move |picker, cx| {
-            let answer = answer.await.ok();
+            let agreed = async {
+                // A folder that was listed while typing may have gone away since.
+                let question = match make_folder {
+                    Some(question) => Some(question),
+                    None => match parent?.await.ok()? {
+                        Some(true) => None,
+                        Some(false) => return None,
+                        None if cancelled.load(atomic::Ordering::Acquire) => return None,
+                        None => Some(cx.update(ask).ok()?),
+                    },
+                };
+                if let Some(question) = question
+                    && question.await.ok()? != 0
+                {
+                    return None;
+                }
+                // A sync can put a file back even while the folder question is open.
+                let check = picker
+                    .update(cx, |picker, cx| picker.delegate.path_is_dir(&path, cx))
+                    .ok()?;
+                let state = check.await.ok()?;
+                if cancelled.load(atomic::Ordering::Acquire) {
+                    return None;
+                }
+                match state {
+                    Some(true) => return None,
+                    Some(false) => {
+                        let answer = cx
+                            .update(|window, cx| {
+                                let question =
+                                    format!("{path:?} already exists. Do you want to replace it?");
+                                window.prompt(
+                                    gpui::PromptLevel::Critical,
+                                    &question,
+                                    Some("This replaces the contents of the file."),
+                                    &["Replace", "Cancel"],
+                                    cx,
+                                )
+                            })
+                            .ok()?;
+                        if answer.await.ok()? != 0 {
+                            return None;
+                        }
+                    }
+                    None => {}
+                }
+                Some(())
+            }
+            .await;
             picker
                 .update(cx, |picker, cx| {
                     picker.delegate.should_dismiss = true;
-                    if answer != Some(0) {
+                    if agreed.is_none() || cancelled.load(atomic::Ordering::Acquire) {
                         return;
                     }
                     if let Some(on_confirm) = picker.delegate.on_confirm.take() {
-                        on_confirm(Some(chosen));
+                        on_confirm(Some(OpenPathPromptResult {
+                            paths: vec![path],
+                            open_in_new_window,
+                        }));
                     }
                     cx.emit(gpui::DismissEvent);
                 })
@@ -981,50 +1065,16 @@ impl PickerDelegate for OpenPathDelegate {
                             let parent_path = self.lister.resolve_tilde(&resolved_parent, cx);
                             PathBuf::from(format!("{parent_path}{}", user_input.file.string))
                         };
-                    if user_input.exists {
-                        self.should_dismiss = false;
-                        let answer = window.prompt(
-                            gpui::PromptLevel::Critical,
-                            &format!("{prompted_path:?} already exists. Do you want to replace it?"),
-                            Some(
-                                "A file or folder with the same name already exists. Replacing it will overwrite its current contents.",
-                            ),
-                            &["Replace", "Cancel"],
-                            cx
-                        );
-                        self.replace_prompt = cx.spawn_in(window, async move |picker, cx| {
-                            let answer = answer.await.ok();
-                            picker
-                                .update(cx, |picker, cx| {
-                                    picker.delegate.should_dismiss = true;
-                                    if answer != Some(0) {
-                                        return;
-                                    }
-                                    if let Some(on_confirm) = picker.delegate.on_confirm.take() {
-                                        on_confirm(Some(OpenPathPromptResult {
-                                            paths: vec![prompted_path],
-                                            open_in_new_window,
-                                        }));
-                                    }
-                                    cx.emit(gpui::DismissEvent);
-                                })
-                                .ok();
-                        });
-                        return;
-                    } else if *is_folder_missing {
-                        let chosen = OpenPathPromptResult {
-                            paths: vec![prompted_path],
-                            open_in_new_window,
-                        };
-                        let folder = parent_path.clone();
-                        self.ask_for_folder(&folder, chosen, window, cx);
-                        return;
-                    } else if let Some(on_confirm) = self.on_confirm.take() {
-                        on_confirm(Some(OpenPathPromptResult {
-                            paths: vec![prompted_path],
-                            open_in_new_window,
-                        }));
-                    }
+                    let folder = parent_path.clone();
+                    self.confirm_name(
+                        prompted_path,
+                        open_in_new_window,
+                        &folder,
+                        *is_folder_missing,
+                        window,
+                        cx,
+                    );
+                    return;
                 }
             },
         }
