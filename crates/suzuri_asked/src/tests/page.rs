@@ -1270,3 +1270,34 @@ async fn a_kept_answer_stays_beside_its_row_when_the_sheet_is_laid(cx: &mut Test
     desk.keys("f7");
     assert_eq!(kept(&desk), 1);
 }
+
+/// Only what is being typed would be lost.
+#[gpui::test]
+async fn an_answer_that_is_read_holds_no_key_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    let read = if cfg!(target_os = "macos") {
+        "cmd-e"
+    } else {
+        "ctrl-e"
+    };
+    let note = desk.note.clone();
+    let is_reading = |desk: &Desk| {
+        note.read_with(desk.cx, |note, _| {
+            markdown_live_preview::reading::is_reading(note)
+        })
+    };
+    for keys in ["?", "? enter", "? J enter"] {
+        desk.click(formula.center());
+        desk.keys(keys);
+        assert!(desk.is_asking() && is_reading(&desk), "{keys}");
+        desk.keys(read);
+        assert!(!is_reading(&desk), "{keys}");
+        desk.keys(read);
+        assert!(is_reading(&desk), "{keys}");
+    }
+    desk.click(formula.center());
+    desk.keys("? J");
+    desk.keys(read);
+    assert!(desk.is_asking() && is_reading(&desk));
+}

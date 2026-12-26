@@ -1981,7 +1981,7 @@ impl Question {
     }
 
     /// Whether the reader is writing what to ask about.
-    fn is_typed(&self) -> bool {
+    pub(crate) fn is_typed(&self) -> bool {
         self.stage == Stage::Asking && !self.typed.is_empty()
     }
 

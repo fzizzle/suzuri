@@ -579,7 +579,7 @@ async fn study_keys_type_on_the_paper_in_reading(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn study_keys_keep_the_attempt(cx: &mut TestAppContext) {
+async fn closing_the_note_keeps_the_attempt(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     desk.cx.dispatch_action(ToggleReadingMode);
     desk.rest();
@@ -593,12 +593,36 @@ async fn study_keys_keep_the_attempt(cx: &mut TestAppContext) {
             cx.clear_key_bindings();
             cx.bind_keys(keys);
         });
-        let keys = if system == "macos" {
-            "cmd-e cmd-n cmd-w ctrl-tab f9 cmd-p"
-        } else {
-            "ctrl-e ctrl-n ctrl-w ctrl-tab f9 ctrl-p"
-        };
-        desk.press(keys);
+        // Closing the note would throw the attempt away.
+        let close = if system == "macos" { "cmd-w" } else { "ctrl-w" };
+        desk.press(close);
         assert_eq!(desk.typed().as_deref(), Some("ab"), "{system}");
+        desk.press("c");
+        assert_eq!(desk.typed().as_deref(), Some("abc"), "{system}");
+        desk.press("backspace");
+    }
+}
+
+/// What was typed on the paper is there again, so going somewhere else loses nothing.
+#[gpui::test]
+async fn a_worked_line_lets_the_page_be_written(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let read = if cfg!(target_os = "macos") {
+        "cmd-e"
+    } else {
+        "ctrl-e"
+    };
+    desk.press("f7");
+    desk.type_line("w = g");
+    let editor = desk.editor.clone();
+    let is_reading = |desk: &Desk| {
+        editor.read_with(desk.cx, |editor, _| {
+            markdown_live_preview::reading::is_reading(editor)
+        })
+    };
+    for is_read in [true, false] {
+        desk.press(read);
+        assert_eq!(is_reading(&desk), is_read);
+        assert_eq!(desk.typed().as_deref(), Some("w = g"));
     }
 }

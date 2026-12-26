@@ -2006,9 +2006,10 @@
       "f9": "stand::TheStand",
     },
   },
-  // Keep the draft in its field until the reader confirms or cancels it.
+  // Words that would be lost keep their field until the reader confirms or cancels it. A question
+  // and the line count only while something is typed in them.
   {
-    "context": "StudyDraft || (StudyDraft > Editor) || SuzuriAsked || WorkedLine || (WorkedLine > Editor) || (TheLine > Editor)",
+    "context": "StudyDraft || (StudyDraft > Editor) || (TheLine > Editor)",
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-e": null,
@@ -2020,10 +2021,18 @@
     },
   },
   {
-    "context": "StudyDraft || (StudyDraft > Editor) || SuzuriAsked || WorkedLine || (WorkedLine > Editor)",
+    "context": "StudyDraft || (StudyDraft > Editor)",
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-p": null,
+    },
+  },
+  // A worked line is there again after anything but closing its note.
+  {
+    "context": "WorkedLine || (WorkedLine > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-w": null,
     },
   },
   // The note's question key is punctuation in a worked line.

@@ -26,6 +26,8 @@ use crate::{
 pub(crate) const KEY_CONTEXT: &str = "SuzuriAsked";
 /// With an answer there, where a chat about it can be opened.
 const ANSWERED_CONTEXT: &str = "SuzuriAsked asked_answered";
+/// Something is typed that would be lost.
+const TYPED_CONTEXT: &str = "SuzuriAsked StudyDraft";
 
 /// From the column to what stands beside it.
 const BESIDE: Pixels = px(34.);
@@ -478,8 +480,11 @@ impl NoteAsked {
             return this;
         }
         let (focus, note) = (self.focus.clone(), cx.entity());
+        let is_typed = self.question.as_ref().is_some_and(Question::is_typed);
         let context = if self.is_chat_near(cx) {
             ANSWERED_CONTEXT
+        } else if is_typed {
+            TYPED_CONTEXT
         } else {
             KEY_CONTEXT
         };
