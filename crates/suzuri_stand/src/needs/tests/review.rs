@@ -370,3 +370,27 @@ fn a_new_section_can_use_the_same_letter_for_another_result() {
     let rows = side(note);
     assert!(!rows[1].contains("85"), "{rows:?}");
 }
+
+#[test]
+fn a_warning_can_name_the_result_in_the_heading_of_a_table() {
+    let note = "## Question\n\nFind the speed.\n\n### Step 1: Calculate\n\n> [!warning] Check\n>\n> | $v$ (m/s) | Unit |\n> | --- | --- |\n> | 10 | m/s |\n\n$$\nv = 10\n$$";
+    assert!(exercises(note)[0].steps[0].clue.is_none());
+}
+
+#[test]
+fn inserting_numbers_uses_the_product_already_found() {
+    let note = "## Given\n\nTake $F=21$ N, $L=15$ mm, $E=40$ MPa and $A=11$ mm².\n\n\
+                ## Solution\n\n### Step 1: Law\n\n$$\nu = \\frac{F L}{E A}\n$$\n\n\
+                ### Step 2: Stiffness\n\n$$\nE A = 440\\,\\mathrm{N}\n$$\n\n\
+                ### Step 3: Insert numbers\n\n$$\nu = \\frac{21 \\cdot 15}{440} = 0.716\n$$";
+    let rows = side(note);
+    let insert = &rows[2];
+    assert!(
+        insert.contains("440")
+            && insert.contains("21")
+            && insert.contains("15")
+            && !insert.contains("40$")
+            && !insert.contains("11$"),
+        "{rows:?}"
+    );
+}
