@@ -5528,6 +5528,7 @@ fn embed_block_sources(editor: &Entity<Editor>, cx: &mut gpui::VisualTestContext
             .map(|state| match state {
                 EmbedState::Loading => "loading".into(),
                 EmbedState::Missing | EmbedState::MissingSection => "missing".into(),
+                EmbedState::Covered { .. } => "covered".into(),
                 EmbedState::Recursive { .. } => "recursive".into(),
                 EmbedState::Ready { body, .. } | EmbedState::OwnSection { body } => {
                     body.to_string()
@@ -11264,4 +11265,40 @@ async fn test_a_formula_in_the_text_of_a_link_is_drawn(cx: &mut TestAppContext) 
             Some(LinkDestination::Markdown("other.md".into()))
         ]
     );
+}
+
+#[gpui::test]
+async fn an_existing_embed_waits_while_the_answer_is_covered(cx: &mut TestAppContext) {
+    let (host, _, cx) = markdown_vault_test_context(
+        cx,
+        &[
+            ("Host.md", "Here.\n\n![[Rod]]\n"),
+            ("Rod.md", "# Rod\n\nThe walrus is the answer.\n"),
+        ],
+        "Host.md",
+    )
+    .await;
+    assert!(embed_block_sources(&host, cx)[0].contains("walrus"));
+    let project = host.read_with(cx, |editor, _| editor.project().expect("project").clone());
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer("/vault/Rod.md", cx)
+        })
+        .await
+        .expect("rod");
+    let mut app = cx.cx.clone();
+    let (rod, other) =
+        app.add_window_view(|window, cx| Editor::for_buffer(buffer, Some(project), window, cx));
+    other.run_until_parked();
+    rod.update_in(other, |editor, window, cx| {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        let start = text.anchor_before(MultiBufferOffset(0));
+        lay_sheet(editor, start, window, cx);
+        assert!(sheet_is_laid(editor));
+    });
+    cx.run_until_parked();
+    assert!(!embed_block_sources(&host, cx).join("").contains("walrus"));
+    rod.update_in(other, |editor, window, cx| lift_sheet(editor, window, cx));
+    cx.run_until_parked();
+    assert!(embed_block_sources(&host, cx)[0].contains("walrus"));
 }

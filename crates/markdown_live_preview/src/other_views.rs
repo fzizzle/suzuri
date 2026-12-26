@@ -11,15 +11,59 @@ pub(crate) struct OtherViews {
 
 /// Only the covers a view laid itself. A borrowed cover must never be passed back to its owner.
 #[derive(Default)]
-struct Covers(HashMap<WeakEntity<Editor>, Cover>);
+pub struct NoteCovers(HashMap<WeakEntity<Editor>, Cover>);
 
-impl gpui::Global for Covers {}
+impl gpui::Global for NoteCovers {}
 
 #[derive(PartialEq)]
 struct Cover {
+    buffer: gpui::EntityId,
     ranges: Vec<Range<Anchor>>,
     edits: usize,
     path: Option<PathBuf>,
+}
+
+/// A preview or a quoted passage can include anything in the note, even a hidden answer.
+pub fn note_is_covered(editor: &Editor, cx: &App) -> bool {
+    if sheet::is_laid(editor) || page_layer::is_partly_off_page(editor) {
+        return true;
+    }
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return false;
+    };
+    buffer_is_covered(&buffer, editor.project(), cx)
+}
+
+fn buffer_is_covered(buffer: &Entity<Buffer>, project: Option<&Entity<Project>>, cx: &App) -> bool {
+    let Some(covers) = cx
+        .try_global::<NoteCovers>()
+        .filter(|covers| !covers.0.is_empty())
+    else {
+        return false;
+    };
+    if covers
+        .0
+        .values()
+        .any(|cover| cover.buffer == buffer.entity_id())
+    {
+        return true;
+    }
+    let file = buffer.read(cx).file().and_then(|file| file.as_local());
+    file.is_some_and(|file| path_is_covered(&file.abs_path(cx), project, cx))
+}
+
+pub(crate) fn path_is_covered(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> bool {
+    let Some(covers) = cx
+        .try_global::<NoteCovers>()
+        .filter(|covers| !covers.0.is_empty())
+    else {
+        return false;
+    };
+    let path = note_path(path, project, cx);
+    covers
+        .0
+        .values()
+        .any(|cover| cover.path.as_ref() == Some(&path))
 }
 
 impl OtherViews {
@@ -34,10 +78,10 @@ impl OtherViews {
 
 fn forget(view: &WeakEntity<Editor>, cx: &mut App) {
     if cx
-        .try_global::<Covers>()
+        .try_global::<NoteCovers>()
         .is_some_and(|covers| covers.0.contains_key(view))
     {
-        cx.global_mut::<Covers>().0.remove(view);
+        cx.global_mut::<NoteCovers>().0.remove(view);
     }
 }
 
@@ -46,7 +90,7 @@ fn forget(view: &WeakEntity<Editor>, cx: &mut App) {
 fn tell_others(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let this = cx.weak_entity();
     let ranges = page_layer::ranges_kept_by_layers(editor);
-    if ranges.is_empty() {
+    if ranges.is_empty() && !sheet::is_laid(editor) {
         forget(&this, cx);
         return;
     }
@@ -73,17 +117,21 @@ fn tell_others(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
             return;
         }
     }
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return;
+    };
     let cover = Cover {
+        buffer: buffer.entity_id(),
         ranges,
         edits: editor.buffer().read(cx).read(cx).edit_count(),
         path: path(editor, cx),
     };
     if cx
-        .try_global::<Covers>()
+        .try_global::<NoteCovers>()
         .and_then(|covers| covers.0.get(&this))
         != Some(&cover)
     {
-        cx.default_global::<Covers>().0.insert(this, cover);
+        cx.default_global::<NoteCovers>().0.insert(this, cover);
     }
 }
 
@@ -106,7 +154,7 @@ pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Con
         addon.enabled_override = Some(true);
     }
 
-    cx.observe_global_in::<Covers>(window, follow).detach();
+    cx.observe_global_in::<NoteCovers>(window, follow).detach();
     cx.observe_in(&this, window, |editor, _, window, cx| {
         tell_others(editor, window, cx);
     })
@@ -139,14 +187,14 @@ pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Con
 }
 
 fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(covers) = cx.try_global::<Covers>() else {
+    let Some(covers) = cx.try_global::<NoteCovers>() else {
         return;
     };
     let this = cx.entity_id();
     let mut others = covers
         .0
         .iter()
-        .filter(|(view, _)| view.entity_id() != this)
+        .filter(|(view, cover)| view.entity_id() != this && !cover.ranges.is_empty())
         .filter_map(|(view, cover)| Some((view.upgrade()?, cover)))
         .filter(|(view, _)| is_same_note(editor, view.read(cx), cx))
         .peekable();
