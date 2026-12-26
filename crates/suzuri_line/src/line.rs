@@ -154,6 +154,8 @@ pub struct TheLine {
     workspace: WeakEntity<Workspace>,
     fs: Arc<dyn Fs>,
     page: Option<OpenPage>,
+    /// What had the keys, if it was a pane at the side, such as the chat.
+    side: Option<FocusHandle>,
     /// The file that is open, a note or not.
     here: Option<Arc<Path>>,
     input: Entity<Editor>,
@@ -252,8 +254,15 @@ pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let reader = reader_of(workspace.project(), cx);
     let fs = workspace.app_state().fs.clone();
     let weak_workspace = cx.weak_entity();
+    let is_at_side = workspace.all_docks().into_iter().any(|dock| {
+        let panel = dock.read(cx).visible_panel();
+        panel.is_some_and(|panel| panel.panel_focus_handle(cx).contains_focused(window, cx))
+    });
+    let side = window.focused(cx).filter(|_| is_at_side);
     workspace.toggle_modal(window, cx, |window, cx| {
-        TheLine::new(weak_workspace, note, here, reader, fs, window, cx)
+        let mut line = TheLine::new(weak_workspace, note, here, reader, fs, window, cx);
+        line.side = side;
+        line
     });
 }
 
@@ -308,6 +317,7 @@ impl TheLine {
         let mut this = Self {
             workspace,
             fs,
+            side: None,
             here,
             input,
             reader,
@@ -908,6 +918,10 @@ impl TheLine {
     fn cancel(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.take_back(window, cx);
         self.leave(window, cx);
+        // Nothing was chosen, so what is typed next is for whoever had the keys.
+        if let Some(side) = &self.side {
+            side.focus(window, cx);
+        }
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {

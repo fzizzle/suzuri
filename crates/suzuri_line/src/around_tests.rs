@@ -4,6 +4,10 @@ use markdown_live_preview::note_editors;
 
 use super::*;
 
+fn focused_is(note: &Entity<Editor>, cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| note.focus_handle(cx).is_focused(window))
+}
+
 /// The views of the note at `path` that show all of it.
 fn open_views(path: &str, cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| {
@@ -84,6 +88,22 @@ async fn test_a_covered_note_gets_no_open_view(cx: &mut TestAppContext) {
         }
     }
     assert!(faults.is_empty(), "{faults:#?}");
+}
+
+#[gpui::test]
+async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let chat = add_chat(&desk, cx);
+    wait(300, cx);
+    cx.dispatch_action(assistant::FocusAgent);
+    wait(400, cx);
+    ask(&desk, "flux", cx);
+    press("escape", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_none());
+    assert!(!focused_is(&note, cx));
+    cx.update(|window, cx| assert!(chat.focus_handle(cx).contains_focused(window, cx)));
 }
 
 #[gpui::test]
