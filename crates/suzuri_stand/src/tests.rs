@@ -1698,7 +1698,7 @@ async fn the_mouse_menu_on_the_stand(cx: &mut TestAppContext) {
     let at = cx.debug_bounds("stand").expect("page").center();
     for (name, expected) in [
         ("MENU_ITEM-Clue", 1),
-        ("MENU_ITEM-On", 2),
+        ("MENU_ITEM-Next", 2),
         ("MENU_ITEM-Back", 1),
     ] {
         right_click(at, cx);

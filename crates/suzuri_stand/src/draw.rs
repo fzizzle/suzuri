@@ -724,7 +724,7 @@ impl Stand {
             ui::ContextMenu::build(window, cx, |menu, _, _| {
                 let previous = stand.clone();
                 let show = stand.clone();
-                menu.entry("On", None, on.clone())
+                menu.entry("Next", None, on.clone())
                     .when(back, |menu| {
                         menu.entry("Back", None, move |_, cx| {
                             previous.update(cx, |stand, cx| stand.go_back(cx)).ok();

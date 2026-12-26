@@ -3535,7 +3535,7 @@ async fn the_mouse_turns_the_exam_page_and_its_menu_asks_before_ending(cx: &mut 
     assert!(page(&note, cx).contains("flies"));
     right_click(at, cx);
     assert!(!is_drawn("MENU_ITEM-Back", cx));
-    click_words("MENU_ITEM-On", cx);
+    click_words("MENU_ITEM-Next", cx);
     assert!(page(&note, cx).contains("comes"));
     right_click(at, cx);
     click_words("MENU_ITEM-End the exam…", cx);

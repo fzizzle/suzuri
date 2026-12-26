@@ -1757,7 +1757,7 @@ impl ExamLayer {
         };
         let menu = ui::right_click_menu("exam-menu").menu(move |window, cx| {
             ui::ContextMenu::build(window, cx, |menu, _, _| {
-                menu.when(can_go_on, |menu| menu.entry("On", None, on.clone()))
+                menu.when(can_go_on, |menu| menu.entry("Next", None, on.clone()))
                     .when(can_go_back, |menu| menu.entry("Back", None, back.clone()))
                     .entry(leave, None, close.clone())
             })
