@@ -6836,13 +6836,11 @@ fn start_cell_edit(
         ));
     });
 
-    let next_cell = all_cells
-        .iter()
-        .position(|candidate| {
-            candidate.start.to_offset(&snapshot) == start
-                && candidate.end.to_offset(&snapshot) == end
-        })
-        .and_then(|index| all_cells.get(index + 1).cloned());
+    let place = all_cells.iter().position(|candidate| {
+        candidate.start.to_offset(&snapshot) == start && candidate.end.to_offset(&snapshot) == end
+    });
+    let next_cell = place.and_then(|index| all_cells.get(index + 1).cloned());
+    let previous_cell = place.and_then(|index| all_cells.get(index.checked_sub(1)?).cloned());
 
     cell_editor.update(cx, |editor, _| {
         let weak = weak_editor.clone();
@@ -6858,20 +6856,13 @@ fn start_cell_edit(
         let weak = weak_editor.clone();
         subscriptions.push(
             editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
-                let next = next_cell.clone();
-                weak.update(cx, |editor, cx| {
-                    commit_active_cell(editor, cx);
-                })
-                .log_err();
-                match next {
-                    Some(next) => start_cell_edit(weak.clone(), next, None, window, cx),
-                    None => {
-                        weak.update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
-                            .log_err();
-                    }
-                }
+                go_to_cell(&weak, next_cell.clone(), window, cx);
             }),
         );
+        let weak = weak_editor.clone();
+        subscriptions.push(editor.register_action::<editor::actions::Backtab>(
+            move |_, window, cx| go_to_cell(&weak, previous_cell.clone(), window, cx),
+        ));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
@@ -6903,6 +6894,26 @@ fn start_cell_edit(
         }
         cx.notify();
     });
+}
+
+/// Goes on from the cell that is written in, or back to the note where there is no other.
+fn go_to_cell(
+    weak_editor: &WeakEntity<Editor>,
+    cell: Option<Range<Anchor>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    weak_editor
+        .update(cx, |editor, cx| commit_active_cell(editor, cx))
+        .log_err();
+    match cell {
+        Some(cell) => start_cell_edit(weak_editor.clone(), cell, None, window, cx),
+        None => {
+            weak_editor
+                .update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
+                .log_err();
+        }
+    }
 }
 
 fn active_cell_editor(editor: &Editor) -> Option<Entity<Editor>> {
