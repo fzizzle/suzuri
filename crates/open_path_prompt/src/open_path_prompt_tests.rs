@@ -1,10 +1,13 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic},
 };
 
 use fuzzy::{StringMatch, StringMatchCandidate};
-use gpui::{AppContext, Entity, KeyBinding, PathPromptOptions, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext, Entity, KeyBinding, PathPromptOptions, TaskExt as _, TestAppContext,
+    VisualTestContext,
+};
 use picker::{Picker, PickerDelegate};
 use project::{DirectoryLister, DisableAiSettings, Project};
 use serde_json::json;
@@ -12,7 +15,7 @@ use settings::{Settings, SettingsStore};
 use util::{path, paths::PathStyle};
 use workspace::{
     AppState, MultiWorkspace, OpenOptions, OpenPathPromptMode, Workspace, item::test::TestItem,
-    prompt_for_open_path_and_open,
+    notifications::NotificationId, prompt_for_open_path_and_open,
 };
 
 use crate::{CandidateInfo, DirectoryState, OpenPathDelegate, OpenPathPrompt};
@@ -410,6 +413,8 @@ async fn test_create_confirmation_keeps_the_checked_destination(cx: &mut TestApp
             }));
             picker.delegate.confirm(false, window, cx);
         });
+        // The folders of Windows are not there for this file system.
+        cx.simulate_prompt_answer("Make it");
 
         assert_eq!(
             receiver.await.unwrap(),
@@ -444,6 +449,7 @@ async fn test_create_confirmation_of_relative_query_against_verbatim_base(cx: &m
         }));
         picker.delegate.confirm(false, window, cx);
     });
+    cx.simulate_prompt_answer("Make it");
 
     assert_eq!(
         receiver.await.unwrap(),
@@ -1208,4 +1214,139 @@ async fn test_relative_base_follows_remote_file_root_once_initialized(cx: &mut T
         collect_match_candidates(&picker, cx),
         vec![expected_separator, "a.txt", "b.txt"]
     );
+}
+
+/// A window with an unsaved page in it.
+async fn open_new_page<'a>(
+    folders: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Arc<AppState>, Entity<Workspace>, &'a mut VisualTestContext) {
+    let app_state = init_test(cx);
+    let fs = app_state.fs.as_fake();
+    fs.insert_tree(path!("/notes"), json!({ "L05.md": "old", "Lectures": {} }))
+        .await;
+    fs.insert_tree(path!("/elsewhere"), json!({})).await;
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |settings| {
+            settings.workspace.use_system_path_prompts = Some(false);
+        });
+    });
+    let folders = folders.iter().map(Path::new);
+    let project = Project::test(app_state.fs.clone(), folders, cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
+    workspace.update_in(cx, |workspace, window, cx| {
+        OpenPathPrompt::register_new_path(workspace, Some(window), cx)
+    });
+    new_page(&workspace, cx);
+    (app_state, workspace, cx)
+}
+
+fn new_page(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        editor::Editor::new_file(workspace, &workspace::NewFile, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.update_in(cx, |workspace, window, cx| {
+        let page = workspace.active_item_as::<editor::Editor>(cx).unwrap();
+        page.update(cx, |page, cx| page.insert("words", window, cx));
+    });
+}
+
+type SaveLine = Entity<Picker<OpenPathDelegate>>;
+
+fn save_line(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<SaveLine> {
+    workspace.read_with(cx, |workspace, cx| workspace.active_modal(cx))
+}
+
+/// Ctrl+S, all that is proposed taken away, `typed`, Enter.
+fn save_as(typed: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace
+            .save_active_item(workspace::SaveIntent::Save, window, cx)
+            .detach_and_log_err(cx);
+    });
+    cx.run_until_parked();
+    let line = save_line(workspace, cx).expect("the line asks for a name");
+    line.update_in(cx, |line, window, cx| line.set_query(typed, window, cx));
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+}
+
+fn is_told_outside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
+    let id = NotificationId::Named("saved-outside-the-open-folder".into());
+    workspace.update(cx, |workspace, cx| {
+        let is_told = workspace.notification_ids().contains(&id);
+        workspace.dismiss_notification(&id, cx);
+        is_told
+    })
+}
+
+/// Only `./` was taken from the folder that shows. Any other name was handed to the file system,
+/// which looked for it where Suzuri was started.
+#[gpui::test]
+async fn test_a_typed_name_is_saved_in_the_folder_that_shows(cx: &mut TestAppContext) {
+    let (app_state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    for (typed, saved) in [
+        ("Thermo.md", path!("/notes/Thermo.md")),
+        ("Lectures/L06.md", path!("/notes/Lectures/L06.md")),
+        ("./L07.md", path!("/notes/L07.md")),
+        (path!("/notes/L08.md"), path!("/notes/L08.md")),
+    ] {
+        save_as(typed, &workspace, cx);
+        assert!(save_line(&workspace, cx).is_none(), "{typed}");
+        let text = app_state.fs.load(Path::new(saved)).await;
+        assert_eq!(text.expect(typed).trim_end(), "words", "{typed}");
+        assert!(!is_told_outside(&workspace, cx), "{typed}");
+        new_page(&workspace, cx);
+    }
+
+    for (typed, saved) in [
+        (path!("/elsewhere/L09.md"), path!("/elsewhere/L09.md")),
+        ("../elsewhere/L10.md", path!("/elsewhere/L10.md")),
+    ] {
+        save_as(typed, &workspace, cx);
+        assert!(app_state.fs.is_file(Path::new(saved)).await, "{typed}");
+        assert!(is_told_outside(&workspace, cx), "{typed}");
+        new_page(&workspace, cx);
+    }
+}
+
+#[gpui::test]
+async fn test_a_folder_is_not_made_without_a_question(cx: &mut TestAppContext) {
+    let (app_state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    let folder = Path::new(path!("/notes/what?"));
+
+    save_as("what?/is this.md", &workspace, cx);
+    let (question, _) = cx.pending_prompt().expect("it is asked");
+    assert_eq!(question, "There is no folder “what?”. Make it?");
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!app_state.fs.is_dir(folder).await);
+    let line = save_line(&workspace, cx).expect("the name can be written again");
+    let typed = line.read_with(cx, |line, cx| line.query(cx));
+    assert_eq!(typed, "what?/is this.md");
+
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Make it");
+    cx.run_until_parked();
+    assert!(save_line(&workspace, cx).is_none());
+    assert!(app_state.fs.is_file(&folder.join("is this.md")).await);
+}
+
+/// The folder that Suzuri was started in shows nowhere.
+#[gpui::test]
+async fn test_without_a_folder_a_name_is_at_home(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_new_page(&[], cx).await;
+    workspace.read_with(cx, |workspace, cx| {
+        let project = workspace.project().clone();
+        let lister = DirectoryLister::Local(project, workspace.app_state().fs.clone());
+        for is_new in [true, false] {
+            let base = OpenPathPrompt::relative_to(workspace, &lister, is_new, cx);
+            assert_eq!(Some(base.directory), std::env::home_dir());
+        }
+    });
 }
