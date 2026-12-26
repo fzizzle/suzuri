@@ -1241,4 +1241,30 @@ mod tests {
             }
         }
     }
+
+    #[gpui::test]
+    async fn leaving_after_adding_to_the_end_of_an_offer_keeps_the_whole_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut cx = markdown_editor(cx).await;
+        for external in [false, true] {
+            let original = rows_after("a &= 1ˇ", "\n", &mut cx);
+            if external {
+                let at = cx.buffer_text().rfind('1').unwrap() + 1;
+                cx.update_buffer(|buffer, cx| {
+                    buffer.edit([(at..at, " + 2")], None, cx);
+                });
+            } else {
+                cx.dispatch_action(editor::actions::MoveRight);
+                cx.executor().run_until_parked();
+                write(" + 2", &mut cx);
+            }
+            cx.executor().run_until_parked();
+            let written = format!("{original} + 2");
+            assert_eq!(rows_now(&mut cx), written);
+            cx.dispatch_action(MoveUp);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), written, "external={external}");
+        }
+    }
 }

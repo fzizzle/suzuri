@@ -121,8 +121,10 @@ impl NextRow {
             .unwrap_or(row_above)
             .len();
         Some(Self {
+            // Appending to the offered text makes the whole row the reader's.
+            // Include insertions at its end when deciding whether to take it back.
             range: snapshot.anchor_after(MultiBufferOffset(start))
-                ..snapshot.anchor_before(MultiBufferOffset(start + written.len())),
+                ..snapshot.anchor_after(MultiBufferOffset(start + written.len())),
             emptied: format!("{}{}", &written[..signs.end], &written[end..]),
             own_start: snapshot.anchor_before(MultiBufferOffset(start + signs.end)),
             above: written[above..signs.start].to_string(),

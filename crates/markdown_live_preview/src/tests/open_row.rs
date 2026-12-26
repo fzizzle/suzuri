@@ -1591,3 +1591,33 @@ async fn several_cursors_keep_both_edits_in_a_formula(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn closing_a_drawn_row_keeps_what_was_appended_to_the_offer(cx: &mut TestAppContext) {
+    let source = note(DERIVATION);
+    let mut cx = open(&source, cx).await;
+    go_behind("c - 5", 0, &mut cx);
+    act(Newline, &mut cx);
+    let offered = text(&mut cx);
+    act(MoveRight, &mut cx);
+    let mut steps = vec![offered.clone()];
+    let mut appended = String::new();
+    for letter in " + 2".chars() {
+        write(&letter.to_string(), &mut cx);
+        appended.push(letter);
+        let written = offered.replace("c - 5\n", &format!("c - 5{appended}\n"));
+        assert_eq!(text(&mut cx), written);
+        steps.push(written);
+    }
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    assert_eq!(text(&mut cx), *steps.last().unwrap());
+    for expected in steps.iter().rev().skip(1) {
+        act(Undo, &mut cx);
+        assert_eq!(&text(&mut cx), expected);
+    }
+    for expected in steps.iter().skip(1) {
+        act(Redo, &mut cx);
+        assert_eq!(&text(&mut cx), expected);
+    }
+}
