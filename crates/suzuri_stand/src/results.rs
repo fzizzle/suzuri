@@ -5,61 +5,120 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser};
 
 use crate::{
-    needs::{is_boxed, rows_of},
+    statements::{Left, Statement, is_a_place, is_same_value, statements},
     steps::{Piece, PieceKind},
 };
 
-/// Between two statements of one row.
-pub(crate) const APART: [&str; 7] = [
-    r"\Rightarrow",
-    r"\Longrightarrow",
-    r"\Leftrightarrow",
-    r"\implies",
-    r"\iff",
-    r"\qquad",
-    r"\quad",
-];
-
-/// What a sign is found to be: `u` and `PL/EA`, without spaces and boxes.
+/// What a sign is found to be: `u` and `PL/EA`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Found {
-    sign: String,
-    value: String,
+    pub left: Left,
+    pub value: String,
 }
 
-/// What the worked part of a step ends with, and what it sets in a box.
+/// What the worked part of a step finds: of each thing it is about the last that it says, and
+/// what it sets in a box.
 pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
-    let formulas = worked.iter().filter_map(|piece| match &piece.kind {
-        PieceKind::Formula(latex) => Some(statements(latex)),
-        _ => None,
-    });
-    let mut formulas = formulas.collect::<Vec<_>>();
-    if formulas.is_empty() {
-        formulas = worked
+    let mut said = worked
+        .iter()
+        .filter_map(|piece| match &piece.kind {
+            PieceKind::Formula(latex) => Some(statements(latex)),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    if said.is_empty() {
+        said = worked
             .iter()
             .filter_map(|piece| match &piece.kind {
                 PieceKind::Text(text) => Some(text),
                 _ => None,
             })
             .flat_map(|text| inline_formulas(text))
-            .map(|(_, latex)| statements(&latex))
+            .flat_map(|(_, latex)| statements(&latex))
             .collect();
     }
-    let last = formulas.last().and_then(|rows| rows.last()).cloned();
-    let boxed = formulas.into_iter().flatten().filter(|(_, boxed)| *boxed);
-    let mut found = Vec::new();
-    for (parts, _) in boxed.chain(last) {
-        if let [sign, .., value] = parts.as_slice() {
-            let result = Found {
-                sign: sign.clone(),
-                value: value.clone(),
-            };
-            if !found.contains(&result) {
-                found.push(result);
-            }
+    let said = said.iter().filter_map(|statement| {
+        let (left, value) = statement.result()?;
+        let found = Found {
+            left: Left::new(left),
+            value: value.to_string(),
+        };
+        Some((found, statement.is_boxed))
+    });
+    let said = said.collect::<Vec<_>>();
+    let mut results = Vec::new();
+    for (index, (found, is_boxed)) in said.iter().enumerate() {
+        let is_last = !said[index + 1..]
+            .iter()
+            .any(|(other, _)| other.left.is(&found.left));
+        if (*is_boxed || is_last) && !results.contains(found) {
+            results.push(found.clone());
         }
     }
-    found
+    results
+}
+
+/// The things that a step says the value of anywhere under its first result, also in words.
+pub(crate) fn finds(worked: &[Piece]) -> Vec<Left> {
+    let mut finds = Vec::new();
+    for piece in worked {
+        match &piece.kind {
+            PieceKind::Formula(latex) => finds.extend(lefts(&statements(latex))),
+            PieceKind::Text(text) => finds.extend(
+                inline_formulas(text)
+                    .into_iter()
+                    .filter(|(range, _)| !is_a_place(&text[..range.start]))
+                    .flat_map(|(_, latex)| lefts(&statements(&latex))),
+            ),
+            PieceKind::Table(rows) => {
+                // What the columns are found for, and what the cells say themselves.
+                let head = rows.first().into_iter().flatten();
+                let head = head.flat_map(|cell| inline_formulas(cell));
+                finds.extend(head.map(|(_, latex)| Left::new(&latex)));
+                let cells = rows.iter().skip(1).flatten();
+                let cells = cells.flat_map(|cell| inline_formulas(cell));
+                finds.extend(cells.flat_map(|(_, latex)| lefts(&statements(&latex))));
+            }
+            _ => {}
+        }
+    }
+    finds
+}
+
+/// The signs that stand between two equals signs of a step: `F` in `N = F = 12`. That says their
+/// value too, if the step does not only put it in.
+pub(crate) fn passes(worked: &[Piece]) -> Vec<String> {
+    let formulas = worked.iter().filter_map(|piece| match &piece.kind {
+        PieceKind::Formula(latex) => Some(statements(latex)),
+        _ => None,
+    });
+    let sides = formulas.flatten().filter_map(|statement| {
+        let (_, sides) = statement.sides.split_last()?;
+        Some(sides.get(1..)?.to_vec())
+    });
+    let lefts = sides.flatten().map(|side| Left::new(&side));
+    lefts
+        .filter(|left| left.signs.len() == 1)
+        .flat_map(|left| left.signs)
+        .collect()
+}
+
+/// The sentence around a place in the text.
+pub(crate) fn sentence_at<'a>(text: &'a str, place: &Range<usize>) -> &'a str {
+    const ENDS: [&str; 4] = [". ", "? ", ".\n", "?\n"];
+    let before = &text[..place.start];
+    let starts = ENDS
+        .iter()
+        .filter_map(|end| Some(before.rfind(end)? + end.len()));
+    let after = &text[place.end..];
+    let ends = ENDS.iter().filter_map(|end| Some(after.find(end)? + 1));
+    &text[starts.max().unwrap_or(0)..place.end + ends.min().unwrap_or(after.len())]
+}
+
+fn lefts(statements: &[Statement]) -> Vec<Left> {
+    let said = statements.iter().filter_map(Statement::result);
+    said.map(|(left, _)| Left::new(left)).collect()
 }
 
 /// Whether a formula in this text says one of the results.
@@ -69,12 +128,19 @@ pub(crate) fn tells(markdown: &str, results: &[Found]) -> bool {
 }
 
 pub(crate) fn formula_tells(latex: &str, results: &[Found]) -> bool {
-    statements(latex).iter().any(|(parts, _)| {
-        parts.split_first().is_some_and(|(sign, values)| {
-            results
-                .iter()
-                .any(|result| result.sign == *sign && values.contains(&result.value))
-        })
+    results.iter().any(|result| says(latex, result))
+}
+
+/// Whether the formula says this very thing.
+pub(crate) fn says(latex: &str, result: &Found) -> bool {
+    statements(latex).iter().any(|statement| {
+        let Some((left, values)) = statement.sides.split_first() else {
+            return false;
+        };
+        values
+            .iter()
+            .any(|value| is_same_value(value, &result.value))
+            && Left::new(left).is(&result.left)
     })
 }
 
@@ -83,9 +149,9 @@ pub(crate) fn without_results(markdown: &str, results: &[Found]) -> String {
     let mut text = markdown.to_string();
     for (range, latex) in inline_formulas(markdown).into_iter().rev() {
         if formula_tells(&latex, results)
-            && let Some((sign, _)) = latex.split_once('=')
+            && let Some(statement) = statements(&latex).first()
         {
-            text.replace_range(range, &format!("${}$", sign.trim()));
+            text.replace_range(range, &format!("${}$", statement.sides[0]));
         }
     }
     text
@@ -99,32 +165,6 @@ pub(crate) fn inline_formulas(markdown: &str) -> Vec<(Range<usize>, String)> {
                 Some((range, latex.to_string()))
             }
             _ => None,
-        })
-        .collect()
-}
-
-/// What stands between the equals signs of each statement, and whether it is in a box. A row that
-/// begins with the sign goes on with what the row above is about.
-fn statements(latex: &str) -> Vec<(Vec<String>, bool)> {
-    let mut latex = latex.to_string();
-    for mark in APART {
-        latex = latex.replace(mark, r"\\");
-    }
-    let mut about = String::new();
-    rows_of(&latex)
-        .into_iter()
-        .zip(latex.split(r"\\"))
-        .filter(|(row, _)| !row.is_empty())
-        .map(|(row, written)| {
-            let mut parts = row.split('=').map(str::to_string).collect::<Vec<_>>();
-            if parts.len() > 1 {
-                if parts[0].is_empty() {
-                    parts[0] = about.clone();
-                } else {
-                    about = parts[0].clone();
-                }
-            }
-            (parts, is_boxed(written))
         })
         .collect()
 }
