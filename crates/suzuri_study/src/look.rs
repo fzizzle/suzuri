@@ -2287,6 +2287,7 @@ impl NoteStudy {
                     let rows = pieces::rows_of(target, &boxes, edge);
                     let rows = rows.map(|(row, number)| (on_screen(row), number.map(on_screen)));
                     let rows = rows.collect::<Vec<_>>();
+                    let on_page = pieces::on_page(&editor, target.picture, edge, scale, cx);
                     Laid::new(
                         Setting {
                             side: &side,
@@ -2300,7 +2301,8 @@ impl NoteStudy {
                             seen: on_screen(target.seen),
                             beside: &beside,
                             figure: figure.as_ref().map(|shown| shown.picture),
-                            around: &pieces::on_page(&editor, target.picture, edge, scale, cx),
+                            lead: &on_page.lead,
+                            around: &on_page.groups,
                             rows: &rows,
                             scale,
                         },

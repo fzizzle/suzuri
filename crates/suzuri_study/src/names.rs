@@ -535,6 +535,10 @@ impl Passage {
     }
 }
 
+/// What stays or steps aside together, such as a formula with its number and its reason: the lines
+/// of each part.
+pub(crate) type Group = Vec<Vec<Bounds<f32>>>;
+
 /// What a look at names is laid out from.
 pub(crate) struct Setting<'a> {
     pub(crate) side: &'a Side,
@@ -553,9 +557,11 @@ pub(crate) struct Setting<'a> {
     pub(crate) beside: &'a [Passage],
     /// A figure that the names are not to lie on.
     pub(crate) figure: Option<Bounds<f32>>,
+    /// The lines of the reason of the formula, if that stands over it.
+    pub(crate) lead: &'a [Bounds<f32>],
     /// What else stands on the page, each only there as a whole: paragraphs with their lines,
     /// formulas, pictures, tables.
-    pub(crate) around: &'a [Vec<Bounds<f32>>],
+    pub(crate) around: &'a [Group],
     /// The rows of the formula, and where the number of each is if it stands away from it.
     pub(crate) rows: &'a [(Bounds<f32>, Option<Bounds<f32>>)],
     pub(crate) scale: f32,
@@ -871,8 +877,8 @@ struct Bench<'a> {
     /// What is written at the height of the row, where a page is set like a book. All of it stays
     /// or all of it steps aside.
     reasons: &'a [Bounds<f32>],
-    /// All that steps aside as a whole or not at all, without the row and its reason.
-    pieces: &'a [Vec<Bounds<f32>>],
+    /// The reason that stands over the row, if the names over it are to begin beyond that.
+    lead: Option<Bounds<f32>>,
     /// The boxes that the row is in, the outer one first, with their corners.
     holding: &'a [(Bounds<f32>, f32)],
     unit: f32,
@@ -889,11 +895,7 @@ pub(crate) fn letters_of(text: Bounds<f32>) -> Bounds<f32> {
 }
 
 /// The other rows of the formula, each as high as its signs are, and as its number may be.
-fn other_rows(
-    side: &Side,
-    rows: &[(Bounds<f32>, Option<Bounds<f32>>)],
-    unit: f32,
-) -> Vec<Vec<Bounds<f32>>> {
+fn other_rows(side: &Side, rows: &[(Bounds<f32>, Option<Bounds<f32>>)], unit: f32) -> Vec<Group> {
     let signs = (0..side.cut.pieces.signs.len())
         .filter(|sign| !side.signs.contains(sign))
         .map(|sign| side.sign_box(sign))
@@ -912,7 +914,10 @@ fn other_rows(
         .iter()
         .filter(|(row, _)| !row.contains(&side.row.center()));
     others
-        .map(|(row, number)| [of_row(row)].into_iter().chain(*number).collect())
+        .map(|(row, number)| {
+            let parts = [of_row(row)].into_iter().chain(*number);
+            parts.map(|part| vec![part]).collect()
+        })
         .collect()
 }
 
@@ -959,6 +964,17 @@ fn around(all: &[Bounds<f32>]) -> Option<Bounds<f32>> {
 fn overlap(a: &Bounds<f32>, b: &Bounds<f32>) -> bool {
     let shared = a.intersect(b);
     shared.size.width > 0.5 && shared.size.height > 0.5
+}
+
+/// How far one thing on the page may reach into what stands over or under it. What is hidden of
+/// one of them ends in the middle of that.
+fn little_of(a: &Bounds<f32>, b: &Bounds<f32>) -> f32 {
+    a.size.height.min(b.size.height) / 4.
+}
+
+/// Whether one thing on the page lies on another, so that neither can go alone.
+fn lies_on(a: &Bounds<f32>, b: &Bounds<f32>) -> bool {
+    overlap(a, b) && a.intersect(b).size.height > little_of(a, b)
 }
 
 impl Bench<'_> {
@@ -1114,6 +1130,14 @@ impl Bench<'_> {
         })
     }
 
+    /// Whether no name is squeezed into less than it needs.
+    fn is_wide_enough(&self, sides: &[OneSide]) -> bool {
+        let mut labels = sides.iter().flat_map(|side| &side.labels);
+        labels.all(|(label, laid)| {
+            laid.bounds.size.width + 1. >= self.natural[*label].min(self.room.narrowest)
+        })
+    }
+
     /// The same with names only where the reason leaves room for them, if it does.
     fn beside_the_reason(&self) -> Option<Self> {
         let mut room = self.room;
@@ -1245,25 +1269,26 @@ impl Bench<'_> {
         Some(bench.lay(labels, is_above, window, cx))
     }
 
-    /// What steps aside for these names, side by side with them: only what a name, its hairline or
-    /// a box that grows for them would touch, and that as a whole. The rest stays, or nobody would
-    /// know any more where on the page this is.
-    fn covers(&self, sides: &[OneSide], is_reason_free: bool) -> Vec<LaidSide> {
+    /// The paper right under these names, and where nothing else can stay for them: around a name,
+    /// under a box that grows, and along a hairline that runs beside a line of text. One that only
+    /// goes across a line hides nothing of it. `air` is how near to a name something may stand.
+    fn taken_by(&self, sides: &[OneSide], air: f32) -> (Vec<Bounds<f32>>, Vec<Bounds<f32>>) {
         let unit = self.unit;
-        let mut covers = Vec::new();
-        let mut taken = Vec::new();
+        let (mut paper, mut taken) = (Vec::new(), Vec::new());
         for side in sides {
             let edge = self.edge(side.is_above);
             for (_, label) in &side.labels {
                 let name = label.bounds;
-                covers.push(name.dilate(3. * unit));
-                let air = point(Laid::BESIDE * unit, Laid::AIR * unit);
+                paper.push(name.dilate(Laid::AIR * unit));
+                let air = point(Laid::BESIDE * unit, air * unit);
                 taken.push(Bounds::from_corners(
                     name.origin - air,
                     name.bottom_right() + air,
                 ));
                 let wires = label.wires.iter().flat_map(|(_, wire)| wire.windows(2));
-                taken.extend(wires.map(|ends| {
+                let along = wires
+                    .filter(|ends| (ends[0].x - ends[1].x).abs() > (ends[0].y - ends[1].y).abs());
+                taken.extend(along.map(|ends| {
                     let along = Bounds::from_corners(
                         point(ends[0].x.min(ends[1].x), ends[0].y.min(ends[1].y)),
                         point(ends[0].x.max(ends[1].x), ends[0].y.max(ends[1].y)),
@@ -1282,41 +1307,55 @@ impl Bench<'_> {
                 }));
             }
             for (ground, reach) in self.grown(side) {
-                covers.push(ground);
+                paper.push(ground);
                 taken.push(reach);
             }
         }
+        (paper, taken)
+    }
 
+    /// What steps aside for these names, side by side with them: only what a name, its hairline or
+    /// a box that grows for them would touch, and that as a whole. The rest stays, or nobody would
+    /// know any more where on the page this is. `lead` is the reason over the row, if it stays.
+    fn covers(
+        &self,
+        sides: &[OneSide],
+        is_reason_free: bool,
+        lead: &[Bounds<f32>],
+        groups: &[Group],
+    ) -> Vec<LaidSide> {
+        let (mut covers, mut taken) = self.taken_by(sides, Laid::AIR);
         // What goes takes with it what it lies on.
         let mut going = Vec::new();
-        let mut staying = self
-            .pieces
-            .iter()
-            .filter_map(|piece| Some((piece.as_slice(), around(piece)?)))
-            .collect::<Vec<_>>();
+        let mut staying = groups.iter().collect::<Vec<_>>();
         if !is_reason_free {
             going.extend_from_slice(self.reasons);
-            taken.extend_from_slice(self.reasons);
         }
+        let mut from = 0;
         loop {
-            let (touched, others): (Vec<_>, Vec<_>) =
-                staying.into_iter().partition(|(piece, _)| {
-                    let mut parts = piece.iter();
-                    parts.any(|part| taken.iter().any(|taken| overlap(taken, part)))
-                });
+            let new = &going[from..];
+            let (touched, others): (Vec<_>, Vec<_>) = staying.into_iter().partition(|group| {
+                let mut parts = group.iter().flatten();
+                parts.any(|part| {
+                    taken.iter().any(|taken| overlap(taken, part))
+                        || new.iter().any(|gone| lies_on(gone, part))
+                })
+            });
             staying = others;
+            taken.clear();
+            from = going.len();
             if touched.is_empty() {
                 break;
             }
-            let touched = touched.into_iter().map(|(_, whole)| whole);
-            let from = going.len();
-            going.extend(touched);
-            taken.extend_from_slice(&going[from..]);
+            let parts = touched.into_iter().flatten();
+            going.extend(parts.filter_map(|part| around(part)));
         }
 
         let mut kept = staying
             .into_iter()
-            .flat_map(|(piece, _)| piece)
+            .flatten()
+            .flatten()
+            .chain(lead)
             .copied()
             .collect::<Vec<_>>();
         kept.push(self.side.row);
@@ -1327,7 +1366,7 @@ impl Bench<'_> {
 
         let sides = sides.iter().map(|side| {
             let edge = self.edge(side.is_above);
-            let reasons = self.reasons.iter().filter(|_| is_reason_free);
+            let reasons = self.reasons.iter().filter(|_| is_reason_free).chain(lead);
             LaidSide {
                 is_above: side.is_above,
                 covers: Vec::new(),
@@ -1376,7 +1415,7 @@ impl Bench<'_> {
                 // Its corners are painted anew.
                 (
                     from_to(own - way * 2. * corner, new),
-                    from_to(own, new + way * Laid::AIR * self.unit),
+                    from_to(own, new + way * Laid::CLEAR * self.unit),
                 )
             })
             .collect()
@@ -1388,7 +1427,6 @@ impl Bench<'_> {
     fn cover_of(&self, piece: Bounds<f32>, kept: &[Bounds<f32>]) -> Bounds<f32> {
         let little = 3. * self.unit;
         let half = |gaps: &mut dyn Iterator<Item = f32>, most: f32| {
-            let gaps = gaps.filter(|gap| *gap >= 0.);
             gaps.fold(most, |most, gap| most.min(gap / 2.))
         };
         let near = |other: &&Bounds<f32>| {
@@ -1397,22 +1435,28 @@ impl Bench<'_> {
         let mut over = kept
             .iter()
             .filter(near)
-            .map(|one| piece.top() - one.bottom());
+            .map(|one| (piece.top() - one.bottom(), little_of(&piece, one)))
+            .filter(|(gap, into)| *gap >= -into)
+            .map(|(gap, _)| gap);
         let mut under = kept
             .iter()
             .filter(near)
-            .map(|one| one.top() - piece.bottom());
+            .map(|one| (one.top() - piece.bottom(), little_of(&piece, one)))
+            .filter(|(gap, into)| *gap >= -into)
+            .map(|(gap, _)| gap);
         let top = piece.top() - half(&mut over, little);
         let bottom = piece.bottom() + half(&mut under, little);
         let beside = |other: &&Bounds<f32>| other.top() < bottom && other.bottom() > top;
         let mut before = kept
             .iter()
             .filter(beside)
-            .map(|one| piece.left() - one.right());
+            .map(|one| piece.left() - one.right())
+            .filter(|gap| *gap >= 0.);
         let mut after = kept
             .iter()
             .filter(beside)
-            .map(|one| one.left() - piece.right());
+            .map(|one| one.left() - piece.right())
+            .filter(|gap| *gap >= 0.);
         let mark = piece.left() - self.room.column.0 + little;
         let left = piece.left() - half(&mut before, mark.max(little));
         let right = piece.right() + half(&mut after, little);
@@ -1431,7 +1475,12 @@ impl Bench<'_> {
         } else {
             self.row.bottom()
         };
-        let edge = row_end + direction * 3. * unit;
+        // The names begin beyond the reason over the row.
+        let from = match self.lead {
+            Some(lead) if is_above => lead.top().min(row_end),
+            _ => row_end,
+        };
+        let edge = from + direction * 3. * unit;
 
         // In the order in which the hairlines come out of the row. A name without one goes under
         // its sign.
@@ -1560,12 +1609,14 @@ fn lines_of(parts: &Parts, thing: &Thing, labels: &[LaidLabel], unit: f32) -> Ve
 impl Laid {
     /// How far the ground of a box goes on past the last name in it.
     const FOOT: f32 = 10.;
-    /// What stands nearer than this over or under a name, or a box that has grown for it, steps
-    /// aside too.
-    const AIR: f32 = 14.;
+    /// What stands nearer than this over or under a name steps aside too. Its letters do
+    /// not fill it, so they are further away.
+    const AIR: f32 = 2.;
+    /// The same for a box that has grown for it, and for the reason that is read with the row.
+    const CLEAR: f32 = 8.;
     /// The same to the left and the right of a name, and all around a hairline.
-    const BESIDE: f32 = 10.;
-    const ALONG: f32 = 5.;
+    const BESIDE: f32 = 6.;
+    const ALONG: f32 = 3.;
     /// The most that a box around another keeps between their ends.
     const MARGIN: f32 = 16.;
 
@@ -1582,6 +1633,7 @@ impl Laid {
             seen,
             beside,
             figure,
+            lead,
             around,
             rows,
             scale,
@@ -1629,33 +1681,53 @@ impl Laid {
             narrowest: 5.5 * name_size.as_f32() * scale,
             gap: 18. * unit,
         };
-        // A look at a row of a book takes the reason beside it as one thing.
-        let (at_the_row, others): (Vec<_>, Vec<_>) =
-            beside.iter().partition(|text| text.is_at(side.row));
+        // A look at a row of a book takes the reason beside it as one thing. That of the next
+        // formula can begin as high, and goes with its own.
+        let is_of_another = |text: &Passage| {
+            let mut with_more = around.iter().filter(|group| group.len() > 1).flatten();
+            with_more.any(|part| {
+                let mut lines = text.0.iter();
+                lines.any(|line| part.iter().any(|one| line.contains(&one.center())))
+            })
+        };
+        let (at_the_row, others): (Vec<_>, Vec<_>) = beside
+            .iter()
+            .partition(|text| text.is_at(side.row) && !is_of_another(text));
         let mut around = around.to_vec();
         around.extend(others.iter().map(|text| {
             let letters = text.0.iter().map(|line| letters_of(*line));
-            letters.collect::<Vec<_>>()
+            vec![letters.collect::<Vec<_>>()]
         }));
-        around.extend(other_rows(side, rows, unit));
+        let mut others = other_rows(side, rows, unit);
+        // The reason over a formula stands over its first row.
+        let mut lead = lead;
+        let is_first = rows
+            .iter()
+            .all(|(row, _)| row.center().y >= side.row.center().y - 1.);
+        if !is_first && let Some(first) = others.first_mut() {
+            first.push(lead.to_vec());
+            lead = &[];
+        }
+        around.extend(others);
         let (holding, whole): (Vec<_>, Vec<_>) = paint::on_screen(boxes, scale)
             .into_iter()
             .map(|(bounds, _, corner)| (bounds, corner))
             .partition(|(bounds, _)| bounds.contains(&row.center()));
         // The words of a box go with its colour.
-        around.extend(whole.into_iter().map(|(bounds, _)| vec![bounds]));
+        around.extend(whole.into_iter().map(|(bounds, _)| vec![vec![bounds]]));
         let reasons = at_the_row.into_iter().flat_map(|text| &text.0);
         let reasons = reasons.copied().collect::<Vec<_>>();
         // A figure that the names speak of stays.
-        around.retain(|piece| {
-            !piece.iter().any(|part| {
+        around.retain(|group| {
+            !group.iter().flatten().any(|part| {
                 reasons.iter().any(|text| part.contains(&text.center()))
                     || figure.is_some_and(|figure| figure.intersects(part))
             })
         });
         // The title of a box stands over all that is told of what is in it.
         let titles = holding.iter().filter_map(|(bounds, corner)| {
-            let inside = around.iter().flatten().chain(&reasons).chain([&side.row]);
+            let inside = around.iter().flatten().flatten().chain(lead);
+            let inside = inside.chain(&reasons).chain([&side.row]);
             let first = inside
                 .filter(|part| bounds.contains(&part.center()))
                 .map(|part| part.top())
@@ -1664,7 +1736,7 @@ impl Laid {
                 point(bounds.left(), bounds.top() + 2. * corner),
                 point(bounds.right(), first - 4. * unit),
             );
-            (title.size.height > 8. * unit).then(|| vec![title])
+            (title.size.height > 8. * unit).then(|| vec![vec![title]])
         });
         let titles = titles.collect::<Vec<_>>();
         around.extend(titles);
@@ -1678,7 +1750,7 @@ impl Laid {
             row,
             flat: None,
             reasons: &reasons,
-            pieces: &around,
+            lead: None,
             holding: &holding,
             unit,
             scale,
@@ -1690,15 +1762,42 @@ impl Laid {
         let over = row.top() - above.map_or(seen.top(), |figure| figure.bottom());
         let mut laid_sides = bench.lay_all(under, over, window, cx);
         let mut is_reason_free = bench.is_reason_free(&laid_sides);
+        let fits = |sides: &[OneSide]| {
+            sides.iter().all(|side| {
+                let depth = if side.is_above { over } else { under };
+                side.reach + 6. * unit <= depth
+            })
+        };
         // It can stay if the names stand closer together. If not, it steps aside for them.
         if !is_reason_free && let Some(bench) = bench.beside_the_reason() {
             let closer = bench.lay_all(under, over, window, cx);
-            if !closer.iter().any(|side| side.has_two_lines) && bench.is_reason_free(&closer) {
+            let has_room = !closer.iter().any(|side| side.has_two_lines)
+                || fits(&closer) && bench.is_wide_enough(&closer);
+            if has_room && bench.is_reason_free(&closer) {
                 laid_sides = closer;
                 is_reason_free = true;
             }
         }
-        let sides = bench.covers(&laid_sides, is_reason_free);
+        // A reason over the row stays too: the names that would lie on it begin beyond it.
+        let is_on_the_lead = |sides: &[OneSide]| {
+            let (_, taken) = bench.taken_by(sides, Laid::CLEAR);
+            lead.iter()
+                .any(|line| taken.iter().any(|taken| overlap(taken, line)))
+        };
+        if is_on_the_lead(&laid_sides) {
+            let beyond = Bench {
+                lead: self::around(lead),
+                ..bench
+            };
+            let beyond = beyond.lay_all(under, over, window, cx);
+            if fits(&beyond) && !is_on_the_lead(&beyond) {
+                laid_sides = beyond;
+            } else {
+                around.push(vec![lead.to_vec()]);
+                lead = &[];
+            }
+        }
+        let sides = bench.covers(&laid_sides, is_reason_free, lead, &around);
         let mut laid = vec![None; parts.labels.len()];
         for (index, label) in laid_sides.into_iter().flat_map(|side| side.labels) {
             laid[index] = Some(label);
