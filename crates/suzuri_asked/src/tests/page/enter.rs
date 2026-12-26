@@ -298,3 +298,21 @@ async fn enabling_claude_does_not_consent_to_a_question(cx: &mut TestAppContext)
     desk.say_yes();
     assert_eq!(claude.count(), 1);
 }
+
+#[gpui::test]
+async fn one_offer_at_the_foot_and_beside_the_row(cx: &mut TestAppContext) {
+    for width in [1252., 520.] {
+        let mut cx = cx.clone();
+        let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+        let _claude = StandIn::new(&mut desk);
+        desk.cx.simulate_resize(size(px(width), px(420.)));
+        desk.draw();
+        ask(&mut desk, Way::Row);
+        let line = desk.cx.debug_bounds("study-nothing").expect("line");
+        let offer = desk.cx.debug_bounds("study-ask").expect("offer");
+        // The foot adds 12 and 16 pixels of padding and a one pixel rule.
+        let padding = if width < 600. { px(29.) } else { px(0.) };
+        assert_eq!(line.size.height, offer.size.height + padding, "{width}");
+        assert!(offer.bottom() <= px(420.) && offer.right() <= px(width));
+    }
+}

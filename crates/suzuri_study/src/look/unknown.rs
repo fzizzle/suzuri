@@ -207,7 +207,7 @@ impl NoteStudy {
                 .line_height(size * 1.36)
                 .text_color(ink)
                 .debug_selector(|| "study-nothing".into())
-                .child(words)
+                .when(!can_ask, |line| line.child(words))
                 .when(can_ask, |line| {
                     line.child(
                         div()
