@@ -3163,6 +3163,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .iter()
         .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
         .collect();
+    let done_ranges = if is_reading {
+        reading::page::done_tasks(&markers, &snapshot)
+    } else {
+        Vec::new()
+    };
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
@@ -3223,13 +3228,20 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 .iter()
                 .any(|range| range.start <= offset && offset < range.end)
         };
+        let is_struck = done_ranges.iter().any(|done| {
+            done.start.cmp(&marker.range.start, &snapshot).is_le()
+                && marker.range.end.cmp(&done.end, &snapshot).is_le()
+        });
         let mut content_key = marker_content_key(&marker.kind);
         if is_marked {
             content_key ^= 0x9e37_79b9_7f4a_7c15;
         }
+        if is_struck {
+            content_key ^= 0x51ed_270b_0a1f_39c1;
+        }
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(marker, look, is_marked, weak_editor.clone()),
+            placeholder: fold_placeholder(marker, look, is_marked, is_struck, weak_editor.clone()),
             content_key: look.content_key(content_key),
         });
     }
@@ -3260,7 +3272,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(&marker, look, false, weak_editor.clone()),
+            placeholder: fold_placeholder(&marker, look, false, false, weak_editor.clone()),
             content_key: 0,
         });
     }
@@ -5548,6 +5560,8 @@ struct InlineMathLayout {
     /// The margin of the picture, top and bottom together, which only holds ink that reaches past
     /// the typeset formula.
     margin: Pixels,
+    /// Where the line through the words beside it goes on, from the top of the element.
+    strike: Pixels,
 }
 
 impl InlineMathLayout {
@@ -5590,12 +5604,16 @@ impl InlineMathLayout {
         } else {
             (gpui::px(0.), shift * -2.0)
         };
+        // As `gpui::paint_line` places it.
+        let text_strike = (ascent * 0.5 + text_baseline) * 0.5;
+        let strike = text_strike - (line_height - height - pad_top - pad_bottom) / 2.0;
         Self {
             width,
             height,
             pad_top,
             pad_bottom,
             margin: math_em * (2.0 * math_render::EDGE_EM as f32),
+            strike,
         }
     }
 
@@ -5623,6 +5641,7 @@ fn fold_placeholder(
     marker: &InlineMarker,
     look: Look,
     is_marked: bool,
+    is_struck: bool,
     editor: WeakEntity<Editor>,
 ) -> FoldPlaceholder {
     // Pure hides collapse to zero-width text; bullets and checkboxes keep the
@@ -5727,16 +5746,25 @@ fn fold_placeholder(
                 let destination = destination.clone();
                 let label = label.clone();
                 at_editor_font_size(move |font_size, cx| {
+                    let colors = cx.theme().colors();
+                    let words = div()
+                        .when(is_struck, |this| {
+                            let name = label.clone();
+                            this.debug_selector(move || format!("mdlp-struck-{name}"))
+                                .text_color(colors.text_muted)
+                                .line_through()
+                        })
+                        .child(label);
                     div()
                         .id(fold_id)
                         .debug_selector(|| "mdlp-link".into())
                         .cursor_pointer()
                         .font(look.font(cx))
                         .text_size(font_size)
-                        .text_color(cx.theme().colors().text_accent)
+                        .text_color(colors.text_accent)
                         .when(look.is_reading(), |this| this.underline())
                         .hover(|style| style.underline())
-                        .child(label)
+                        .child(words)
                         // Opening the note is the link's job, so it claims the
                         // press instead of letting the editor place the cursor
                         // (which would reveal the source under the pointer).
@@ -5763,7 +5791,12 @@ fn fold_placeholder(
                     div()
                         .font(look.font(cx))
                         .text_size(font_size)
-                        .text_color(colors.text)
+                        .text_color(if is_struck {
+                            colors.text_muted
+                        } else {
+                            colors.text
+                        })
+                        .when(is_struck, |this| this.line_through())
                         .bg(colors.editor_document_highlight_read_background)
                         .rounded_sm()
                         .child(rendered)
@@ -5801,7 +5834,8 @@ fn fold_placeholder(
                 let editor = editor.clone();
                 let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
-                let is_quiet = is_read && reading::book::is_quiet(&editor, &range.start, cx);
+                let is_quiet =
+                    is_struck || is_read && reading::book::is_quiet(&editor, &range.start, cx);
                 let text_color = page_layer::formula_color(&editor, &range, is_quiet, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let key = MathKey {
@@ -5847,6 +5881,19 @@ fn fold_placeholder(
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
+                                .when(is_struck, |this| {
+                                    let name = source.clone();
+                                    this.child(
+                                        div()
+                                            .debug_selector(move || format!("mdlp-struck-{name}"))
+                                            .absolute()
+                                            .top(layout.strike)
+                                            .left_0()
+                                            .w_full()
+                                            .h(gpui::px(1.))
+                                            .bg(text_color),
+                                    )
+                                })
                                 .children(number_check::unknown_word(
                                     fold_id,
                                     unknown.as_ref().filter(|_| !is_read),

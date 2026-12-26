@@ -167,6 +167,37 @@ async fn test_only_what_is_done_is_struck(cx: &mut TestAppContext) {
     assert!(struck(&mut cx).is_empty());
 }
 
+/// The line goes through all of a task, not only through its letters.
+#[gpui::test]
+async fn test_what_is_drawn_in_a_done_task_is_struck_too(cx: &mut TestAppContext) {
+    let note = "- [x] find $a+b$ in [[Other]]\n  - [ ] find $c+d$\n- [ ] find $e+f$ in [[More]]\n\n\
+        $g+h$ and [[Last]]";
+    let mut cx = page(note, cx).await;
+    let line = |name: &'static str, cx: &mut EditorTestContext| cx.cx.debug_bounds(name);
+    let formula = line("mdlp-formula-a+b", &mut cx).expect("it is drawn");
+    let struck = line("mdlp-struck-a+b", &mut cx).expect("the formula is struck");
+    assert!(struck.top() > formula.top() && struck.bottom() < formula.bottom());
+    assert!(struck.left() <= formula.left() && struck.right() >= formula.right());
+    assert!(line("mdlp-struck-Other", &mut cx).is_some());
+    for open in ["mdlp-struck-c+d", "mdlp-struck-e+f", "mdlp-struck-More"] {
+        assert!(line(open, &mut cx).is_none(), "{open}");
+    }
+    for beside in ["mdlp-struck-g+h", "mdlp-struck-Last"] {
+        assert!(line(beside, &mut cx).is_none(), "{beside}");
+    }
+
+    // Taking the tick away takes the line away, over the same formula.
+    cx.update_buffer(|buffer, cx| {
+        let at = note.find("[x]").expect("a tick") + 1;
+        buffer.edit([(at..at + 1, " ")], None, cx);
+    });
+    cx.executor().run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(line("mdlp-formula-a+b", &mut cx).is_some());
+    assert!(line("mdlp-struck-a+b", &mut cx).is_none());
+    assert!(line("mdlp-struck-Other", &mut cx).is_none());
+}
+
 #[gpui::test]
 async fn test_an_address_looks_like_the_link_it_is(cx: &mut TestAppContext) {
     let note = "see https://example.org/a, not `https://example.org/b`\n\n\
