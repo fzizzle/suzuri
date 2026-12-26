@@ -95,7 +95,6 @@ async fn test_a_sign_in_a_cell_is_drawn_as_that_sign(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: an escaped bar in a table formula is drawn as the bars of a norm"]
 async fn test_an_escaped_bar_in_a_table_formula_is_one_bar(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     show(

@@ -3948,7 +3948,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     marked,
                                 } => {
                                     let key = MathKey {
-                                        source: SharedString::from(source.to_string()),
+                                        source: SharedString::from(source.replace(r"\|", "|")),
                                         style: MathStyle::Inline,
                                     };
                                     block_math.push(key.clone());
