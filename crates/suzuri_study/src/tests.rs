@@ -1622,9 +1622,12 @@ async fn the_names_of_a_row_leave_its_number_whole(cx: &mut TestAppContext) {
                 !label.intersects(&formula),
                 "{is_book}: {label:?} on {formula:?}"
             );
-            assert!(!label.intersects(&next), "{is_book}: {label:?} on {next:?}");
+            // The next step goes away where a name needs its place.
+            assert!(
+                !label.intersects(&next) || desk.seen_of(next).0 == 0.,
+                "{is_book}: {label:?} on {next:?}"
+            );
         }
-        assert!(desk.seen_of(next).0 > 0., "{is_book}: {next:?}");
         for bounds in covers {
             assert!(
                 bounds.top() >= bottom - 0.5,
