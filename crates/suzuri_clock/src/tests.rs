@@ -3843,3 +3843,15 @@ async fn escape_again_fits_beside_the_way_back_to_the_statement(cx: &mut TestApp
         "{start:?} {end:?}"
     );
 }
+
+#[test]
+fn test_points_are_not_an_exam() {
+    for title in [
+        "From raw test points to a curve",
+        "Tensile test results",
+        "Test points",
+    ] {
+        let text = format!("# {title}\n\n1. Find the mean strain.\n2. Calculate the slope.\n");
+        assert!(find(&text).is_empty(), "{title}");
+    }
+}

@@ -24,7 +24,6 @@ const LIST_TITLES: &[&str] = &[
     "exam",
     "examen",
     "quiz",
-    "test",
     "partiel",
 ];
 const MOST_STEPS: usize = 12;
@@ -725,9 +724,15 @@ impl Note<'_> {
         };
         let mut given = self.given_above(first.start, usize::MAX);
         let level = self.headings_in(section).next().map(|(_, level, _)| level);
-        let is_titled = fold(title)
+        // A test can also be a measurement, as in "From raw test points to a curve".
+        let title_words = fold(title);
+        let is_titled = title_words
             .split(|character: char| !character.is_alphanumeric())
-            .any(|word| LIST_TITLES.contains(&word));
+            .any(|word| LIST_TITLES.contains(&word))
+            || matches!(title_words.trim(), "test" | "practice test" | "mock test")
+            || title_words
+                .strip_prefix("test ")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
         if given.is_empty() && is_titled {
             let has_words = lines.iter().any(|line| {
                 line.start < first.start && line.start > section.start && !line.is_blank()
