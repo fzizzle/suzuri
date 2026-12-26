@@ -89,6 +89,18 @@ pub fn words_of(text: &str) -> Vec<(Range<usize>, String)> {
     words
 }
 
+/// The numbers with a decimal mark, each with a point: `9,3` is `9.3`. [`words_of`] gives only the
+/// digits on both sides of it.
+pub fn decimals_of(text: &str) -> impl Iterator<Item = String> {
+    let is_number = |letter: char| letter.is_ascii_digit() || matches!(letter, '.' | ',');
+    let numbers = text.split(move |letter| !is_number(letter));
+    numbers.filter_map(|number| {
+        let mut sides = number.split(['.', ',']);
+        let (whole, rest) = (sides.next()?, sides.next()?);
+        (!whole.is_empty() && !rest.is_empty()).then(|| format!("{whole}.{rest}"))
+    })
+}
+
 /// In small letters, without accents, with one space between words.
 pub fn plain_text(text: &str) -> String {
     let words = words_of(text);
@@ -239,6 +251,16 @@ impl OtherWords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_decimals_have_a_point() {
+        let decimals = |text: &str| decimals_of(text).collect::<Vec<_>>();
+        assert_eq!(
+            decimals("9.3 mm, 0,25 or 4. Then 1.2.3"),
+            ["9.3", "0.25", "1.2"]
+        );
+        assert!(decimals("7, .5 and 12").is_empty());
+    }
 
     #[test]
     fn test_words_are_told_by_their_roots() {

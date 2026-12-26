@@ -209,6 +209,11 @@ impl Reader<'_> {
             }
             '\'' | '’' => self.put('′'),
             '−' => self.put('-'),
+            '²' | '³' => self.signs.push(Sign {
+                sign: if next == '²' { '2' } else { '3' },
+                hung: Some('^'),
+                level: self.level.saturating_add(1),
+            }),
             '*' | '·' => {}
             '<' if self.take("=") => self.put('≤'),
             '>' if self.take("=") => self.put('≥'),
@@ -657,6 +662,12 @@ impl Formula {
             let found = self.bare.as_ref()?.meets(&typed.sides)?;
             Some((found - 1.).max(UNFINISHED.min(found)))
         })
+    }
+
+    /// Whether these signs stand in it side by side, in the same letters.
+    pub fn has_all(&self, typed: &Formula) -> bool {
+        self.meets(typed)
+            .is_some_and(|score| score > IN_OTHER_LETTERS + 0.3)
     }
 
     /// Whether one of them says what the other says: all sides of one stand in the other in the
