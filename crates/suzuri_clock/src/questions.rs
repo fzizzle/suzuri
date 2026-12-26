@@ -1078,6 +1078,9 @@ impl Note<'_> {
             return unknown;
         }
         if named.is_empty() {
+            if let Some(boxes) = self.answers_in_boxes(names, whole.as_ref(), &answer) {
+                return boxes;
+            }
             let items = (headings.is_empty() && can_count)
                 .then(|| self.answers_in_list(names, whole.as_ref(), &answer));
             return items.flatten().unwrap_or(unknown);
@@ -1125,6 +1128,45 @@ impl Note<'_> {
             (is_said || !sections.is_empty()).then_some(sections)
         };
         names.iter().map(told).collect()
+    }
+
+    /// A solution box can name its question even when the boxes come in another order.
+    fn answers_in_boxes(
+        &self,
+        names: &[&str],
+        whole: Option<&AnswerName>,
+        answer: &Range<usize>,
+    ) -> Option<Vec<Told>> {
+        let lines = self.lines_in(answer);
+        let mut told = vec![Vec::new(); names.len()];
+        for (index, line) in lines.iter().enumerate() {
+            if line.depth == 0
+                || !line.content.trim_start().starts_with("[!")
+                || line.answer_start() != Some(line.start)
+            {
+                continue;
+            }
+            let (_, title) = line.content.split_once(']')?;
+            let name = AnswerName::read(title)?;
+            if !name.says_question() {
+                return None;
+            }
+            let end = lines[index + 1..]
+                .iter()
+                .find(|next| {
+                    next.depth < line.depth
+                        || next.depth == line.depth && next.content.trim_start().starts_with("[!")
+                })
+                .map_or(answer.end, |next| next.start);
+            for (asked, parts) in names.iter().zip(&mut told) {
+                if name.is_of(asked, whole) {
+                    parts.extend(self.trimmed(line.start..end));
+                }
+            }
+        }
+        told.iter()
+            .any(|parts| !parts.is_empty())
+            .then(|| told.into_iter().map(Some).collect())
     }
 
     /// The same for an answer without headings, in which a list can have the names of the

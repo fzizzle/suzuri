@@ -287,3 +287,14 @@ fn short_headings() {
         ],
     );
 }
+
+#[test]
+fn solution_boxes() {
+    exercise(
+        "## Questions\n\n1. Find the shear.\n2. Compute the rotation.\n\n## Solutions\n\n> [!solution] Question 2\n> 0.03 rad\n\n> [!solution] Question 1\n> 17 kN",
+        &[
+            ("1", "Find the shear.", "17 kN"),
+            ("2", "Compute the rotation.", "0.03 rad"),
+        ],
+    );
+}
