@@ -366,6 +366,10 @@ pub(crate) struct Question {
     /// Since when its answer stands, or an Enter was too soon to mean it.
     stands_since: Instant,
     is_enter_down: bool,
+    /// Brings the answer for the sign that Tab chose.
+    staying: Option<Task<()>>,
+    /// The answer came without an Enter.
+    came_by_itself: bool,
     offered_claude: bool,
     /// The note is not the one that was read.
     pub(crate) is_stale: bool,
@@ -713,6 +717,8 @@ impl NoteAsked {
             lifted: None,
             stands_since: now,
             is_enter_down: false,
+            staying: None,
+            came_by_itself: false,
             offered_claude: false,
             is_stale: false,
             agent: None,
@@ -830,7 +836,7 @@ impl NoteAsked {
         self.changed(cx);
         for pressed in waiting {
             match pressed {
-                Pressed::Turn(by) => self.turn(by, cx),
+                Pressed::Turn(by) => self.turn(by, window, cx),
                 Pressed::Confirm => self.confirm(window, cx),
             }
         }
@@ -858,8 +864,8 @@ impl NoteAsked {
         question.lifted = Some([back, there]);
     }
 
-    /// Tab.
-    pub(crate) fn turn(&mut self, by: isize, cx: &mut Context<Self>) {
+    /// Tab. Whoever stays at a sign gets its answer as after Enter.
+    pub(crate) fn turn(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(question) = &mut self.question else {
             return;
         };
@@ -890,7 +896,33 @@ impl NoteAsked {
         };
         question.clear_field();
         question.turned = Some(next as usize);
+        question.staying = Some(cx.spawn_in(window, async move |note, cx| {
+            cx.background_executor().timer(BEFORE_YES).await;
+            in_window(&note, cx, |note, window, cx| note.stayed(window, cx));
+        }));
         self.changed(cx);
+    }
+
+    /// Answers for the sign that Tab chose, if it still is only chosen.
+    fn stayed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(question) = &self.question else {
+            return;
+        };
+        let is_chosen = question.stage == Stage::Asking
+            && question.turned.is_some()
+            && !question.is_about_row
+            && !question.is_aside()
+            && !question.is_stale;
+        let (Some(reading), Some(sign)) = (question.reading.clone(), question.shown()) else {
+            return;
+        };
+        if !is_chosen {
+            return;
+        }
+        self.answer(&reading, Some(sign), window, cx);
+        if let Some(question) = &mut self.question {
+            question.came_by_itself = true;
+        }
     }
 
     /// Enter. One that is held down counts once, or its repeats would go on to what it opened.
@@ -932,7 +964,9 @@ impl NoteAsked {
                 | Stage::Offered
                 | Stage::Trouble(_)
         );
-        if sends && !question.has_stood(cx.background_executor().now()) {
+        // An Enter for the question must not keep the answer that came just before it.
+        let keeps = question.came_by_itself && matches!(question.stage, Stage::Answered(_));
+        if (sends || keeps) && !question.has_stood(cx.background_executor().now()) {
             let again = match question.stage {
                 Stage::Offered => "Enter again for Claude.",
                 Stage::Chat(_) => "Enter again opens chat with folder access.",
@@ -2061,6 +2095,8 @@ impl Question {
         self.turned = None;
         self.asked = None;
         self.stage = Stage::Asking;
+        self.staying = None;
+        self.came_by_itself = false;
         self.offered_claude = false;
         self.notice = None;
         self.said_at = None;

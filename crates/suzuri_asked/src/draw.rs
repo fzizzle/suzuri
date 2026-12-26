@@ -502,8 +502,8 @@ impl NoteAsked {
             .on_action(cx.listener(|note, _: &editor::actions::Redo, _, cx| {
                 note.undo_typing(true, cx);
             }))
-            .on_action(cx.listener(|note, _: &NextSign, _, cx| note.turn(1, cx)))
-            .on_action(cx.listener(|note, _: &PreviousSign, _, cx| note.turn(-1, cx)))
+            .on_action(cx.listener(|note, _: &NextSign, window, cx| note.turn(1, window, cx)))
+            .on_action(cx.listener(|note, _: &PreviousSign, window, cx| note.turn(-1, window, cx)))
             .on_action(cx.listener(|note, _: &Confirm, window, cx| note.enter(window, cx)))
             .on_action(cx.listener(|note, _: &Erase, _, cx| note.erase(cx)))
             .on_action(cx.listener(|note, _: &LookThere, window, cx| {

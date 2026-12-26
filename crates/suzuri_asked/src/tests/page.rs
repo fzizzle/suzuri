@@ -19,6 +19,7 @@ use pretty_assertions::assert_eq;
 use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
+use suzuri_study::BEFORE_YES;
 use util::path;
 use workspace::{MultiWorkspace, OpenOptions};
 
@@ -1556,4 +1557,24 @@ async fn a_value_beside_the_row_is_an_answer(cx: &mut TestAppContext) {
     desk.keys("? c enter");
     assert_eq!(desk.answer(), answered("c", r"is $1/\sqrt{3}$"));
     assert!(desk.is_shown("asked-from"));
+}
+
+#[gpui::test]
+async fn staying_at_a_sign_brings_its_answer(cx: &mut TestAppContext) {
+    let names = r#"{ "study": 1, "list": ["M  bending moment"] }"#;
+    let mut desk = Desk::open_with(cx, BEAM, names).await;
+    desk.keys("? tab");
+    assert!(!desk.is_shown("asked-general"), "one may go on");
+    desk.wait(BEFORE_YES);
+    assert!(desk.is_shown("asked-general") && desk.is_shown("asked-from"));
+    let before = desk.text();
+    // An Enter that was on its way asks and keeps nothing.
+    desk.keys("shift-tab");
+    desk.wait(BEFORE_YES);
+    assert_eq!(desk.answer(), answered("M", "bending moment"));
+    desk.keys("enter");
+    assert_eq!(desk.text(), before);
+    desk.wait(BEFORE_YES);
+    desk.keys("enter");
+    assert_ne!(desk.text(), before);
 }
