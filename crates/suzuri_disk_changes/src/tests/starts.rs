@@ -582,7 +582,6 @@ async fn text_that_could_not_be_saved_outlives_its_window(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a failed Save As removes the unsaved note already at that path"]
 async fn notes_safe_failed_save_as_over_an_open_note(cx: &mut TestAppContext) {
     let program = Program::new(cx).await;
     let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
@@ -613,8 +612,15 @@ async fn notes_safe_failed_save_as_over_an_open_note(cx: &mut TestAppContext) {
     wait(SETTLED, &window);
     assert_eq!(file(&program.fs).await, NOTE);
     assert!(is_on_a_page(PAGE, cx));
-    assert!(
-        program.is_somewhere(MINE, cx).await,
-        "the old tab's edit is gone"
-    );
+    assert!(is_on_a_page(MINE, cx), "the old tab's edit is gone");
+
+    let retry = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    window.run_until_parked();
+    window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+    retry.await.unwrap();
+    wait(SETTLED, &window);
+    assert!(file(&program.fs).await.contains(PAGE));
+    assert!(program.is_in_a_kept_version(MINE, cx).await);
 }
