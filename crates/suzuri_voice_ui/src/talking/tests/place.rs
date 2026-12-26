@@ -87,7 +87,7 @@ impl Desk<'_> {
     }
 
     /// Another pane beside the active one, which becomes the active one.
-    fn split(&mut self) -> Entity<Pane> {
+    pub(super) fn split(&mut self) -> Entity<Pane> {
         self.update_workspace(|workspace, window, cx| {
             let pane = workspace.active_pane().clone();
             let beside = workspace.split_pane(pane, SplitDirection::Right, window, cx);
@@ -96,7 +96,7 @@ impl Desk<'_> {
         })
     }
 
-    fn go_to(&mut self, pane: &Entity<Pane>) {
+    pub(super) fn go_to(&mut self, pane: &Entity<Pane>) {
         self.cx.update(|window, cx| {
             let pane = pane.focus_handle(cx);
             window.focus(&pane, cx);

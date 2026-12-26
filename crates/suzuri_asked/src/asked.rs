@@ -523,7 +523,8 @@ impl NoteAsked {
     /// exam, nothing is asked and nothing that was kept is shown.
     pub(crate) fn is_kept_from_view(&self, cx: &App) -> bool {
         let editor = self.editor.upgrade();
-        editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+        suzuri_study::exam_in_progress(cx)
+            || editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
     }
 
     // --- The question ---

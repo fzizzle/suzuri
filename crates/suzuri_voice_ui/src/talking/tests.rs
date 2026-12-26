@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod place;
+mod privacy;
 mod speech;
 
 use speech::SpeechStandIn;

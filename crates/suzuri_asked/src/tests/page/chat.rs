@@ -15,10 +15,10 @@ use crate::{ChatAbout, agent::AgentReply, asked::OLD_NOTE, chat::NO_FOLDER, on_o
 const ROW: &str = r"$$J \ddot{\theta} + c \dot{\theta} = P b$$";
 
 #[derive(Clone, Default)]
-struct Chats(Rc<RefCell<Vec<ChatAbout>>>);
+pub(super) struct Chats(Rc<RefCell<Vec<ChatAbout>>>);
 
 impl Chats {
-    fn new(desk: &mut Desk) -> Self {
+    pub(super) fn new(desk: &mut Desk) -> Self {
         let this = Self::default();
         let chats = this.0.clone();
         desk.cx.update(|_, cx| {
@@ -30,7 +30,7 @@ impl Chats {
         this
     }
 
-    fn take(&self) -> Vec<ChatAbout> {
+    pub(super) fn take(&self) -> Vec<ChatAbout> {
         self.0.take()
     }
 }

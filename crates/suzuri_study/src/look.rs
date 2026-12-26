@@ -1242,7 +1242,8 @@ impl NoteStudy {
     /// the reader, as during an exam, nothing of it is shown.
     fn is_kept_from_view(&self, cx: &App) -> bool {
         let editor = self.editor.upgrade();
-        editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+        crate::exam_in_progress(cx)
+            || editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
     }
 
     /// Closes all that is open. What was sent away stays away.

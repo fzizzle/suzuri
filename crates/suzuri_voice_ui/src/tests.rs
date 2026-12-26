@@ -56,6 +56,7 @@ impl TestDesk {
             crate::init_page(cx);
             // Their actions are of the workspace, which has to be made after them.
             suzuri_clock::init(cx);
+            suzuri_evening::init(cx);
             suzuri_paper::init(cx);
         });
         let file_system = FakeFs::new(cx.executor());

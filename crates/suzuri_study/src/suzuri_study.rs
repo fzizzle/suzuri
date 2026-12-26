@@ -60,3 +60,21 @@ pub fn init(cx: &mut App) {
     CommandPaletteFilter::update_global(cx, |filter, _| filter.hide_namespace("study"));
     look::init(cx);
 }
+
+/// The clock owns the exam, including the time it is away from its page.
+/// Other notes and windows must not offer a way to ask for its answers.
+struct Exam(fn(&editor::Editor) -> bool);
+
+impl gpui::Global for Exam {}
+
+pub fn check_for_exam(check: fn(&editor::Editor) -> bool, cx: &mut App) {
+    cx.set_global(Exam(check));
+}
+
+pub fn exam_in_progress(cx: &App) -> bool {
+    cx.try_global::<Exam>().is_some_and(|exam| {
+        markdown_live_preview::note_editors(cx)
+            .into_iter()
+            .any(|note| (exam.0)(note.read(cx)))
+    })
+}

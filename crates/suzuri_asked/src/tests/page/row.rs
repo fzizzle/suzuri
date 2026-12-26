@@ -7,7 +7,7 @@ use pretty_assertions::assert_eq;
 use super::{agent::StandIn, *};
 use crate::{About, AgentReply, ChatAbout, asked::AgentAnswer, keep::entries};
 
-const ROWS: &str = indoc! {r"
+pub(super) const ROWS: &str = indoc! {r"
     # Spring
 
     A load pulls on it.
@@ -47,7 +47,7 @@ fn why(text: &str) -> Result<AgentReply, suzuri_claude::Problem> {
 
 impl Desk<'_> {
     /// Holds Space on a row of the first formula.
-    fn hold_on(&mut self, row: usize) {
+    pub(super) fn hold_on(&mut self, row: usize) {
         let formula = self.formula();
         let height = formula.size.height / 4.;
         let y = formula.top() + height * (row as f32 + 0.5);

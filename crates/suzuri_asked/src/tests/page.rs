@@ -32,6 +32,7 @@ mod enter;
 mod guard;
 mod keep;
 mod margin;
+mod privacy;
 mod row;
 mod strip;
 
@@ -79,6 +80,7 @@ impl<'a> Desk<'a> {
             command_palette::init(cx);
             suzuri_study::init(cx);
             suzuri_clock::init(cx);
+            suzuri_evening::init(cx);
             suzuri_paper::init(cx);
             crate::init(cx);
             cx.set_reduce_motion(true);
