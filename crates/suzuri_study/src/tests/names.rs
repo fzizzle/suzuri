@@ -1087,3 +1087,24 @@ async fn a_sign_in_a_term_means_the_term_even_if_it_was_seen_before(cx: &mut Tes
     }
     desk.look_away();
 }
+
+/// With the term lit, the line for its last sign must get past the first one.
+#[gpui::test]
+async fn the_lines_of_a_term_stay_apart_when_its_last_sign_also_stands_alone(
+    cx: &mut TestAppContext,
+) {
+    let text = "$$\nx + y = z x\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","y  width","z  height","@area  area"],
+        "rows":[{"row":"x + y = @area{z x}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    desk.assert_lines_are_clear(0, "before Tab");
+    for _ in 0..3 {
+        desk.press("tab");
+        desk.wait(600);
+    }
+    assert_eq!(desk.names(), Some((0, Some(2), 3)));
+    assert_eq!(desk.hairlines().len(), 2);
+    desk.assert_lines_are_clear(0, "inside a term");
+    desk.look_away();
+}

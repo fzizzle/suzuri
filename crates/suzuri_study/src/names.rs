@@ -1048,8 +1048,24 @@ impl Bench<'_> {
         let mut chosen = labels
             .iter()
             .map(|&label| {
-                let label = &self.parts.labels[label];
-                straight_of(self.side, label, is_above, self.unit).unwrap_or(0)
+                let name = &self.parts.labels[label];
+                // The lines of a term are seen together. Lay them out together too, even if
+                // one of its signs also stands alone. Its own line is then the only one lit.
+                if name.places.len() > 1 {
+                    for term in &self.parts.things {
+                        if !term.is_term || !term.labels.contains(&label) {
+                            continue;
+                        }
+                        let place = name.places.iter().position(|place| {
+                            place.iter().all(|sign| term.signs.contains(sign))
+                                && straight(self.side, place, is_above, self.unit).is_some()
+                        });
+                        if let Some(place) = place {
+                            return place;
+                        }
+                    }
+                }
+                straight_of(self.side, name, is_above, self.unit).unwrap_or(0)
             })
             .collect::<Vec<_>>();
         let find = |chosen: &[usize]| {
