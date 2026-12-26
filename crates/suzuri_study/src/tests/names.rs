@@ -1782,3 +1782,20 @@ async fn a_full_page_keeps_every_step_even_in_a_short_window(cx: &mut TestAppCon
         }
     }
 }
+
+#[gpui::test]
+async fn space_names_the_variables_of_an_ordinary_or_partial_derivative(cx: &mut TestAppContext) {
+    let source = r"$$\frac{\partial H}{\partial s}$$
+
+$$\frac{d^2 H}{ds^2}$$
+
+$$dH/ds$$";
+    let study = json!({"study":1,"list":["H  enthalpy", "s  entropy", "d  diameter"]});
+    let mut desk = Desk::open(cx, source, Some(&study.to_string())).await;
+    for formula in 0..3 {
+        desk.look_at(formula);
+        assert_eq!(desk.names(), Some((formula, None, 2)));
+        assert_eq!(desk.named_at().len(), 2);
+        desk.look_away();
+    }
+}
