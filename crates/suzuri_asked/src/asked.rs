@@ -887,6 +887,10 @@ impl NoteAsked {
                 | Stage::Trouble(_)
         );
         if sends && !question.has_stood(cx.background_executor().now()) {
+            if question.stage == Stage::Offered {
+                question.texts.answer = Some(formula_text("Enter again for Claude."));
+                self.changed(cx);
+            }
             return;
         }
         match &question.stage {

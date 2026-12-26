@@ -74,7 +74,7 @@ impl NoteStudy {
         let editor = self.editor.upgrade();
         let can_ask = matches!(row.kind, ThingKind::Formula | ThingKind::FormulaRow { .. })
             && editor.is_some_and(|editor| asks_row(editor.read(cx), cx).is_some());
-        self.say_nothing(row, NOTHING, can_ask, cx);
+        self.say_nothing(row, if can_ask { ENTER_ASKS } else { NOTHING }, can_ask, cx);
     }
 
     /// Space has been held on a row whose step cannot be shown now.
@@ -131,6 +131,8 @@ impl NoteStudy {
                 || now.saturating_duration_since(nothing.since) < BEFORE_YES
             {
                 nothing.since = now;
+                nothing.words = "Enter again.";
+                self.redraw(cx);
                 return true;
             }
         }
@@ -209,11 +211,7 @@ impl NoteStudy {
                 .debug_selector(|| "study-nothing".into())
                 .when(!can_ask, |line| line.child(words))
                 .when(can_ask, |line| {
-                    line.child(
-                        div()
-                            .debug_selector(|| "study-ask".into())
-                            .child(ENTER_ASKS),
-                    )
+                    line.child(div().debug_selector(|| "study-ask".into()).child(words))
                 })
         };
         let beside = column.left + column.width + BESIDE;

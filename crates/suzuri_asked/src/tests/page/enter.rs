@@ -316,3 +316,28 @@ async fn one_offer_at_the_foot_and_beside_the_row(cx: &mut TestAppContext) {
         assert!(offer.bottom() <= px(420.) && offer.right() <= px(width));
     }
 }
+
+#[gpui::test]
+async fn a_quick_enter_has_a_visible_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(Duration::from_millis(300));
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+    let asked = desk.asked();
+    let words = desk.cx.read(|cx| {
+        asked
+            .read(cx)
+            .question
+            .as_ref()
+            .and_then(|q| q.texts.answer.as_ref())
+            .expect("offer")
+            .word_count()
+    });
+    assert!(words > 3);
+    assert!(!desk.is_shown("asked-notice"));
+    desk.wait(Duration::from_millis(450));
+    desk.keys("enter");
+    assert_eq!(claude.count(), 1);
+}
