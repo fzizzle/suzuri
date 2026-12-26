@@ -8103,7 +8103,12 @@ impl MinContrast {
         if adjusted == color || contrast(adjusted) >= GOOD {
             return adjusted;
         }
-        [color, self.ink].into_iter().fold(adjusted, |best, other| {
+        // A highlight must not uncover invisible text or undo dimming.
+        let ink = Hsla {
+            a: color.a,
+            ..self.ink
+        };
+        [color, ink].into_iter().fold(adjusted, |best, other| {
             if contrast(other) > contrast(best) {
                 other
             } else {
@@ -15448,6 +15453,19 @@ mod tests {
                 "{:?} has a contrast of {contrast}",
                 run.color
             );
+        }
+    }
+
+    #[test]
+    fn test_selection_contrast_respects_transparent_text() {
+        let color = |hex: u32| Hsla::from(gpui::rgb(hex));
+        let ink = color(0x141423);
+        let selection = color(0x807db5);
+        for alpha in [0., 0.3, 0.8] {
+            let mut link = color(0x7058d2);
+            link.a = alpha;
+            let adjusted = MinContrast { value: 45., ink }.apply(link, selection);
+            assert_eq!(adjusted.a, alpha);
         }
     }
 
