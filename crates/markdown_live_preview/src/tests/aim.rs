@@ -770,3 +770,43 @@ async fn a_tick_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
     assert!(note.contains("[x]"), "{note}");
     assert!(note.contains("Force $F = 6$"), "{note}");
 }
+
+#[gpui::test]
+async fn a_property_field_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
+    let mut vault = column::open(
+        cx,
+        "---\nstatus: dry\nflag: false\n---\n\nForce $F = 6$ here.\n\nEnd\n",
+    )
+    .await;
+    open_six(&mut vault);
+    click_control(&mut vault, "mdlp-property-field-0");
+    vault.cx.simulate_input("QQ");
+    let note = super::beside::finished_note(&mut vault);
+    assert!(
+        note.contains("dryQQ") && note.contains("Force $F = 6$"),
+        "{note}"
+    );
+}
+
+#[gpui::test]
+async fn a_property_tick_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
+    let mut vault = column::open(
+        cx,
+        "---\nstatus: dry\nflag: false\n---\n\nForce $F = 6$ here.\n\nEnd\n",
+    )
+    .await;
+    open_six(&mut vault);
+    let field = column::bounds(&mut vault, "mdlp-property-field-1");
+    let x = vault
+        .cx
+        .update(|window, _| window.rem_size() / 2. + gpui::px(10.));
+    vault.cx.simulate_click(
+        gpui::point(field.left() + x, field.center().y),
+        Modifiers::none(),
+    );
+    column::draw(&mut vault);
+    vault.cx.simulate_input("QQ");
+    let note = super::beside::finished_note(&mut vault);
+    assert!(note.contains("flag: true"), "{note}");
+    assert!(note.contains("Force $F = 6$"), "{note}");
+}

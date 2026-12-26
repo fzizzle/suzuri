@@ -12785,6 +12785,7 @@ fn set_property_value(
             else {
                 return;
             };
+            leave_formula_cursor(editor, cx);
             editor.buffer().update(cx, |multibuffer, cx| {
                 multibuffer.edit(
                     [(
@@ -13277,6 +13278,7 @@ fn render_frontmatter_block(
                             .border_color(colors.border_variant)
                             .flex()
                             .items_center()
+                            .debug_selector(move || format!("mdlp-property-field-{index}"))
                             .child(value_element),
                     ),
             );
