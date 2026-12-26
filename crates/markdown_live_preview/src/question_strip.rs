@@ -1442,13 +1442,18 @@ fn end_of_top_exercise(text: &str, candidate: &Candidate, headings: &[Heading]) 
     {
         return None;
     }
-    let mut has_named_part = false;
+    let mut part_level = None;
     for heading in after {
-        let is_work = names_solution(heading.title) || (!has_named_part && names_part(heading));
-        if heading.level == 1 && !is_work {
+        let part = names_part(heading);
+        if heading.level == 1
+            && !names_solution(heading.title)
+            && !(part && part_level.is_none_or(|level| level == 1))
+        {
             return Some(heading.start);
         }
-        has_named_part |= names_part(heading);
+        if part {
+            part_level.get_or_insert(heading.level);
+        }
     }
     None
 }

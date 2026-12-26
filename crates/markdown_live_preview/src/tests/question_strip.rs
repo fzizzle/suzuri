@@ -2180,3 +2180,14 @@ fn test_top_exercise_stops_before_a_new_lesson_without_work_headings() {
     assert!(question_for(text, &found, "It weighs").is_some());
     assert_eq!(question_for(text, &found, "Conduction."), None);
 }
+
+#[test]
+fn test_top_exercise_keeps_parts_after_a_solution_subheading() {
+    let text = "# Exercise 1\n\n> [!question] Task\n> 1. Find the mass.\n> 2. Find the speed.\n\n## Solution\n\n# 1. Mass\n\nWeigh it.\n\n# 2. Speed\n\nTime it.\n\n# Heat transfer\n\nConduction.\n";
+    let found = questions(text);
+    assert_eq!(
+        question_for(text, &found, "Time it."),
+        Some("2. Find the speed.")
+    );
+    assert_eq!(question_for(text, &found, "Conduction."), None);
+}
