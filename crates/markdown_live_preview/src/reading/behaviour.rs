@@ -10,7 +10,7 @@ use editor::{Editor, EditorEvent, SelectionEffects, actions as keys};
 use gpui::{
     Action, App, ClipboardItem, Context, Entity, Focusable as _, Subscription, WeakEntity, Window,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
 use zed_actions::{
     buffer_search,
@@ -394,13 +394,21 @@ pub(crate) fn is_selecting(editor: &Editor, cx: &mut App) -> bool {
     !is_whole_widget(editor, &range, map.buffer_snapshot())
 }
 
-/// A click on a formula selects all of its source, which is not on the page.
+/// A click on a formula selects all of its source, which is not on the page. What a layer keeps off
+/// the page beside it is selected with it.
 fn is_whole_widget(editor: &Editor, range: &Range<Point>, snapshot: &MultiBufferSnapshot) -> bool {
+    let off_page = page_layer::OffPage::new(editor, snapshot);
+    let is_off_page = |range: Range<Point>| {
+        range.start <= range.end && {
+            let range = range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0;
+            off_page.has_all(&range)
+        }
+    };
     editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
         addon.applied_blocks.iter().any(|block| {
             !block.below
-                && block.range.start.to_point(snapshot) == range.start
-                && block.range.end.to_point(snapshot) == range.end
+                && is_off_page(range.start..block.range.start.to_point(snapshot))
+                && is_off_page(block.range.end.to_point(snapshot)..range.end)
         })
     })
 }

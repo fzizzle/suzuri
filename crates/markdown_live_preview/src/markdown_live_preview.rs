@@ -72,15 +72,15 @@ use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
-    bounds_of, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
-    formulas_on_page, page_in_sight, text_on_page, thing_at, thing_containing, thing_nearest,
-    thing_of_attention, things_on_page, tinted_boxes,
+    bounds_of, drawn_end, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
+    formulas_on_page, line_cut_at, page_in_sight, text_on_page, thing_at, thing_containing,
+    thing_nearest, thing_of_attention, things_on_page, tinted_boxes,
 };
 pub use page_layer::{
-    LayerElements, LayerOwner, PageLayer, RowLine, TextColumn, dismiss_page_layer, drawn_beside,
-    drawn_column, empty_column, formula_em, has_page_layer, hide_on_page, is_note_partly_off_page,
-    is_partly_off_page, layer_takes_click, light_formulas, note_editors, ranges_kept_from_view,
-    set_page_layer, text_column, text_font,
+    FootHeight, LayerElements, LayerOwner, PageLayer, RowLine, TextColumn, dismiss_page_layer,
+    drawn_beside, drawn_column, empty_column, foot_below_line, formula_em, has_page_layer,
+    hide_on_page, is_note_partly_off_page, is_partly_off_page, layer_takes_click, light_formulas,
+    note_editors, ranges_kept_from_view, set_page_layer, text_column, text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
 pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};
