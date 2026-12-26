@@ -212,6 +212,68 @@ const BEFORE_GIVENS: &[&str] = &[
     "with", "where", "values", "data", "given", "for", "if", "when", "avec", "valeurs", "donnees",
     "pour", "ou", "si", "quand",
 ];
+/// After one of these comes what a quantity belongs to: "the force in each bar" asks for a force.
+const PLACES: &[&str] = &[
+    "of", "in", "at", "on", "for", "from", "to", "with", "through", "along", "across", "under",
+    "between", "before", "after", "by", "during", "when", "if", "where", "that", "using", "per",
+    "de", "du", "des", "dans", "au", "aux", "sur", "pour", "avec", "entre", "avant", "apres",
+    "par", "sous", "quand", "lorsque", "si", "que",
+];
+/// One of these is worked out from several values: a table of masses is given for a total mass.
+const SUMMARIES: &[&str] = &[
+    "total",
+    "totale",
+    "mean",
+    "average",
+    "moyen",
+    "moyenne",
+    "sum",
+    "somme",
+    "overall",
+    "globale",
+    "resultant",
+    "resultante",
+    "equivalent",
+    "equivalente",
+    "maximum",
+    "maximal",
+    "maximale",
+    "minimum",
+    "minimal",
+    "minimale",
+    "largest",
+    "smallest",
+    "highest",
+    "lowest",
+    "greatest",
+    "loss",
+    "perte",
+];
+/// And these from a value and another one, so that even one temperature is given for its change.
+const COMPARISONS: &[&str] = &[
+    "difference",
+    "drop",
+    "change",
+    "variation",
+    "ratio",
+    "rapport",
+    "increase",
+    "decrease",
+    "rise",
+    "chute",
+    "specific",
+    "massique",
+];
+const BETWEEN_VALUES: &[&str] = &[
+    "interpolation",
+    "interpolate",
+    "interpolating",
+    "interpoler",
+    "interpolez",
+    "interpolant",
+];
+/// Headings of columns that do not say what their values are.
+const VALUES: &[&str] = &["value", "values", "valeur", "valeurs"];
 const ABBREVIATIONS: &[&str] = &[
     "fig", "figs", "eq", "eqs", "no", "nos", "p", "pp", "ch", "sec", "cf", "vs", "etc", "resp",
     "approx", "e.g", "i.e", "ex", "vol", "ref", "tab", "st", "dr", "mr", "env", "max", "min",
@@ -413,7 +475,7 @@ fn formulas(text: &str) -> (Vec<&str>, String) {
 }
 
 fn words(text: &str) -> Vec<String> {
-    let folded = fold(text);
+    let folded = fold(&text.replace('’', "'"));
     let words =
         folded.split(|character: char| !character.is_ascii_alphanumeric() && character != '\'');
     words
@@ -503,6 +565,10 @@ pub(crate) struct Reader<'a> {
     /// What is asked for, as `F` in "Find $F$".
     signs: HashSet<String>,
     words: HashSet<String>,
+    /// The words of all questions so far, one by one, and those of them that name what is asked
+    /// for: in "Find the force in each bar" only the force.
+    all_words: HashSet<String>,
+    quantities: HashSet<String>,
     is_proof: bool,
     after_formula: bool,
 }
@@ -523,6 +589,8 @@ impl<'a> Reader<'a> {
             list: None,
             signs: HashSet::default(),
             words: HashSet::default(),
+            all_words: HashSet::default(),
+            quantities: HashSet::default(),
             is_proof: false,
             after_formula: false,
         };
@@ -620,9 +688,12 @@ impl<'a> Reader<'a> {
         let question = plain(question);
         self.is_proof = opens_with(&question, PROOFS);
         self.words = words(&formulas(&question).1).into_iter().collect();
+        self.all_words
+            .extend(self.words.iter().map(|word| singular(word)));
         if self.is_proof {
             return;
         }
+        self.note_quantities(&question);
         // In "Find $u$ and $v$ for $x = 2$" it is the first two.
         let mut rest = question.as_str();
         while let Some(start) = rest.find('$') {
@@ -638,6 +709,34 @@ impl<'a> Reader<'a> {
             };
             self.signs.insert(sign);
             rest = &rest[end..];
+        }
+    }
+
+    /// Remembers the words for what is asked, without those for where or for what.
+    fn note_quantities(&mut self, question: &str) {
+        let mut asking = question;
+        while let Some((_, rest)) = asking.split_once(',')
+            && asks(rest.trim())
+        {
+            asking = rest;
+        }
+        let words = words(&formulas(asking).1);
+        let is_french = words
+            .iter()
+            .any(|word| ["la", "le", "les", "un", "une", "du", "des"].contains(&word.as_str()));
+        let is_place = |word: &str| {
+            PLACES.contains(&word) || word.starts_with("d'") || (is_french && word == "a")
+        };
+        let mut is_of_place = false;
+        for (index, word) in words.iter().enumerate() {
+            if ["and", "et"].contains(&word.as_str()) {
+                is_of_place = words.get(index + 1).is_some_and(|word| is_place(word));
+            } else {
+                is_of_place |= index > 0 && is_place(word);
+                if !is_of_place {
+                    self.quantities.insert(singular(word));
+                }
+            }
         }
     }
 
@@ -881,18 +980,45 @@ impl<'a> Reader<'a> {
         !numbers(sentence).is_disjoint(&numbers(&self.covered))
     }
 
-    fn asks_for_label(&self, label: &str) -> bool {
-        let label = label.trim().trim_matches(['*', '$', '_']);
-        self.signs.contains(label)
-            || words(label)
-                .iter()
-                .any(|word| word.len() > 3 && self.words.contains(word))
+    /// Whether what stands under or behind this name was asked for.
+    fn asks_for(&self, name: &Name) -> bool {
+        if !name.signs.is_empty() && !self.signs.is_empty() {
+            return name.signs.iter().any(|sign| self.signs.contains(sign));
+        }
+        !name.words.is_empty() && name.words.iter().all(|word| self.all_words.contains(word))
+    }
+
+    /// The same, and it is the quantity itself, as the pressure in "the pressure at the inlet".
+    fn asks_for_quantity(&self, name: &Name) -> bool {
+        self.asks_for(name) && (name.words.is_empty() || self.is_kind_asked(name))
+    }
+
+    /// A normal stress where the stresses were asked for.
+    fn is_kind_asked(&self, name: &Name) -> bool {
+        (name.signs.is_empty() || self.signs.is_empty() || self.asks_for(name))
+            && name.words.iter().any(|word| self.quantities.contains(word))
+    }
+
+    /// Whether these values are what a total, a mean or a difference is taken of.
+    fn is_summed_up(&self, names: &[Name]) -> bool {
+        let is_only_asked = |word: &str| {
+            let mut own = names.iter().flat_map(|name| &name.words);
+            self.quantities.contains(word) && !own.any(|own| own == word)
+        };
+        COMPARISONS.iter().any(|word| is_only_asked(word))
+            || names.len() > 1
+                && (SUMMARIES.iter().any(|word| is_only_asked(word))
+                    || BETWEEN_VALUES
+                        .iter()
+                        .any(|word| self.all_words.contains(*word)))
     }
 
     /// "inlet: 3 bar" where the pressure at the inlet was asked for.
     fn has_label_that_is_asked(&self, item: &str) -> bool {
-        let label = item.split([':', '=']).next().unwrap_or_default();
-        label.len() < item.len() && has_digit(&item[label.len()..]) && self.asks_for_label(label)
+        let label = label(item);
+        label.len() < item.len()
+            && has_digit(&item[label.len()..])
+            && self.asks_for(&Name::of_item(item))
     }
 
     /// Whether the item is one of several that each give a value, none of which is asked for.
@@ -905,7 +1031,14 @@ impl<'a> Reader<'a> {
         let items = items
             .map(|block| plain(self.get(&block.range)))
             .collect::<Vec<_>>();
+        let names = items
+            .iter()
+            .map(|item| Name::of_item(item))
+            .collect::<Vec<_>>();
+        let are_kinds_asked =
+            names.iter().all(|name| self.is_kind_asked(name)) && !self.is_summed_up(&names);
         items.len() > 1
+            && !are_kinds_asked
             && items.iter().all(|item| {
                 let (formulas, _) = formulas(item);
                 let names_value = formulas
@@ -957,31 +1090,72 @@ impl<'a> Reader<'a> {
     /// A table of lengths may be given to find a force. A table with
     /// the requested force already filled in answers the question.
     fn table_answers(&self, table: &str) -> bool {
-        let named = |cell: &str| {
-            let cell = cell.trim().trim_matches(['*', '$', '_']);
-            self.asks_for_label(cell)
-                || opens_with(
-                    cell,
-                    &["answer", "result", "solution", "reponse", "resultat"],
-                )
+        let names_result = |cell: &str| {
+            opens_with(
+                cell.trim_matches(['*', '_']),
+                &["answer", "result", "solution", "reponse", "resultat"],
+            )
         };
-        let mut lines = table.lines().map(without_marks);
-        let header = lines.next().unwrap_or_default();
-        let columns = header.split('|').map(named).collect::<Vec<_>>();
-        lines.any(|row| {
-            let mut row_names_it = false;
-            let mut has_value = false;
-            for (column, cell) in row.split('|').enumerate() {
-                row_names_it |= named(cell);
-                if has_digit(cell) {
-                    if columns.get(column) == Some(&true) {
-                        return true;
-                    }
-                    has_value = true;
-                }
+        let mut rows = table.lines().map(|row| cells(without_marks(row)));
+        let header = rows.next().unwrap_or_default();
+        let is_rule = |row: &Vec<&str>| {
+            row.iter()
+                .all(|cell| cell.trim_matches(['-', ':', ' ']).is_empty())
+        };
+        let rows = rows.filter(|row| !is_rule(row)).collect::<Vec<_>>();
+        for (index, title) in header.iter().enumerate() {
+            let column = rows
+                .iter()
+                .filter_map(|row| row.get(index).copied())
+                .collect::<Vec<_>>();
+            // What is numbered there is the bars, and not what was asked about them.
+            let counts = index == 0
+                && header.len() > 1
+                && (1..)
+                    .zip(&column)
+                    .all(|(number, cell)| number.to_string() == *cell);
+            // It is there to be filled in.
+            let is_open = column
+                .iter()
+                .any(|cell| !cell.contains(char::is_alphanumeric));
+            if counts || is_open || !column.iter().any(|cell| is_value(cell)) {
+                continue;
             }
-            row_names_it && has_value
-        })
+            let name = Name::new(title);
+            let is_summed_up = self.is_summed_up(&vec![name.clone(); column.len()]);
+            if names_result(title) || self.asks_for_quantity(&name) && !is_summed_up {
+                return true;
+            }
+        }
+        // The rest is by the names of the rows, and the first of them can be in the header.
+        let has_named_values = header.iter().skip(1).any(|title| {
+            let says_nothing = title.is_empty() || is_value(title) || opens_with(title, VALUES);
+            !says_nothing && !names_result(title)
+        });
+        let is_row = header.iter().skip(1).any(|title| is_value(title));
+        let mut names = Vec::new();
+        for row in is_row.then_some(&header).into_iter().chain(&rows) {
+            let Some((first, values)) = row.split_first() else {
+                continue;
+            };
+            if values.iter().any(|cell| has_digit(cell)) {
+                if names_result(first) {
+                    return true;
+                }
+                names.push(Name::new(first));
+            }
+        }
+        let are_kinds_asked = names.len() > 1 && names.iter().all(|it| self.is_kind_asked(it));
+        let asked = names
+            .iter()
+            .filter(|name| {
+                are_kinds_asked
+                    || self.asks_for_quantity(name)
+                    || !has_named_values && self.asks_for(name)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        !asked.is_empty() && !self.is_summed_up(&asked)
     }
 
     fn shows_formula(&self, formula: &str) -> bool {
@@ -1053,6 +1227,89 @@ impl<'a> Reader<'a> {
                 || self.below == Below::Marked)
             && !self.gives_what_is_asked(&body)
     }
+}
+
+/// What a column, a row or an item of a list is called.
+#[derive(Clone, Debug)]
+struct Name {
+    signs: Vec<String>,
+    /// Without short words and units.
+    words: Vec<String>,
+}
+
+impl Name {
+    /// "heat: $Q = 500$ J" has a sign too, which tells it from another heat.
+    fn of_item(item: &str) -> Self {
+        let mut name = Self::new(label(item));
+        if name.signs.is_empty() {
+            let formulas = formulas(item).0;
+            let signs = formulas.into_iter().filter_map(named_sign);
+            name.signs.extend(signs.map(|(sign, _)| sign));
+        }
+        name
+    }
+
+    fn new(label: &str) -> Self {
+        // `Force (kN)` and `$F$ [kN]` name the unit too.
+        let end = label.trim_end_matches(['*', '_', ' ']);
+        let unit = end.rfind(['(', '[']).filter(|at| {
+            let is_in_formula = end.get(*at..).is_none_or(|unit| unit.contains('$'));
+            *at > 0 && !is_in_formula && end.ends_with([')', ']'])
+        });
+        let label = end.get(..unit.unwrap_or(end.len())).unwrap_or(end);
+        let label = label.trim_matches(['*', '_', ' ']);
+        let (formulas, rest) = formulas(label);
+        let mut signs: Vec<String> = formulas.into_iter().filter_map(one_sign).collect();
+        if signs.is_empty() && label.len() <= 3 {
+            signs.extend(one_sign(label));
+        }
+        let words = words(&rest).into_iter().filter(|word| word.len() > 3);
+        Self {
+            signs,
+            words: words.map(|word| singular(&word)).collect(),
+        }
+    }
+}
+
+/// What stands before the value of an item.
+fn label(item: &str) -> &str {
+    item.split([':', '=']).next().unwrap_or_default()
+}
+
+fn cells(row: &str) -> Vec<&str> {
+    let row = row.trim();
+    let row = row.strip_prefix('|').unwrap_or(row);
+    let row = row.strip_suffix('|').unwrap_or(row);
+    row.split('|').map(str::trim).collect()
+}
+
+/// `35 bar` or `$\approx 3$`, and not `Bar 2`.
+fn is_value(cell: &str) -> bool {
+    let cell = cell.replace("\\approx", "").replace("\\pm", "");
+    let marks = [
+        '*', '$', '_', ' ', '~', '≈', '±', '-', '−', '+', '<', '>', '=',
+    ];
+    cell.trim_start_matches(marks)
+        .starts_with(|first: char| first.is_ascii_digit())
+}
+
+/// Enough of a word without accents to find `forces` where `force` is written.
+fn singular(word: &str) -> String {
+    let word = word.rsplit('\'').next().unwrap_or(word);
+    if word.len() <= 3 {
+        return word.to_string();
+    }
+    let ends_in_es = ["sses", "xes", "ches", "shes"]
+        .iter()
+        .any(|ending| word.ends_with(ending));
+    let stem = if ends_in_es {
+        word.strip_suffix("es")
+    } else {
+        word.strip_suffix('s')
+            .filter(|stem| !stem.ends_with('s'))
+            .or_else(|| word.strip_suffix('x').filter(|stem| stem.ends_with("eau")))
+    };
+    stem.unwrap_or(word).to_string()
 }
 
 /// Whether a line only names what comes: "Given:" or "**Data**".

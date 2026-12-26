@@ -2463,3 +2463,203 @@ async fn closing_a_column_releases_its_exam_even_if_history_keeps_the_editor(
         "the old view can no longer receive Escape"
     );
 }
+
+// --- What the exercise needs, and what answers it ---
+
+fn table(rows: &[&str]) -> String {
+    let columns = rows[0].matches('|').count() - 1;
+    let mut lines: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+    lines.insert(1, format!("|{}", " --- |".repeat(columns)));
+    lines.join("\n")
+}
+
+/// The table must show with the question, and the sentence after it must not.
+#[test]
+fn a_table_of_what_is_given_shows() {
+    let mut covered = Vec::new();
+    for (question, rows) in [
+        (
+            "Determine the stress in each layer.",
+            &[
+                "| Layer | Thickness | Force |",
+                "| 1 | 2 mm | 3 kN |",
+                "| 2 | 4 mm | 5 kN |",
+            ][..],
+        ),
+        (
+            "Calculer la contrainte dans chaque barre.",
+            &[
+                "| Barre | Effort | Section |",
+                "| 1 | 35 kN | 20 mm² |",
+                "| 2 | 60 kN | 30 mm² |",
+            ],
+        ),
+        (
+            "Compute the thermal resistance of the steel wall.",
+            &[
+                "| Material | Conductivity |",
+                "| Steel | 45 |",
+                "| Brick | 0.8 |",
+            ],
+        ),
+        (
+            "Find the pressure at point 2.",
+            &[
+                "| Point | Pressure | Temperature |",
+                "| 1 | 3 bar | 20 |",
+                "| 2 | ? | 80 |",
+            ],
+        ),
+        (
+            "Find the maximum stress in the beam.",
+            &[
+                "| Quantity | Value |",
+                "| Maximum load | 5 kN |",
+                "| Length | 2 m |",
+            ],
+        ),
+        (
+            "Find the total mass of the assembly.",
+            &["| Part | Mass |", "| Frame | 3 kg |", "| Cover | 5 kg |"],
+        ),
+        (
+            "Find the average speed of the car.",
+            &["| Time (s) | Speed (m/s) |", "| 1 | 3 |", "| 2 | 5 |"],
+        ),
+        (
+            "Show that the steel bar holds.",
+            &[
+                "| Quantity | Value |",
+                "| Force | 16 kN |",
+                "| Steel strength | 235 MPa |",
+            ],
+        ),
+        (
+            "Find the temperature change of the block.",
+            &[
+                "| Quantity | Value |",
+                "| Temperature | 20 °C |",
+                "| Heat | 500 J |",
+            ],
+        ),
+        (
+            "Find the enthalpy at 6 bar by interpolation.",
+            &[
+                "| Pressure (bar) | Enthalpy |",
+                "| 5 | 2748 |",
+                "| 8 | 2763 |",
+            ],
+        ),
+        (
+            "Calculer la masse d’une poutre en acier.",
+            &["| Matériau | Masse volumique |", "| acier | 7800 |"],
+        ),
+    ] {
+        let table = table(rows);
+        let note = format!("## Question 1\n\n{question}\n\n{table}\n\nThe sum is namely 7.\n");
+        let shown = &asked(&note)[0].shown;
+        assert!(!shown.contains("namely"), "{shown}");
+        if !shown.contains(&table) {
+            covered.push(question);
+        }
+    }
+    assert!(covered.is_empty(), "the data is covered: {covered:#?}");
+}
+
+#[test]
+fn a_list_of_what_is_given_shows() {
+    for (question, list) in [
+        (
+            "Find the pressure drop along the pipe.",
+            "- pressure at the inlet: 3 bar\n- length: 40 m",
+        ),
+        (
+            "Deduce the heat $c$ for one kilogram.",
+            "- mass: $m = 2$ kg\n- heat: $Q = 500$ J",
+        ),
+        (
+            "Find the temperature after the compression.",
+            "- temperature before: 300 K\n- ratio: 8",
+        ),
+    ] {
+        let note = format!("## Question 1\n\n{question}\n\n{list}\n\nIt is namely 7.\n");
+        let shown = &asked(&note)[0].shown;
+        assert!(shown.contains(list) && !shown.contains("namely"), "{shown}");
+    }
+}
+
+#[test]
+fn a_table_or_a_list_that_answers_is_covered() {
+    let shows = |question: &str, answer: &str| {
+        let note = format!("## Question 1\n\n{question}\n\n{answer}\n");
+        asked(&note)[0].shown.contains("namely")
+    };
+    let mut told = Vec::new();
+    for (question, rows) in [
+        (
+            "Find $\\sigma$ in each bar.",
+            &[
+                "| Bar | $\\sigma$ (MPa) |",
+                "| 1 | 35 namely |",
+                "| 2 | 60 namely |",
+            ][..],
+        ),
+        (
+            "Find the forces in the bars.",
+            &[
+                "| Bar | Force |",
+                "| AB | 35 namely |",
+                "| BC | 60 namely |",
+            ],
+        ),
+        (
+            "Calculer les contraintes dans les barres.",
+            &["| Barre | Contrainte (MPa) |", "| AB | 35 namely |"],
+        ),
+        (
+            "For each bar, find the force.",
+            &[
+                "| Bar | Force (kN) |",
+                "| 1 | 35 namely |",
+                "| 2 | 36 namely |",
+            ],
+        ),
+        (
+            "What is the pressure at the inlet? Justify your answer.",
+            &["| Place | Pressure |", "| inlet | 35 namely |"],
+        ),
+        (
+            "What is the pressure at the inlet and at the outlet?",
+            &[
+                "| Place | Value |",
+                "| inlet | 3 namely |",
+                "| outlet | 2 namely |",
+            ],
+        ),
+        (
+            "Find the force.",
+            &["| Force | 35 namely |", "| Area | 2 m² |"],
+        ),
+        (
+            "Find $F$ for each $x$.",
+            &["| $x$ | 1 | 2 |", "| $F$ | 3 | 4 namely |"],
+        ),
+        (
+            "Find the stresses in the shaft.",
+            &[
+                "| Quantity | Value |",
+                "| Shear stress | 3 namely |",
+                "| Normal stress | 2 namely |",
+            ],
+        ),
+    ] {
+        if shows(question, &table(rows)) {
+            told.push(question);
+        }
+    }
+    let list = "- shear stress: 35 namely\n- normal stress: 36 namely";
+    if shows("Find the stresses in the shaft.", list) {
+        told.push("a list");
+    }
+    assert!(told.is_empty(), "the answer shows: {told:#?}");
+}
