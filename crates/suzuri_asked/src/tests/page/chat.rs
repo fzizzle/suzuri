@@ -214,3 +214,27 @@ fn the_message_holds_what_was_asked() {
     about.row.clear();
     assert_eq!(about.message(), "The sign: $u_2$\n\n");
 }
+
+#[gpui::test]
+async fn study_keys_keep_the_typed_sign(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.click(formula.center());
+    desk.keys("? a b");
+    for system in ["linux", "windows", "macos"] {
+        desk.cx.update(|_, cx| {
+            let path = format!("keymaps/default-{system}.json");
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                .expect("the shipped keys");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        let keys = if system == "macos" {
+            "cmd-e cmd-n cmd-w ctrl-tab f9 cmd-p"
+        } else {
+            "ctrl-e ctrl-n ctrl-w ctrl-tab f9 ctrl-p"
+        };
+        desk.keys(keys);
+        assert_eq!(desk.typed().as_deref(), Some("ab"), "{system}");
+    }
+}

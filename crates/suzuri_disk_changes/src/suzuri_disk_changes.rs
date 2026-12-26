@@ -1488,7 +1488,9 @@ fn can_be_joined(buffer: &Buffer, cx: &App) -> bool {
 fn is_markdown(buffer: &Buffer, cx: &App) -> bool {
     let name = buffer.file().map(|file| Path::new(file.file_name(cx)));
     name.and_then(Path::extension).is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+        extension.eq_ignore_ascii_case("md")
+            || extension.eq_ignore_ascii_case("qmd")
+            || extension.eq_ignore_ascii_case("markdown")
     })
 }
 

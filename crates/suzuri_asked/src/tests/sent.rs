@@ -243,3 +243,13 @@ fn each_trouble_has_its_line() {
         About::Sign { .. }
     ));
 }
+
+#[test]
+fn study_keys_keep_covered_words_out_of_the_names_and_the_row() {
+    let note = "Here $k$ is given.\n\n$$\nu = 9\n$$\n\nThe stiffness of one spring.\n";
+    let edge = note.find("u =").expect("the row");
+    let sent = asked(note, "u =", &[edge..note.len()]);
+    assert!(!sent.context.contains("stiffness"));
+    assert!(!sent.row.contains("9"));
+    assert!(asked(note, "u =", &[]).context.contains("stiffness"));
+}

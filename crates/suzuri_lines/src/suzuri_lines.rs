@@ -27,12 +27,12 @@ use typeset::{Relation, Typeset};
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, window, cx| {
-        if window.is_none() || !editor.mode().is_full() {
+        let Some(window) = window.filter(|_| editor.mode().is_full()) else {
             return;
-        }
+        };
         let note = cx.entity();
         let holds_note = Rc::new(Cell::new(false));
-        let lines = cx.new(|cx| Lines::new(&note, holds_note.clone(), cx));
+        let lines = cx.new(|cx| Lines::new(&note, holds_note.clone(), window, cx));
         let weak_lines = lines.downgrade();
         let _tab = editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
             let is_laid = weak_lines
@@ -63,6 +63,12 @@ struct LinesAddon {
 }
 
 impl Addon for LinesAddon {
+    fn extend_key_context(&self, context: &mut gpui::KeyContext, _: &App) {
+        if self.holds_note.get() {
+            context.add("WorkedLine");
+        }
+    }
+
     fn holds_text(&self) -> bool {
         self.holds_note.get()
     }
@@ -82,7 +88,7 @@ pub struct Lines {
     /// The paper as it was lifted, while it still slides away.
     leaving: Option<Paper>,
     /// What was typed for each formula.
-    kept: Vec<(Place, String)>,
+    kept: Vec<(Place, Entity<Editor>)>,
     lifted: Option<Lifted>,
     has_layer: bool,
     /// While the paper is up, no command changes the note under it.
@@ -113,7 +119,8 @@ struct Paper {
     glide: Glide,
     #[cfg(test)]
     drawn: Option<paper::LineOnPaper>,
-    _subscriptions: [Subscription; 2],
+    _observe_line: Subscription,
+    _keys: Subscription,
 }
 
 /// Where the sheet was when Escape lifted it.
@@ -125,7 +132,12 @@ struct Lifted {
 }
 
 impl Lines {
-    fn new(note: &Entity<Editor>, holds_note: Rc<Cell<bool>>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        note: &Entity<Editor>,
+        holds_note: Rc<Cell<bool>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             note: note.downgrade(),
             covered_from: None,
@@ -136,7 +148,9 @@ impl Lines {
             lifted: None,
             has_layer: false,
             holds_note,
-            _follow: cx.observe(note, |lines, note, cx| lines.follow_sheet(&note, cx)),
+            _follow: cx.observe_in(note, window, |lines, note, window, cx| {
+                lines.follow_sheet(&note, window, cx)
+            }),
         }
     }
 
@@ -146,15 +160,14 @@ impl Lines {
     }
 
     /// The sheet was laid, moved or lifted by something else than a line.
-    fn follow_sheet(&mut self, note: &Entity<Editor>, cx: &mut Context<Self>) {
+    fn follow_sheet(&mut self, note: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.look_under_sheet(note, cx) {
             return;
         }
         if self.paper.is_some() {
             let formula = self.next.clone().filter(|_| self.covered_from.is_some());
-            self.keep_line();
             match formula {
-                Some(formula) => self.go_to(formula, false, cx),
+                Some(formula) => self.go_to(formula, false, window, cx),
                 None => self.put_paper_away(cx),
             }
         }
@@ -224,31 +237,23 @@ impl Lines {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let line = cx.new(|cx| {
-            let mut line = Editor::single_line(window, cx);
-            line.set_use_autoclose(false);
-            line.set_show_edit_predictions(Some(false), window, cx);
-            line
-        });
+        let line = self.line_for(&formula, window, cx);
         let lines = cx.weak_entity();
-        let subscriptions = [
-            // The caret on the paper blinks with the line's own, if that does.
-            cx.observe(&line, |lines, line, cx| lines.line_changed(&line, cx)),
-            cx.intercept_keystrokes(move |event, window, cx| {
-                lines
-                    .update(cx, |lines, cx| lines.take_key(event, window, cx))
-                    .ok();
-            }),
-        ];
+        let keys = cx.intercept_keystrokes(move |event, window, cx| {
+            lines
+                .update(cx, |lines, cx| lines.take_key(event, window, cx))
+                .ok();
+        });
+        let observe_line = cx.observe(&line, |lines, line, cx| lines.line_changed(&line, cx));
         self.leaving = None;
         self.lifted = None;
         self.holds_note.set(true);
         self.paper = Some(Paper {
-            relation: None,
+            relation: Relation::of(&formula.source, formula.row),
             old_pictures: Vec::new(),
-            formula: formula.clone(),
+            formula,
             is_out,
-            line,
+            line: line.clone(),
             text: String::new(),
             typeset: None,
             waiting: Typeset::new("=").map(Rc::new),
@@ -257,15 +262,22 @@ impl Lines {
             glide: Glide::appearing(cx),
             #[cfg(test)]
             drawn: None,
-            _subscriptions: subscriptions,
+            _observe_line: observe_line,
+            _keys: keys,
         });
-        self.go_to(formula, is_out, cx);
+        self.line_changed(&line, cx);
         self.show_layer(cx);
     }
 
     /// Sets the paper to a formula, with what was typed for it before.
-    fn go_to(&mut self, formula: CoveredFormula, is_out: bool, cx: &mut Context<Self>) {
-        let kept = self.kept_line(&formula, cx).unwrap_or_default();
+    fn go_to(
+        &mut self,
+        formula: CoveredFormula,
+        is_out: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let line = self.line_for(&formula, window, cx);
         let Some(paper) = &mut self.paper else {
             return;
         };
@@ -273,11 +285,14 @@ impl Lines {
         paper.formula = formula;
         paper.is_out = is_out;
         paper.glide = Glide::from_edge(paper.edge, cx);
-        let line = paper.line.clone();
-        line.update(cx, |line, cx| {
-            let snapshot = line.buffer().read(cx).snapshot(cx);
-            line.edit([(MultiBufferOffset(0)..snapshot.len(), kept)], cx);
-        });
+        if paper.line != line {
+            if paper.line.focus_handle(cx).is_focused(window) {
+                window.focus(&line.focus_handle(cx), cx);
+            }
+            paper._observe_line =
+                cx.observe(&line, |lines, line, cx| lines.line_changed(&line, cx));
+            paper.line = line.clone();
+        }
         self.line_changed(&line, cx);
     }
 
@@ -298,23 +313,30 @@ impl Lines {
         self.redraw(cx);
     }
 
-    fn kept_line(&self, formula: &CoveredFormula, cx: &App) -> Option<String> {
-        let snapshot = self.snapshot(cx)?;
-        let start = formula.range.start.to_offset(&snapshot);
-        let (_, line) = self.kept.iter().find(|((anchor, row), _)| {
-            *row == formula.row && anchor.to_offset(&snapshot) == start
-        })?;
-        Some(line.clone())
-    }
-
-    fn keep_line(&mut self) {
-        if let Some(paper) = &self.paper {
-            let place = (paper.formula.range.start, paper.formula.row);
-            self.kept.retain(|(kept, _)| *kept != place);
-            if !paper.text.trim().is_empty() {
-                self.kept.push((place, paper.text.clone()));
+    // Switching formulas must never put the other attempt on this one's undo stack.
+    fn line_for(
+        &mut self,
+        formula: &CoveredFormula,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        if let Some(snapshot) = self.snapshot(cx) {
+            let start = formula.range.start.to_offset(&snapshot);
+            if let Some((_, line)) = self.kept.iter().find(|((anchor, row), _)| {
+                *row == formula.row && anchor.to_offset(&snapshot) == start
+            }) {
+                return line.clone();
             }
         }
+        let line = cx.new(|cx| {
+            let mut line = Editor::single_line(window, cx);
+            line.set_use_autoclose(false);
+            line.set_show_edit_predictions(Some(false), window, cx);
+            line
+        });
+        self.kept
+            .push(((formula.range.start, formula.row), line.clone()));
+        line
     }
 
     fn snapshot(&self, cx: &App) -> Option<MultiBufferSnapshot> {
@@ -322,7 +344,6 @@ impl Lines {
     }
 
     fn put_paper_away(&mut self, cx: &mut Context<Self>) {
-        self.keep_line();
         self.holds_note.set(false);
         self.leaving = self.paper.take().filter(|_| !cx.reduce_motion());
         if let Some(paper) = &mut self.leaving {
@@ -389,10 +410,9 @@ impl Lines {
             return;
         };
         if paper.is_out {
-            self.keep_line();
             self.uncover_down_to_next_formula(window, cx);
             match self.next.clone() {
-                Some(next) => self.go_to(next, false, cx),
+                Some(next) => self.go_to(next, false, window, cx),
                 None => {
                     self.move_sheet(window, cx, |note, window, cx| {
                         lift_sheet(note, window, cx);
@@ -427,8 +447,7 @@ impl Lines {
             }
             match self.next.clone() {
                 Some(next) => {
-                    self.keep_line();
-                    self.go_to(next, false, cx);
+                    self.go_to(next, false, window, cx);
                 }
                 None => self.settle(true, cx),
             }
@@ -441,6 +460,11 @@ impl Lines {
         };
         let start = if paper.is_out {
             Some(start_of(&paper.formula, &snapshot))
+        } else if let Some(previous) = paper.formula.row.and_then(|row| row.checked_sub(1)) {
+            // In writing the displayed part can still be a single block.
+            let mut formula = paper.formula.clone();
+            formula.row = Some(previous);
+            Some(start_of(&formula, &snapshot))
         } else {
             self.last_shown(&snapshot).and_then(|below| {
                 let below = snapshot.anchor_before(below);
@@ -456,8 +480,7 @@ impl Lines {
         if was_out {
             self.settle(false, cx);
         } else if let Some(next) = self.next.clone() {
-            self.keep_line();
-            self.go_to(next, false, cx);
+            self.go_to(next, false, window, cx);
         }
     }
 
@@ -564,9 +587,7 @@ impl Lines {
                 return;
             }
             window.focus(&line.focus_handle(cx), cx);
-            if !line.read(cx).is_empty(cx) {
-                line.update(cx, |line, cx| line.handle_input(" ", window, cx));
-            }
+            line.update(cx, |line, cx| line.handle_input(" ", window, cx));
             cx.stop_propagation();
         } else if !is_in_line
             && matches!(

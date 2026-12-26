@@ -461,6 +461,8 @@ pub(crate) struct NoteStudy {
     pub(crate) path: std::path::PathBuf,
     /// What that says, unless the note has been edited since.
     pub(crate) study: Option<Rc<Study>>,
+    whole: Option<Rc<Study>>,
+    edge: Option<usize>,
     pub(crate) reading_file: Option<Task<()>>,
     pub(crate) watching: Option<Task<()>>,
     is_reading: bool,
@@ -1110,6 +1112,7 @@ impl NoteStudy {
                     note.edited(cx);
                 }
             }),
+            cx.observe(editor, |note, editor, cx| note.follow_sheet(&editor, cx)),
             follow_folder(project, &path, cx),
         ];
         cx.on_release(|note, cx| note.throw_away(cx)).detach();
@@ -1117,6 +1120,8 @@ impl NoteStudy {
             editor: editor.downgrade(),
             path,
             study: None,
+            whole: None,
+            edge: None,
             reading_file: None,
             watching: None,
             is_reading: false,
@@ -1165,6 +1170,9 @@ impl NoteStudy {
 
     fn set_reading(&mut self, is_reading: bool, cx: &mut Context<Self>) {
         self.is_reading = is_reading;
+        if is_reading && let Some(editor) = self.editor.upgrade() {
+            self.follow_sheet(&editor, cx);
+        }
         if is_reading {
             self.open_elsewhere(cx);
         }
@@ -1188,9 +1196,29 @@ impl NoteStudy {
     }
 
     pub(crate) fn study_read(&mut self, study: Option<Rc<Study>>, cx: &mut Context<Self>) {
-        if self.study == study {
+        if self.whole == study {
             return;
         }
+        self.whole = study;
+        self.read_above_sheet(cx);
+    }
+
+    fn follow_sheet(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let edge = crate::sheet_edge(editor, cx);
+        if self.edge != edge {
+            self.edge = edge;
+            self.read_above_sheet(cx);
+        }
+    }
+
+    fn read_above_sheet(&mut self, cx: &mut Context<Self>) {
+        let study = match (&self.whole, self.edge, self.editor.upgrade()) {
+            (Some(whole), Some(edge), Some(editor)) => {
+                let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+                Some(Rc::new(whole.above_sheet(&snapshot.text(), edge)))
+            }
+            _ => self.whole.clone(),
+        };
         self.stay_here(cx);
         self.carry_nothing(cx);
         self.drop_look(cx);
@@ -1537,6 +1565,7 @@ impl NoteStudy {
             }
             match silence {
                 Silence::Unknown => self.held_on_unknown(&row, cx),
+                Silence::Covered => self.say_nothing(&row, crate::UNDER_SHEET, false, cx),
                 Silence::AboveIsOff => self.held_without_above(&row, cx),
             }
             return;

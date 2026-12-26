@@ -174,6 +174,14 @@ impl NoteStudy {
         let bytes = bytes_of(&row, &editor, cx);
         let study = self.study.as_ref();
         let Some(study) = study.filter(|study| is_noted(study, &row, &bytes)) else {
+            if self.edge.is_some()
+                && self
+                    .whole
+                    .as_ref()
+                    .is_some_and(|whole| is_noted(whole, &row, &bytes))
+            {
+                return Some((row, Silence::Covered));
+            }
             return Some((row, Silence::Unknown));
         };
         let page = Page::new(study, &editor, cx);

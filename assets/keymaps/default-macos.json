@@ -650,7 +650,7 @@
     },
   },
   {
-    "context": "Editor && extension == md",
+    "context": "Editor && (extension == md || extension == qmd)",
     "use_key_equivalents": true,
     "bindings": {
       "cmd-k v": "markdown::OpenPreviewToTheSide",
@@ -663,7 +663,7 @@
   // Google Docs' cmd-alt digits, since Typora's cmd digits are Zed's pane
   // switching.
   {
-    "context": "Editor && extension == md",
+    "context": "Editor && (extension == md || extension == qmd)",
     "use_key_equivalents": true,
     "bindings": {
       "cmd-ctrl-b": "markdown::ToggleBold",
@@ -679,7 +679,7 @@
   },
   // SUZURI: covering the page to solve an exercise, and questions for later.
   {
-    "context": "Editor && extension == md",
+    "context": "Editor && (extension == md || extension == qmd)",
     "bindings": {
       "f7": "markdown::ToggleSheet",
       "shift-f7": "markdown::AskMeLater",
@@ -705,7 +705,7 @@
   },
   // SUZURI: reading mode. The extension also counts while a diagram in the note has the keys.
   {
-    "context": "Editor && (markdown_live_preview || extension == md)",
+    "context": "Editor && (markdown_live_preview || extension == md || extension == qmd)",
     "bindings": {
       "cmd-e": "markdown::ToggleReadingMode",
     },
@@ -2052,7 +2052,7 @@
   // SUZURI: F9 opens the stand in a note. Where the stand has nothing to show, nothing happens:
   // the key would otherwise set a breakpoint on a line of the note.
   {
-    "context": "Editor && (markdown_live_preview || extension == md)",
+    "context": "Editor && (markdown_live_preview || extension == md || extension == qmd)",
     "use_key_equivalents": true,
     "bindings": {
       "f9": ["zed::Unbind", "editor::ToggleBreakpoint"],
@@ -2060,7 +2060,7 @@
   },
   // SUZURI: the stand itself.
   {
-    "context": "Editor && (markdown_live_preview || extension == md)",
+    "context": "Editor && (markdown_live_preview || extension == md || extension == qmd)",
     "use_key_equivalents": true,
     "bindings": {
       "f9": "stand::TheStand",
@@ -2068,17 +2068,44 @@
   },
   // SUZURI: A cell of a table is an editor inside that of the note, with keys of its own.
   {
-    "context": "(Editor && (markdown_live_preview || extension == md)) > Editor",
+    "context": "(Editor && (markdown_live_preview || extension == md || extension == qmd)) > Editor",
     "use_key_equivalents": true,
     "bindings": {
       "f9": ["zed::Unbind", "editor::ToggleBreakpoint"],
     },
   },
   {
-    "context": "(Editor && (markdown_live_preview || extension == md)) > Editor",
+    "context": "(Editor && (markdown_live_preview || extension == md || extension == qmd)) > Editor",
     "use_key_equivalents": true,
     "bindings": {
       "f9": "stand::TheStand",
+    },
+  },
+  // Keep the draft in its field until the reader confirms or cancels it.
+  {
+    "context": "StudyDraft || (StudyDraft > Editor) || SuzuriAsked || WorkedLine || (WorkedLine > Editor) || (TheLine > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-e": null,
+      "cmd-n": null,
+      "cmd-w": null,
+      "ctrl-tab": null,
+      "ctrl-shift-tab": null,
+      "f9": null,
+    },
+  },
+  {
+    "context": "StudyDraft || (StudyDraft > Editor) || SuzuriAsked || WorkedLine || (WorkedLine > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-p": null,
+    },
+  },
+  // The note's question key is punctuation in a worked line.
+  {
+    "context": "WorkedLine || (WorkedLine > Editor)",
+    "bindings": {
+      "?": null,
     },
   },
 ]

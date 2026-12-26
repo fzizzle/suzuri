@@ -54,6 +54,8 @@ impl<'a> Desk<'a> {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             editor::init(cx);
             markdown_live_preview::init(cx);
+            command_palette_hooks::init(cx);
+            suzuri_asked::init(cx);
             crate::init(cx);
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
@@ -513,4 +515,90 @@ async fn test_there_is_room_for_the_line(cx: &mut TestAppContext) {
     assert!(!has_room(&mut desk));
     desk.press("a");
     assert!(has_room(&mut desk));
+}
+
+#[gpui::test]
+async fn undo_on_the_next_formula_stays_with_that_formula(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.press("f7");
+    desk.type_line("w = g");
+    assert_eq!(desk.typed().as_deref(), Some("w = g"));
+    desk.press("enter");
+    desk.press("enter");
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.type_line("T");
+    desk.press("enter");
+    desk.press("enter");
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.type_line("r");
+    desk.press("up");
+    assert_eq!(desk.typed().as_deref(), Some("T"));
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.press("enter");
+    desk.press("enter");
+    assert_eq!(desk.typed().as_deref(), Some("r"));
+    desk.press("up");
+    desk.press(redo);
+    assert_eq!(desk.typed().as_deref(), Some("T"));
+}
+
+#[gpui::test]
+async fn study_keys_type_on_the_paper_in_reading(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.rest();
+    desk.press("f7");
+    desk.press("x");
+    assert_eq!(desk.typed().as_deref(), Some("x"));
+    let mut expected = String::from("x");
+    for path in [
+        "keymaps/default-linux.json",
+        "keymaps/default-windows.json",
+        "keymaps/default-macos.json",
+    ] {
+        desk.cx.update(|_, cx| {
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(path, cx)
+                .expect("the shipped keymap");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        desk.press("? a shift-a space b + = /");
+        expected.push_str("?aA b+=/");
+        assert_eq!(desk.typed(), Some(expected.clone()), "{path}");
+        assert!(desk.cx.debug_bounds("asked-question").is_none());
+    }
+}
+
+#[gpui::test]
+async fn study_keys_keep_the_attempt(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.rest();
+    desk.press("f7");
+    desk.press("a b");
+    for system in ["linux", "windows", "macos"] {
+        desk.cx.update(|_, cx| {
+            let path = format!("keymaps/default-{system}.json");
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                .expect("the shipped keys");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        let keys = if system == "macos" {
+            "cmd-e cmd-n cmd-w ctrl-tab f9 cmd-p"
+        } else {
+            "ctrl-e ctrl-n ctrl-w ctrl-tab f9 ctrl-p"
+        };
+        desk.press(keys);
+        assert_eq!(desk.typed().as_deref(), Some("ab"), "{system}");
+    }
 }

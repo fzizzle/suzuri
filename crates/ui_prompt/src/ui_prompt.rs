@@ -79,12 +79,12 @@ impl ZedPromptRenderer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_action_id = self.actions.len().saturating_sub(1);
+        self.active_action_id = 0;
         cx.notify();
     }
 
     fn select_last(&mut self, _: &menu::SelectLast, _window: &mut Window, cx: &mut Context<Self>) {
-        self.active_action_id = 0;
+        self.active_action_id = self.actions.len().saturating_sub(1);
         cx.notify();
     }
 
@@ -211,4 +211,25 @@ impl Focusable for ZedPromptRenderer {
     fn focus_handle(&self, _: &crate::App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+#[gpui::test]
+fn study_keys_follow_the_order_of_the_prompt(cx: &mut gpui::TestAppContext) {
+    let cx = cx.add_empty_window();
+    cx.update(|window, cx| {
+        let prompt = cx.new(|cx| ZedPromptRenderer {
+            _level: PromptLevel::Warning,
+            message: cx.new(|cx| Markdown::new("Save changes?".into(), None, None, cx)),
+            actions: ["Save", "Don't Save", "Cancel"].map(String::from).to_vec(),
+            focus: cx.focus_handle(),
+            active_action_id: 1,
+            detail: None,
+        });
+        prompt.update(cx, |prompt, cx| {
+            prompt.select_first(&menu::SelectFirst, window, cx);
+            assert_eq!(prompt.actions[prompt.active_action_id], "Save");
+            prompt.select_last(&menu::SelectLast, window, cx);
+            assert_eq!(prompt.actions[prompt.active_action_id], "Cancel");
+        });
+    });
 }

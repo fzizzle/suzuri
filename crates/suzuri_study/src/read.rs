@@ -25,7 +25,7 @@ pub use uses::{Lean, Place, Shown};
 
 /// What the second file says about a note. All places are byte ranges in the
 /// note.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Study {
     /// The lines of the list, and behind them the signs that the agent told and that were kept.
     pub names: Vec<Name>,
@@ -40,7 +40,7 @@ pub struct Study {
     pub kept: Vec<KeptReason>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Name {
     /// As the list has it: a sign in LaTeX, or `@name`.
     pub written: String,
@@ -56,7 +56,7 @@ pub struct Name {
     pub is_agents: bool,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Formula {
     /// Between the dollars.
     pub range: Range<usize>,
@@ -73,7 +73,7 @@ pub struct Formula {
     skipped: Vec<Range<usize>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     /// From its first sign to its last.
     pub range: Range<usize>,
@@ -87,7 +87,7 @@ pub struct Row {
     pub reason: Option<Range<usize>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
     /// The name, without the `@`, or the sign as the list has it.
     pub name: String,
@@ -108,7 +108,7 @@ pub struct RowAt {
 }
 
 /// A row that comes from the one above it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Step {
     pub from: RowAt,
     pub to: RowAt,
@@ -120,6 +120,63 @@ pub struct Step {
     pub fades: bool,
     /// The row has its reason in itself.
     pub in_row: bool,
+}
+
+/// A list entry can repeat a sentence from the note without giving its position.
+pub struct SheetWords {
+    above: String,
+    below: String,
+}
+
+impl SheetWords {
+    pub fn new(note: &str, from: usize) -> Self {
+        let (above, below) = note.split_at(note.floor_char_boundary(from));
+        Self {
+            above: plain(above),
+            below: plain(below),
+        }
+    }
+
+    pub fn hides(&self, words: &str) -> bool {
+        let words = plain(words);
+        let words = words.trim_end_matches(['.', ':']).trim_end();
+        !words.is_empty() && self.below.contains(words) && !self.above.contains(words)
+    }
+}
+
+fn plain(text: &str) -> String {
+    one_line(&text.replace(['*', '$', '>', '_', '`'], "")).to_lowercase()
+}
+
+impl Study {
+    pub(crate) fn above_sheet(&self, note: &str, from: usize) -> Self {
+        let mut visible = self.clone();
+        let words = SheetWords::new(note, from);
+        let before = |place: &Place| place.range(&self.formulas).end <= from;
+        visible.steps.retain(|step| {
+            before(&Place::Row(step.to))
+                && before(&Place::Row(step.from))
+                && step.said.as_ref().is_none_or(|place| place.end <= from)
+        });
+        visible.leans.retain(|lean| {
+            before(&lean.line)
+                && before(&lean.from)
+                && !lean.name.as_deref().is_some_and(|name| words.hides(name))
+        });
+        visible
+            .kept
+            .retain(|reason| before(&Place::Row(reason.row)) && !words.hides(&reason.says));
+        // Marks in the formulas refer to names by index.
+        for name in &mut visible.names {
+            if words.hides(&name.means) {
+                name.means.clear();
+                name.fig = None;
+            }
+            name.value.take_if(|value| words.hides(value));
+            name.sub.take_if(|sub| words.hides(sub));
+        }
+        visible
+    }
 }
 
 impl Formula {

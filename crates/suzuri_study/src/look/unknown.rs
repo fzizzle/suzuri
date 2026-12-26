@@ -41,6 +41,7 @@ fn asks_row(editor: &Editor, cx: &App) -> Option<AskRow> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Silence {
     Unknown,
+    Covered,
     /// Something is noted, but not without the row above.
     AboveIsOff,
 }
@@ -76,7 +77,7 @@ impl NoteStudy {
         self.say_nothing(row, ABOVE_IS_OFF, false, cx);
     }
 
-    fn say_nothing(
+    pub(super) fn say_nothing(
         &mut self,
         row: &Thing,
         words: &'static str,
@@ -231,5 +232,14 @@ impl NoteStudy {
                 .into_any_element(),
         );
         under
+    }
+}
+
+#[cfg(test)]
+impl NoteStudy {
+    pub(crate) fn says_under_sheet(&self) -> bool {
+        self.nothing
+            .as_ref()
+            .is_some_and(|nothing| nothing.words == crate::UNDER_SHEET && !nothing.can_ask)
     }
 }

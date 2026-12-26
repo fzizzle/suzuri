@@ -27,7 +27,7 @@ pub(super) struct Entry {
 }
 
 /// Why a row follows from the one above it, as the agent said it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KeptReason {
     pub row: RowAt,
     /// May hold `$…$`.

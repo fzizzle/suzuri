@@ -1128,3 +1128,96 @@ async fn the_whole_derivative_is_lit_with_its_letters(cx: &mut TestAppContext) {
     );
     assert_eq!(letter.iter().filter(|is_lit| **is_lit).count(), 1);
 }
+
+#[gpui::test]
+async fn undo_in_a_question_leaves_the_previous_answer_in_the_note(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let kept = desk.file().await;
+    assert!(kept.contains("[^sz-ask-1]"));
+
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    desk.keys("?");
+    let asked = desk.asked();
+    let typed = |desk: &Desk| {
+        asked.read_with(desk.cx, |asked, _| {
+            asked.question.as_ref().expect("still open").typed.clone()
+        })
+    };
+    desk.write("n");
+    assert!(desk.is_shown("asked-question"));
+    desk.keys(undo);
+    assert_eq!(desk.file().await, kept);
+    assert_eq!(typed(&desk), "");
+    desk.keys(undo);
+    desk.keys(redo);
+    assert_eq!(typed(&desk), "n");
+    desk.keys("space backspace");
+    desk.keys(undo);
+    assert_eq!(typed(&desk), "n ");
+    desk.write("x");
+    desk.keys(redo);
+    assert_eq!(typed(&desk), "n x");
+    assert_eq!(desk.text(), kept);
+    desk.keys("escape");
+    desk.keys(undo);
+    assert_eq!(desk.file().await, NOTE);
+    desk.keys("?");
+    desk.keys(redo);
+    assert_eq!(desk.file().await, NOTE);
+    desk.keys("escape");
+    desk.keys(redo);
+    assert_eq!(desk.file().await, kept);
+}
+
+#[gpui::test]
+async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext) {
+    let note = indoc! {r"
+        # Pebble
+
+        What does $J$ mean here?
+
+        $$
+        J = m r^2
+        $$
+
+        The answer is below.
+
+        Here $J$ is the inertia of the silver wheel.
+    "};
+    let mut desk = Desk::open_with(cx, note, "{}").await;
+    let agent = agent::StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.click(formula.center());
+    desk.keys("f7");
+    let editor = desk.note.clone();
+    let covered = editor.update(desk.cx, |editor, cx| covered_from(editor, cx));
+    assert!(covered.is_some_and(|from| from.row <= 10));
+    desk.keys("? enter");
+    assert_eq!(desk.stage(), Some(Stage::UnderSheet));
+    desk.wait(Duration::from_secs(2));
+    assert_eq!(agent.count(), 0);
+    desk.keys("escape f7");
+    desk.click(formula.center());
+    desk.keys("? enter");
+    assert_eq!(
+        desk.answer(),
+        answered("J", "is the inertia of the silver wheel")
+    );
+    desk.keys("f7");
+    assert_eq!(desk.stage(), Some(Stage::UnderSheet));
+    desk.keys("f7");
+    assert_eq!(desk.stage(), Some(Stage::Asking));
+    desk.keys("enter");
+    assert_eq!(
+        desk.answer(),
+        answered("J", "is the inertia of the silver wheel")
+    );
+    assert_eq!(agent.count(), 0);
+}
