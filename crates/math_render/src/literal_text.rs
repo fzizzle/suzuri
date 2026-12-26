@@ -763,4 +763,23 @@ mod tests {
         ];
         assert_eq!(drawn_otherwise(&pairs), Vec::<String>::new());
     }
+
+    #[test]
+    fn an_unfinished_command_does_not_disappear() {
+        for command in [
+            r"\qty",
+            r"\num",
+            r"\vb",
+            r"\vb*",
+            r"\abs*",
+            r"\numrange{1}",
+            r"\SI{2}",
+        ] {
+            let source = format!("x + {command}");
+            assert!(
+                render_to_svg(&source, MathStyle::Display, &MathTheme::default()).is_err(),
+                "{source}"
+            );
+        }
+    }
 }

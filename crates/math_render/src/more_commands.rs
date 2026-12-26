@@ -541,7 +541,7 @@ fn amount() -> MacroDefinition {
                 return Ok(written);
             }
         }
-        if expander.future().text != "{" {
+        if !matches!(expander.future().text.as_str(), "{" | "}" | "EOF") {
             return Ok(Vec::new());
         }
         let first = expander.consume_arg(None)?;
