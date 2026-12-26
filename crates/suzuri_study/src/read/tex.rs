@@ -244,7 +244,12 @@ impl<'a> TexRow<'a> {
         if self.text(before) == "{" && !marked.contains(&first) {
             let open = &self.tokens[before];
             let bare = (open.start, open.end) == (token.start, token.start);
-            if bare {
+            // A lone T as a power is the transpose, even with braces.
+            let transpose = text == "T"
+                && before > 0
+                && self.text(before - 1) == "^"
+                && self.text(first + 1) == "}";
+            if bare || transpose {
                 return false;
             }
         }

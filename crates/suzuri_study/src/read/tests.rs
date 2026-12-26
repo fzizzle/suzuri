@@ -746,3 +746,24 @@ fn the_sign_of_a_derivative_is_not_the_sign() {
     let study = read(note, &file(&["d^2 M  second change"], &[]));
     assert_eq!(marks(note, &study.formulas[0].rows[0]), [r"d^2 M=d^{2} M"]);
 }
+
+#[test]
+fn the_mark_of_a_transpose_has_no_name() {
+    let note = r"$$K^{T} u = K^T v$$";
+    let study = read(note, &file(&["T  temperature"], &[]));
+    assert_eq!(
+        marks(note, &study.formulas[0].rows[0]),
+        Vec::<String>::new()
+    );
+
+    let note = r"$$K^{T} + T + e^{T + 1}$$";
+    let row = entry(r"K^@turn{T} + T + e^{T + 1}", "");
+    let study = read(
+        note,
+        &file(&["T  temperature", "@turn  transpose"], &[&row]),
+    );
+    assert_eq!(
+        marks(note, &study.formulas[0].rows[0]),
+        ["turn=T", "T=T", "T=T"]
+    );
+}
