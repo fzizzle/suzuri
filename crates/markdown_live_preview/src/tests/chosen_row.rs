@@ -1035,3 +1035,21 @@ async fn test_down_uncovers_even_with_a_row_chosen(cx: &mut TestAppContext) {
     assert_ne!(covered(&mut vault), before);
     assert_chosen(&mut vault, Some(ROWS[0]));
 }
+
+#[gpui::test]
+async fn test_tab_chooses_either_end_of_the_visible_rows(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some(ROWS[0]));
+    press(&mut vault, "down");
+    assert_chosen(&mut vault, Some(ROWS[1]));
+    press(&mut vault, "escape");
+    press(&mut vault, "shift-tab");
+    assert_chosen(&mut vault, Some("r = s"));
+    press(&mut vault, "up");
+    assert_chosen(&mut vault, Some("p = q"));
+    press(&mut vault, "escape");
+    press(&mut vault, "end");
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some("u = v"));
+}

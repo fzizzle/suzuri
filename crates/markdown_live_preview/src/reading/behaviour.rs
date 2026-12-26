@@ -45,6 +45,12 @@ pub(crate) fn register(
 ) -> Vec<Subscription> {
     let this = cx.entity();
     let mut subscriptions = vec![
+        on_page_if::<keys::Tab>(editor, cx, |editor, window, cx| {
+            chosen_row::begin(editor, true, window, cx)
+        }),
+        on_page_if::<keys::Backtab>(editor, cx, |editor, window, cx| {
+            chosen_row::begin(editor, false, window, cx)
+        }),
         on_page::<MoveUp>(editor, cx, |editor, window, cx| {
             if !chosen_row::step(editor, false, window, cx) {
                 glide(editor, -LINES_PER_KEY, window, cx);
