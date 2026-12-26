@@ -503,8 +503,22 @@ impl List {
         if by == 0 {
             return;
         }
-        for line in &mut self.lines[lines] {
+        for index in lines {
+            let line = &mut self.lines[index];
             if line.text.trim().is_empty() {
+                continue;
+            }
+            // A tab before a marker changes width when it moves. Keep
+            // the marker at the same distance from its parent.
+            let (columns, len) = indent_of(&line.text);
+            if line.text[..len].contains('\t')
+                && self
+                    .items
+                    .binary_search_by_key(&index, |item| item.line)
+                    .is_ok()
+            {
+                let indent = columns.saturating_add_signed(by);
+                line.text.replace_range(..len, &" ".repeat(indent));
                 continue;
             }
             // The rest of the indentation may be literal code.
@@ -798,5 +812,17 @@ mod tests {
             let after = cx.buffer_text();
             assert!(after.contains("4. y") && after.contains("5. z"), "{after}");
         }
+    }
+
+    #[test]
+    fn a_tab_indented_child_stays_under_its_parent() {
+        let source = "3. a\n4. b\n\t1. child\n5. c";
+        let inside = moved(source, "b", true);
+        let child = inside.lines().nth(2).unwrap();
+        assert_eq!(super::indent_of(child).0, 7, "{inside}");
+        assert_eq!(
+            moved(&inside, "child", false),
+            "3. a\n   1. b\n   2. child\n4. c"
+        );
     }
 }
