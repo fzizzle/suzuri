@@ -253,16 +253,29 @@ impl Meanings {
     /// The words of the note, and the number that belongs to them. A bare name has it from another
     /// sentence too.
     fn with_number(&self, said: &Said, at: usize, end: usize) -> Meaning {
-        let number = said.number.clone().filter(|_| said.from <= at).or_else(|| {
-            if !said.is_label || self.is_counted_along(&said.key) {
-                return None;
-            }
-            let (value, is_here) = self.told_value(&said.key, at, end)?;
-            if !is_here {
-                return None;
-            }
-            value.words.strip_prefix("is ").map(str::to_string)
-        });
+        let still_holds = || {
+            let drawn = self.drawn.iter().map(|drawn| &drawn.said);
+            !self.values.iter().chain(drawn).any(|value| {
+                value.range.start >= said.range.end
+                    && value.from <= at
+                    && self.is_of_exercise(value, &said.key, at, end)
+                    && self.parts.is_about(value.range.start, at)
+            })
+        };
+        let number = said
+            .number
+            .clone()
+            .filter(|_| said.from <= at && still_holds())
+            .or_else(|| {
+                if !said.is_label || self.is_counted_along(&said.key) {
+                    return None;
+                }
+                let (value, is_here) = self.told_value(&said.key, at, end)?;
+                if !is_here {
+                    return None;
+                }
+                value.words.strip_prefix("is ").map(str::to_string)
+            });
         let words = match number {
             Some(number) => format!("{}, {number}", said.words),
             None => said.words.clone(),

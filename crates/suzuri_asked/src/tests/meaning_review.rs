@@ -349,3 +349,12 @@ fn the_name_of_a_quantity_does_not_borrow_its_next_value() {
     );
     assert!(!answer(&note, "m", 0).contains("83"));
 }
+
+#[test]
+fn the_name_of_a_quantity_does_not_keep_an_old_value() {
+    let note = read(
+        "The mass $m=83$ kg remains.\n\nHere $m=41$ kg.\n\n$$Q=m x$$",
+        &[],
+    );
+    assert!(!answer(&note, "m", 2).contains("83"));
+}
