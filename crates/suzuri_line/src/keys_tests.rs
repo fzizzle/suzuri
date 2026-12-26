@@ -925,3 +925,19 @@ async fn study_move_from_the_line(cx: &mut TestAppContext) {
     );
     assert!(!fs.is_file(Path::new(path!("/folder/Kiln.study"))).await);
 }
+
+#[gpui::test]
+async fn restoring_tabs_is_not_a_visit(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    let reader = desk.workspace.update(cx, |workspace, cx| {
+        workspace.set_restoring_workspace(true);
+        crate::reader::reader_of(workspace.project(), cx)
+    });
+    desk.open("Rod.md", cx).await;
+    desk.open("Kiln.md", cx).await;
+    desk.workspace
+        .update(cx, |workspace, _| workspace.set_restoring_workspace(false));
+    assert!(reader.read_with(cx, |reader, _| reader.visited().is_empty()));
+    desk.open("Beams.md", cx).await;
+    assert_eq!(reader.read_with(cx, |reader, _| reader.visited().len()), 1);
+}
