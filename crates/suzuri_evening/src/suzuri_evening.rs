@@ -124,6 +124,25 @@ struct LeftOpen {
 
 impl Global for LeftOpen {}
 
+/// Opening the same file in another window is not the end of the evening.
+#[derive(Default)]
+struct Writing(Vec<WeakEntity<Evening>>);
+
+impl Global for Writing {}
+
+fn still_writing(draft: &LeftWords, cx: &App) -> bool {
+    cx.try_global::<Writing>().is_some_and(|writing| {
+        writing
+            .0
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .any(|evening| {
+                let evening = evening.read(cx);
+                matches!(evening.phase, Phase::Asking) && evening.draft.as_ref() == Some(draft)
+            })
+    })
+}
+
 struct Evening {
     note: WeakEntity<Editor>,
     paper: Rc<Paper>,
@@ -150,6 +169,10 @@ impl Evening {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let this = cx.weak_entity();
+        let writing = cx.default_global::<Writing>();
+        writing.0.retain(|other| other.upgrade().is_some());
+        writing.0.push(this);
         let left_open = cx
             .try_global::<LeftOpen>()
             .is_some_and(|left| left.note == note.downgrade())

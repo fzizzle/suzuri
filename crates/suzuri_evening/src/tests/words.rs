@@ -471,3 +471,24 @@ async fn draft_without_restoring_the_page(cx: &mut TestAppContext) {
         Some("check the sum")
     );
 }
+
+#[gpui::test]
+async fn another_window_does_not_read_an_unfinished_evening(cx: &mut TestAppContext) {
+    let mut app = cx.clone();
+    let (a, first) = Desk::new(cx).await;
+    write_words(&a, first);
+    wait(2000, first);
+    let (b, second) = Desk::window(a.fs.clone(), &mut app).await;
+    frames(second);
+    assert_eq!(b.words(second), None);
+    first.update(|window, _| window.activate_window());
+    draw(first);
+    first.simulate_keystrokes("escape");
+    draw(first);
+    assert!(a.evening(first).is_none());
+    assert_eq!(b.words(second), None);
+    assert!(
+        b.note
+            .read_with(second, |note, cx| note.note_work(cx).draft.is_none())
+    );
+}
