@@ -1083,3 +1083,52 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
         }));
     });
 }
+
+#[gpui::test]
+async fn an_arrow_moves_an_existing_selection_without_opening_a_cell(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    let above = NOTE.find('|').expect("table") - 1;
+    let below = NOTE.rfind('|').expect("table") + 2;
+    for step in [
+        &MoveDown as &dyn gpui::Action,
+        &MoveUp,
+        &MoveLeft,
+        &MoveRight,
+    ] {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([
+                    MultiBufferOffset(above)..MultiBufferOffset(above + 4),
+                    MultiBufferOffset(above + 2)..MultiBufferOffset(below),
+                ]);
+            });
+        });
+        draw(&mut vault);
+        vault
+            .cx
+            .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
+        draw(&mut vault);
+        assert!(active_text(&mut vault).is_none());
+        assert_eq!(text(&mut vault), NOTE);
+    }
+}
+
+#[gpui::test]
+async fn moving_past_a_second_header_preserves_the_rows_above(cx: &mut TestAppContext) {
+    // Without a blank line Markdown sees one continuous grid.
+    let source = "Top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| c | d |\n| - | - |\n| 3 | 4 |\n\nEnd\n";
+    let mut vault = open(cx, source).await;
+    put_cursor(&mut vault, source.find('|').expect("table") - 1);
+    for expected in ["a", "1", "c", "-", "3"] {
+        vault.cx.dispatch_action(MoveDown);
+        draw(&mut vault);
+        assert_eq!(active_text(&mut vault).as_deref(), Some(expected));
+    }
+    type_text(&mut vault, "x");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(
+        super::deleting::saved(&mut vault).await,
+        source.replace("3", "x3")
+    );
+}
