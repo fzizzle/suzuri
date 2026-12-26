@@ -615,7 +615,7 @@ async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAp
     assert_drawn_again(&mut vault, &drawn, 0, 1, "a letter");
     draw(&mut vault);
 
-    // The text of a cell, put in by Enter.
+    // The field writes each letter. By Enter the cell has already been parsed.
     let drawn = drawn_table(&mut vault);
     click(&mut vault, "mdlp-cell-1-1");
     vault.cx.dispatch_action(editor::actions::MoveToEndOfLine {
@@ -629,7 +629,7 @@ async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAp
     vault
         .editor
         .update(vault.cx, |editor, cx| recompute(editor, cx));
-    assert_drawn_again(&mut vault, &drawn, 0, 1, "Enter");
+    assert_drawn_again(&mut vault, &drawn, 0, 0, "Enter");
     assert!(text(&mut vault).contains("4 and more"));
     draw(&mut vault);
 
@@ -1179,4 +1179,135 @@ async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut Tes
             assert!(finished.contains("| a | b | β |"), "{finished}");
         }
     }
+}
+
+#[gpui::test]
+async fn a_cell_or_property_does_not_replace_a_change_in_another_view(cx: &mut TestAppContext) {
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    for (cell, old) in [(true, "1"), (false, "One")] {
+        for cancel in [false, true] {
+            let mut vault = open(cx, &note).await;
+            open_field(&mut vault, cell);
+            vault
+                .cx
+                .dispatch_action(editor::actions::MoveToEndOfLine::default());
+            type_text(&mut vault, "AB");
+            rewrite(&mut vault, &format!("{old}AB"), "other");
+            type_text(&mut vault, "CD");
+            if cancel {
+                vault.cx.dispatch_action(editor::actions::Cancel);
+            }
+            assert_eq!(finished_note(&mut vault), note.replace(old, "other"));
+        }
+    }
+}
+
+#[gpui::test]
+async fn escape_in_a_field_keeps_an_edit_elsewhere(cx: &mut TestAppContext) {
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    for cell in [true, false] {
+        let mut vault = open(cx, &note).await;
+        open_field(&mut vault, cell);
+        type_text(&mut vault, "AB");
+        rewrite(&mut vault, "top", "a longer heading");
+        type_text(&mut vault, "CD");
+        assert!(text(&mut vault).contains("ABCD"));
+        vault.cx.dispatch_action(editor::actions::Cancel);
+        assert_eq!(
+            finished_note(&mut vault),
+            note.replace("top", "a longer heading")
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_cell_or_property_cannot_write_after_the_note_is_locked(cx: &mut TestAppContext) {
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    for cell in [true, false] {
+        for sheet in [false, true] {
+            let mut vault = open(cx, &note).await;
+            open_field(&mut vault, cell);
+            let field = vault.editor.read_with(vault.cx, |editor, _| {
+                if cell {
+                    active_cell_editor(editor).expect("cell")
+                } else {
+                    editor
+                        .addon::<LivePreviewAddon>()
+                        .unwrap()
+                        .active_property
+                        .as_ref()
+                        .unwrap()
+                        .editor
+                        .clone()
+                }
+            });
+            vault.editor.update_in(vault.cx, |editor, window, cx| {
+                if sheet {
+                    lay_sheet(editor, Anchor::Min, window, cx);
+                    assert!(covered_from(editor, cx).is_some());
+                } else {
+                    editor.set_read_only(true);
+                }
+            });
+            // A sheet can take the focus. Deliver a late edit to the field itself.
+            field.update_in(vault.cx, |field, window, cx| field.insert("AB", window, cx));
+            assert_eq!(finished_note(&mut vault), note);
+        }
+    }
+}
+
+#[gpui::test]
+async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
+    let note = format!(
+        "---\ntitle:   One \n---\n\n{}",
+        NOTE.replace("| 1 |", "|   1  |")
+    );
+    for cell in [true, false] {
+        let mut vault = open(cx, &note).await;
+        open_field(&mut vault, cell);
+        type_text(&mut vault, "A");
+        vault.cx.dispatch_action(editor::actions::Undo);
+        assert_eq!(finished_note(&mut vault), note);
+    }
+}
+
+#[gpui::test]
+async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppContext) {
+    let note = format!("---\ntitle: One\n---\n\n{NOTE}");
+    let mut vault = open(cx, &note).await;
+    let (frontmatter, cell) = vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let addon = editor.addon::<LivePreviewAddon>().expect("note");
+        let range = addon
+            .applied_blocks
+            .iter()
+            .find(|block| block.kind == BlockRenderKind::Frontmatter)
+            .expect("properties")
+            .range
+            .clone();
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let (_, table) = parse_table_at(
+            &snapshot,
+            MultiBufferOffset(note.find("| 1 |").expect("row")),
+        )
+        .expect("table");
+        lay_sheet(editor, Anchor::Min, window, cx);
+        assert!(covered_from(editor, cx).is_some());
+        (range, table.rows[0][0].clone())
+    });
+    let weak = vault.editor.downgrade();
+    // A click can still arrive from the last frame before the cover.
+    vault.cx.update(|window, cx| {
+        start_cell_edit(weak.clone(), cell, None, window, cx);
+    });
+    assert!(active_text(&mut vault).is_none());
+    vault.cx.update(|window, cx| {
+        start_property_edit(weak, frontmatter, "title".into(), window, cx);
+    });
+    assert!(vault.editor.read_with(vault.cx, |editor, _| {
+        editor
+            .addon::<LivePreviewAddon>()
+            .unwrap()
+            .active_property
+            .is_none()
+    }));
 }

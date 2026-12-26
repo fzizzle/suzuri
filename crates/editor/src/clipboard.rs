@@ -683,6 +683,25 @@ impl Editor {
             }
 
             let is_multiline_trim = trimmed_selections.len() > 1;
+            if self.selections.has_excluded_ranges() {
+                trimmed_selections = trimmed_selections
+                    .into_iter()
+                    .flat_map(|range| {
+                        let offsets = buffer.point_to_offset(range.start).0
+                            ..buffer.point_to_offset(range.end).0;
+                        self.selections
+                            .selectable_ranges(offsets, &buffer)
+                            .into_iter()
+                            .map(|part| {
+                                buffer.offset_to_point(MultiBufferOffset(part.start))
+                                    ..buffer.offset_to_point(MultiBufferOffset(part.end))
+                            })
+                    })
+                    .collect();
+                if trimmed_selections.is_empty() {
+                    continue;
+                }
+            }
             let mut selection_len: usize = 0;
 
             for trimmed_range in trimmed_selections {

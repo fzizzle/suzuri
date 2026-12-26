@@ -413,9 +413,23 @@ async fn keys_stay_in(enter: fn(&mut Desk), cx: &mut TestAppContext) {
         let mut desk = open(FIELDS, cx).await;
         desk.select(&[place..place]);
         enter(&mut desk);
-        assert!(desk.look().field.is_some());
+        let opened = desk.look().field.expect("open field").0;
         desk.one_key(key);
-        if desk.look().text != FIELDS {
+        let after = desk.look();
+        // These keys edit the field itself. Only that part of the note may change.
+        let expected = if matches!(*key, "backspace" | "ctrl-x" | "ctrl-v") {
+            let field = after.field.expect("still editing").0;
+            if opened == "1" {
+                FIELDS.replace("| 1 |", &format!("| {} |", field.trim()))
+            } else if field.trim().is_empty() {
+                FIELDS.replace("title: Rods", "title:")
+            } else {
+                FIELDS.replace("Rods", field.trim())
+            }
+        } else {
+            FIELDS.to_owned()
+        };
+        if after.text != expected {
             changed.push(*key);
         }
         desk.cx.update(|window, _| window.remove_window());
@@ -802,3 +816,5 @@ nothing_is_done_by! {
         "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
     ];
 }
+
+mod fields;

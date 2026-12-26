@@ -2317,10 +2317,7 @@ struct ActiveTableCell {
     bars: Rc<cell_bars::OriginalBars>,
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
-    /// What the field said when it was opened or last written into the note.
-    /// While it still says that, the note is left alone: another program can
-    /// have changed it since.
-    written: String,
+    source: field_source::FieldSource,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -2328,8 +2325,7 @@ struct ActivePropertyEdit {
     frontmatter_range: Range<Anchor>,
     target: PropertyEditTarget,
     editor: Entity<Editor>,
-    /// As in [`ActiveTableCell`].
-    written: String,
+    source: field_source::FieldSource,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -7001,6 +6997,9 @@ fn start_cell_edit(
                         HashSet::default()
                     };
                     formulas.borrow_mut().show_keys(keys, cx);
+                    if active_cell_editor(editor).as_ref() == Some(blurred) {
+                        write_active_cell(editor, cx);
+                    }
                     cx.notify();
                     return;
                 }
@@ -7078,7 +7077,7 @@ fn start_cell_edit(
             addon.active_cell = Some(ActiveTableCell {
                 bars,
                 cell_range,
-                written: cell_editor.read(cx).text(cx),
+                source: field_source::FieldSource::new(&snapshot, start..end),
                 editor: cell_editor,
                 _subscriptions: subscriptions,
             });
@@ -7685,25 +7684,39 @@ fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if !field_source::can_write(editor, cx) {
+        return;
+    }
+    let buffer = editor.buffer().clone();
     let Some(active) = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_cell.as_ref())
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_cell.as_mut())
     else {
         return;
     };
-    let field = active.editor.read(cx).text(cx);
-    if field.trim() == active.written.trim() {
+    let snapshot = buffer.read(cx).snapshot(cx);
+    let Some(span) = active.source.place(&snapshot) else {
         return;
-    }
-    let text = field.replace('\n', " ");
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    };
     let start = active.cell_range.start.to_offset(&snapshot);
     let end = active.cell_range.end.to_offset(&snapshot);
-    if start > end {
+    if start < span.start || start > end || end != span.end {
         return;
     }
-    let current: String = snapshot.text_for_range(start..end).collect();
-    let encoded = active.bars.write(active.editor.read(cx), &text, cx);
+    let Some(current) = active.source.text.get(start.0 - span.start.0..) else {
+        return;
+    };
+    let field = active.editor.read(cx);
+    let text = field.text(cx).replace('\n', " ");
+    if text.trim() == active.source.original.trim().replace(r"\|", "|") {
+        // Undo all the way back restores the original bars and padding too.
+        active.source.restore(&buffer, cx);
+        let snapshot = buffer.read(cx).snapshot(cx);
+        active.cell_range = snapshot.anchor_before(span.start)
+            ..snapshot.anchor_after(span.start + active.source.text.len());
+        return;
+    }
+    let encoded = active.bars.write(field, &text, cx);
     let value = encoded.trim();
     if current.trim() == value {
         return;
@@ -7715,20 +7728,12 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         let trailing = &current[current.trim_end().len()..];
         format!("{leading}{value}{trailing}")
     };
-    let bar = bar_before_empty_cell(&snapshot, start, &replacement);
-    let written = start + bar.len()..start + bar.len() + replacement.len();
+    let bar = bar_before_empty_cell(&snapshot, span.start, &replacement);
     replacement.insert_str(0, bar);
-    editor.buffer().update(cx, |multibuffer, cx| {
-        multibuffer.edit([(start..end, replacement)], None, cx);
-    });
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let written = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-        && let Some(active) = &mut addon.active_cell
-    {
-        active.cell_range = written;
-        active.written = field;
-    }
+    let written = span.start + bar.len()..span.start + replacement.len();
+    active.source.write(&buffer, span, replacement, cx);
+    let snapshot = buffer.read(cx).snapshot(cx);
+    active.cell_range = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
     cx.notify();
 }
 
@@ -8869,10 +8874,7 @@ fn render_table_block(
         // blocks never extend the editor's own scroll range, so content past
         // the viewport would be unreachable.
         let room = TextRoom::of(&editor, indent_columns, block_cx);
-        let editable = !look.is_reading()
-            && editor
-                .upgrade()
-                .is_some_and(|entity| !entity.read(block_cx.app).read_only(block_cx.app));
+        let editable = !look.is_reading() && !is_locked(&editor, block_cx.app);
         let colors = block_cx.app.theme().colors().clone();
         let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
@@ -9363,15 +9365,29 @@ fn render_table_block(
                             start_cell_edit(weak.clone(), table, None, window, cx);
                             return;
                         }
-                        weak.update(cx, |editor, cx| {
-                            apply_table_structural_change(
-                                editor,
-                                &normalize_range,
-                                TableStructuralChange::Normalize,
-                                cx,
-                            );
-                        })
-                        .log_err();
+                        let missing = weak
+                            .update(cx, |editor, cx| {
+                                if !field_source::can_write(editor, cx) {
+                                    return None;
+                                }
+                                let (_, table) = fresh_table_at(editor, &normalize_range, cx)?;
+                                if *table.cell_at(position)? != (Anchor::Min..Anchor::Min) {
+                                    return None;
+                                }
+                                apply_table_structural_change(
+                                    editor,
+                                    &normalize_range,
+                                    TableStructuralChange::Normalize,
+                                    cx,
+                                );
+                                let (_, table) = fresh_table_at(editor, &normalize_range, cx)?;
+                                table.cell_at(position).cloned()
+                            })
+                            .log_err()
+                            .flatten();
+                        if let Some(cell) = missing {
+                            start_cell_edit(weak.clone(), cell, None, window, cx);
+                        }
                     });
             } else {
                 let weak = editor.clone();
@@ -12821,11 +12837,11 @@ fn resolve_property_value_span(
     Some((span, text))
 }
 
-/// Whether nothing can be written in the note, which is read or whose file is write protected.
+/// Do not offer a field whose letters could not be written into the note.
 fn is_locked(editor: &WeakEntity<Editor>, cx: &App) -> bool {
     editor
         .upgrade()
-        .is_some_and(|editor| editor.read(cx).read_only(cx))
+        .is_none_or(|editor| !field_source::can_write(editor.read(cx), cx))
 }
 
 /// Rewrites `key`'s value in place; used by the bool checkbox toggle.
@@ -12948,7 +12964,11 @@ fn install_property_editor(
 ) {
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
-        leave_formula_cursor(editor, cx);
+        // A property has its own cursor. The old one can be hidden behind the
+        // card until a click or a motion in the note brings it back.
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.cursor_left_behind = true;
+        }
         // As for a cell in `start_cell_edit`.
         let focus_handle = editor.focus_handle(cx);
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
@@ -12961,18 +12981,19 @@ fn install_property_editor(
                 // Only commit if this editor is still the active property:
                 // when Enter chains the key editor into the value editor, the
                 // old editor's blur must not commit (and clear) the new one.
-                if matches!(event, EditorEvent::Blurred)
-                    && editor
-                        .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.active_property.as_ref())
-                        .is_some_and(|active| active.editor == *blurred)
+                if !editor
+                    .addon::<LivePreviewAddon>()
+                    .and_then(|addon| addon.active_property.as_ref())
+                    .is_some_and(|active| active.editor == *blurred)
                 {
-                    if window.is_window_active() {
+                    return;
+                }
+                match event {
+                    EditorEvent::BufferEdited => write_active_value(editor, cx),
+                    EditorEvent::Blurred if window.is_window_active() => {
                         commit_active_property(editor, cx);
-                    } else {
-                        // Whoever comes back to the window goes on writing here.
-                        write_active_value(editor, cx);
                     }
+                    _ => {}
                 }
             },
         ));
@@ -13026,8 +13047,12 @@ fn install_property_editor(
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.active_property = None;
+                    if let Some(mut active) = editor
+                        .addon_mut::<LivePreviewAddon>()
+                        .and_then(|addon| addon.active_property.take())
+                        && field_source::can_write(editor, cx)
+                    {
+                        active.source.restore(editor.buffer(), cx);
                     }
                     refocus_main_editor(editor, window, cx);
                     cx.notify();
@@ -13041,11 +13066,27 @@ fn install_property_editor(
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            let span = match &target {
+                PropertyEditTarget::Value { key } => {
+                    let Some((span, _)) =
+                        resolve_property_value_span(&snapshot, &frontmatter_range, key)
+                    else {
+                        return;
+                    };
+                    MultiBufferOffset(span.start)..MultiBufferOffset(span.end)
+                }
+                PropertyEditTarget::NewKey => {
+                    let row = frontmatter_range.end.to_point(&snapshot).row;
+                    let at = Point::new(row, 0).to_offset(&snapshot);
+                    at..at
+                }
+            };
             addon.active_property = Some(ActivePropertyEdit {
                 frontmatter_range,
                 target,
-                written: property_editor.read(cx).text(cx),
+                source: field_source::FieldSource::new(&snapshot, span),
                 editor: property_editor,
                 _subscriptions: subscriptions,
             });
@@ -13063,78 +13104,77 @@ fn commit_active_property(editor: &mut Editor, cx: &mut Context<Editor>) -> Opti
         .addon_mut::<LivePreviewAddon>()
         .and_then(|addon| addon.active_property.take())?;
     cx.notify();
-    match active.target {
-        PropertyEditTarget::Value { .. } => None,
-        PropertyEditTarget::NewKey => {
-            let text = property_text(&active, cx);
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let key = text.trim_end_matches(':').trim().to_string();
-            if key.is_empty() || key.contains(':') {
-                return None;
-            }
-            // Insert before the closing delimiter, which is the last line of
-            // the frontmatter block's range.
-            let end_row = active.frontmatter_range.end.to_point(&snapshot).row;
-            let insert_at = Point::new(end_row, 0).to_offset(&snapshot);
-            editor.buffer().update(cx, |multibuffer, cx| {
-                multibuffer.edit([(insert_at..insert_at, format!("{key}: \n"))], None, cx);
-            });
-            Some(key)
-        }
+    if active.target != PropertyEditTarget::NewKey || !field_source::can_write(editor, cx) {
+        return None;
     }
+    active
+        .source
+        .place(&editor.buffer().read(cx).snapshot(cx))?;
+    active.source.text.strip_suffix(": \n").map(str::to_owned)
 }
 
-fn property_text(active: &ActivePropertyEdit, cx: &App) -> String {
-    let text = active.editor.read(cx).text(cx).replace('\n', " ");
-    text.trim().to_string()
-}
-
-/// Writes the value that is being edited into the frontmatter. A new key waits
-/// until it is finished.
 fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if !field_source::can_write(editor, cx) {
+        return;
+    }
+    let buffer = editor.buffer().clone();
     let Some(active) = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_property.as_ref())
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.active_property.as_mut())
     else {
         return;
     };
-    let PropertyEditTarget::Value { key } = &active.target else {
+    let snapshot = buffer.read(cx).snapshot(cx);
+    let Some(span) = active.source.place(&snapshot) else {
         return;
     };
-    let field = active.editor.read(cx).text(cx);
-    if field.trim() == active.written.trim() {
-        return;
-    }
-    let text = property_text(active, cx);
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let Some((span, current)) =
-        resolve_property_value_span(&snapshot, &active.frontmatter_range, key)
-    else {
-        return;
+    let field = active.editor.read(cx).text(cx).replace('\n', " ");
+    let text = field.trim();
+    let replacement = match &active.target {
+        PropertyEditTarget::Value { key } => {
+            if text == active.source.text.trim() {
+                return;
+            }
+            // The value may now be a list. Check the key independently of its type.
+            let row = span.start.to_point(&snapshot).row;
+            let name: String = snapshot
+                .text_for_range(Point::new(row, 0).to_offset(&snapshot)..span.start)
+                .collect();
+            if name.strip_suffix([':', '=']).map(str::trim) != Some(key.as_str()) {
+                return;
+            }
+            if text == active.source.original.trim() {
+                active.source.restore(&buffer, cx);
+                return;
+            }
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!(" {text}")
+            }
+        }
+        PropertyEditTarget::NewKey => {
+            let key = text.trim_end_matches(':').trim();
+            let row = active.frontmatter_range.end.to_point(&snapshot).row;
+            if span.end != Point::new(row, 0).to_offset(&snapshot) {
+                return;
+            }
+            let before: String = snapshot
+                .text_for_range(active.frontmatter_range.start.to_offset(&snapshot)..span.start)
+                .collect();
+            if key.is_empty()
+                || key.contains(':')
+                || parse_frontmatter_properties(&before)
+                    .iter()
+                    .any(|property| property.key == key)
+            {
+                String::new()
+            } else {
+                format!("{key}: \n")
+            }
+        }
     };
-    if current.trim() == text {
-        return;
-    }
-    let replacement = if text.is_empty() {
-        String::new()
-    } else {
-        format!(" {text}")
-    };
-    editor.buffer().update(cx, |multibuffer, cx| {
-        multibuffer.edit(
-            [(
-                MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                replacement,
-            )],
-            None,
-            cx,
-        );
-    });
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-        && let Some(active) = &mut addon.active_property
-    {
-        active.written = field;
-    }
+    active.source.write(&buffer, span, replacement, cx);
     cx.notify();
 }
 
@@ -13164,7 +13204,13 @@ fn render_frontmatter_block(
                     active.frontmatter_range.start.to_offset(&snapshot)
                         == range.start.to_offset(&snapshot)
                 })
-                .map(|active| (active.target.clone(), active.editor.clone()))
+                .map(|active| {
+                    (
+                        active.target.clone(),
+                        active.editor.clone(),
+                        active.source.text.clone(),
+                    )
+                })
         });
 
         let reveal_source = {
@@ -13221,8 +13267,14 @@ fn render_frontmatter_block(
 
         for (index, property) in properties.iter().enumerate() {
             let key = property.key.clone();
+            // The new line is already in the file. Show its name only once, in the field.
+            if let Some((PropertyEditTarget::NewKey, _, written)) = &active
+                && written.strip_suffix(": \n") == Some(key.as_str())
+            {
+                continue;
+            }
             let active_value_editor = match &active {
-                Some((PropertyEditTarget::Value { key: active_key }, active_editor))
+                Some((PropertyEditTarget::Value { key: active_key }, active_editor, _))
                     if *active_key == key =>
                 {
                     Some(active_editor.clone())
@@ -13359,7 +13411,7 @@ fn render_frontmatter_block(
         }
 
         let add_property: AnyElement =
-            if let Some((PropertyEditTarget::NewKey, active_editor)) = &active {
+            if let Some((PropertyEditTarget::NewKey, active_editor, _)) = &active {
                 h_flex()
                     .gap_1p5()
                     .items_center()
@@ -13375,6 +13427,7 @@ fn render_frontmatter_block(
                 let add_range = range.clone();
                 h_flex()
                     .id("mdlp-add-property")
+                    .debug_selector(|| "mdlp-add-property".into())
                     .gap_1p5()
                     .items_center()
                     .cursor_pointer()
@@ -16824,6 +16877,7 @@ mod deleting;
 mod diagram_tab;
 mod display_lines;
 mod equation_numbers;
+mod field_source;
 mod formula_ink;
 mod formula_text;
 mod found_piece;

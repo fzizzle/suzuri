@@ -22,10 +22,13 @@ use crate::{
 pub struct PendingSelection {
     selection: Selection<Anchor>,
     mode: SelectMode,
+    // The other selections before a drag reached across a covered part of the page.
+    before_split: Option<Arc<[Selection<Anchor>]>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct SelectionsCollection {
+    excluded: Vec<Range<Anchor>>,
     next_selection_id: usize,
     line_mode: bool,
     /// The non-pending, non-overlapping selections.
@@ -40,10 +43,12 @@ pub struct SelectionsCollection {
 impl SelectionsCollection {
     pub fn new() -> Self {
         Self {
+            excluded: Vec::new(),
             next_selection_id: 1,
             line_mode: false,
             disjoint: Arc::default(),
             pending: Some(PendingSelection {
+                before_split: None,
                 selection: Selection {
                     id: 0,
                     start: Anchor::Min,
@@ -56,6 +61,107 @@ impl SelectionsCollection {
             select_mode: SelectMode::Character,
             is_extending: false,
         }
+    }
+
+    /// Text kept off a page can lie between two pieces of the same selection.
+    /// Apply a new cover to the selections already in this view as well.
+    pub(crate) fn set_excluded_ranges(
+        &mut self,
+        ranges: Vec<Range<Anchor>>,
+        buffer: &MultiBufferSnapshot,
+    ) {
+        self.excluded = ranges;
+        self.keep_visible(buffer);
+    }
+
+    pub fn has_excluded_ranges(&self) -> bool {
+        !self.excluded.is_empty()
+    }
+
+    /// Check again after expanding a whole line or drawing for Copy.
+    pub fn selectable_ranges(
+        &self,
+        range: Range<usize>,
+        buffer: &MultiBufferSnapshot,
+    ) -> Vec<Range<usize>> {
+        let mut start = range.start;
+        let mut visible = Vec::new();
+        for hidden in &self.excluded {
+            let from = hidden.start.to_offset(buffer).0;
+            if from >= range.end {
+                break;
+            }
+            if start < from {
+                visible.push(start..from);
+            }
+            start = start.max(hidden.end.to_offset(buffer).0);
+        }
+        if start < range.end {
+            visible.push(start..range.end);
+        }
+        visible
+    }
+
+    fn keep_visible(&mut self, buffer: &MultiBufferSnapshot) {
+        if self.excluded.is_empty() {
+            return;
+        }
+        let split = |selection: &Selection<Anchor>| {
+            let start = selection.start.to_offset(buffer).0;
+            let end = selection.end.to_offset(buffer).0;
+            if start == end {
+                return vec![*selection];
+            }
+            self.selectable_ranges(start..end, buffer)
+                .into_iter()
+                .map(|range| Selection {
+                    start: buffer.anchor_after(MultiBufferOffset(range.start)),
+                    end: buffer.anchor_before(MultiBufferOffset(range.end)),
+                    ..*selection
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut parts = self.disjoint.iter().flat_map(&split).collect::<Vec<_>>();
+        let mut drag = self.pending_anchor().map(split);
+        let cursor = self.newest_anchor().head();
+        if let (Some(pending), Some(drag)) = (&mut self.pending, drag.as_mut()) {
+            // Keep the tail under the original press. The next mouse move
+            // replaces the other pieces, including when it comes back.
+            if !pending.selection.reversed {
+                drag.reverse();
+            }
+            let tail = pending.selection.tail();
+            pending.selection = drag.pop().unwrap_or(Selection {
+                start: tail,
+                end: tail,
+                ..pending.selection
+            });
+            if !drag.is_empty() {
+                pending.before_split = Some(Arc::from(parts.clone()));
+                parts.append(drag);
+                parts.sort_by(|a, b| a.start.cmp(&b.start, buffer));
+                parts =
+                    coalesce_selections(parts.into_iter().map(|s| s.map(|a| a.to_offset(buffer))))
+                        .map(|s| selection_to_anchor_selection(s, buffer))
+                        .collect();
+            }
+        }
+        if parts.is_empty() && self.pending.is_none() {
+            parts.push(Selection {
+                start: cursor,
+                end: cursor,
+                ..*self.newest_anchor()
+            });
+        }
+        let mut last = None;
+        for part in &mut parts {
+            let id = part.id;
+            if last == Some(id) || self.pending_anchor().is_some_and(|p| p.id == id) {
+                part.id = self.allocate_selection_id();
+            }
+            last = Some(id);
+        }
+        self.disjoint = parts.into();
     }
 
     pub fn clone_state(&mut self, other: &SelectionsCollection) {
@@ -143,6 +249,7 @@ impl SelectionsCollection {
     where
         D: 'a + MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
     {
+        let expand_blocks = expand_blocks && self.excluded.is_empty();
         let mut disjoint =
             resolve_selections::<D, _>(self.disjoint.iter(), snapshot, expand_blocks).peekable();
         let mut pending_opt =
@@ -616,6 +723,11 @@ impl SelectionsCollection {
         };
 
         let result = change(&mut mutable_collection);
+        if mutable_collection.selections_changed {
+            mutable_collection
+                .collection
+                .keep_visible(snapshot.buffer_snapshot());
+        }
         assert!(
             !mutable_collection.disjoint.is_empty() || mutable_collection.pending.is_some(),
             "There must be at least one selection"
@@ -794,6 +906,7 @@ impl<'snap, 'a> MutableSelectionsCollection<'snap, 'a> {
 
     pub(crate) fn set_pending_anchor_range(&mut self, range: Range<Anchor>, mode: SelectMode) {
         self.collection.pending = Some(PendingSelection {
+            before_split: None,
             selection: {
                 let mut start = range.start;
                 let mut end = range.end;
@@ -817,7 +930,19 @@ impl<'snap, 'a> MutableSelectionsCollection<'snap, 'a> {
     }
 
     pub(crate) fn set_pending(&mut self, selection: Selection<Anchor>, mode: SelectMode) {
-        self.collection.pending = Some(PendingSelection { selection, mode });
+        if let Some(before) = self
+            .collection
+            .pending
+            .as_mut()
+            .and_then(|p| p.before_split.take())
+        {
+            self.collection.disjoint = before;
+        }
+        self.collection.pending = Some(PendingSelection {
+            selection,
+            mode,
+            before_split: None,
+        });
         self.selections_changed = true;
     }
 

@@ -52,6 +52,18 @@ pub(super) fn selected_source(
         is_mended |= *range != original;
     }
 
+    // A block or a line can contain both the question and its covered answer.
+    if editor.selections.has_excluded_ranges() {
+        ranges = ranges
+            .into_iter()
+            .flat_map(|range| {
+                let shown = editor.selections.selectable_ranges(range.clone(), snapshot);
+                is_mended |= shown.as_slice() != [range];
+                shown
+            })
+            .collect();
+    }
+
     // A drag can start before an earlier selection. Two selections that reach
     // into the same drawing take it only once.
     ranges.retain(|range| !range.is_empty());

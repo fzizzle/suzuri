@@ -1572,6 +1572,49 @@ impl Editor {
         }
     }
 
+    /// SUZURI: A new cover applies to a selection already on the page. If
+    /// that selection still owns the primary clipboard, shorten it there too.
+    pub fn set_excluded_ranges(&mut self, mut ranges: Vec<Range<Anchor>>, cx: &mut Context<Self>) {
+        let buffer = self.buffer.read(cx).snapshot(cx);
+        ranges.sort_by_key(|range| range.start.to_offset(&buffer));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let previous = if !ranges.is_empty() {
+            self.primary_text(cx)
+        } else {
+            None
+        };
+        self.selections.set_excluded_ranges(ranges, &buffer);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(previous) = previous {
+            let shown = self.primary_text(cx).unwrap_or_default();
+            if shown != previous
+                && cx.read_from_primary().and_then(|item| item.text()).as_ref() == Some(&previous)
+            {
+                cx.write_to_primary(ClipboardItem::new_string(shown));
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn primary_text(&self, cx: &mut Context<Self>) -> Option<String> {
+        // A cursor inside what is drawn in place of text has selected none of it.
+        let selections = self
+            .selections
+            .all_unexpanded::<MultiBufferOffset>(&self.display_snapshot(cx));
+        if selections.iter().all(|selection| selection.is_empty()) {
+            return None;
+        }
+        let buffer = self.buffer.read(cx).read(cx);
+        let mut text = String::new();
+        for (index, selection) in selections.iter().enumerate() {
+            if index != 0 {
+                text.push('\n');
+            }
+            text.extend(buffer.text_for_range(selection.range()));
+        }
+        Some(text)
+    }
+
     fn selections_did_change(
         &mut self,
         local: bool,
@@ -1587,28 +1630,8 @@ impl Editor {
 
         // Copy selections to primary selection buffer
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        if local {
-            // SUZURI: A cursor inside what is drawn in place of text has selected none of it.
-            let selections = self
-                .selections
-                .all_unexpanded::<MultiBufferOffset>(&self.display_snapshot(cx));
-            let buffer_handle = self.buffer.read(cx).read(cx);
-
-            let mut text = String::new();
-            for (index, selection) in selections.iter().enumerate() {
-                let text_for_selection = buffer_handle
-                    .text_for_range(selection.start..selection.end)
-                    .collect::<String>();
-
-                text.push_str(&text_for_selection);
-                if index != selections.len() - 1 {
-                    text.push('\n');
-                }
-            }
-
-            if selections.iter().any(|selection| !selection.is_empty()) {
-                cx.write_to_primary(ClipboardItem::new_string(text));
-            }
+        if local && let Some(text) = self.primary_text(cx) {
+            cx.write_to_primary(ClipboardItem::new_string(text));
         }
 
         let selection_anchors = self.selections.disjoint_anchors_arc();

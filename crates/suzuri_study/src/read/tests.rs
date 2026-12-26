@@ -528,11 +528,15 @@ fn a_long_note_is_read_quickly() {
         &["q  load", "L  length", "x  place"],
         &rows.iter().map(String::as_str).collect::<Vec<_>>(),
     );
-    let started = std::time::Instant::now();
-    let study = read(&note, &file);
-    let took = started.elapsed();
-    assert_eq!(study.formulas.len(), 450);
-    assert_eq!(study.steps.len(), 150);
+    // The quickest of three: another program can hold up a single one.
+    let mut took = std::time::Duration::MAX;
+    for _ in 0..3 {
+        let started = std::time::Instant::now();
+        let study = read(&note, &file);
+        took = took.min(started.elapsed());
+        assert_eq!(study.formulas.len(), 450);
+        assert_eq!(study.steps.len(), 150);
+    }
     println!("read {} bytes in {took:?}", note.len());
     assert!(took.as_millis() < 200, "{took:?}");
 }

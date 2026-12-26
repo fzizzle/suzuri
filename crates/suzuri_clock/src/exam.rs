@@ -744,7 +744,22 @@ fn bring_answer(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
 }
 
 fn hang_layer(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let layer = Rc::new(ExamLayer(cx.weak_entity()));
+    let covered = exam(editor)
+        .filter(|exam| exam.has_answer_on_page() && exam.differed.contains(&exam.current))
+        .and_then(Exam::question)
+        .map(|question| {
+            let buffer = editor.buffer().read(cx).snapshot(cx);
+            question
+                .answer
+                .iter()
+                .map(|part| {
+                    buffer.anchor_before(MultiBufferOffset(part.start))
+                        ..buffer.anchor_after(MultiBufferOffset(part.end))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let layer = Rc::new(ExamLayer(cx.weak_entity(), covered));
     set_page_layer(editor, LayerOwner::Exam, Some(layer), cx);
 }
 
@@ -855,6 +870,7 @@ fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
         exam.differed.remove(&exam.current);
     }
     exam.line = is_marked.then_some(Line::ComesTomorrow);
+    hang_layer(editor, cx);
     keep_differed(editor, cx);
     cx.notify();
 }
@@ -1673,7 +1689,7 @@ fn cover_all(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
 
 // --- Drawing ---
 
-struct ExamLayer(WeakEntity<Editor>);
+struct ExamLayer(WeakEntity<Editor>, Vec<Range<Anchor>>);
 
 impl ExamLayer {
     fn action<F>(&self, act: F) -> impl Fn(&mut Window, &mut App) + Clone + use<F>
@@ -1862,6 +1878,10 @@ impl ExamLayer {
 }
 
 impl PageLayer for ExamLayer {
+    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
+        self.1.clone()
+    }
+
     fn keeps_from_view(&self, editor: &Editor) -> bool {
         exam(editor).is_some_and(|exam| exam.is_on_page)
     }

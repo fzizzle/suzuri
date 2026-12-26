@@ -149,8 +149,12 @@ fn leave(
     cx: &mut Context<Editor>,
 ) {
     if cancel {
-        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            addon.active_cell = None;
+        if let Some(mut active) = editor
+            .addon_mut::<LivePreviewAddon>()
+            .and_then(|addon| addon.active_cell.take())
+            && crate::field_source::can_write(editor, cx)
+        {
+            active.source.restore(editor.buffer(), cx);
         }
         cx.notify();
     } else {
@@ -174,7 +178,7 @@ fn leave(
 /// Tab after the last cell. Keep the edit to that cell separate from the new row.
 pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
     let Ok(Some((table, previous))) = note.update(cx, |editor, cx| {
-        if editor.read_only(cx) {
+        if !crate::field_source::can_write(editor, cx) {
             return None;
         }
         let previous = editor
@@ -221,7 +225,7 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
             field.register_action::<editor::actions::Undo>(move |_, window, cx| {
                 let undone = weak.update(cx, |editor, cx| {
                     let field = active_cell_editor(editor)?;
-                    if editor.read_only(cx)
+                    if !crate::field_source::can_write(editor, cx)
                         || field.read(cx).buffer().read(cx).last_transaction_id(cx) != empty
                         || editor.buffer().read(cx).last_transaction_id(cx) != Some(added)
                     {
