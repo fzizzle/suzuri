@@ -371,6 +371,7 @@ async fn test_sheets_are_as_printed_while_the_key_is_held(cx: &mut TestAppContex
     page.down("space");
     page.wait(400);
     let printed = light(&mut page).expect("lit");
+    assert_eq!(printed.card.a, 1.);
     assert_eq!((printed.lines, printed.paper.a), (Lines::Dark, 1.));
     assert_eq!((printed.drawing_opacity, printed.photo_opacity), (1., 1.));
     page.up("space");
@@ -576,4 +577,32 @@ fn test_a_solid_selection_of_a_theme_or_of_the_settings_is_made_readable(cx: &mu
         let night = settings.apply_theme_overrides(registry.get("Suzuri Dark").expect("a theme"));
         assert_selections_read(&night, "a solid selection of the settings");
     });
+}
+
+#[gpui::test]
+async fn escape_does_not_flash_white_behind_a_figure(cx: &mut TestAppContext) {
+    let mut page = open(DARK, cx).await;
+    page.cx
+        .update(|window, cx| window.dispatch_action(TheLamp.boxed_clone(), cx));
+    page.wait(16);
+    let first = page
+        .cx
+        .update(|_, cx| lamp_pictures::light(cx))
+        .expect("lit");
+    assert_eq!(first.card.a, 0.);
+    assert!(first.paper.a > 0.8, "a PDF begins white");
+    page.wait(500);
+    page.press("up");
+    page.wait(500);
+    assert!(page.at() < NIGHT);
+    page.press("escape");
+    for _ in 0..60 {
+        page.wait(16);
+        page.cx.update(|_, cx| {
+            if let Some(light) = lamp_pictures::light(cx) {
+                assert_eq!(light.card.a, 0., "white card while the lamp goes out");
+            }
+        });
+    }
+    assert_eq!(page.cx.update(|_, cx| lamp_pictures::light(cx)), None);
 }
