@@ -92,7 +92,7 @@ impl Desk<'_> {
         self.keys("enter");
     }
 
-    fn words_shown(&mut self) -> usize {
+    pub(super) fn words_shown(&mut self) -> usize {
         let asked = self.asked();
         self.cx.read(|cx| {
             let question = asked.read(cx).question.as_ref().expect("a question");

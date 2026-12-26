@@ -571,12 +571,21 @@ fn answer_wait(message: &Message) -> Duration {
 
 /// Keep the program, sign-in, system libraries and network settings it needs.
 fn keeps_variable(name: &str) -> bool {
+    // Windows has "Path" and "SystemRoot".
+    let name = if cfg!(windows) {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_string()
+    };
     matches!(
-        name,
+        name.as_str(),
         "PATH"
             | "HOME"
+            | "USER"
+            | "TMPDIR"
+            | "TMP"
+            | "TEMP"
             | "USERPROFILE"
-            | "SystemRoot"
             | "SYSTEMROOT"
             | "WINDIR"
             | "APPDATA"
@@ -588,6 +597,7 @@ fn keeps_variable(name: &str) -> bool {
             | "LANG"
             | "LC_ALL"
             | "LC_CTYPE"
+            | "LC_MESSAGES"
             | "SSL_CERT_FILE"
             | "SSL_CERT_DIR"
             | "NODE_EXTRA_CA_CERTS"
@@ -597,9 +607,20 @@ fn keeps_variable(name: &str) -> bool {
             | "http_proxy"
             | "https_proxy"
             | "no_proxy"
+            | "ALL_PROXY"
+            | "all_proxy"
             | "DBUS_SESSION_BUS_ADDRESS"
             | "XDG_RUNTIME_DIR"
             | "XDG_CONFIG_HOME"
+            | "XDG_DATA_HOME"
+            | "XDG_STATE_HOME"
+            | "XDG_CACHE_HOME"
+            | "NIX_SSL_CERT_FILE"
+            | "NIX_LD"
+            | "NIX_LD_LIBRARY_PATH"
+            | "VOLTA_HOME"
+            | "ASDF_DATA_DIR"
+            | "MISE_DATA_DIR"
     )
 }
 
@@ -2331,7 +2352,6 @@ fn environment_is_private() {
         "OLDPWD",
         "INIT_CWD",
         "NOTE",
-        "USER",
         "LOGNAME",
         "PROJECT_DIR",
         "EDITOR",
@@ -2346,4 +2366,33 @@ fn environment_is_private() {
         })
         .collect::<Vec<_>>();
     assert!(leaks.is_empty(), "{leaks:?}");
+}
+
+/// Without these the program looks signed out or offline, or does not start.
+#[cfg(test)]
+#[test]
+fn environment_has_what_sign_in_and_network_need() {
+    let missing = [
+        // The keychain of a Mac has the sign-in under this name.
+        "USER",
+        "ALL_PROXY",
+        "all_proxy",
+        "TMPDIR",
+        // Where they were moved, the program and its files are there.
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "NIX_SSL_CERT_FILE",
+        "NIX_LD",
+        "NIX_LD_LIBRARY_PATH",
+        "VOLTA_HOME",
+        "ASDF_DATA_DIR",
+        "MISE_DATA_DIR",
+    ]
+    .into_iter()
+    .filter(|name| !keeps_variable(name))
+    .collect::<Vec<_>>();
+    assert!(missing.is_empty(), "{missing:?}");
+    // Windows writes it so, and does not mind.
+    assert_eq!(keeps_variable("Path"), cfg!(windows));
 }

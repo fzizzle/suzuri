@@ -10,7 +10,7 @@ use suzuri_study::shortened;
 use crate::{
     agent::{About, AgentReply, message, read_reply, trouble},
     read::Reading,
-    sent::{MOST, question},
+    sent::{MOST, MOST_FORMULA, question},
 };
 
 const BAR: &str = indoc! {r"
@@ -71,7 +71,7 @@ fn what_is_sent_is_small_and_clean() {
         "sketch",
         "/home",
         "not for others",
-        "python",
+        "run.py",
         "@x",
     ] {
         assert!(!context.contains(private), "{private} is in {context}");
@@ -80,7 +80,7 @@ fn what_is_sent_is_small_and_clean() {
         "Under: Bar on two springs > Step 1: Rows",
         "$k$: stiffness of one spring",
         "Both are alike, see the other bar and Springs.",
-        "From the table:",
+        "From the table:\n\n```python\npath = ''\n```",
         r"k u_2 - k u_1 &= F",
         "$a[1](x) = 100 %% 7$ stays",
         "It is $u_2 = 4$.",
@@ -256,7 +256,7 @@ fn a_heading_is_sent_without_its_paths_and_comments() {
 }
 
 #[test]
-fn code_in_a_line_and_every_path_stay_here() {
+fn every_path_stays_here() {
     let note = "# Bar\n\nRun `/srv/code/run.py` first. From [the table][1].\n\n\
                 <iframe src=\"/srv/frame/bar.html\"></iframe>\n\n\
                 <a href=\"/srv/anchor/bar.html\">the page</a>\n\n\
@@ -322,7 +322,7 @@ fn outgoing_study_names_keep_private_words_here() {
 
 #[test]
 fn outgoing_text_keeps_private_paths_here() {
-    let note = "---\r\nkey: secret-one\r\n---\r\n\nSee ../secret-two/x.md, folder/secret-three.md and [[book/secret-four.md]].\n\n````text\n```\nsecret-five\n````\n\n$x$";
+    let note = "---\r\nkey: secret-one\r\n---\r\n\nSee ../secret-two/x.md, folder/secret-three.md and [[book/secret-four.md]].\n\n````text\n```\nshown /srv/secret-five/a\n````\n\n$x$";
     let sent = asked(note, "x$", &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
@@ -352,7 +352,7 @@ fn outgoing_row_and_sign_have_a_limit_too() {
     let long = "x".repeat(MOST * 2);
     let reading = Reading::new(format!("$$\n{long}\n$$"), None);
     let sent = question(&reading, Some(long), 3, &[]);
-    assert!(sent.row.len() <= 604 && message(&sent).len() < MOST * 2);
+    assert!(sent.row.len() <= MOST_FORMULA + 20 && message(&sent).len() < MOST * 2);
 }
 
 #[test]
@@ -394,6 +394,179 @@ fn outgoing_names_belong_to_visible_signs() {
     let sent = question(&reading, None, 3, &[at..note.len()]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
     assert!(sent.context.contains("distance"));
+}
+
+/// Asks about the first formula of a note with only this line, and gives the row that is sent.
+fn row_sent(line: &str) -> String {
+    let reading = Reading::new(line.into(), None);
+    question(&reading, None, line.find('$').map_or(0, |at| at + 1), &[]).row
+}
+
+#[test]
+fn a_colon_or_a_slash_in_a_formula_begins_no_path() {
+    for line in [
+        r"$f:\mathbb{R}\to\mathbb{R}$ maps it.",
+        r"The set $\{x:\ x>0\}$.",
+        r"$c = 4185\,\text{J}/kg/K$ and $(a+b)/c/d$ and $\frac{a}{b}/c/d$.",
+        r"In $E$/$m$/$s$, or $E$/kg/K, or (m)/s/s, or **J**/kg/K, or 5 /m/s.",
+    ] {
+        assert_eq!(row_sent(line), line);
+    }
+    let reading = Reading::new("$x$".into(), None);
+    let map = r"f:\mathbb{R}\to\mathbb{R}".to_string();
+    let About::Sign { tex } = question(&reading, Some(map.clone()), 1, &[]).about else {
+        panic!("it is about a sign");
+    };
+    assert_eq!(tex, map);
+    // Among the words of a formula it is one.
+    for line in [
+        r"$x \text{/srv/secret/a}$",
+        r"$x \text{see /srv/secret/a}$",
+        r"$x \href{/srv/secret/a}{y}$",
+        r"$x \textbf{C:\secret\a}$",
+        r"$x \href{https://example.org/secret}{y}$",
+        "Of **/srv/secret/a** and (/srv/secret/b) $x$",
+        "Of J/srv/secret.md $x$",
+    ] {
+        assert!(!row_sent(line).contains("secret"), "{line}");
+    }
+}
+
+#[test]
+fn a_percent_sign_of_a_number_or_of_words_is_sent() {
+    for line in [
+        r"$\eta = 85%$ of it.",
+        r"$x = 20% \cdot y$ here.",
+        r"$x = \text{20% acid} + y$ here.",
+        r"$x = 20\% + y$ here.",
+        r"$x = 20\,%$ and $y = \SI{20}{%}$ here.",
+        "It costs $5 at 20 % less in 2026, see $x$ and 7 % more.",
+        "It costs \\$5, or 20 % less, with $x$.",
+        "It costs $5, 20 % less, or $4.\nWith $x$ it is $3.",
+    ] {
+        let context = asked(line, "", &[]).context;
+        assert!(context.ends_with(line), "{context}");
+    }
+    // What the page leaves out stays here.
+    for line in [
+        "$x = 2% secret$",
+        "$x = 2 % secret\n$",
+        "$x = 20% \\text{secret}$",
+        "A $z\n+ y % secret\n$.",
+        "$$\nx = \\text{a % secret\n}\n$$",
+    ] {
+        let context = asked(line, "", &[]).context;
+        assert!(!context.contains("secret"), "{context}");
+    }
+}
+
+#[test]
+fn what_a_name_means_is_sent_whole() {
+    let note = "$$\nf = x + \\rho + \\sigma_x + A\n$$\n\n$$\ny_1 = y\n$$";
+    let list = json!({"study": 1, "list": [
+        r"f  a map $f:\R\to\R$ with $a<b$",
+        "x  place, see [the table](/srv/secret/t.pdf)",
+        r"\rho  density, see [[secret/Air|the note on air]]",
+        r"\sigma  stress",
+        "A  area",
+        "y  secret answer",
+    ]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let covered = note.find("$$\n\n").expect("the first ends") + 3;
+    let context = question(&reading, None, 3, &[covered..note.len()]).context;
+    for wanted in [
+        r"$f$: a map $f:\R\to\R$ with $a<b$",
+        "$x$: place, see the table",
+        r"$\rho$: density, see the note on air",
+        // The list has it without its index.
+        r"$\sigma$: stress",
+        "$A$: area",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    assert!(!context.contains("secret"), "{context}");
+    // One that shows only with an index, and by itself under the cover.
+    let note = "$$\ny_1 = 2\n$$\n\n$$\ny = 3\n$$";
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let covered = note.find("y = 3").expect("the second row");
+    let context = question(&reading, None, 3, &[covered..note.len()]).context;
+    assert!(!context.contains("secret"), "{context}");
+}
+
+#[test]
+fn a_long_formula_is_sent_whole_or_says_that_it_is_cut() {
+    let matrix = |rows: usize| {
+        let rows = (0..rows).map(|row| format!(r"a_{{{row}}} & b_{{{row}}}"));
+        let rows = rows.collect::<Vec<_>>().join(r" \\ ");
+        format!(r"\begin{{pmatrix}} {rows} \end{{pmatrix}}")
+    };
+    let about = |matrix: &str, at: &str| {
+        let note = format!("$$\nM = {matrix}\n$$");
+        let at = note.find(at).expect("it is in the note");
+        let reading = Reading::new(note, None);
+        let sent = question(&reading, Some(matrix.into()), at, &[]);
+        let About::Sign { tex } = sent.about else {
+            panic!("it is about a sign");
+        };
+        (sent.row, tex)
+    };
+    let whole = matrix(80);
+    assert_eq!(
+        about(&whole, "a_{70}"),
+        (format!("$$M = {whole}$$"), whole.clone())
+    );
+    // Too long: the part around the sign, and marks where it was cut.
+    let (row, tex) = about(&matrix(900), "a_{500}");
+    assert!(row.contains("a_{500}"), "{row}");
+    assert!(row.starts_with("$$[…]") && row.ends_with("[…]$$"), "{row}");
+    assert!(tex.ends_with("[…]") && row.len() < MOST && tex.len() < MOST);
+
+    // A formula in a long line of text is not cut in two.
+    let words = "so it is ".repeat(80);
+    let line = format!("{words}${whole}$ and $x$ {words}");
+    let reading = Reading::new(line.clone(), None);
+    let row = question(&reading, None, line.find("$ and").expect("the end"), &[]).row;
+    assert!(row.contains(&format!("${whole}$ and $x$")), "{row}");
+    assert!(row.starts_with("[…]") && row.ends_with("[…]"), "{row}");
+}
+
+#[test]
+fn a_part_that_is_cut_says_so() {
+    let rows = "x &= y + z + w \\\\\n".repeat(900);
+    let note = format!("# One\n\n$$\n\\begin{{aligned}}\n{rows}q &= 2\n\\end{{aligned}}\n$$\n");
+    let context = asked(&note, "q &=", &[]).context;
+    assert!(context.len() <= MOST && context.contains("q &= 2"));
+    assert!(context.contains("[…]\nx &= y"), "{context}");
+    assert!(context.ends_with("$$"));
+    let note =
+        format!("$q$ here.\n\n# Two\n\n$$\n\\begin{{aligned}}\n{rows}\\end{{aligned}}\n$$\n");
+    let context = asked(&note, "q$ here", &[]).context;
+    assert!(context.len() <= MOST && context.ends_with("\n[…]"));
+}
+
+#[test]
+fn a_path_of_code_and_an_address_without_its_scheme_stay_here() {
+    let line = "See src/secret/run.py, www.secret.org/a and notes/secret.ipynb for $x$.";
+    let context = asked(line, "x$", &[]).context;
+    assert_eq!(context, "See ,  and  for $x$.");
+}
+
+#[test]
+fn code_is_sent_without_its_paths() {
+    let line = "The function `len(xs)` counts, `x % 2 == 0` tests, `a[1](x)` calls and \
+                `/srv/secret/a.py`, `cd ~/secret`, `open(\"/srv/secret/b\")` and \
+                `secret/b.py` run, `$HOME/secret/c` too, with $x$.";
+    let note = format!(
+        "{line}\n\nAs in:\n\n```python\nlength = len(xs)\nopen(\"/srv/secret/d\")\n```\n\nThat is all."
+    );
+    let context = asked(&note, "x$", &[]).context;
+    for wanted in [
+        "`len(xs)` counts, `x % 2 == 0` tests, `a[1](x)` calls",
+        "As in:\n\n```python\nlength = len(xs)\nopen(\"\")\n```\n\nThat is all.",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    assert!(!context.contains("secret"), "{context}");
 }
 
 #[test]

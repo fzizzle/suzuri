@@ -38,6 +38,7 @@ impl Chats {
 fn about(sign: &str, answer: Option<&str>) -> Vec<ChatAbout> {
     vec![ChatAbout {
         note: Default::default(),
+        name: Some("Swing.md".into()),
         sign: Some(sign.into()),
         row: ROW.into(),
         answer: answer.map(Into::into),
@@ -201,11 +202,12 @@ fn the_message_holds_what_was_asked() {
     assert_eq!(
         about.message(),
         format!(
-            "The row: {ROW}\nThe sign: $u_2$\n\
+            "The note: Swing.md\nThe row: {ROW}\nThe sign: $u_2$\n\
              What an agent said about it: The displacement of node 2.\n\n"
         )
     );
     about.answer = None;
+    about.name = None;
     about.row.clear();
     assert_eq!(about.message(), "The sign: $u_2$\n\n");
 }
@@ -226,6 +228,39 @@ async fn chat_waits_for_permission_before_opening_a_session(cx: &mut TestAppCont
     assert_eq!(opened.len(), 1);
     assert!(opened[0].note.as_os_str().is_empty());
     assert_eq!(opened[0].row, ROW);
+}
+
+/// The note is not attached, since a part of it may be covered. The chat still has to know
+/// which one it is about.
+#[gpui::test]
+async fn the_chat_says_which_note_it_is_about(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let chats = Chats::new(&mut desk);
+    let at = desk.formula().center();
+    desk.point_at(at);
+    desk.keys("? enter");
+    desk.write("a");
+    desk.say_yes();
+    let about = chats.take().remove(0);
+    assert!(about.note.as_os_str().is_empty());
+    let message = about.message();
+    assert!(message.starts_with("The note: Swing.md\n"), "{message}");
+}
+
+#[gpui::test]
+async fn a_quick_enter_after_the_a_is_not_silent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let chats = Chats::new(&mut desk);
+    let at = desk.formula().center();
+    desk.point_at(at);
+    desk.keys("? enter");
+    desk.write("a");
+    let offer = desk.words_shown();
+    desk.keys("enter");
+    assert_eq!(chats.take(), []);
+    assert_ne!(desk.words_shown(), offer, "it asks for another press");
+    desk.say_yes();
+    assert_eq!(chats.take().len(), 1);
 }
 
 #[gpui::test]
