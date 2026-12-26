@@ -1129,3 +1129,23 @@ async fn test_text_from_elsewhere_leaves_the_covers_on_their_exercise(cx: &mut T
         "{kept}"
     );
 }
+
+#[gpui::test]
+async fn an_edit_in_another_view_keeps_both_exercises_covered(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::read(TWO_ALIKE, cx).await;
+    go_to(&desk, "How long is the first", cx);
+    desk.lay(&[true], cx);
+    go_to(&desk, "How long is the second", cx);
+    desk.lay(&[true; 2], cx);
+    desk.note.update(cx, |note, cx| {
+        let buffer = note.buffer().read(cx).as_singleton().expect("shared note");
+        buffer.update(cx, |buffer, cx| {
+            buffer.edit([(2..5, "Both")], None, cx);
+        });
+    });
+    draw(cx);
+    let kept = kept_from_view(&desk, cx);
+    for answer in ["namely-1", "namely-2", "namely-3"] {
+        assert!(kept.contains(answer), "{answer} is visible: {kept}");
+    }
+}
