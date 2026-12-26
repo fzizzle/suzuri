@@ -83,7 +83,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
     if !headings.is_empty() {
         top += &format!("Under: {}\n\n", cut(&headings, MOST_HEADINGS));
     }
-    let names = reading.names_list();
+    let names = fragment(&reading.names_list());
     if !names.is_empty() {
         top += &format!("Names:\n{}\n\n", cut(&names, MOST_NAMES));
     }

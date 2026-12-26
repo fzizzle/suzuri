@@ -308,3 +308,13 @@ fn outgoing_links_cannot_restore_hidden_words() {
     let sent = asked(note, "x$", &[at..at + 8]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
+
+#[test]
+fn outgoing_study_names_keep_private_words_here() {
+    let note = "$$\nx = 2\n$$";
+    let list = json!({"study":1,"list":["k  stiffness %%secret-one%%","p  pressure /srv/secret-two/z","x  distance"]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let sent = question(&reading, None, 3, &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+    assert!(sent.context.contains("distance"));
+}
