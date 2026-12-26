@@ -47,6 +47,7 @@ mod page_layer;
 mod pdf_page;
 mod playing_page;
 mod question_strip;
+mod review_writing;
 mod reading;
 mod reading_behaviour;
 mod reading_hits;
