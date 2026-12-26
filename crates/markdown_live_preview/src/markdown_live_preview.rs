@@ -3501,7 +3501,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 // a diagram do too: collapsing one would move a screenful of
                 // text.
                 below = true;
-            } else if !marker.kind.stays_drawn_when_selected() || explicitly_revealed {
+            } else if !marker.kind.stays_drawn_when_selected()
+                || explicitly_revealed
+                || matches!(marker.kind, BlockRenderKind::Image { .. })
+            {
                 continue;
             }
         }

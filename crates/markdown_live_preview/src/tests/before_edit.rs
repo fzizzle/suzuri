@@ -661,3 +661,124 @@ async fn test_a_comment_hidden_with_the_line_above_can_be_reached(cx: &mut TestA
         assert!(cx.display_text().contains("%%secret%%"));
     }
 }
+
+pub(super) async fn saved_note(vault: &mut super::note_files::Vault<'_>) -> String {
+    use workspace::Item as _;
+    let project = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.project().clone());
+    let fs = project.read_with(vault.cx, |project, _| project.fs().clone());
+    vault
+        .editor
+        .update_in(vault.cx, |editor, window, cx| {
+            editor.save(Default::default(), project, window, cx)
+        })
+        .await
+        .unwrap();
+    fs.load(&vault.folder.join("Note.md")).await.unwrap()
+}
+
+#[gpui::test]
+async fn writing_inside_a_picture_link_keeps_the_cursor_in_view(cx: &mut TestAppContext) {
+    use super::{
+        beside::{set_note, type_text},
+        column::{draw, open},
+    };
+    let mut vault = open(cx, "").await;
+    for (typed, end) in [
+        ("![[boat.svg", "]]"),
+        ("![](boat.svg", ")"),
+        ("[[Boat", "]]"),
+        ("[sail](boat", ")"),
+    ] {
+        for step in ["enter", "end", "right", "type"] {
+            set_note(&mut vault, "");
+            for letter in typed.chars() {
+                type_text(&mut vault, &letter.to_string());
+            }
+            vault.editor.read_with(vault.cx, |editor, cx| {
+                assert_eq!(editor.text(cx), format!("{typed}{end}"));
+                let addon = editor.addon::<LivePreviewAddon>().unwrap();
+                assert!(
+                    addon.applied_blocks.iter().all(|block| block.below),
+                    "hidden in {typed}"
+                );
+            });
+            let expected = match step {
+                "enter" => format!("{typed}{end}\n\nNext."),
+                "end" => {
+                    vault.cx.dispatch_action(MoveToEndOfLine::default());
+                    format!("{typed}{end}\n\nNext.")
+                }
+                "right" => {
+                    for _ in end.chars() {
+                        vault.cx.dispatch_action(MoveRight);
+                        draw(&mut vault);
+                    }
+                    format!("{typed}{end}\n\nNext.")
+                }
+                _ => format!("{typed}Next.{end}"),
+            };
+            if step != "type" {
+                vault.cx.dispatch_action(Newline);
+                vault.cx.dispatch_action(Newline);
+            }
+            type_text(&mut vault, "Next.");
+            assert_eq!(
+                saved_note(&mut vault).await,
+                format!("{expected}\n"),
+                "{step}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn writing_inside_dollar_signs_keeps_the_formula_in_view(cx: &mut TestAppContext) {
+    use super::{
+        beside::{set_note, type_text},
+        column::{draw, open},
+    };
+    let mut vault = open(cx, "").await;
+    // Markdown does not pair dollars itself. Start with the closing signs in place.
+    for sign in ["$", "$$"] {
+        for step in ["enter", "end", "right", "type"] {
+            set_note(&mut vault, &format!("{sign}x{sign}"));
+            let at = MultiBufferOffset(sign.len() + 1);
+            vault.editor.update_in(vault.cx, |editor, window, cx| {
+                editor.change_selections(Default::default(), window, cx, |selections| {
+                    selections.select_ranges([at..at]);
+                });
+            });
+            draw(&mut vault);
+            vault.editor.read_with(vault.cx, |editor, _| {
+                let addon = editor.addon::<LivePreviewAddon>().unwrap();
+                assert!(addon.applied_blocks.iter().all(|block| block.below));
+            });
+            let expected = match step {
+                "end" => {
+                    vault.cx.dispatch_action(MoveToEndOfLine::default());
+                    format!("{sign}x{sign}y")
+                }
+                "right" => {
+                    for _ in sign.chars() {
+                        vault.cx.dispatch_action(MoveRight);
+                        draw(&mut vault);
+                    }
+                    format!("{sign}x{sign}y")
+                }
+                "enter" => {
+                    vault.cx.dispatch_action(Newline);
+                    format!("{sign}x\ny{sign}")
+                }
+                _ => format!("{sign}xy{sign}"),
+            };
+            type_text(&mut vault, "y");
+            assert_eq!(
+                saved_note(&mut vault).await,
+                format!("{expected}\n"),
+                "{step}"
+            );
+        }
+    }
+}
