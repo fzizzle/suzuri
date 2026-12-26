@@ -1152,6 +1152,111 @@ async fn test_help_begins_at_what_can_be_done(cx: &mut TestAppContext) {
     assert_eq!(desk.foot(cx), "Enter does it. ↓ shows the rest.");
 }
 
+fn turn_wheel(at: gpui::Point<Pixels>, by: Pixels, cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), by)),
+        ..Default::default()
+    });
+    wait(300, cx);
+}
+
+fn click_on(selector: &'static str, cx: &mut VisualTestContext) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is not drawn"));
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    wait(300, cx);
+}
+
+#[gpui::test]
+async fn test_the_wheel_goes_through_the_help(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let was = before(&note, cx);
+    open_line(cx);
+    cx.simulate_input("?");
+    wait(700, cx);
+    let line = desk.line(cx).expect("the line is open");
+    let shown = |cx: &mut VisualTestContext| {
+        line.read_with(cx, |line, _| {
+            assert!((line.first..line.first + line.fitting).contains(&line.chosen));
+            (line.first, line.first + line.fitting, line.rows.len())
+        })
+    };
+    let (first, end, count) = shown(cx);
+    assert_eq!(first, 0);
+    assert!(end < count, "not all of it fits");
+
+    let row = cx.debug_bounds("the-line-row-3").expect("a row");
+    turn_wheel(row.center(), px(-60.), cx);
+    let (first, ..) = shown(cx);
+    assert!((1..5).contains(&first), "{first}");
+    // Between two rows too, and to the end.
+    let next = cx.debug_bounds("the-line-row-6").expect("a row");
+    turn_wheel(point(next.center().x, next.top() - px(1.)), px(-90.), cx);
+    assert!(shown(cx).0 > first);
+    for _ in 0..30 {
+        turn_wheel(row.center(), px(-120.), cx);
+    }
+    let (_, end, _) = shown(cx);
+    assert_eq!(end, count);
+    for _ in 0..30 {
+        turn_wheel(row.center(), px(120.), cx);
+    }
+    assert_eq!(shown(cx).0, 0);
+    press("escape", cx);
+    wait(600, cx);
+    assert_eq!(before(&note, cx), was);
+}
+
+#[gpui::test]
+async fn test_a_click_on_a_hint_does_what_it_says(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    open_line(cx);
+    click_on("the-line-hint-Help", cx);
+    let line = desk.line(cx).expect("the line stays open");
+    assert_eq!(line.read_with(cx, |line, cx| line.text(cx)), "?");
+    assert_eq!(desk.foot(cx), "Enter does it. ↓ shows the rest.");
+
+    let last_shown = line.read_with(cx, |line, _| line.first + line.fitting);
+    click_on("the-line-hint-Down", cx);
+    assert!(desk.line(cx).is_some(), "the line stays open");
+    line.read_with(cx, |line, _| {
+        assert!(line.first + line.fitting > last_shown);
+    });
+    // Beside the words is not beside the line.
+    let foot = cx.debug_bounds(FOOT).expect("a foot");
+    cx.simulate_click(foot.origin + point(px(5.), px(5.)), Modifiers::none());
+    wait(300, cx);
+    assert!(desk.line(cx).is_some());
+
+    press("secondary-a backspace", cx);
+    cx.simulate_input("? contents");
+    wait(100, cx);
+    click_on("the-line-hint-Enter", cx);
+    assert_eq!(desk.found(cx), ["# Kiln"]);
+}
+
+/// Who has only the mouse finds the line in the menu of the note.
+#[gpui::test]
+async fn test_the_menu_of_a_note_opens_the_line(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn").bounds());
+    cx.simulate_mouse_down(page.center(), gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(page.center(), gpui::MouseButton::Right, Modifiers::none());
+    wait(100, cx);
+    click_on("MENU_ITEM-Find or Do…", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_some());
+    cx.simulate_input("hoop stress");
+    wait(700, cx);
+    assert_eq!(desk.found(cx).first().map(String::as_str), Some("Tanks"));
+}
+
 #[gpui::test]
 async fn test_help_says_why_not(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
@@ -1942,5 +2047,34 @@ async fn test_nothing_off_the_page_of_an_exam_is_found(cx: &mut TestAppContext) 
     for typed in ["narwhal", "walrus"] {
         let found = asked(&desk, typed, cx);
         assert!(!has_note(&found), "{typed}: {found:?}");
+    }
+}
+
+#[test]
+fn test_what_belongs_to_a_hint() {
+    let pieces = |foot: &str| {
+        let pieces = hints(with_keys(foot)).into_iter();
+        let pieces = pieces.map(|(words, press)| {
+            let words = words.iter().map(|(part, _)| part.as_ref());
+            (words.collect::<String>(), press)
+        });
+        pieces.collect::<Vec<_>>()
+    };
+    let piece = |words: &str, press| (words.to_string(), press);
+    assert_eq!(
+        pieces("Now dark. **Enter** keeps it so, **Esc** gives it back."),
+        [
+            piece("Now dark. ", None),
+            piece("Enter keeps it so", Some(Press::Enter)),
+            piece(", ", None),
+            piece("Esc gives it back.", Some(Press::Escape)),
+        ]
+    );
+    // These keys are for the page.
+    for foot in [
+        "Hold **Enter** to see how the chosen row came about.",
+        "Press **F2** on the chosen row.",
+    ] {
+        assert_eq!(pieces(foot), [piece(&foot.replace("**", ""), None)]);
     }
 }

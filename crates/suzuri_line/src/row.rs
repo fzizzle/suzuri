@@ -325,6 +325,61 @@ pub fn with_keys(text: &str) -> Foot {
         .collect()
 }
 
+/// What a click on a hint does: the same as the key it names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Press {
+    Enter,
+    Escape,
+    Down,
+    Help,
+}
+
+/// The hints of `foot`, each a key with what is said of it, and the words around them.
+pub fn hints(foot: Foot) -> Vec<(Foot, Option<Press>)> {
+    let mut pieces: Vec<(Foot, Option<Press>)> = Vec::new();
+    for (part, is_key) in foot {
+        // A key that is held, or pressed on a row of the page, is not one of these.
+        let is_told_how = pieces
+            .last()
+            .and_then(|(piece, _)| piece.last())
+            .is_some_and(|(words, _)| words.ends_with("Hold ") || words.ends_with("Press "));
+        let press = match part.as_ref() {
+            "Enter" => Some(Press::Enter),
+            "Esc" => Some(Press::Escape),
+            "↓" => Some(Press::Down),
+            "?" => Some(Press::Help),
+            _ => None,
+        };
+        let press = press.filter(|_| is_key && !is_told_how);
+        match pieces.last_mut() {
+            Some((piece, _)) if press.is_none() => piece.push((part, is_key)),
+            _ => {
+                // What stands between two hints belongs to neither.
+                let between = pieces.last_mut().and_then(|(piece, press)| {
+                    press.is_some().then(|| end_of_hint(piece)).flatten()
+                });
+                pieces.extend(between.map(|between| (words(between), None)));
+                pieces.push((vec![(part, is_key)], press));
+            }
+        }
+    }
+    pieces
+}
+
+/// Takes the blank or the comma after a hint away from it.
+fn end_of_hint(hint: &mut Foot) -> Option<String> {
+    let mut between = String::new();
+    while let Some((part, false)) = hint.pop_if(|(_, is_key)| !*is_key) {
+        let kept = part.trim_end_matches([' ', ',']);
+        between.insert_str(0, &part[kept.len()..]);
+        if !kept.is_empty() {
+            hint.push((kept.to_string().into(), false));
+            break;
+        }
+    }
+    (!between.is_empty()).then_some(between)
+}
+
 pub fn said(said: &Said, has_rows: bool) -> Foot {
     match said {
         Said::ReadAs(word) => words(format!("Read as “{word}”.")),
