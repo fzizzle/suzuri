@@ -15,7 +15,7 @@ use gpui::{
     Task,
 };
 use markdown_live_preview::{
-    LinkedFile, covered_from, find_linked_file, is_note_extension, note_editors,
+    LinkedFile, find_linked_file, is_note_extension, note_editors,
     reading::{is_reading, selected_on_page},
 };
 use multi_buffer::MultiBufferRow;
@@ -411,6 +411,7 @@ mod tests {
     use indoc::indoc;
     use language::{Language, LanguageConfig};
     use markdown_live_preview::ToggleSheet;
+    use markdown_live_preview::covered_from;
     use pretty_assertions::assert_eq;
     use project::Project;
     use settings::SettingsStore;
