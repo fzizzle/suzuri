@@ -154,6 +154,34 @@ struct Thread {
 }
 
 impl NoteAsked {
+    /// Follow the line as it moves. A line can be missing for one frame while
+    /// being typeset, so only let go if the reader has moved the page.
+    fn scrolled_away(
+        &mut self,
+        page: &TextOverlayContext,
+        editor: &Entity<Editor>,
+        cx: &App,
+    ) -> bool {
+        let Some(question) = &mut self.question else {
+            return false;
+        };
+        let Some(line) = question.line.as_ref().filter(|_| question.visit.is_none()) else {
+            return false;
+        };
+        let seen = markdown_live_preview::page_in_sight(editor, cx).unwrap_or(page.text_bounds);
+        if let Some(bounds) = line.bounds(editor, cx)
+            && bounds.intersect(&seen).size.height > px(0.5)
+        {
+            question.y = bounds.center().y;
+            question.top_row = Some(page.top_row);
+            return false;
+        }
+        question.top_row.is_some_and(|top| top != page.top_row)
+            && !question.makes_room(cx.background_executor().now())
+            // A typed sign also lights its other occurrences as they come into view.
+            && question.typed.is_empty()
+    }
+
     pub(crate) fn draw(
         &mut self,
         page: &TextOverlayContext,
@@ -161,13 +189,20 @@ impl NoteAsked {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> LayerElements {
-        if self.is_kept_from_view(cx) {
+        if self.is_kept_from_view(cx) || self.scrolled_away(page, editor, cx) {
             // Nothing of it shows, and an open question gives the note its keys back.
             self.going = None;
             if self.question.is_some() {
                 let note = cx.weak_entity();
                 window.defer(cx, move |window, cx| {
-                    note.update(cx, |note, cx| note.go_home(window, cx)).ok();
+                    note.update(cx, |note, cx| {
+                        note.go_home(window, cx);
+                        // Do not fade the answer out beside a different row.
+                        if note.going.take().is_some() {
+                            note.changed(cx);
+                        }
+                    })
+                    .ok();
                 });
             }
             return LayerElements::default();
@@ -206,13 +241,6 @@ impl NoteAsked {
             self.cut_formulas(editor, cx);
         }
         let is_open = self.question.is_some();
-        if let Some(question) = &mut self.question
-            && question.visit.is_none()
-            && let Some(line) = &question.line
-            && let Some(bounds) = line.bounds(editor, cx)
-        {
-            question.y = bounds.center().y;
-        }
         // Study has the page, and only the keys are still here.
         let is_away = self
             .question
@@ -316,7 +344,10 @@ impl NoteAsked {
                 );
             }
             // A row that can be chosen has the line of that already.
-            if question.visit.is_none() && chosen_row(editor.read(cx)).is_none() {
+            if question.visit.is_none()
+                && question.top_row.is_none_or(|top| top == page.top_row)
+                && chosen_row(editor.read(cx)).is_none()
+            {
                 let height = page.line_height;
                 things.push(
                     bar(question.y - room.top() - height / 2., height, pen.quiet)

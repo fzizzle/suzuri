@@ -1810,3 +1810,33 @@ async fn opening_the_sheet_closes_the_question_at_the_foot(cx: &mut TestAppConte
     assert!(desk.stage().is_none());
     assert!(!desk.is_shown("asked-question"));
 }
+
+#[gpui::test]
+async fn the_answer_leaves_with_its_line(cx: &mut TestAppContext) {
+    for width in [1280., 700.] {
+        let before = "Turn the handle.\n\n".repeat(50);
+        let source = format!("{before}$$x = y$$\n\nNow read $z$.\n");
+        let mut desk = Desk::open_with(cx, &source, LEVER_NAMES).await;
+        desk.cx.simulate_resize(size(px(width), px(600.)));
+        desk.cx.update(|_, cx| cx.set_reduce_motion(false));
+        for picture in ["mdlp-formula-x = y", "mdlp-formula-z"] {
+            desk.keys("end");
+            desk.wait(Duration::from_secs(1));
+            let bounds = desk.cx.debug_bounds(picture).expect("at the end");
+            desk.click_sign(point(bounds.left() + px(4.), bounds.center().y));
+            desk.wait(Duration::from_secs(1));
+            assert!(desk.is_shown("asked-answer"));
+            assert!(desk.scrolled() > 25.);
+            desk.note.update_in(desk.cx, |note, window, cx| {
+                note.set_scroll_position(point(0., 0.), window, cx);
+            });
+            desk.draw();
+            assert!(!desk.is_shown(picture));
+            assert!(!desk.is_shown("asked-answer"), "{picture}, {width}");
+            assert!(!desk.is_shown("asked-line"));
+            assert!(desk.has_keys());
+            assert!(desk.chosen().is_none());
+            assert_eq!(desk.scrolled(), 0.);
+        }
+    }
+}

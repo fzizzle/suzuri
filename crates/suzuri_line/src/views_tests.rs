@@ -649,7 +649,8 @@ async fn a_second_sheet_tells_how_to_lift_it(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("sheet-hint").is_some());
     press("down", cx);
     wait(400, cx);
-    assert!(cx.debug_bounds("sheet-hint").is_none());
+    // It stays as long as the sheet lies there.
+    assert!(cx.debug_bounds("sheet-hint").is_some());
 }
 
 #[gpui::test]
