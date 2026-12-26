@@ -344,3 +344,40 @@ async fn test_a_drawing_that_fits_is_read_whole(cx: &mut TestAppContext) {
         page(&mut vault)
     );
 }
+
+#[gpui::test]
+async fn test_page_down_stops_at_the_end_of_a_tall_table(cx: &mut TestAppContext) {
+    let table = (1..=60)
+        .map(|row| format!("| {row} | {row} |\n"))
+        .collect::<String>();
+    // No line after the table to put the cursor on.
+    let note = format!(
+        "# A beam\n\n| Beam | Load |\n| --- | --- |\n{}",
+        table.trim_end()
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    let mut places = vec![scrolled(&mut vault)];
+    loop {
+        let table = items(&mut vault)
+            .into_iter()
+            .find(|item| item.is_widget)
+            .expect("a table");
+        if table.bottom <= f32::from(page(&mut vault).bottom()) + 1.5 {
+            break;
+        }
+        press(&mut vault, "pagedown");
+        let now = scrolled(&mut vault);
+        assert!(
+            now > places[places.len() - 1] + 0.1,
+            "{now} after {places:?}"
+        );
+        places.push(now);
+    }
+    assert!(places.len() > 2);
+    press(&mut vault, "pagedown");
+    assert!((scrolled(&mut vault) - places[places.len() - 1]).abs() < 0.1);
+    for before in places.iter().rev().skip(1) {
+        press(&mut vault, "pageup");
+        assert!((scrolled(&mut vault) - before).abs() < 0.1);
+    }
+}
