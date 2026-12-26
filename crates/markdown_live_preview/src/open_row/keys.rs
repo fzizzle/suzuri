@@ -11,7 +11,7 @@ use editor::{
     display_map::ToDisplayPoint as _,
     movement,
 };
-use gpui::{Action, Context, Subscription, Window};
+use gpui::{Action, Context, EntityInputHandler as _, Subscription, Window};
 use markdown_writing::{NextRow, Offer};
 use math_render::RowKind;
 use multi_buffer::{
@@ -802,6 +802,9 @@ pub(crate) fn type_in_row(
     };
     if write_over_carried(editor, typed, write, window, cx) {
         return true;
+    }
+    if editor.marked_text_range(window, cx).is_some() {
+        return false;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(formula) = open(editor) else {

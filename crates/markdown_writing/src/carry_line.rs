@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use editor::{Addon, Editor, actions::Paste};
-use gpui::{Context, EntityInputHandler as _, Window};
+use gpui::{Context, Window};
 use language::Point;
 use multi_buffer::{MultiBufferOffset, MultiBufferRow};
 
@@ -141,10 +141,6 @@ fn type_in_carried_row(
     let Some(text) = text else {
         return false;
     };
-    // What an input method has composed takes the place of what it showed so far.
-    if editor.marked_text_range(window, cx).is_some() {
-        return false;
-    }
     let write = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
         editor.handle_input(text, window, cx)
     };
@@ -1190,5 +1186,32 @@ mod tests {
         cx.dispatch_action(MoveUp);
         cx.executor().run_until_parked();
         assert_eq!(cx.buffer_text().as_bytes(), before.as_bytes());
+    }
+
+    #[gpui::test]
+    async fn composing_a_relation_over_a_carried_row_keeps_one_relation(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+        let mut cx = markdown_editor(cx).await;
+        for (temporary, committed, expected) in [("´", "é", "&= é"), ("x", "&= 4", "&= 4")] {
+            let offered = rows_after("a &= 1ˇ", "\n", &mut cx);
+            cx.update_editor(|editor, window, cx| {
+                editor.replace_and_mark_text_in_range(None, temporary, None, window, cx);
+            });
+            cx.executor().run_until_parked();
+            cx.update_editor(|editor, window, cx| {
+                editor.replace_text_in_range(None, committed, window, cx);
+            });
+            cx.executor().run_until_parked();
+            let written = rows_now(&mut cx);
+            assert_eq!(written, format!("a &= 1 \\\\\n{expected}"));
+            cx.dispatch_action(Undo);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), offered);
+            cx.dispatch_action(editor::actions::Redo);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), written);
+        }
     }
 }

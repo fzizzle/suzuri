@@ -151,8 +151,8 @@ impl NextRow {
     }
 
     /// Lets what Enter wrote give way to `typed`, which `write` puts in the place of `selection`, all
-    /// in one step to undo. `end` is where the row ends now. `false` when nothing has to go, and
-    /// then nothing is written.
+    /// in one step to undo. Return false when the editor still has to write
+    /// the text, including when it has to finish a composition.
     pub fn make_way(
         &self,
         typed: &str,
@@ -164,6 +164,17 @@ impl NextRow {
         cx: &mut Context<Editor>,
     ) -> bool {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
+        // The text being composed can be outside the cursor selection.
+        // Leave the actual replacement and grouping for Undo to the editor.
+        let composition = editor.text_highlights(editor::HighlightKey::InputComposition, cx);
+        let composing = composition.is_some();
+        let selection = match composition {
+            Some((_, [marked])) => {
+                marked.start.to_offset(&snapshot).0..marked.end.to_offset(&snapshot).0
+            }
+            Some(_) => return false,
+            None => selection,
+        };
         let Some(gone) = self.gives_way_to(typed, selection, end, &snapshot) else {
             return false;
         };
@@ -173,9 +184,11 @@ impl NextRow {
             .map(|range| (range, ""));
         editor.transact(window, cx, |editor, window, cx| {
             editor.edit(gone, cx);
-            write(editor, window, cx);
+            if !composing {
+                write(editor, window, cx);
+            }
         });
-        true
+        !composing
     }
 
     /// Deleting the selected part leaves only letters from Enter. Writing

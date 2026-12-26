@@ -1424,3 +1424,37 @@ async fn a_drawn_row_keeps_its_label_and_its_text(cx: &mut TestAppContext) {
         assert_eq!(text(&mut cx), original);
     }
 }
+
+#[gpui::test]
+async fn composed_input_in_a_drawn_row_replaces_the_marked_text(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for (marked, committed) in [("e", "é"), ("´", "é"), ("x", "&= 4")] {
+        cx.set_state(&note(DERIVATION));
+        settle(&mut cx);
+        go_behind("c - 5", 0, &mut cx);
+        act(Newline, &mut cx);
+        let offered = text(&mut cx);
+        cx.update_editor(|editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, marked, None, window, cx)
+        });
+        draw(&mut cx);
+        cx.update_editor(|editor, window, cx| {
+            editor.replace_text_in_range(None, committed, window, cx)
+        });
+        draw(&mut cx);
+        let committed_text = text(&mut cx);
+        let expected = committed.strip_prefix("&= ").unwrap_or(committed);
+        assert!(
+            committed_text.contains(&format!("\n  &= {expected}\n\\end")),
+            "{committed_text}"
+        );
+        assert!(
+            !committed_text.contains(&format!("{marked}{committed}")),
+            "{committed_text}"
+        );
+        act(Undo, &mut cx);
+        assert_eq!(text(&mut cx), offered);
+        act(Redo, &mut cx);
+        assert_eq!(text(&mut cx), committed_text);
+    }
+}
