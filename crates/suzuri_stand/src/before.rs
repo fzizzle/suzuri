@@ -384,7 +384,7 @@ fn signs_joined(latex: &str) -> String {
 /// What is inside the braces that come next, or the one sign there, and what follows it.
 fn next_thing(latex: &str) -> (&str, &str) {
     let latex = latex.trim_start();
-    if latex.starts_with('{') {
+    if let Some(inside) = latex.strip_prefix('{') {
         let mut open = 0;
         for (at, character) in latex.char_indices() {
             match character {
@@ -396,7 +396,7 @@ fn next_thing(latex: &str) -> (&str, &str) {
                 return (&latex[1..at], &latex[at + 1..]);
             }
         }
-        return (&latex[1..], "");
+        return (inside, "");
     }
     let end = match latex.strip_prefix('\\') {
         Some(name) => {

@@ -1074,17 +1074,16 @@ impl Paragraph {
             if flat.contains('?') || !is_statement(flat) {
                 continue;
             }
-            let mut index = self.flat[..sentence.start].matches(FORMULA).count();
+            let before = self.flat[..sentence.start].matches(FORMULA).count();
             let mut last = 0;
             let mut is_place = false;
-            for (at, formula) in flat.match_indices(FORMULA) {
+            for (index, (at, formula)) in (before..).zip(flat.match_indices(FORMULA)) {
                 let end = at + formula.len();
                 let after = &flat[end..];
                 is_place = values::is_a_place(&flat[..at], after)
                     || is_place && values::goes_on(&flat[last..at]);
                 last = end;
                 let written = &text[self.formulas[index].clone()];
-                index += 1;
                 if is_place {
                     continue;
                 }
