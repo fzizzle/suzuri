@@ -1357,3 +1357,45 @@ async fn test_the_line_is_beside_the_reason_that_is_clicked(cx: &mut TestAppCont
     assert!(line.left() > formula.right(), "{line:?} on {formula:?}");
     assert_eq!((line.top(), line.bottom()), (reason.top(), reason.bottom()));
 }
+
+#[gpui::test]
+async fn the_menu_of_the_sheet_does_not_copy_the_covered_formula(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[1]);
+    press(&mut vault, "f7");
+    assert_covered_from(&mut vault, ROWS[2]);
+    let page = page_seen(&mut vault);
+    for on_formula in [false, true] {
+        if on_formula {
+            click(&mut vault, ROWS[1]);
+            press(&mut vault, "f7");
+        }
+        let at = if on_formula {
+            middle(row(&mut vault, ROWS[1]))
+        } else {
+            point(page.center().x, page.bottom() - px(100.))
+        };
+        vault
+            .cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        vault
+            .cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        frames(&mut vault);
+        for line in [
+            "MENU_ITEM-Copy LaTeX",
+            "MENU_ITEM-Copy",
+            "MENU_ITEM-Cut",
+            "MENU_ITEM-Paste",
+            "MENU_ITEM-Ask Me About This Line…",
+        ] {
+            assert!(vault.cx.debug_bounds(line).is_none(), "{line}");
+        }
+        let lift = vault
+            .cx
+            .debug_bounds("MENU_ITEM-Uncover the Page")
+            .expect("uncover here too");
+        click_at(&mut vault, lift.center());
+        assert!(!has_sheet(&mut vault));
+    }
+}
