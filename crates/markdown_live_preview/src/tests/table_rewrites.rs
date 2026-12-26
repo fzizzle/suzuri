@@ -228,3 +228,32 @@ async fn a_table_in_the_line_of_a_list_mark_keeps_the_mark(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+async fn emptying_the_first_cell_leaves_the_next_in_its_column(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇTop\n\na | b\n--- | ---\n1 | 2\n3 | 4\n");
+    cx.executor().run_until_parked();
+    let editor = cx.editor.clone();
+    let cell = cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let (_, table) = parse_table_at(&snapshot, MultiBufferOffset(5)).expect("a table");
+        table.rows[0][0].clone()
+    });
+    cx.cx
+        .update(|window, cx| start_cell_edit(editor.downgrade(), cell, None, window, cx));
+    cx.cx.run_until_parked();
+    cx.update_editor(|editor, _, cx| {
+        let field = active_cell_editor(editor).expect("an open cell");
+        field.update(cx, |field, cx| {
+            field.buffer().update(cx, |buffer, cx| {
+                let end = buffer.len(cx);
+                buffer.edit([(MultiBufferOffset(0)..end, "")], None, cx);
+            });
+        });
+        commit_active_cell(editor, cx);
+    });
+    let text = cx.buffer_text();
+    let row = text.lines().nth(4).expect("the row");
+    assert_eq!(written_cells(row, 2), ["", "2"], "{text}");
+    assert!(formulas(&mut cx).is_empty());
+}

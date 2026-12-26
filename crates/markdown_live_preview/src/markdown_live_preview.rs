@@ -7189,10 +7189,9 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
             .filter_map(|position| structure.cell_at(position))
             .filter(|range| !(range.start == Anchor::Min && range.end == Anchor::Min))
             .map(|range| {
-                (
-                    range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot),
-                    "  ",
-                )
+                let start = range.start.to_offset(&snapshot);
+                let bar = bar_before_empty_cell(&snapshot, start, "");
+                (start..range.end.to_offset(&snapshot), format!("{bar}  "))
             })
             .collect::<Vec<_>>();
         editor.buffer().update(cx, |multibuffer, cx| {
@@ -7403,7 +7402,9 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     replacement.push_str(&text[start_of_part..]);
     replacement.push(' ');
-    let written = start..start + replacement.len();
+    let bar = bar_before_empty_cell(&snapshot, start, &replacement);
+    let written = start + bar.len()..start + bar.len() + replacement.len();
+    replacement.insert_str(0, bar);
     editor.buffer().update(cx, |multibuffer, cx| {
         multibuffer.edit([(start..end, replacement)], None, cx);
     });
@@ -7416,6 +7417,22 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         active.written = field;
     }
     cx.notify();
+}
+
+/// A row can be written without its first bar. Where its first cell has nothing in it, the next
+/// one would then be read as the first.
+fn bar_before_empty_cell(
+    snapshot: &MultiBufferSnapshot,
+    start: MultiBufferOffset,
+    text: &str,
+) -> &'static str {
+    let row = start.to_point(snapshot).row;
+    let line_start = Point::new(row, 0).to_offset(snapshot);
+    let is_first = text.trim().is_empty()
+        && !snapshot
+            .text_for_range(line_start..start)
+            .any(|part| part.contains('|'));
+    if is_first { "|" } else { "" }
 }
 
 fn unescaped_table_pipes(text: &str) -> Vec<usize> {
