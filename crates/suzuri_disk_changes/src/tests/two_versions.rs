@@ -580,7 +580,6 @@ async fn what_the_sync_asks_is_shown(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: answering one paragraph silently answers another with the same wording"]
 async fn notes_safe_two_paragraphs_with_the_same_other_version(cx: &mut TestAppContext) {
     let mut desk = Desk::new(START, cx).await;
     desk.bind_keys();

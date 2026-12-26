@@ -23,6 +23,10 @@ const QUESTIONS: &str = "questions";
 pub struct Question {
     /// Where the paragraph is in the text of [`Questions`].
     pub place: Range<usize>,
+    /// Two paragraphs can have the same replacement in the same kept file.
+    /// Unlike place, this stays put when the question follows edits.
+    #[serde(default)]
+    original_start: Option<usize>,
     pub theirs: String,
     /// What both have made theirs of.
     pub before: String,
@@ -35,7 +39,9 @@ pub struct Question {
 impl Question {
     /// Whether it is about the same two versions, wherever the paragraph has gone.
     pub fn is(&self, other: &Self) -> bool {
-        self.theirs == other.theirs && self.kept == other.kept
+        self.original_start == other.original_start
+            && self.theirs == other.theirs
+            && self.kept == other.kept
     }
 }
 
@@ -105,8 +111,14 @@ impl Store {
     /// As it was noted down last.
     pub async fn questions(&self, fs: &dyn Fs, note: &Path) -> Result<Questions> {
         match self.seen(fs, note, QUESTIONS).await? {
-            Some(questions) => serde_json::from_str(&questions)
-                .with_context(|| format!("what is asked about {note:?} cannot be read")),
+            Some(json) => {
+                let mut questions: Questions = serde_json::from_str(&json)
+                    .with_context(|| format!("what is asked about {note:?} cannot be read"))?;
+                for question in &mut questions.open {
+                    question.original_start.get_or_insert(question.place.start);
+                }
+                Ok(questions)
+            }
             None => Ok(Questions::default()),
         }
     }
@@ -133,6 +145,7 @@ impl Store {
         questions.text.clone_from(&asking.apart.text);
         let new = asking.apart.contested.iter().map(|contested| Question {
             place: contested.place.clone(),
+            original_start: Some(contested.place.start),
             theirs: contested.theirs.clone(),
             before: contested.before.clone(),
             written: asking.written,
