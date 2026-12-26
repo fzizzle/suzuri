@@ -1673,6 +1673,15 @@ async fn test_exam_in_another_window_outlives_the_previous_answers(cx: &mut Test
 
 #[gpui::test]
 async fn test_exam_in_an_older_window_cannot_replace_the_newer_place(cx: &mut TestAppContext) {
+    separate_exams(MINUTE, cx).await;
+}
+
+#[gpui::test]
+async fn test_exams_started_in_the_same_second_are_still_separate(cx: &mut TestAppContext) {
+    separate_exams(0, cx).await;
+}
+
+async fn separate_exams(delay: u64, cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
     let first = desk.read("note.md", cx).await;
     let files = desk.workspace.read_with(cx, |workspace, cx| {
@@ -1682,7 +1691,7 @@ async fn test_exam_in_an_older_window_cannot_replace_the_newer_place(cx: &mut Te
     let (second, other) = Desk::window(files, &mut app).await;
     let note = second.read("note.md", other).await;
     begin(cx);
-    set_clock(MINUTE, other);
+    set_clock(delay, other);
     begin(other);
     tap("space", other);
     tap("down", cx);

@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use db::uuid::Uuid;
 use editor::{
     Addon, Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
     display_map::DisplayRow,
@@ -154,6 +155,7 @@ enum Press {
 }
 
 struct Exam {
+    id: Option<Uuid>,
     questions: Vec<ExamQuestion>,
     /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
@@ -413,15 +415,17 @@ pub(crate) fn begin(
     editor: &mut Editor,
     questions: Vec<ExamQuestion>,
     timing: Timing,
-    resume_at: Option<usize>,
+    resuming: Option<ExamUnderWay>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
-    let current = resume_at
-        .unwrap_or(0)
-        .min(questions.len().saturating_sub(1));
+    let (id, current) = match resuming {
+        Some(saved) => (saved.id, saved.question.max(0) as usize),
+        None => (Some(Uuid::now_v7()), 0),
+    };
+    let current = current.min(questions.len().saturating_sub(1));
     let awake = cx.prevent_idle_sleep("A practice exam is under way");
     let awake = cx.spawn(async move |_, _| {
         if let Some(_guard) = awake.await.log_err() {
@@ -433,6 +437,7 @@ pub(crate) fn begin(
     };
     exams.said = None;
     exams.exam = Some(Exam {
+        id,
         questions,
         asked,
         is_lost: false,
@@ -456,8 +461,10 @@ pub(crate) fn begin(
             exam._clock = Some(clock);
         }
     }
-    if resume_at.is_none() {
-        save_start(editor, timing, cx);
+    if resuming.is_none()
+        && let Some(id) = id
+    {
+        save_start(editor, id, timing, cx);
     }
     show(editor, true, window, cx);
 }
@@ -648,8 +655,8 @@ fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     exam.stage = Stage::Answers;
     exam._clock = None;
     exam._awake = None;
-    let started_at = seconds(exam.timing.started_at);
-    forget_under_way(editor, started_at, cx);
+    let id = exam.id;
+    forget_under_way(editor, id, cx);
     // What differed the last time has been asked again now.
     keep_differed(editor, cx);
     go_to(editor, 0, window, cx);
@@ -685,7 +692,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     };
     // Showing the answers already ended this exam. Another window may have begun a new one.
     if !exam.shows_answer() {
-        forget_under_way(editor, seconds(exam.timing.started_at), cx);
+        forget_under_way(editor, exam.id, cx);
     }
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
@@ -698,14 +705,14 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 // --- What is kept ---
 
 /// Only a new exam can replace the one kept for this note.
-fn save_start(editor: &Editor, timing: Timing, cx: &App) {
+fn save_start(editor: &Editor, id: Uuid, timing: Timing, cx: &App) {
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
     let started_at = seconds(timing.started_at);
     let length = timing.length.as_secs() as i64;
     db::write_and_log(cx, move || async move {
-        database.save_under_way(path, started_at, length, 0).await
+        database.save_under_way(path, id, started_at, length).await
     });
 }
 
@@ -717,19 +724,16 @@ fn keep_under_way(editor: &Editor, cx: &App) {
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
-    let started_at = seconds(exam.timing.started_at);
+    let id = exam.id;
     let question = exam.current as i64;
     db::write_and_log(cx, move || async move {
-        database.keep_place(question, path, started_at).await
+        database.keep_place(question, path, id).await
     });
 }
 
-fn forget_under_way(editor: &Editor, started_at: i64, cx: &App) {
+fn forget_under_way(editor: &Editor, id: Option<Uuid>, cx: &App) {
     if let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) {
-        db::write_and_log(
-            cx,
-            move || async move { database.end(path, started_at).await },
-        );
+        db::write_and_log(cx, move || async move { database.end(path, id).await });
     }
 }
 
@@ -802,12 +806,11 @@ fn resume(
     let is_of_today = seconds(now(cx)) < next_day(under_way.started_at);
     let questions = questions::find(&editor.text(cx));
     if questions.is_empty() || (timing.left(cx).is_zero() && !is_of_today) {
-        forget_under_way(editor, under_way.started_at, cx);
+        forget_under_way(editor, under_way.id, cx);
         return false;
     }
     read(editor, window, cx);
-    let current = under_way.question.max(0) as usize;
-    begin(editor, questions, timing, Some(current), window, cx);
+    begin(editor, questions, timing, Some(under_way), window, cx);
     true
 }
 
