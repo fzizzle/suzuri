@@ -1,26 +1,28 @@
 //! The right-click menu of a note. The editor's own is for code: definitions, references, calls.
-//! This one has cut, copy and paste, and then what fits the thing under the mouse.
+//! This one has cut, copy and paste, then what fits the thing under the mouse, and at its end the
+//! ways on from the note: so nobody who only has a mouse is stuck in it.
 
 use std::ops::Range;
 
 use editor::{
     DisplayPoint, Editor, SelectionEffects,
-    actions::{Copy, Cut, Paste},
+    actions::{Copy, Cut, Paste, Redo, Undo},
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, Focusable as _, MouseDownEvent, SharedString,
-    WeakEntity, Window, point, px, size,
+    Action, App, Bounds, ClipboardItem, Context, Entity, Focusable as _, MouseDownEvent,
+    SharedString, WeakEntity, Window, point, px, size,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use text::Bias;
 use ui::{ContextMenu, prelude::*};
 use util::ResultExt as _;
+use workspace::GoToItemBefore;
 
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
     MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again, callout_parent,
-    copy_selected_in_table, cut_selected_in_table, fresh_table_at, open_link_in, range_in_note,
-    reading, sheet,
+    copy_selected_in_table, cut_selected_in_table, fresh_table_at, note_editor, open_link_in,
+    range_in_note, reading, sheet,
 };
 
 /// What was clicked.
@@ -152,6 +154,7 @@ fn build_at(
     };
     let can_cover = has_sheet || sheet::sheet_below(editor, place, cx).is_some();
     let can_ask = !is_widget && ask_again::line_to_ask_about(editor, cx).is_some();
+    let ways_on = WaysOn::new(editor, cx);
     let weak_editor = cx.weak_entity();
     let focus_handle = editor.focus_handle(cx);
     Some(ContextMenu::build(window, cx, move |menu, _, _| {
@@ -191,7 +194,7 @@ fn build_at(
             Thing::Widget(start) => Some(start),
             _ => None,
         };
-        match thing {
+        let menu = match thing {
             Thing::Link(destination) => link_lines(menu, destination, weak_editor),
             Thing::Formula { source, .. } => formula_lines(menu, source),
             Thing::Line | Thing::Widget(_) => menu
@@ -199,8 +202,61 @@ fn build_at(
                     cover_line(menu, has_sheet, below, weak_editor)
                 })
                 .when(can_ask, |menu| menu.action(ASK, Box::new(AskMeLater))),
-        }
+        };
+        ways_on.lines(menu)
     }))
+}
+
+/// The last lines of the menu, which are about the note as a whole.
+struct WaysOn {
+    can_undo: bool,
+    can_redo: bool,
+    is_read: bool,
+    /// Whether another note was open here before this one.
+    has_note_before: bool,
+    /// Opens the line, which finds notes and has all commands. It is in a crate that depends on
+    /// this one.
+    find: Option<Box<dyn Action>>,
+}
+
+impl WaysOn {
+    /// For the menu of `editor`, which can also be the text of a callout.
+    fn new(editor: &Editor, cx: &Context<Editor>) -> Self {
+        let is_read = reading::is_reading(editor);
+        // The editor itself is being changed, so only the one around it can be asked.
+        let around = editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.callout.as_ref())
+            .map(|callout| note_editor(&callout.editor, cx));
+        let written = (!is_read && around.is_none() && !editor.read_only(cx))
+            .then(|| editor.buffer().read(cx).as_singleton())
+            .flatten();
+        let written = written.as_ref().map(|buffer| buffer.read(cx));
+        let (note, workspace) = match around.and_then(|around| around.upgrade()) {
+            Some(note) => (note.entity_id(), note.read(cx).workspace()),
+            None => (cx.entity_id(), editor.workspace()),
+        };
+        let pane = workspace.and_then(|workspace| workspace.read(cx).pane_for_item_id(note));
+        Self {
+            can_undo: written.is_some_and(|buffer| buffer.peek_undo_stack().is_some()),
+            can_redo: written.is_some_and(|buffer| buffer.peek_redo_stack().is_some()),
+            is_read,
+            has_note_before: pane.is_some_and(|pane| pane.read(cx).has_item_before()),
+            find: cx.build_action("the_line::Open", None).ok(),
+        }
+    }
+
+    fn lines(self, menu: ContextMenu) -> ContextMenu {
+        let other_view = if self.is_read { "Write" } else { "Read" };
+        menu.separator()
+            .when(self.can_undo, |menu| menu.action("Undo", Box::new(Undo)))
+            .when(self.can_redo, |menu| menu.action("Redo", Box::new(Redo)))
+            .action(other_view, Box::new(reading::ToggleReadingMode))
+            .when(self.has_note_before, |menu| {
+                menu.action("Back", Box::new(GoToItemBefore))
+            })
+            .when_some(self.find, |menu, find| menu.action("Find or Do…", find))
+    }
 }
 
 const ASK: &str = "Ask Me About This Line…";
@@ -310,9 +366,7 @@ pub(crate) fn open_for_cell(
             );
             let line = ask_again::line_to_ask_about_at(editor, cell.start, cx);
             let ask = line.filter(|_| is_plain).map(|line| (line, row));
-            if is_plain && !can_copy && !can_cover && ask.is_none() {
-                return;
-            }
+            let ways_on = WaysOn::new(editor, cx);
 
             let below = cell.start;
             let weak_editor = cx.weak_entity();
@@ -330,7 +384,7 @@ pub(crate) fn open_for_cell(
                         can_copy && (!is_plain || can_cover || ask.is_some()),
                         |menu| menu.separator(),
                     );
-                match drawn {
+                let menu = match drawn {
                     Some(Thing::Link(destination)) => link_lines(menu, destination, weak_editor),
                     Some(Thing::Formula { source, .. }) => formula_lines(menu, source),
                     Some(Thing::Line | Thing::Widget(_)) | None => menu
@@ -345,7 +399,8 @@ pub(crate) fn open_for_cell(
                             };
                             menu.entry(ASK, Some(Box::new(AskMeLater)), handler)
                         }),
-                }
+                };
+                ways_on.lines(menu)
             });
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
             cx.notify();

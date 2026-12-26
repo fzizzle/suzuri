@@ -1,4 +1,5 @@
-//! The right-click menu of a note has what a student uses, and at most eight lines.
+//! The right-click menu of a note has what a student uses: at most eight lines for what was
+//! clicked, and at its end the ways on from the note.
 
 use super::note_files::Vault;
 use super::reading_behaviour::{frames, long_note, read, switch, y_of};
@@ -72,6 +73,19 @@ fn right_click_on(selector: &'static str, cx: &mut VisualTestContext) {
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} is not drawn"));
     click(bounds.center(), MouseButton::Right, cx);
+}
+
+/// A menu gets the keys two frames after it was opened.
+fn close_menu(cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.dispatch_action(menu::Cancel);
+    draw(cx);
+    assert!(lines(cx).is_empty());
 }
 
 fn choose(line: &'static str, cx: &mut VisualTestContext) {
@@ -407,8 +421,7 @@ async fn test_a_table_is_not_cut_by_its_menu(cx: &mut TestAppContext) {
         right_click_on(cell, &mut cx.cx);
         assert_eq!(lines(&mut cx.cx), ["Cover the Page Below"]);
         cx.assert_editor_state(&note);
-        cx.simulate_keystrokes("escape");
-        draw(&mut cx.cx);
+        close_menu(&mut cx.cx);
     }
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
     choose("MENU_ITEM-Cover the Page Below", &mut cx.cx);
@@ -459,8 +472,7 @@ async fn test_a_selected_row_or_column_is_cut_and_copied(cx: &mut TestAppContext
     // Also on something with lines of its own.
     right_click_on("mdlp-formula-k-1", &mut cx.cx);
     assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Copy LaTeX"]);
-    cx.simulate_keystrokes("escape");
-    draw(&mut cx.cx);
+    close_menu(&mut cx.cx);
 
     select_unit(TableUnit::Row(0), &mut cx);
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
@@ -470,7 +482,7 @@ async fn test_a_selected_row_or_column_is_cut_and_copied(cx: &mut TestAppContext
     assert!(!text.contains("one") && text.contains("| two |"), "{text}");
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
     assert_eq!(lines(&mut cx.cx), ["Cover the Page Below"]);
-    cx.simulate_keystrokes("escape");
+    close_menu(&mut cx.cx);
 
     // What is selected in one table is not offered in another.
     cx.set_state(&format!("topˇ\n\n{other}\n{TABLE}\nend\n"));
@@ -785,4 +797,90 @@ async fn test_the_menu_of_a_title_works_where_it_was_clicked(cx: &mut TestAppCon
     );
     choose("MENU_ITEM-Paste", &mut cx.cx);
     cx.assert_editor_state("top\n\n> [!note] Box [new ˇhere](a.md)\n> with words\n\nend\n");
+}
+
+/// The last lines of the open menu, which are about the note as a whole.
+fn ways_on(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    let mut lines = [
+        "MENU_ITEM-Undo",
+        "MENU_ITEM-Redo",
+        "MENU_ITEM-Read",
+        "MENU_ITEM-Write",
+        "MENU_ITEM-Back",
+    ]
+    .into_iter()
+    .filter_map(|line| Some((cx.debug_bounds(line)?.top(), line)))
+    .collect::<Vec<_>>();
+    lines.sort_by(|(one, _), (other, _)| one.partial_cmp(other).expect("a place on the screen"));
+    let last_other = LINES
+        .iter()
+        .filter_map(|line| cx.debug_bounds(line))
+        .map(|bounds| bounds.top())
+        .fold(px(0.), Pixels::max);
+    assert!(lines.iter().all(|(top, _)| *top > last_other));
+    lines
+        .into_iter()
+        .map(|(_, line)| line.trim_start_matches("MENU_ITEM-"))
+        .collect()
+}
+
+/// Everything here is done with the mouse.
+#[gpui::test]
+async fn test_the_menu_leads_on_from_a_note(cx: &mut TestAppContext) {
+    let files = [
+        ("Note.md", "top\n\nSee [[Method]] first.\n"),
+        ("Method.md", "# Method\n\nThe first row.\n\nThe last row.\n"),
+    ];
+    let mut vault = Vault::open(cx, &files, "Note.md", "").await;
+    draw(vault.cx);
+    let note = vault.editor.clone();
+    let in_front = |vault: &mut Vault<'_>| {
+        vault.workspace.read_with(vault.cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).expect("a note")
+        })
+    };
+    let is_read = |note: &Entity<Editor>, vault: &mut Vault<'_>| {
+        note.read_with(vault.cx, |note, _| crate::reading::is_reading(note))
+    };
+    let right_click = |text: &str, note: &Entity<Editor>, vault: &mut Vault<'_>| {
+        let place = place_of(text, note, vault.cx);
+        click(place, MouseButton::Right, vault.cx);
+    };
+    right_click("top", &note, &mut vault);
+    assert_eq!(ways_on(vault.cx), ["Read"]);
+    choose("MENU_ITEM-Read", vault.cx);
+    assert!(is_read(&note, &mut vault));
+
+    let link = vault.cx.debug_bounds("mdlp-link").expect("the link");
+    click(link.center(), MouseButton::Left, vault.cx);
+    let method = in_front(&mut vault);
+    assert_ne!(method, note);
+    // A click in it is a place of its own, and not another note.
+    for text in ["The first", "The last"] {
+        let place = place_of(text, &method, vault.cx);
+        click(place, MouseButton::Left, vault.cx);
+    }
+    right_click("The first", &method, &mut vault);
+    assert_eq!(ways_on(vault.cx), ["Write", "Back"]);
+    choose("MENU_ITEM-Back", vault.cx);
+    assert_eq!(in_front(&mut vault), note);
+
+    right_click("top", &note, &mut vault);
+    assert_eq!(ways_on(vault.cx), ["Write"]);
+    choose("MENU_ITEM-Write", vault.cx);
+    assert!(!is_read(&note, &mut vault));
+
+    note.update_in(vault.cx, |note, window, cx| note.insert("new ", window, cx));
+    draw(vault.cx);
+    let text = |vault: &mut Vault<'_>| note.read_with(vault.cx, |note, cx| note.text(cx));
+    let written = text(&mut vault);
+    assert!(written.contains("new "));
+    right_click("top", &note, &mut vault);
+    assert_eq!(ways_on(vault.cx), ["Undo", "Read"]);
+    choose("MENU_ITEM-Undo", vault.cx);
+    assert!(!text(&mut vault).contains("new "));
+    right_click("top", &note, &mut vault);
+    assert_eq!(ways_on(vault.cx), ["Redo", "Read"]);
+    choose("MENU_ITEM-Redo", vault.cx);
+    assert_eq!(text(&mut vault), written);
 }
