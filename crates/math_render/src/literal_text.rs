@@ -746,4 +746,21 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn options_and_spaces_do_not_hide_the_unit() {
+        let pairs = [
+            (r"\qty[per-mode=symbol]{3e5}{\metre}", r"\SI{3e5}{\metre}"),
+            (r"\qty{3e5} {\metre}", r"\SI{3e5}{\metre}"),
+            (r"\qty[x+y]", r"[x+y]"),
+            (r"\qty[x+y]{a}", r"[x+y]{a}"),
+            (r"\SI[per-mode=symbol]{3}{\metre}", r"\SI{3}{\metre}"),
+            (r"\num[round-precision=2]{1.23}", r"1.23"),
+            (
+                r"\numrange[round-precision=2]{1.23}{2.34}",
+                r"{1.23}\text{ to }{2.34}",
+            ),
+        ];
+        assert_eq!(drawn_otherwise(&pairs), Vec::<String>::new());
+    }
 }

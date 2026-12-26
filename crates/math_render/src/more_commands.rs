@@ -526,10 +526,26 @@ fn range<const UNIT: bool>() -> MacroDefinition {
 /// `\qty(x)` leaves the brackets as they are written.
 fn amount() -> MacroDefinition {
     MacroDefinition::Function(|expander| {
+        if expander.future().text == "[" {
+            // In physics notation the brackets themselves are on the page.
+            // Only take them as options in front of a quantity.
+            let open = expander.pop_token();
+            let options = expander.consume_arg(Some(&["]"]))?;
+            expander.consume_spaces();
+            if expander.future().text != "{"
+                || !options.tokens.iter().any(|token| token.text == "=")
+            {
+                let mut written = vec![options.end];
+                written.extend(options.tokens);
+                written.push(open);
+                return Ok(written);
+            }
+        }
         if expander.future().text != "{" {
             return Ok(Vec::new());
         }
         let first = expander.consume_arg(None)?;
+        expander.consume_spaces();
         let unit = if expander.future().text == "{" {
             Some(expander.consume_arg(None)?)
         } else {
