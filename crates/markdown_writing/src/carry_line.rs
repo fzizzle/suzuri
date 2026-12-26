@@ -299,7 +299,7 @@ fn enclosing_derivation(text: &str, offset: usize) -> Option<Derivation<'_>> {
         let position = text[..end].rfind(['\\', '$'])?;
         let found = &text[position..offset];
         if (found.starts_with("\\begin{") || found.starts_with("\\end{"))
-            && is_in_code_span(text, position)
+            && (is_in_code_span(text, position) || is_commented(text, position))
         {
             // Only mentioned, as in "rows go in `\begin{aligned}`".
         } else if let Some(rest) = found.strip_prefix("\\begin{") {
@@ -320,6 +320,18 @@ fn enclosing_derivation(text: &str, offset: usize) -> Option<Derivation<'_>> {
         }
         end = position;
     }
+}
+
+/// An escaped percent sign belongs to the formula.
+fn is_commented(text: &str, offset: usize) -> bool {
+    let mut before = &text[line_at(text, offset).start..offset];
+    while let Some(token) = next_token(before) {
+        if token == "%" {
+            return true;
+        }
+        before = &before[token.len()..];
+    }
+    false
 }
 
 /// Whether `offset` is in inline code. Looks at its line alone, although a code
@@ -1142,6 +1154,14 @@ mod tests {
     async fn a_second_enter_keeps_a_break_already_in_the_note(cx: &mut gpui::TestAppContext) {
         let mut cx = markdown_editor(cx).await;
         assert_eq!(rows_after("a &= 1 \\\\ˇ", "\n\n", &mut cx), "a &= 1 \\\\\n");
+    }
+
+    #[gpui::test]
+    async fn a_commented_begin_is_not_a_derivation(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        cx.set_state("$$\n% \\begin{aligned}\na &= 1ˇ\n$$");
+        write("\n", &mut cx);
+        assert_eq!(cx.buffer_text(), "$$\n% \\begin{aligned}\na &= 1\n\n$$");
     }
 
     #[gpui::test]
