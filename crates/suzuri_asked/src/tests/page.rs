@@ -1128,3 +1128,55 @@ async fn the_whole_derivative_is_lit_with_its_letters(cx: &mut TestAppContext) {
     );
     assert_eq!(letter.iter().filter(|is_lit| **is_lit).count(), 1);
 }
+
+#[gpui::test]
+#[ignore = "shows a fault: undo while typing a new question removes a saved footnote"]
+async fn undo_in_a_question_leaves_the_previous_answer_in_the_note(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let kept = desk.file().await;
+    assert!(kept.contains("[^sz-ask-1]"));
+
+    desk.keys("?");
+    desk.write("new draft");
+    assert!(desk.is_shown("asked-question"));
+    desk.keys(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(desk.file().await, kept);
+    assert_eq!(desk.text(), kept);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a question quotes the answer under the sheet"]
+async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext) {
+    let note = indoc! {r"
+        # Pebble
+
+        What does $J$ mean here?
+
+        $$
+        J = m r^2
+        $$
+
+        The answer is below.
+
+        Here $J$ is the inertia of the silver wheel.
+    "};
+    let mut desk = Desk::open_with(cx, note, "{}").await;
+    let formula = desk.formula();
+    desk.click(formula.center());
+    desk.keys("f7");
+    let editor = desk.note.clone();
+    let covered = editor.update(desk.cx, |editor, cx| covered_from(editor, cx));
+    assert!(covered.is_some_and(|from| from.row <= 10));
+    desk.keys("? enter");
+    assert_ne!(
+        desk.answer(),
+        answered("J", "is the inertia of the silver wheel")
+    );
+}

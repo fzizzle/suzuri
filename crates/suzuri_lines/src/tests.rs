@@ -514,3 +514,21 @@ async fn test_there_is_room_for_the_line(cx: &mut TestAppContext) {
     desk.press("a");
     assert!(has_room(&mut desk));
 }
+
+#[gpui::test]
+#[ignore = "shows a fault: undo on a blank sheet brings back another formula's attempt"]
+async fn undo_on_the_next_formula_stays_with_that_formula(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.press("f7");
+    desk.type_line("w = g");
+    assert_eq!(desk.typed().as_deref(), Some("w = g"));
+    desk.press("enter");
+    desk.press("enter");
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.press(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(desk.typed().as_deref(), Some(""));
+}
