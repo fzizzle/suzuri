@@ -154,7 +154,7 @@ impl<'a> Facts<'a> {
             {
                 continue;
             }
-            let title = around().last().map(|(_, title)| title.clone());
+            let title = around().next_back().map(|(_, title)| title.clone());
             let is_stated = facts.is_stated(range.start, exercises);
             let title = title.filter(|title| !title.is_empty()).or_else(|| {
                 let part = *facts.parts.path(range.start).last()?;
