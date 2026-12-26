@@ -1,5 +1,6 @@
 mod acp;
 mod custom;
+mod suzuri_get_agent;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod e2e_tests;

@@ -13,8 +13,8 @@ use gpui::{
     MouseButton, Pixels, SharedString, Subscription, Window, px,
 };
 use markdown_live_preview::{
-    LayerElements, PageLayer, TextColumn, covered_from, is_partly_off_page, reading::is_reading,
-    text_column,
+    FootHeight, LayerElements, PageLayer, TextColumn, covered_from, foot_below_line,
+    is_partly_off_page, line_cut_at, reading::is_reading, text_column,
 };
 use multi_buffer::MultiBufferOffset;
 use text::{ToOffset as _, ToPoint as _};
@@ -55,6 +55,8 @@ pub(super) struct DoubleStrokes {
     editor: EntityId,
     sight: Rc<Sight>,
     spread: Rc<Spread>,
+    /// Of the line at the foot of the page.
+    foot_height: FootHeight,
     _subscriptions: [Subscription; 3],
 }
 
@@ -189,6 +191,7 @@ impl DoubleStrokes {
             editor: id,
             sight,
             spread,
+            foot_height: FootHeight::default(),
             _subscriptions: [last_key, actions, follows],
         }
     }
@@ -389,7 +392,14 @@ impl PageLayer for DoubleStrokes {
                 at_the_foot(said, column, cx).debug_selector(|| "suzuri-which-stays".into())
             }),
         };
-        let foot = foot.map(|foot| foot.into_any_element());
+        let foot = foot.map(|foot| {
+            let top = page.text_bounds.bottom() - self.foot_height.get();
+            let room = match self.spread.line_cut_at(top) {
+                Some(of_other) => of_other,
+                None => line_cut_at(editor, top, cx),
+            };
+            foot_below_line(foot.into_any_element(), self.foot_height.clone(), room, cx)
+        });
 
         let ink = cx.theme().colors().editor_foreground;
         let left = stroke_x(page) - page.text_bounds.left() - APART;

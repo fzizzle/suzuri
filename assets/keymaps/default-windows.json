@@ -228,6 +228,14 @@
       "ctrl-shift-tab": ["agents_sidebar::ToggleThreadSwitcher", { "select_last": true }],
     },
   },
+  // SUZURI: in a chat beside a note. Esc goes back to the note, see `AgentPanel::leave_chat`.
+  {
+    "context": "AgentPanel || (AgentPanel > Editor)",
+    "bindings": {
+      "ctrl-w": "workspace::CloseActiveDock",
+      "ctrl-e": "markdown::ToggleReadingMode",
+    },
+  },
   {
     "context": "AgentFeedbackMessageEditor > Editor",
     "use_key_equivalents": true,

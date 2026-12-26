@@ -2,6 +2,7 @@
 
 use gpui::{App, Context, DragMoveEvent, EntityId, Window};
 use settings::{Settings as _, TabBarVisibility};
+use ui::prelude::*;
 
 use crate::{Pane, Workspace, workspace_settings::TabBarSettings};
 
@@ -37,6 +38,49 @@ impl Pane {
         };
         self.tab_bar_state.is_seen = is_wanted && !self.items.is_empty();
         self.tab_bar_state.is_seen
+    }
+
+    /// Tabs already show which column has the keys. Without tabs even two copies
+    /// of the same note must be easy to tell apart.
+    pub(super) fn column_name(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        if self.is_tab_bar_seen() {
+            return None;
+        }
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        if workspace.panes().len() < 2 || !workspace.panes().contains(&cx.entity()) {
+            return None;
+        }
+        let item = self.active_item()?;
+        let title = item.tab_content_text(0, cx);
+        let name = title
+            .strip_suffix(".md")
+            .or_else(|| title.strip_suffix(".markdown"));
+        if name.is_none() && !item.is_in_column(cx) && !item.is_page(cx) {
+            return None;
+        }
+        let active = workspace.active_pane() == &cx.entity();
+        Some(
+            h_flex()
+                .debug_selector(move || {
+                    if active {
+                        "the-active-column".into()
+                    } else {
+                        "the-other-column".into()
+                    }
+                })
+                .flex_none()
+                .h(px(26.))
+                .px_3()
+                .justify_center()
+                .overflow_hidden()
+                .child(
+                    Label::new(name.unwrap_or(&title).to_owned())
+                        .size(LabelSize::Small)
+                        .color(if active { Color::Default } else { Color::Muted })
+                        .truncate(),
+                ),
+        )
     }
 
     /// For the whole pane: seen from what is below the bar, the bar would go as soon as the

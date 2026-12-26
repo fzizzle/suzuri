@@ -28,8 +28,9 @@ use std::{any::TypeId, cell::Cell, rc::Rc};
 use collections::HashSet;
 use editor::Editor;
 use gpui::{
-    App, Context, CursorStyle, DispatchPhase, Focusable as _, Global, KeyContext, MouseDownEvent,
-    SharedString, Subscription, WeakEntity, Window, WindowId, actions,
+    App, Context, CursorStyle, DispatchPhase, Focusable as _, Global, InteractiveElement as _,
+    KeyContext, MouseDownEvent, SharedString, Subscription, WeakEntity, Window, WindowId, actions,
+    prelude::FluentBuilder as _,
 };
 use multi_buffer::Anchor;
 
@@ -48,7 +49,7 @@ pub use chosen_row::{
     row_meant, was_pressed_when_chosen,
 };
 pub(crate) use chosen_row::{follow_sheet, register as register_row};
-pub(crate) use edge::{covered, draw as draw_edge, register as register_edge};
+pub(crate) use edge::{covered, draw as draw_edge, forget_screens, register as register_edge};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
 pub use journey::{is_page_on_its_way, uncover};
@@ -64,6 +65,8 @@ pub(crate) use search::{marked, marked_title, marks_result, redraw as mark_match
 pub(crate) fn init(cx: &mut App) {
     chosen_row::init(cx);
     kept::init(cx);
+    cx.observe_new(|workspace: &mut Workspace, _, _| register_beside_a_note(workspace))
+        .detach();
 }
 
 actions!(
@@ -201,6 +204,24 @@ pub(crate) fn widget_cursor(editor: &WeakEntity<Editor>, cx: &App) -> CursorStyl
     } else {
         CursorStyle::PointingHand
     }
+}
+
+/// The switch also works from beside a note, as from a chat about it.
+fn register_beside_a_note(workspace: &mut Workspace) {
+    workspace.register_action_renderer(|div, workspace, _, cx| {
+        let note = workspace.active_item(cx);
+        let note = note
+            .and_then(|item| item.act_as::<Editor>(cx))
+            .filter(|editor| {
+                let addon = editor.read(cx).addon::<LivePreviewAddon>();
+                addon.is_some_and(is_note)
+            });
+        div.when_some(note, |div, note| {
+            div.on_action(move |_: &ToggleReadingMode, window, cx| {
+                note.update(cx, |editor, cx| toggle(editor, window, cx));
+            })
+        })
+    });
 }
 
 /// Whether the window in front shows its notes as pages, for the menu.
