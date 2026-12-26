@@ -1608,3 +1608,44 @@ async fn last_look_explicit_utf8_save_with_autosave_off(cx: &mut TestAppContext)
         original.replace("poutre", "poutre $θ = π$")
     );
 }
+
+#[gpui::test]
+async fn a_clean_deleted_note_returns_after_a_restart_without_recreating_its_file(
+    cx: &mut TestAppContext,
+) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    wait(SETTLED, &cx);
+    assert!(is_kept(fs.as_ref(), NOTE, &cx).await);
+    forget_what_was_said(&cx);
+    let (workspace, editor, mut cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), NOTE);
+    assert!(!fs.is_file(Path::new(PATH)).await);
+    let (_workspace, editor, cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |_, _| {}).await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), NOTE);
+    assert!(!fs.is_file(Path::new(PATH)).await);
+    write_elsewhere(&fs, "Returned.\n", &cx).await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), "Returned.\n");
+    assert_eq!(file(&fs).await, "Returned.\n");
+    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
+}
+
+#[gpui::test]
+async fn a_clean_deleted_note_put_back_while_closed_keeps_both_texts(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    let (_workspace, editor, cx) =
+        restart(workspace, editor, fs.clone(), &mut cx, async |fs, cx| {
+            write_elsewhere(fs, "New file.\n", cx).await
+        })
+        .await;
+    wait(SETTLED, &cx);
+    assert_eq!(page(&editor, &cx), "New file.\n");
+    assert_eq!(file(&fs).await, "New file.\n");
+    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
+}
