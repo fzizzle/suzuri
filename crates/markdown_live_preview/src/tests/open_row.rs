@@ -684,7 +684,9 @@ async fn test_only_what_enter_wrote_is_taken_back(cx: &mut TestAppContext) {
                 settle(&mut cx);
                 assert!(now(&mut cx).is_none(), "{case}");
                 let expected = match meanwhile {
-                    Nothing | TheSame => before,
+                    Nothing => before,
+                    // Another program replaced the letters, even though they read the same.
+                    TheSame => changed,
                     // It is in the row above, which Enter wrote only for a single formula.
                     AWordInTheFormula if formula == DERIVATION => {
                         before.replacen(behind, &format!("9 {behind}"), 1)
