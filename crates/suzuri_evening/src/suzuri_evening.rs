@@ -251,6 +251,11 @@ impl Evening {
                 _ if key.modifiers.control || key.modifiers.platform || key.modifiers.alt => return,
                 _ => {}
             },
+            // Such as the one that closes the window.
+            Phase::Dark if key.modifiers.control || key.modifiers.platform || key.modifiers.alt => {
+                self.wake(None, cx);
+                return;
+            }
             Phase::Dark => self.wake((!key.is_modifier_key()).then(|| key.key.clone()), cx),
             Phase::Returning(_) if self.wake_key.as_deref() != Some(key.key.as_str()) => {
                 self.wake_key = None;

@@ -109,6 +109,30 @@ async fn a_page_that_somebody_moved_is_left_there(cx: &mut TestAppContext) {
     assert!(y > 60., "{y}");
 }
 
+mod leave {
+    gpui::actions!(evening_test, [Leave]);
+}
+
+#[gpui::test]
+async fn a_key_that_closes_the_window_does_so_out_of_the_dark(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let left = Rc::new(std::cell::Cell::new(false));
+    cx.update(|_, cx| {
+        cx.bind_keys([gpui::KeyBinding::new("ctrl-q", leave::Leave, None)]);
+        let left = left.clone();
+        cx.on_action(move |_: &leave::Leave, _| left.set(true));
+    });
+    desk.at(4, cx);
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    cx.simulate_input("compare the slopes");
+    cx.simulate_keystrokes("enter enter");
+    draw(cx);
+    cx.simulate_keystrokes("ctrl-q");
+    assert!(left.get());
+    assert_eq!(desk.words(cx).as_deref(), Some("compare the slopes"));
+}
+
 #[gpui::test]
 async fn escape_puts_the_words_away_and_the_line_brings_them_back(cx: &mut TestAppContext) {
     let source = format!("{NOTE}\n{}", "Read the scale.\n\n".repeat(60));
