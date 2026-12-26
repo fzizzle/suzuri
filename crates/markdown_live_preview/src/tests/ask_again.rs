@@ -217,7 +217,7 @@ async fn test_a_question_waits_seven_days(cx: &mut TestAppContext) {
     ask(FLUX_ROW, "why does it go to 0?", &mut vault);
     assert_eq!(question(&mut vault), None);
 
-    reopen_at(START + WAIT_SECONDS - 1, &mut vault).await;
+    reopen_at(START + WAIT_SECONDS - DAY, &mut vault).await;
     assert_eq!(question(&mut vault), None);
     let without_question = (display_text(&mut vault), position(&mut vault));
 
@@ -234,10 +234,26 @@ async fn test_a_question_waits_seven_days(cx: &mut TestAppContext) {
     );
     assert!(!has_sheet(&vault));
 
-    reopen_at(due + WAIT_SECONDS - 1, &mut vault).await;
+    reopen_at(due + WAIT_SECONDS - DAY, &mut vault).await;
     assert_eq!(question(&mut vault), None, "it waits another week");
     reopen_at(due + WAIT_SECONDS, &mut vault).await;
     assert!(question(&mut vault).is_some());
+}
+
+/// It says "It comes back on Sunday", so it is there on Sunday morning, whenever it was asked.
+#[gpui::test]
+async fn test_a_question_comes_back_with_the_day(cx: &mut TestAppContext) {
+    use chrono::{Local, TimeZone as _};
+    let mut vault = open(NOTE, "", cx).await;
+    ask(FLUX_ROW, "why?", &mut vault);
+    let due = Local.timestamp_opt(START + WAIT_SECONDS, 0).single();
+    let midnight = due.and_then(|due| due.date_naive().and_hms_opt(0, 0, 0));
+    let midnight = midnight.and_then(|midnight| Local.from_local_datetime(&midnight).single());
+    let midnight = midnight.expect("that day has a midnight").timestamp();
+    reopen_at(midnight - 1, &mut vault).await;
+    assert_eq!(question(&mut vault), None, "the evening before");
+    reopen_at(midnight, &mut vault).await;
+    assert_eq!(question(&mut vault).as_deref(), Some("why?"));
 }
 
 #[gpui::test]

@@ -181,10 +181,11 @@ impl Note {
         })
     }
 
-    /// The question that has been due the longest, with its line.
+    /// The question that has been due the longest, with its line. It comes back with the day that
+    /// was named when it was written, and not at the hour.
     fn due(&self, now: i64) -> Result<Option<(AskedLine, Anchor)>> {
         let mut asked = self.database.asked_lines(self.abs_path.clone())?;
-        asked.retain(|asked| asked.due_at <= now);
+        asked.retain(|asked| day(asked.due_at) <= day(now));
         if asked.is_empty() {
             return Ok(None);
         }
@@ -256,6 +257,12 @@ fn now(_cx: &App) -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// The day of a time, where the computer is.
+fn day(time: i64) -> Option<chrono::NaiveDate> {
+    let time = chrono::DateTime::from_timestamp(time, 0)?;
+    Some(time.with_timezone(&chrono::Local).date_naive())
 }
 
 // --- Asking again ---
