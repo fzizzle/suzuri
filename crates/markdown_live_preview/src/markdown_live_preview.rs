@@ -1774,7 +1774,15 @@ impl Addon for LivePreviewAddon {
     }
 }
 
+// Trees of sections recovered after empty table rows. Each tree starts
+// at zero, so an edit above it only changes the offset of its root.
+type TableSections = HashMap<Arc<str>, tree_sitter::Tree>;
+
+#[cfg(test)]
+thread_local! { static SECTION_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 struct MarkerSet {
+    table_sections: TableSections,
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
     /// Those with text beside them, which is not replaced: they are drawn under it. In the order
@@ -13588,6 +13596,11 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let text = buffer_snapshot.text();
 
     let mut extraction = Extraction {
+        previous_sections: editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.markers.as_ref())
+            .map(|markers| &markers.table_sections),
+        table_sections: TableSections::default(),
         text: &text,
         snapshot: &multibuffer_snapshot,
         prose_regions: Vec::new(),
@@ -13687,6 +13700,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
+        table_sections,
         inline,
         mut blocks,
         pictures,
@@ -13755,6 +13769,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     );
 
     Some(MarkerSet {
+        table_sections,
         inline,
         blocks,
         pictures,
@@ -13796,6 +13811,8 @@ fn order_spans(spans: &mut Vec<Range<usize>>) {
 }
 
 struct Extraction<'a> {
+    previous_sections: Option<&'a TableSections>,
+    table_sections: TableSections,
     text: &'a str,
     snapshot: &'a MultiBufferSnapshot,
     /// Prose regions (the block grammar's `inline` nodes), and the code spans
@@ -14568,6 +14585,34 @@ impl Extraction<'_> {
         (self.bracket_math.clone(), unclosed)
     }
 
+    fn table_section(
+        &mut self,
+        node: tree_sitter::Node,
+        range: tree_sitter::Range,
+    ) -> Option<tree_sitter::Tree> {
+        let section = self.text.get(range.start_byte..range.end_byte)?;
+        if let Some(tree) = self.table_sections.get(section) {
+            return Some(tree.clone());
+        }
+        // Keep only sections still present, matched by their exact bytes.
+        let (key, tree) = if let Some((key, tree)) = self
+            .previous_sections
+            .and_then(|sections| sections.get_key_value(section))
+        {
+            (key.clone(), tree.clone())
+        } else {
+            #[cfg(test)]
+            SECTION_PARSES.set(SECTION_PARSES.get() + 1);
+            let tree = language::with_parser(|parser| {
+                parser.set_language(&node.language()).ok()?;
+                parser.parse(section, None)
+            })?;
+            (Arc::from(section), tree)
+        };
+        self.table_sections.insert(key, tree.clone());
+        Some(tree)
+    }
+
     fn walk_block_layer(
         &mut self,
         root: tree_sitter::Node,
@@ -14643,15 +14688,13 @@ impl Extraction<'_> {
                             range.end_byte = next.end_byte();
                             range.end_point = next.end_position();
                         }
-                        if let Some(tree) = language::with_parser(|parser| {
-                            parser.set_language(&node.language()).ok()?;
-                            parser.set_included_ranges(&[range]).ok()?;
-                            parser.parse(self.text, None)
-                        }) {
+                        if let Some(tree) = self.table_section(node, range) {
                             if following.is_some() {
                                 stack.pop();
                             }
-                            self.walk_block_layer(tree.root_node(), delimiters, in_display);
+                            let root =
+                                tree.root_node_with_offset(range.start_byte, range.start_point);
+                            self.walk_block_layer(root, delimiters, in_display);
                             continue;
                         }
                     }

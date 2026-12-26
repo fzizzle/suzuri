@@ -1029,3 +1029,57 @@ async fn the_section_after_an_empty_row_keeps_its_positions(cx: &mut TestAppCont
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[gpui::test]
+async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let between = "A long paragraph of ordinary words.\n\n".repeat(900);
+    let note = format!(
+        "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n|   |   |\n\nend\n\n{between}## Next\n\n| c | d |\n| --- | --- |\n| one<br>two | $z$ |"
+    );
+    SECTION_PARSES.set(0);
+    super::drawing_faults::show(&note, &mut cx);
+    assert!(SECTION_PARSES.get() > 0);
+    for letter in ["é\n", "文"] {
+        SECTION_PARSES.set(0);
+        cx.simulate_input(letter);
+        cx.executor().run_until_parked();
+        let tables = cx.update_editor(|editor, _, cx| {
+            let markers = extract_markers(editor, cx).expect("parse");
+            markers
+                .blocks
+                .iter()
+                .filter(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+                .count()
+        });
+        assert_eq!(tables, 2);
+        assert_eq!(SECTION_PARSES.get(), 0);
+    }
+    // An edit inside that very section must replace the old tree.
+    cx.update_editor(|editor, _, cx| {
+        let start = editor.text(cx).find("## Next").expect("heading");
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit(
+                [(
+                    MultiBufferOffset(start)..MultiBufferOffset(start + 2),
+                    "###",
+                )],
+                None,
+                cx,
+            )
+        });
+    });
+    cx.executor().run_until_parked();
+    assert!(SECTION_PARSES.get() > 0);
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let markers = extract_markers(editor, cx).expect("parsed");
+        assert!(markers.blocks.iter().any(|block| {
+            matches!(block.kind, BlockRenderKind::Heading { level: 3 })
+                && snapshot
+                    .text_for_range(block.range.clone())
+                    .collect::<String>()
+                    == "### Next"
+        }));
+    });
+}
