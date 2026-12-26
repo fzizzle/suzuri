@@ -60,6 +60,8 @@ pub(crate) struct AskAgain {
     /// thinking of the answer.
     pub(crate) is_answering: bool,
     kept: Option<Kept>,
+    /// What was being typed about a line when a click beside the box closed it.
+    drafts: Vec<(Anchor, String)>,
 }
 
 // --- Finding a line again ---
@@ -746,6 +748,17 @@ fn clear_kept(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+/// The words that were left unfinished about a line, which are gone from here then.
+fn take_draft(editor: &mut Editor, line: Anchor, cx: &mut Context<Editor>) -> Option<String> {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let row = line.to_point(&snapshot).row;
+    let drafts = &mut editor.addon_mut::<LivePreviewAddon>()?.ask_again.drafts;
+    let index = drafts
+        .iter()
+        .position(|(line, _)| line.to_point(&snapshot).row == row)?;
+    Some(drafts.swap_remove(index).1)
+}
+
 impl AskAgain {
     pub(super) fn kept_words(&self) -> Option<SharedString> {
         self.kept.as_ref()?.words.clone()
@@ -782,14 +795,16 @@ pub(crate) fn kept(editor: &Editor, cx: &App) -> Option<AnyElement> {
 
 /// A modal rather than a part of the note's editor, where keys the box has no
 /// use for, such as Tab, would go on to the note and change it.
-struct QuestionBox {
+pub(crate) struct QuestionBox {
     editor: Entity<Editor>,
     line: Anchor,
     place: BoxPlace,
     room: Option<Room>,
-    input: Entity<Editor>,
-    /// Whether what was saved about the line is known.
-    is_loaded: bool,
+    pub(crate) input: Entity<Editor>,
+    /// The question that was saved about the line, or nothing. `None` until that is known.
+    saved: Option<String>,
+    /// Enter or Escape has been pressed, and what is typed is not wanted any more.
+    is_done: bool,
 }
 
 impl QuestionBox {
@@ -868,6 +883,7 @@ impl QuestionBox {
                 })
                 .detach();
                 Self::load(note, line, window, cx);
+                let draft = editor.update(cx, |editor, cx| take_draft(editor, line, cx));
                 Self {
                     editor,
                     line,
@@ -880,9 +896,14 @@ impl QuestionBox {
                     input: cx.new(|cx| {
                         let mut input = Editor::single_line(window, cx);
                         input.set_placeholder_text("What should I ask you?", window, cx);
+                        if let Some(draft) = draft {
+                            input.set_text(draft, window, cx);
+                            input.move_to_end(&Default::default(), window, cx);
+                        }
                         input
                     }),
-                    is_loaded: false,
+                    saved: None,
+                    is_done: false,
                 }
             })
         });
@@ -895,12 +916,11 @@ impl QuestionBox {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
-                this.is_loaded = true;
+                let saved = saved.map(|saved| saved.question).unwrap_or_default();
+                this.saved = Some(saved.clone());
                 this.input.update(cx, |input, cx| {
-                    if let Some(saved) = saved
-                        && input.text(cx).is_empty()
-                    {
-                        input.set_text(saved.question, window, cx);
+                    if !saved.is_empty() && input.text(cx).is_empty() {
+                        input.set_text(saved, window, cx);
                         input.select_all(&SelectAll, window, cx);
                     }
                 });
@@ -912,9 +932,10 @@ impl QuestionBox {
     }
 
     fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_done = true;
         let question = self.input.read(cx).text(cx).trim().to_string();
         // An empty box that has not been filled in yet was not cleared.
-        if self.is_loaded || !question.is_empty() {
+        if self.saved.is_some() || !question.is_empty() {
             let line = self.line;
             let place = self.place;
             let room = self.room.take();
@@ -926,6 +947,7 @@ impl QuestionBox {
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        self.is_done = true;
         cx.emit(DismissEvent);
     }
 }
@@ -1048,6 +1070,16 @@ impl ModalView for QuestionBox {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> DismissDecision {
+        let written = self.input.read(cx).text(cx);
+        let is_new = self.saved.as_deref().unwrap_or_default() != written;
+        if !self.is_done && is_new && !written.trim().is_empty() {
+            let line = self.line;
+            self.editor.update(cx, |editor, _| {
+                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                    addon.ask_again.drafts.push((line, written));
+                }
+            });
+        }
         if let Some(room) = self.room.take() {
             self.editor
                 .update(cx, |editor, cx| room.undo(editor, window, cx));
