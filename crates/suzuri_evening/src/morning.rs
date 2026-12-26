@@ -54,9 +54,13 @@ pub(super) fn init(cx: &mut App) {
 }
 
 fn open(note: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(work) = note.take_opened_work() else {
+    let Some(mut work) = note.take_opened_work() else {
         return;
     };
+    if work.draft.is_some() {
+        work.say_draft();
+        note.set_note_work(work.clone(), window, cx);
+    }
     let Some(spot) = &work.worked_on else { return };
     let text = note.buffer().read(cx).snapshot(cx);
     let found = spot.find_for_certain(&text);

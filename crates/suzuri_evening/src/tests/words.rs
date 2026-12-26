@@ -1,6 +1,6 @@
 //! How long the words of the evening stay, and how they are found again.
 
-use gpui::{Modifiers, MouseMoveEvent, ScrollDelta, ScrollEvent, point};
+use gpui::{Modifiers, MouseMoveEvent, ScrollDelta, ScrollEvent, UpdateGlobal as _, point};
 use markdown_live_preview::{evening_line_at, evening_line_bounds};
 
 use super::*;
@@ -296,4 +296,120 @@ async fn a_light_without_words_goes_when_the_page_is_moved(cx: &mut TestAppConte
     // It would fade by itself about now.
     wait(1800, cx);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+/// Asks at the line about the readings, and writes without saying it.
+fn write_words(desk: &Desk, cx: &mut VisualTestContext) {
+    desk.at(4, cx);
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    cx.simulate_input("check the sum");
+    assert_eq!(desk.words(cx), None, "nothing is said yet");
+}
+
+#[gpui::test]
+async fn words_stay_when_the_note_closes_over_the_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let path = path!("/notes/Intervals.md");
+    write_words(&desk, cx);
+    desk.close(cx).await;
+    let note = desk.open(path, cx).await;
+    frames(cx);
+    assert!(desk.evening(cx).is_none() && has_room(&note, cx));
+    let words =
+        |cx: &mut VisualTestContext| note.read_with(cx, |note, cx| note.evening_place(cx).1);
+    assert_eq!(words(cx).as_deref(), Some("check the sum"));
+    // They are like any others from then on.
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    assert!(!has_room(&note, cx) && is_offered(cx));
+    assert_eq!(words(cx), None);
+}
+
+#[gpui::test]
+async fn words_stay_when_the_window_closes_over_the_question(cx: &mut TestAppContext) {
+    let mut app = cx.clone();
+    let (desk, cx) = Desk::new(cx).await;
+    write_words(&desk, cx);
+    let fs = desk.fs.clone();
+    let root = cx.update(|window, _| window.window_handle().downcast::<MultiWorkspace>());
+    drop(desk);
+    root.expect("the window")
+        .update(cx, |root, window, cx| {
+            root.close_window(&workspace::CloseWindow, window, cx);
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert!(app.update(|cx| cx.windows()).is_empty());
+
+    let (desk, cx) = Desk::window(fs, &mut app).await;
+    frames(cx);
+    assert!(has_room(&desk.note, cx));
+    assert_eq!(desk.words(cx).as_deref(), Some("check the sum"));
+}
+
+#[gpui::test]
+async fn words_that_were_given_up_do_not_come_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    for is_clicked in [false, true] {
+        let desk = Desk {
+            note: desk.open(path!("/notes/Intervals.md"), cx).await,
+            fs: desk.fs.clone(),
+            workspace: desk.workspace.clone(),
+        };
+        draw(cx);
+        write_words(&desk, cx);
+        draw(cx);
+        if is_clicked {
+            let back = cx.debug_bounds("evening-back").expect("the hint");
+            cx.simulate_click(back.center(), Modifiers::default());
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        draw(cx);
+        assert!(desk.evening(cx).is_none());
+        desk.close(cx).await;
+        let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+        frames(cx);
+        assert!(!has_room(&note, cx), "{is_clicked}");
+        assert!(!is_offered(cx));
+        drop(note);
+        desk.close(cx).await;
+    }
+}
+
+#[gpui::test]
+async fn words_stay_where_notes_open_at_their_top(cx: &mut TestAppContext) {
+    let source = format!("{NOTE}\n{}", "Read the scale.\n\n".repeat(60));
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.restore_on_file_reopen = Some(false);
+            });
+        });
+    });
+    let path = path!("/notes/Intervals.md");
+    write_words(&desk, cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(desk.words(cx).as_deref(), Some("check the sum"));
+    desk.close(cx).await;
+    let note = desk.open(path, cx).await;
+    frames(cx);
+    assert!(has_room(&note, cx));
+
+    // Whoever works on there has read them.
+    cx.simulate_keystrokes("x");
+    wait(200, cx);
+    assert!(!has_room(&note, cx) && is_offered(cx));
+    note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 40.), window, cx);
+        note.undo(&editor::actions::Undo, window, cx);
+    });
+    drop(note);
+    desk.close(cx).await;
+    let note = desk.open(path, cx).await;
+    frames(cx);
+    assert!(!has_room(&note, cx));
+    assert_eq!(note.update(cx, |note, cx| note.scroll_position(cx).y), 0.);
 }

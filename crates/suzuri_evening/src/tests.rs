@@ -60,6 +60,10 @@ impl Desk {
             json!({ "Intervals.md": source, "Other.txt": "Plain text", "Intervals.qmd": source }),
         )
         .await;
+        Self::window(fs, cx).await
+    }
+
+    async fn window(fs: Arc<FakeFs>, cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());

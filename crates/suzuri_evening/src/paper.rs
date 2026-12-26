@@ -112,8 +112,10 @@ impl Hint {
                     })
                     .ok();
             }))
-            .child(hint_words("evening-back", back, cx, move |_, cx| {
-                leaving.update(cx, |_, cx| cx.emit(gpui::DismissEvent)).ok();
+            .child(hint_words("evening-back", back, cx, move |window, cx| {
+                leaving
+                    .update(cx, |evening, cx| evening.give_up(window, cx))
+                    .ok();
             }))
             .into_any_element()
     }

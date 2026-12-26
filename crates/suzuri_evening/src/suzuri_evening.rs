@@ -10,11 +10,11 @@ mod tests;
 use std::{
     any::TypeId,
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use command_palette_hooks::CommandPaletteFilter;
-use editor::{Editor, EditorEvent, NoteWork, Spot};
+use editor::{Editor, EditorEvent, LeftWords, NoteWork, Spot};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
     Focusable, FontStyle, Global, InteractiveElement as _, KeyUpEvent, MouseDownEvent,
@@ -174,6 +174,11 @@ impl Evening {
         let id = window.window_handle();
         let this = cx.weak_entity();
         let subscriptions = vec![
+            cx.subscribe_in(&input, window, |evening, _, event, window, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    evening.keep_draft(window, cx);
+                }
+            }),
             cx.intercept_keystrokes(move |event, window, cx| {
                 if window.window_handle() == id
                     && window.is_window_active()
@@ -238,10 +243,7 @@ impl Evening {
         self.settle(cx);
         match self.phase {
             Phase::Asking => match key.key.as_str() {
-                "escape" => {
-                    self.is_given_up = true;
-                    cx.emit(DismissEvent);
-                }
+                "escape" => self.give_up(window, cx),
                 "enter" => self.confirm(window, cx),
                 _ if !self.input.focus_handle(cx).is_focused(window) => {
                     if let Some(text) = &key.key_char {
@@ -310,6 +312,31 @@ impl Evening {
         self.phase = Phase::Falling(cx.background_executor().now());
         // The field's caret stops blinking, and input stays away from the note.
         self.focus.focus(window, cx);
+    }
+
+    /// The note can close over the question, and with it the window or the app.
+    fn keep_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.input.read(cx).text(cx).trim().to_owned();
+        let Some((note, line)) = self.note.upgrade().zip(self.paper.line()) else {
+            return;
+        };
+        note.update(cx, |note, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let draft = (!words.is_empty()).then(|| LeftWords {
+                at: Spot::new(line.range.start.to_point(&text), &text),
+                words,
+                left_at: Some(SystemTime::now()),
+            });
+            note.set_evening_draft(draft, window, cx);
+        });
+    }
+
+    fn give_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_given_up = true;
+        self.note
+            .update(cx, |note, cx| note.set_evening_draft(None, window, cx))
+            .ok();
+        cx.emit(DismissEvent);
     }
 
     fn turn_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
