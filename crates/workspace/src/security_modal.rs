@@ -98,12 +98,12 @@ impl Render for SecurityModal {
             return v_flex().into_any_element();
         }
 
-        let restricted_count = self.restricted_paths.len();
-        let header_label: SharedString = if restricted_count == 1 {
-            "Unrecognized Project".into()
-        } else {
-            format!("Unrecognized Projects ({})", restricted_count).into()
-        };
+        let files = self
+            .restricted_paths
+            .values()
+            .filter(|restricted_path| restricted_path.is_file)
+            .count();
+        let header_label = trust_question(self.restricted_paths.len() - files, files);
 
         let path_style = self.path_style(cx);
         let trust_label = self.build_trust_label(path_style);
@@ -122,11 +122,14 @@ impl Render for SecurityModal {
             .on_action(cx.listener(|this, _: &menu::Confirm, _window, cx| {
                 this.trust_and_dismiss(cx);
             }))
-            .on_action(cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
-                security_modal.stay_restricted_and_dismiss(cx);
-            }))
+            .on_action(
+                cx.listener(|security_modal, _: &ToggleWorktreeSecurity, _window, cx| {
+                    security_modal.stay_restricted_and_dismiss(cx);
+                }),
+            )
             .header(
                 v_flex()
+                    .debug_selector(|| "trust-window-head".into())
                     .p_3()
                     .gap_1()
                     .rounded_t_md()
@@ -149,35 +152,33 @@ impl Render for SecurityModal {
                                     .max_h_24()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.project_list_scroll_handle)
-                                    .children(
-                                        self.restricted_paths.values().filter_map(
-                                            |restricted_path| {
-                                                let abs_path = if restricted_path.is_file {
-                                                    path_style.parent(&restricted_path.abs_path)
-                                                } else {
-                                                    Some(restricted_path.abs_path.as_ref())
-                                                }?;
-                                                let path = self.shorten_path(abs_path, path_style);
-                                                let label = match &restricted_path.host {
-                                                    Some(remote_host) => format!(
-                                                        "{} ({})",
-                                                        path.display(),
-                                                        remote_host_label(remote_host),
-                                                    ),
-                                                    None => path.display().to_string(),
-                                                };
-                                                Some(
-                                                    h_flex()
-                                                        .pl(
-                                                            IconSize::default().rems() + rems(0.5),
-                                                        )
-                                                        .child(
-                                                            Label::new(label).color(Color::Muted),
-                                                        ),
-                                                )
-                                            },
-                                        ),
-                                    ),
+                                    .children(self.restricted_paths.values().filter_map(
+                                        |restricted_path| {
+                                            let abs_path = if restricted_path.is_file {
+                                                path_style.parent(&restricted_path.abs_path)
+                                            } else {
+                                                Some(restricted_path.abs_path.as_ref())
+                                            }?;
+                                            let path = self.shorten_path(abs_path, path_style);
+                                            let label = match &restricted_path.host {
+                                                Some(remote_host) => format!(
+                                                    "{} ({})",
+                                                    path.display(),
+                                                    remote_host_label(remote_host),
+                                                ),
+                                                None => path.display().to_string(),
+                                            };
+                                            // A long path goes on in the next line.
+                                            Some(
+                                                div()
+                                                    .debug_selector(|| "trust-window-folder".into())
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .pl(IconSize::default().rems() + rems(0.5))
+                                                    .child(Label::new(label).color(Color::Muted)),
+                                            )
+                                        },
+                                    )),
                             ),
                     ),
             )
@@ -188,23 +189,30 @@ impl Render for SecurityModal {
                         v_flex()
                             .child(
                                 Label::new(
-                                    "Untrusted projects are opened in Restricted Mode to protect your system.",
+                                    "What comes with a folder can start programs on your computer.",
                                 )
                                 .color(Color::Muted),
                             )
                             .child(
-                                Label::new(
-                                    "Review .zed/settings.json for any extensions or commands configured by this project.",
-                                )
-                                .color(Color::Muted),
+                                Label::new("Trust it only if you know where it comes from.")
+                                    .color(Color::Muted),
                             ),
                     )
                     .child(
                         v_flex()
-                            .child(Label::new("Restricted Mode prevents:").color(Color::Muted))
-                            .child(ListBulletItem::new("Project settings from being applied"))
-                            .child(ListBulletItem::new("Language servers from running"))
-                            .child(ListBulletItem::new("MCP Server integrations from installing")),
+                            .child(
+                                Label::new("Until you trust it, your notes open as always, but:")
+                                    .color(Color::Muted),
+                            )
+                            .child(ListBulletItem::new(
+                                "The settings that came with it are not used",
+                            ))
+                            .child(ListBulletItem::new(
+                                "Programs that check what you write do not start",
+                            ))
+                            .child(ListBulletItem::new(
+                                "Tools that it brings for Claude are not installed",
+                            )),
                     )
                     .map(|this| {
                         let Some(trust_label) = trust_label else {
@@ -213,42 +221,49 @@ impl Render for SecurityModal {
                         match trust_input {
                             // Single project: the editable scope field replaces
                             // the static folder name, inline with the checkbox.
-                            Some(input) => this.child(
-                                // Top-aligned so the field's validation error
-                                // grows downward without shifting the checkbox;
-                                // the checkbox sits in a fixed-height box matching
-                                // the input row.
-                                h_flex()
-                                    .items_start()
-                                    .gap_1p5()
-                                    .child(
-                                        h_flex().h_8().child(
-                                        Checkbox::new(
-                                            "trust-parents",
-                                            ToggleState::from(self.trust_parents),
+                            Some(input) => {
+                                this.child(
+                                    // Top-aligned so the field's validation error
+                                    // grows downward without shifting the checkbox;
+                                    // the checkbox sits in a fixed-height box matching
+                                    // the input row.
+                                    h_flex()
+                                        .items_start()
+                                        .gap_1p5()
+                                        .child(
+                                            h_flex().h_8().child(
+                                                Checkbox::new(
+                                                    "trust-parents",
+                                                    ToggleState::from(self.trust_parents),
+                                                )
+                                                .label("Also trust every folder in")
+                                                .on_click(cx.listener(
+                                                    |security_modal, state: &ToggleState, _, cx| {
+                                                        let trust_parents = state.selected();
+                                                        security_modal.trust_parents =
+                                                            trust_parents;
+                                                        let input =
+                                                            security_modal.trust_path_input.clone();
+                                                        let editor =
+                                                            input.read(cx).editor().clone();
+                                                        editor.set_read_only(!trust_parents, cx);
+                                                        if !trust_parents {
+                                                            input.update(cx, |input, cx| {
+                                                                input.set_error(
+                                                                    None::<SharedString>,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        }
+                                                        cx.notify();
+                                                        cx.stop_propagation();
+                                                    },
+                                                )),
+                                            ),
                                         )
-                                        .label("Trust all projects in")
-                                        .on_click(cx.listener(
-                                            |security_modal, state: &ToggleState, _, cx| {
-                                                let trust_parents = state.selected();
-                                                security_modal.trust_parents = trust_parents;
-                                                let input =
-                                                    security_modal.trust_path_input.clone();
-                                                let editor = input.read(cx).editor().clone();
-                                                editor.set_read_only(!trust_parents, cx);
-                                                if !trust_parents {
-                                                    input.update(cx, |input, cx| {
-                                                        input.set_error(None::<SharedString>, cx)
-                                                    });
-                                                }
-                                                cx.notify();
-                                                cx.stop_propagation();
-                                            },
-                                        )),
-                                        ),
-                                    )
-                                    .child(input),
-                            ),
+                                        .child(input),
+                                )
+                            }
                             // Zero or several projects: keep the static label.
                             None => this.child(
                                 Checkbox::new(
@@ -274,13 +289,10 @@ impl Render for SecurityModal {
                     .gap_1()
                     .justify_end()
                     .child(
-                        Button::new("rm", "Stay in Restricted Mode")
+                        Button::new("rm", "Do Not Trust")
                             .key_binding(
-                                KeyBinding::for_action(
-                                    &ToggleWorktreeSecurity,
-                                    cx,
-                                )
-                                .map(|kb| kb.size(rems_from_px(12_f32))),
+                                KeyBinding::for_action(&ToggleWorktreeSecurity, cx)
+                                    .map(|kb| kb.size(rems_from_px(12_f32))),
                             )
                             .on_click(cx.listener(move |security_modal, _, _, cx| {
                                 security_modal.stay_restricted_and_dismiss(cx);
@@ -288,7 +300,7 @@ impl Render for SecurityModal {
                             })),
                     )
                     .child(
-                        Button::new("tc", "Trust and Continue")
+                        Button::new("tc", "Trust")
                             .style(ButtonStyle::Filled)
                             .layer(ui::ElevationIndex::ModalSurface)
                             .key_binding(
@@ -369,17 +381,17 @@ impl SecurityModal {
         match available_parents.len() {
             0 => {
                 if has_restricted_files {
-                    Some(Cow::Borrowed("Trust all single files"))
+                    Some(Cow::Borrowed("Also trust every file opened on its own"))
                 } else {
                     None
                 }
             }
             1 => Some(Cow::Owned(format!(
-                "Trust all projects in the {:} folder",
+                "Also trust every folder in {}",
                 self.shorten_path(available_parents[0], path_style)
                     .display()
             ))),
-            _ => Some(Cow::Borrowed("Trust all projects in the parent folders")),
+            _ => Some(Cow::Borrowed("Also trust every folder beside these")),
         }
     }
 
@@ -529,6 +541,19 @@ impl SecurityModal {
     }
 }
 
+/// What the window asks, by how many folders and how many files opened on their own it is about.
+fn trust_question(folders: usize, files: usize) -> SharedString {
+    match (folders, files) {
+        (1, 0) => "Do you trust this folder?".into(),
+        (0, 1) => "Do you trust this file?".into(),
+        (folders, 0) => format!("Do you trust these {folders} folders?").into(),
+        (0, files) => format!("Do you trust these {files} files?").into(),
+        (folders, files) => {
+            format!("Do you trust these {} folders and files?", folders + files).into()
+        }
+    }
+}
+
 /// Validates a user-edited trust-scope path. Returns the absolute folder to
 /// trust when `typed` is an ancestor of (or equal to) `project`; otherwise an
 /// error message suitable for display. A leading `~` is expanded via `home_dir`.
@@ -543,24 +568,24 @@ fn validate_trust_scope(
         return Err("Enter a folder to trust".into());
     }
     if home_dir.is_none() && trimmed.starts_with('~') {
-        return Err("Home directory not available".into());
+        return Err("Write the whole path, without ~".into());
     }
     let expanded = match (trimmed.strip_prefix('~'), home_dir) {
         (Some(rest), Some(home_dir)) => {
             let rest = rest.trim_start_matches(path_style.separators_ch());
             if path_style.has_root(Path::new(rest)) {
-                return Err("Path must be relative to the home directory".into());
+                return Err("After ~ comes a folder in your home folder".into());
             }
             path_style.join(home_dir, Path::new(rest))
         }
         _ => PathBuf::from(trimmed),
     };
     if !path_style.is_absolute(&expanded) {
-        return Err("Enter an absolute folder path".into());
+        return Err("Write the whole path of the folder".into());
     }
 
     if !path_style.starts_with(project, expanded.as_path()) {
-        return Err("Must be a parent folder of the project".into());
+        return Err("This has to be a folder that yours is in".into());
     }
     Ok(expanded)
 }
@@ -599,6 +624,19 @@ fn remote_host_label(remote_host: &RemoteConnectionIdentity<'_>) -> String {
 mod tests {
     use super::*;
     use remote::{RemoteConnectionOptions, SshConnectionOptions};
+
+    #[test]
+    fn asks_about_what_was_opened() {
+        for (folders, files, question) in [
+            (1, 0, "Do you trust this folder?"),
+            (3, 0, "Do you trust these 3 folders?"),
+            (0, 1, "Do you trust this file?"),
+            (0, 2, "Do you trust these 2 files?"),
+            (1, 1, "Do you trust these 2 folders and files?"),
+        ] {
+            assert_eq!(trust_question(folders, files), question);
+        }
+    }
 
     #[test]
     fn accepts_ancestor_or_equal() {
@@ -949,6 +987,27 @@ mod tests {
             });
             cx.run_until_parked();
             assert!(asks(&workspace, cx));
+        }
+
+        #[gpui::test]
+        async fn the_window_shows_all_of_a_long_path(cx: &mut TestAppContext) {
+            let fs = init_test(cx);
+            let folder = "a-folder-with-a-rather-long-name".to_string();
+            let short = PathBuf::from(path!("/notes"));
+            let long = short.join(&folder).join(&folder).join(&folder).join(folder);
+            let mut heights = Vec::new();
+            for root in [short, long] {
+                fs.insert_tree(&root, json!({ ".zed": { "settings.json": SETTINGS } }))
+                    .await;
+                let (_, workspace, cx) = open_folder(&fs, &root, cx).await;
+                assert!(asks(&workspace, cx));
+                let head = cx.debug_bounds("trust-window-head").expect("the window");
+                let words = cx.debug_bounds("trust-window-folder").expect("its folder");
+                assert!(words.right() <= head.right(), "{words:?} in {head:?}");
+                heights.push(words.size.height);
+            }
+            // The long one goes on in the next lines.
+            assert!(heights[1] > heights[0] * 1.5, "{heights:?}");
         }
 
         #[gpui::test]
