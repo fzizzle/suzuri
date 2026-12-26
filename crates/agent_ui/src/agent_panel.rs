@@ -4597,7 +4597,17 @@ impl AgentPanel {
     fn leave_chat(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
         let has_words = match self.visible_surface() {
             VisibleSurface::Uninitialized => false,
-            VisibleSurface::AgentThread(chat) => chat.read(cx).has_words_of_the_reader(cx),
+            VisibleSurface::AgentThread(chat) => {
+                // With the keys in the panel itself, Esc missed the thread below it.
+                if let Some(view) = chat.read(cx).root_thread_view()
+                    && view.read(cx).thread.read(cx).status()
+                        == acp_thread::ThreadStatus::Generating
+                {
+                    view.update(cx, |view, cx| view.cancel_generation(cx));
+                    return;
+                }
+                chat.read(cx).has_words_of_the_reader(cx)
+            }
             VisibleSurface::Terminal(_) => {
                 cx.propagate();
                 return;
@@ -14907,22 +14917,29 @@ mod tests {
             workspace.focus_panel::<AgentPanel>(window, cx);
         });
         let connection = StubAgentConnection::new();
-        open_generating_thread_with_loadable_connection(&panel, &connection, &mut cx);
         let status = |cx: &mut VisualTestContext| {
             panel.read_with(cx, |panel, cx| {
                 let thread = panel.active_agent_thread(cx).expect("a chat is open");
                 thread.read(cx).status()
             })
         };
-        panel.update_in(&mut cx, |panel, window, cx| {
-            panel.activation_focus_handle(cx).focus(window, cx);
-        });
-        assert_eq!(status(&mut cx), ThreadStatus::Generating);
-        cx.simulate_keystrokes("escape");
-        assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, false));
-        assert_eq!(status(&mut cx), ThreadStatus::Idle);
-        cx.simulate_keystrokes("escape");
-        assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, true));
+        for in_field in [true, false] {
+            open_generating_thread_with_loadable_connection(&panel, &connection, &mut cx);
+            panel.update_in(&mut cx, |panel, window, cx| {
+                // After the options menu, the panel itself can have the keys.
+                if in_field {
+                    panel.activation_focus_handle(cx).focus(window, cx);
+                } else {
+                    panel.focus_handle(cx).focus(window, cx);
+                }
+            });
+            assert_eq!(status(&mut cx), ThreadStatus::Generating);
+            cx.simulate_keystrokes("escape");
+            assert_eq!(status(&mut cx), ThreadStatus::Idle);
+            assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, false));
+            cx.simulate_keystrokes("escape");
+            assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, true));
+        }
     }
 
     #[gpui::test]
