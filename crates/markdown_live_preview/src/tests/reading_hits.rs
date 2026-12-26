@@ -302,3 +302,22 @@ async fn test_a_hit_in_a_tall_formula_is_brought_into_view(cx: &mut TestAppConte
         }
     }
 }
+
+#[gpui::test]
+async fn a_search_hit_among_unbroken_callout_lines(cx: &mut TestAppContext) {
+    let lines = (0..100)
+        .map(|i| format!("> line{i:03} in the box\n"))
+        .collect::<String>();
+    let note = format!(
+        "{}> [!note] Tall\n{lines}\n{}",
+        paragraphs(10),
+        paragraphs(30)
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    for word in ["line083", "line001", "line099", "line045"] {
+        go_to(&mut vault, word);
+        let y = y_of(&mut vault, word);
+        assert_in_view(&mut vault, y..y + 20., word);
+    }
+}

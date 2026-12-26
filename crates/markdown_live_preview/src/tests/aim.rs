@@ -554,7 +554,11 @@ async fn double_click_on_strong(note: &str, third_click: &str, cx: &mut TestAppC
     let mut vault = column::open(cx, note).await;
     let editor = vault.editor.clone();
     // The innermost body is the one that holds the word.
-    let body = callout_body_editors(&editor, vault.cx)
+    let mut bodies = callout_body_editors(&editor, vault.cx);
+    for outer in bodies.clone() {
+        bodies.extend(callout_body_editors(&outer, vault.cx));
+    }
+    let body = bodies
         .into_iter()
         .filter(|body| body.read_with(vault.cx, |body, cx| body.text(cx).contains("**strong**")))
         .min_by_key(|body| body.read_with(vault.cx, |body, cx| body.text(cx).len()))
@@ -580,6 +584,9 @@ async fn double_click_on_strong(note: &str, third_click: &str, cx: &mut TestAppC
     click_page(&mut vault, at, 1);
     click_page(&mut vault, at, 2);
     assert_eq!(selected_in(&mut vault), "strong");
+    vault.cx.dispatch_action(editor::actions::Copy);
+    let copied = vault.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("strong"));
     click_page(&mut vault, at, 3);
     assert_eq!(selected_in(&mut vault), third_click);
 }
@@ -1118,4 +1125,13 @@ async fn returning_to_the_same_cursor_after_a_table_command(cx: &mut TestAppCont
         }
     }
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[gpui::test]
+async fn click_the_third_line_of_a_nested_quote(cx: &mut TestAppContext) {
+    double_click_on_strong(
+        "before\n\n> [!note] Outer\n> > [!tip] Inner\n> > top  \n> > middle line with $x$\n> > a **strong** last line\n\nafter\n",
+        "> > a **strong** last line\n",
+        cx,
+    ).await;
 }

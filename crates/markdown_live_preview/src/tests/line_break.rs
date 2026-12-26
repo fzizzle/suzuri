@@ -578,3 +578,37 @@ fn test_each_line_of_a_box_has_a_row() {
         assert_eq!(quote_height_estimate(&quote, 0), rows, "{quote:?}");
     }
 }
+
+#[gpui::test]
+async fn mixed_callout_lines_stay_apart_in_both_views(cx: &mut TestAppContext) {
+    let body = "first  \nsecond\nthird $x=y$\nfourth\n\n- alpha\n  beta\n\n```\none\ntwo\n```\n\n| H | J |\n| --- | --- |\n| 12 | 34 |\n\nlast\nfinish";
+    let quoted = body.replace('\n', "\n> ");
+    for prefix in ["> [!note] Box\n", ""] {
+        let text = format!("top\n\n{prefix}> {quoted}\n\nafter\n");
+        let mut cx = written(&text, &mut cx.clone()).await;
+        let editor = cx.editor.clone();
+        for view in ["writing", "reading"] {
+            if view == "reading" {
+                read_it(&mut cx);
+            }
+            let body = callout_body_editors(&editor, &mut cx.cx).remove(0);
+            let mut last = px(0.);
+            for word in [
+                "first", "second", "third", "fourth", "alpha", "beta", "last", "finish",
+            ] {
+                let bounds = body.update_in(&mut cx.cx, |body, window, cx| {
+                    let at = body.text(cx).find(word).expect("a word");
+                    let bounds = *body.last_bounds().expect("a drawn box");
+                    body.bounds_for_range(at..at + 1, bounds, window, cx)
+                        .expect("place of the word")
+                });
+                assert!(
+                    bounds.top() >= last - px(1.),
+                    "{view} {word} {bounds:?} after {last:?}"
+                );
+                last = bounds.bottom();
+            }
+            assert_eq!(editor.read_with(&cx.cx, |editor, cx| editor.text(cx)), text);
+        }
+    }
+}
