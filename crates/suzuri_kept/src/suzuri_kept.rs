@@ -259,8 +259,16 @@ pub fn note_of_second_file(path: &Path) -> Option<PathBuf> {
 
 /// A note, or the file with the names of its formulas.
 pub fn is_note(path: &Path) -> bool {
+    is_markdown(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("study"))
+}
+
+/// Study files need the same protection, but cannot be joined as Markdown paragraphs.
+pub fn is_markdown(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
-        ["md", "markdown", "qmd", "study"]
+        ["md", "markdown", "qmd"]
             .iter()
             .any(|note| extension.eq_ignore_ascii_case(note))
     })

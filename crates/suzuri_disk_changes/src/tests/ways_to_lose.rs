@@ -1450,7 +1450,6 @@ async fn notes_safe_a_formula_in_an_older_encoding(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: typing without a pause postpones autosave forever for .markdown"]
 async fn notes_safe_the_long_markdown_ending(cx: &mut TestAppContext) {
     let fs = notes(cx, NOTE).await;
     let path = Path::new(path!("/notes/other.markdown"));

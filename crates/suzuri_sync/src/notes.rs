@@ -43,7 +43,7 @@ impl NotesApart {
             _ => String::new(),
         };
         attributes.push_str(
-            "\n*.[mM][dD] merge=suzuri\n*.[mM][aA][rR][kK][dD][oO][wW][nN] merge=suzuri\n",
+            "\n*.[mM][dD] merge=suzuri\n*.[qQ][mM][dD] merge=suzuri\n*.[mM][aA][rR][kK][dD][oO][wW][nN] merge=suzuri\n",
         );
         let this = Self { folder };
         fs.atomic_write(this.attributes(), attributes).await?;

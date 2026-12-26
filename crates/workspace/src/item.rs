@@ -41,14 +41,17 @@ pub const LEADER_UPDATE_THROTTLE: Duration = Duration::from_millis(200);
 const NOTE_UNSAVED_AT_MOST: Duration = Duration::from_secs(5);
 
 fn is_note(item: &dyn ItemHandle, cx: &App) -> bool {
-    let Some(path) = item.project_path(cx) else {
-        return false;
-    };
-    // The path in the project of a note that was opened by itself is empty.
-    let alone = path.path.is_empty().then(|| item.suggested_filename(cx));
-    let name = alone.as_deref().unwrap_or(path.path.as_unix_str());
-    Path::new(name).extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("study")
+    if let Some(buffer) = item.read_only_toggle_buffer(cx)
+        && let Some(file) = buffer.read(cx).file().and_then(|file| file.as_local())
+    {
+        return suzuri_kept::is_note(&file.abs_path(cx));
+    }
+    item.project_path(cx).is_some_and(|path| {
+        if path.path.is_empty() {
+            suzuri_kept::is_note(Path::new(item.suggested_filename(cx).as_str()))
+        } else {
+            suzuri_kept::is_note(path.path.as_std_path())
+        }
     })
 }
 
