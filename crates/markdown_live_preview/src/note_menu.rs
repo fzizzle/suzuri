@@ -540,10 +540,14 @@ fn widget_at(
         .applied_blocks
         .iter()
         .filter(|block| {
-            matches!(
-                block.kind,
-                BlockRenderKind::Table(_) | BlockRenderKind::Frontmatter
-            ) && !block.below
+            !block.below
+                && match block.kind {
+                    BlockRenderKind::Table(_) | BlockRenderKind::Frontmatter => true,
+                    BlockRenderKind::Markdown => {
+                        crate::diagram_tab::mermaid_diagram_source(&block.source).is_some()
+                    }
+                    _ => false,
+                }
         })
         .map(|block| &block.range)
         .find(|range| {
