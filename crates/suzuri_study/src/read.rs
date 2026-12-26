@@ -132,6 +132,9 @@ pub struct Step {
 pub struct SheetWords {
     above: String,
     below: String,
+    // Preserve the case and indices of formulas while ignoring spaces.
+    compact_above: String,
+    compact_below: String,
     /// The covered paragraphs: the formulas in each, and its words.
     paragraphs: Vec<(String, String)>,
 }
@@ -164,6 +167,8 @@ impl SheetWords {
         Self {
             above: plain(above),
             below: plain(&below),
+            compact_above: above.split_whitespace().collect(),
+            compact_below: below.split_whitespace().collect(),
             paragraphs,
         }
     }
@@ -177,14 +182,11 @@ impl SheetWords {
         }
         let mut formulas = words.split('$').skip(1).step_by(2);
         formulas.any(|formula| {
+            let written = formula.split_whitespace().collect::<String>();
             let formula = plain(formula);
             let formula = formula.trim();
-            // The same formula may be spaced differently on the page.
-            let compact = |text: &str| text.split_whitespace().collect::<String>();
-            let written = compact(formula);
             !formula.is_empty()
-                && (compact(&self.below).contains(&written)
-                    && !compact(&self.above).contains(&written)
+                && (self.compact_below.contains(&written) && !self.compact_above.contains(&written)
                     || hidden(formula)
                     || formula
                         .split_once('=')

@@ -358,3 +358,13 @@ fn the_name_of_a_quantity_does_not_keep_an_old_value() {
     );
     assert!(!answer(&note, "m", 2).contains("83"));
 }
+
+#[test]
+fn the_small_letter_above_the_sheet_does_not_uncover_the_capital() {
+    let text = "$$p=r+z$$\n\n$$Q=P x$$\n\n## Result\n\n$$P=r+z$$";
+    let note = read(text, &["P  pressure of the gate, $P=r+z$"]);
+    let from = text.find("##").unwrap();
+    let sign = at(&note, "P", 0);
+    let question = sent::question(&note, None, sign.range.start, &[from..text.len()]);
+    assert!(!question.context.contains("P=r+z"), "{}", question.context);
+}
