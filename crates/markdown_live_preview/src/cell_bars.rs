@@ -107,7 +107,7 @@ impl OriginalBars {
             let escape = match original.get(&at) {
                 Some(0) => !in_math,
                 Some(_) => true,
-                None => slashes(text, at) % 2 == 0,
+                None => slashes(text, at).is_multiple_of(2),
             };
             if escape {
                 written.push('\\');
