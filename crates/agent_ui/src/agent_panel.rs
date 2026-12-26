@@ -4587,6 +4587,44 @@ impl AgentPanel {
             window,
             cx,
         );
+        if let Some(chat) = self.active_conversation_view().cloned() {
+            chat.update(cx, |chat, _| chat.set_about_note());
+        }
+    }
+
+    /// SUZURI: Esc, where nothing in the chat takes it: the note has the keys again. A chat the
+    /// reader has written nothing in goes away.
+    fn leave_chat(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        let has_words = match self.visible_surface() {
+            VisibleSurface::Uninitialized => false,
+            VisibleSurface::AgentThread(chat) => chat.read(cx).has_words_of_the_reader(cx),
+            VisibleSurface::Terminal(_) => {
+                cx.propagate();
+                return;
+            }
+        };
+        self.go_to_note(window, cx);
+        if !has_words {
+            cx.emit(PanelEvent::Close);
+        }
+    }
+
+    /// SUZURI: goes away as a whole. What is written in it stays there.
+    fn close(
+        &mut self,
+        _: &workspace::CloseActiveDock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go_to_note(window, cx);
+        cx.emit(PanelEvent::Close);
+    }
+
+    fn go_to_note(&self, window: &mut Window, cx: &mut App) {
+        if let Some(workspace) = self.workspace.upgrade() {
+            let pane = workspace.read(cx).active_pane().clone();
+            window.focus(&pane.focus_handle(cx), cx);
+        }
     }
 
     pub fn load_agent_thread(
@@ -5220,6 +5258,22 @@ impl Panel for AgentPanel {
                 .get_or_insert_default()
                 .set_flexible_size(flexible);
         });
+    }
+
+    /// An empty chat is not worth it. Without one, the panel would begin with a new chat and what
+    /// is said above that.
+    fn reopens_at_start(&self, cx: &App) -> bool {
+        match self.visible_surface() {
+            VisibleSurface::AgentThread(chat) => chat.read(cx).has_words(cx),
+            VisibleSurface::Terminal(_) => true,
+            VisibleSurface::Uninitialized => {
+                self.pending_terminal_spawn.is_some()
+                    || self
+                        .draft_thread
+                        .as_ref()
+                        .is_some_and(|chat| chat.read(cx).has_words(cx))
+            }
+        }
     }
 
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -6778,6 +6832,8 @@ impl Render for AgentPanel {
             }))
             .on_action(cx.listener(Self::open_active_thread_as_markdown))
             .on_action(cx.listener(Self::manage_skills))
+            .on_action(cx.listener(Self::leave_chat))
+            .on_action(cx.listener(Self::close))
             .on_action(cx.listener(Self::toggle_options_menu))
             .on_action(cx.listener(Self::increase_font_size))
             .on_action(cx.listener(Self::decrease_font_size))
@@ -14456,6 +14512,7 @@ mod tests {
 
     /// A panel in a profile whose list of agents comes when the test sends it.
     struct FreshComputer {
+        workspace: Entity<Workspace>,
         panel: Entity<AgentPanel>,
         /// `None`: there is no internet.
         lists: async_channel::Sender<Option<String>>,
@@ -14498,8 +14555,9 @@ mod tests {
                 }
                 project::AgentRegistryStore::init_global(cx, fs, client);
             };
-            let (_, panel, cx) = setup_workspace_panel_after(prepare, cx).await;
+            let (workspace, panel, cx) = setup_workspace_panel_after(prepare, cx).await;
             let mut computer = Self {
+                workspace,
                 panel,
                 lists,
                 asked,
@@ -14703,6 +14761,159 @@ mod tests {
         assert_eq!(computer.entry(), Some(own.into()));
         assert_eq!(computer.asked(), 1, "nothing is fetched for it");
         assert!(computer.cx.debug_bounds("agent-not-fetched").is_none());
+    }
+
+    /// Puts something in the place of a note, and the keys of the app in force.
+    fn have_a_note(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let bindings = settings::KeymapFile::load_asset_allow_partial_failure(
+                settings::DEFAULT_KEYMAP_PATH,
+                cx,
+            );
+            cx.bind_keys(bindings.expect("the default keymap"));
+            let note = cx.new(workspace::item::test::TestItem::new);
+            workspace.add_item_to_active_pane(Box::new(note), None, true, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    /// Whether the chat is there, and whether the note has the keys.
+    fn chat_and_note(
+        workspace: &Entity<Workspace>,
+        panel: &Entity<AgentPanel>,
+        cx: &mut VisualTestContext,
+    ) -> (bool, bool) {
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let pane = workspace.read(cx).active_pane().clone();
+            assert_eq!(pane.read(cx).items_len(), 1, "the note is never closed");
+            let focus = pane.focus_handle(cx);
+            let in_note = focus.contains_focused(window, cx);
+            assert_ne!(in_note, panel.focus_handle(cx).contains_focused(window, cx));
+            (AgentPanel::is_visible(workspace, cx), in_note)
+        })
+    }
+
+    #[gpui::test]
+    async fn esc_leaves_a_chat_about_a_note(cx: &mut TestAppContext) {
+        let mut computer = FreshComputer::new(None, cx).await;
+        let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
+        have_a_note(&workspace, &mut computer.cx);
+        computer.press_a();
+        let state =
+            |computer: &mut FreshComputer| chat_and_note(&workspace, &panel, &mut computer.cx);
+        assert_eq!(state(&mut computer), (true, false));
+        // While it is fetched.
+        computer.cx.simulate_keystrokes("escape");
+        assert_eq!(state(&mut computer), (false, true));
+
+        // When it could not be had.
+        computer.answer(None);
+        computer.press_a();
+        computer.answer(None);
+        assert!(computer.cx.debug_bounds("agent-not-fetched").is_some());
+        computer.cx.simulate_keystrokes("escape");
+        assert_eq!(state(&mut computer), (false, true));
+
+        // With what was filled in, and nothing of the reader's.
+        computer.press_a();
+        computer.answer(Some(&list_with_claude()));
+        computer.have_it_start();
+        assert_eq!(state(&mut computer), (true, false));
+        computer.cx.simulate_keystrokes("escape");
+        assert_eq!(state(&mut computer), (false, true));
+        assert_eq!(computer.text(), WORDS, "it is still there");
+
+        // With words of the reader's, the chat stays beside the note.
+        computer.press_a();
+        computer.cx.simulate_input("Why?");
+        computer.cx.simulate_keystrokes("escape");
+        assert_eq!(state(&mut computer), (true, true));
+        assert_eq!(computer.text(), format!("{WORDS}Why?"));
+    }
+
+    #[gpui::test]
+    async fn esc_stops_an_answer_before_it_leaves(cx: &mut TestAppContext) {
+        let (workspace, panel, mut cx) = setup_workspace_panel(cx).await;
+        have_a_note(&workspace, &mut cx);
+        workspace.update_in(&mut cx, |workspace, window, cx| {
+            workspace.focus_panel::<AgentPanel>(window, cx);
+        });
+        let connection = StubAgentConnection::new();
+        open_generating_thread_with_loadable_connection(&panel, &connection, &mut cx);
+        let status = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| {
+                let thread = panel.active_agent_thread(cx).expect("a chat is open");
+                thread.read(cx).status()
+            })
+        };
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.activation_focus_handle(cx).focus(window, cx);
+        });
+        assert_eq!(status(&mut cx), ThreadStatus::Generating);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, false));
+        assert_eq!(status(&mut cx), ThreadStatus::Idle);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, true));
+    }
+
+    #[gpui::test]
+    async fn the_key_that_closes_a_note_closes_the_chat_in_a_chat(cx: &mut TestAppContext) {
+        let key = if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-w"
+        };
+        let mut computer = FreshComputer::new(None, cx).await;
+        let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
+        have_a_note(&workspace, &mut computer.cx);
+        computer.press_a();
+        computer.answer(None);
+        computer.cx.simulate_keystrokes(key);
+        let state = chat_and_note(&workspace, &panel, &mut computer.cx);
+        assert_eq!(state, (false, true));
+        // From its field too, and what was written stays in it.
+        computer.press_a();
+        computer.answer(Some(&list_with_claude()));
+        computer.have_it_start();
+        computer.cx.simulate_input("Why?");
+        computer.cx.simulate_keystrokes(key);
+        let state = chat_and_note(&workspace, &panel, &mut computer.cx);
+        assert_eq!(state, (false, true));
+        assert_eq!(computer.text(), format!("{WORDS}Why?"));
+    }
+
+    #[gpui::test]
+    async fn only_a_chat_with_words_in_it_is_opened_at_the_start(cx: &mut TestAppContext) {
+        let (workspace, panel, mut cx) = setup_workspace_panel(cx).await;
+        workspace.update(&mut cx, |workspace, _| workspace.set_random_database_id());
+        let number = workspace.read_with(&cx, |workspace, _| workspace.database_id());
+        panel.update(&mut cx, |panel, _| panel.workspace_id = number);
+        let reopens = |panel: &Entity<AgentPanel>, cx: &mut VisualTestContext| {
+            panel.read_with(cx, |panel, cx| panel.reopens_at_start(cx))
+        };
+        assert!(!reopens(&panel, &mut cx), "there is none yet");
+        crate::test_support::set_stub_agent_connection(StubAgentConnection::new());
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.selected_agent = Agent::Stub;
+            panel.activate_draft(true, AgentThreadSource::AgentPanel, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!reopens(&panel, &mut cx), "nothing is in it");
+        for text in ["", "half a thought"] {
+            crate::test_support::type_draft_prompt(&panel, text, &mut cx);
+            panel.update(&mut cx, |panel, cx| panel.serialize(cx));
+            cx.run_until_parked();
+            let async_cx = cx.update(|window, cx| window.to_async(cx));
+            let loaded = AgentPanel::load(workspace.downgrade(), async_cx)
+                .await
+                .expect("the panel loads");
+            // As it is asked, before anything has started.
+            assert_eq!(reopens(&loaded, &mut cx), !text.is_empty());
+        }
+        send_message(&panel, &mut cx);
+        assert!(reopens(&panel, &mut cx));
     }
 
     /// Reproduces the retained-thread reset race:

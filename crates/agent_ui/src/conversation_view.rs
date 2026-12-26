@@ -844,6 +844,10 @@ pub struct ConversationView {
     begins_anew_in: Option<PathList>,
     /// SUZURI: what the chat was opened with, until there is a field for it.
     filled_in: Vec<acp_v2::ContentBlock>,
+    /// SUZURI: whether the chat was opened about a place in a note, with that filled in.
+    is_about_note: bool,
+    /// SUZURI: the text in the field of such a chat before the reader wrote anything.
+    text_about_note: Option<String>,
     /// SUZURI: whether the program was started again by itself since Retry was last pressed.
     has_restarted: bool,
     saved_submissions: Vec<SavedSubmission>,
@@ -1214,6 +1218,8 @@ impl ConversationView {
             recovery: None,
             last_seen: None,
             filled_in,
+            is_about_note: false,
+            text_about_note: None,
             has_restarted: false,
             begins_anew_in: None,
             saved_submissions: Vec::new(),
@@ -1336,6 +1342,40 @@ impl ConversationView {
             let view = view.read(cx);
             !view.has_messages(cx) && view.message_editor.read(cx).is_empty(cx)
         })
+    }
+
+    /// SUZURI: whether there is something in the chat, also while its program is not there. What
+    /// was filled in counts too.
+    pub(crate) fn has_words(&self, cx: &App) -> bool {
+        if self.root_thread_view().is_some() {
+            return !self.is_empty_chat(cx);
+        }
+        let had_words = match &self.last_seen {
+            Some(last_seen) => last_seen.had_messages || !last_seen.unsent.is_empty(),
+            // Then this is an earlier chat that is asked for.
+            None => self.root_session_id.is_some(),
+        };
+        had_words || self.has_saved_input() || !self.filled_in.is_empty()
+    }
+
+    /// SUZURI: whether the reader themselves has written in the chat.
+    pub(crate) fn has_words_of_the_reader(&self, cx: &App) -> bool {
+        if !self.is_about_note {
+            return self.has_words(cx);
+        }
+        let Some(view) = self.root_thread_view() else {
+            // There was no field yet, or something was written in it.
+            return self.has_words(cx) && self.filled_in.is_empty();
+        };
+        let view = view.read(cx);
+        view.has_messages(cx)
+            || !view.message_editor.read(cx).is_empty(cx)
+                && self.text_about_note != Some(view.message_editor.read(cx).text(cx))
+    }
+
+    /// SUZURI: see `is_about_note`.
+    pub(crate) fn set_about_note(&mut self) {
+        self.is_about_note = true;
     }
 
     /// SUZURI: the program of an empty chat has ended. There is nothing to restore, so it is
@@ -1721,6 +1761,11 @@ impl ConversationView {
                             this.saved_submissions.extend(recovery.submissions);
                         }
                         this.last_seen = None;
+                        if this.is_about_note && !this.filled_in.is_empty() {
+                            this.text_about_note = this
+                                .root_thread_view()
+                                .map(|view| view.read(cx).message_editor.read(cx).text(cx));
+                        }
                         this.filled_in = Vec::new();
                         this.begins_anew_in = None;
                     }
