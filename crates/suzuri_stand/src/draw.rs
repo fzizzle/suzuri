@@ -103,6 +103,8 @@ pub(crate) struct DrawnNeed {
 /// What a step says, ready to be drawn.
 pub(crate) struct StepTexts {
     pub ask: FormulaText,
+    /// It has the number of the one before it.
+    pub goes_on: bool,
     title: FormulaText,
     pub say: Vec<Drawn>,
     pub clue: Option<DrawnClue>,
@@ -126,6 +128,7 @@ impl StepTexts {
         };
         Self {
             ask: FormulaText::from_markdown(&step.ask),
+            goes_on: step.goes_on,
             title: FormulaText::from_markdown(title),
             say: step.say.iter().map(Drawn::new).collect(),
             clue: step.clue.as_ref().map(clue),
@@ -814,7 +817,10 @@ impl Stand {
         let (top, font_size) = (fit.ask_top(), fit.ask_size);
         let quiet =
             part(self.motion.page.at(now), 0.3, 1.) * (1. - 0.58 * self.motion.look.at(now)) * rest;
-        let count = format!("Step {} of {}", self.at.step + 1, self.texts.len());
+        // As the note counts them.
+        let steps = |texts: &[StepTexts]| texts.iter().filter(|step| !step.goes_on).count();
+        let step = steps(&self.texts[..=self.at.step]);
+        let count = format!("Step {step} of {}", steps(&self.texts));
         let count = div()
             .debug_selector(|| "stand-count".into())
             .absolute()

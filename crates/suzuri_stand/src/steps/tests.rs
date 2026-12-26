@@ -387,3 +387,83 @@ fn test_a_step_keeps_what_only_looks_like_its_result() {
         ["The way is $s = 6$ and there are $n = 3$ carts:"]
     );
 }
+
+#[test]
+fn test_each_result_of_a_step_has_its_own_task() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the speed of the water.
+
+        ### Step 1: Take the pump
+
+        It lifts the water by its height:
+
+        $$
+        p = \rho g h = 2.0\ \text{bar}
+        $$
+
+        which is little.
+
+        Put it into the speed:
+
+        $$
+        v = \sqrt{2 p / \rho}
+        $$
+
+        | At | $v$ |
+        | --- | --- |
+        | the end | $20$ |
+
+        > [!tip] Mind the units
+        > A bar is $10^5$ pascal.
+
+        so it is fast. Hence $Q = v A$, with the area:
+
+        $$
+        Q = v A
+        $$
+
+        ### Step 2: Look back
+
+        Done.
+    "};
+    let steps = exercises(note).remove(0).steps;
+    let read = steps
+        .iter()
+        .map(|step| (step.goes_on, texts(&step.say), texts(&step.worked)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [
+            (
+                false,
+                vec!["It lifts the water by its height:"],
+                vec![r"p = \rho g h = 2.0\ \text{bar}", "which is little."],
+            ),
+            (
+                true,
+                vec!["Put it into the speed:"],
+                vec![r"v = \sqrt{2 p / \rho}", "table"],
+            ),
+            // Words that say the result still come with it.
+            (
+                true,
+                vec![],
+                vec!["so it is fast. Hence $Q = v A$, with the area:", "Q = v A"],
+            ),
+            (false, vec![], vec!["Done."]),
+        ]
+    );
+    assert_eq!(steps[1].label, "Step 1");
+    assert_eq!(steps[1].title, steps[0].title);
+    // The box belongs to the task that it stands in.
+    let clues = steps.iter().map(|step| step.clue.is_some());
+    assert_eq!(clues.collect::<Vec<_>>(), [false, true, false, false]);
+    // Every place of the step is in one of its tasks.
+    for pair in steps.windows(2) {
+        assert!(pair[0].range.end <= pair[1].range.start);
+        assert!(pair[0].worked_at < pair[1].range.start);
+    }
+    assert_eq!(steps[0].range.end, steps[1].range.start);
+}
