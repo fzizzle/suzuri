@@ -347,21 +347,21 @@ impl SelectionLayout {
         }
     }
 
-    /// SUZURI: Lets the selection look as if it went over all of a block that stands for the text
-    /// it ends in. For the display it ends at the top of that block.
-    fn go_over_last_block(&mut self, end: Point, map: &DisplaySnapshot) {
-        let row = self.range.end.row();
-        if self.range.end.column() > 0
-            || !map.is_block_line(row)
-            || end <= DisplayPoint::new(row, 0).to_point(map)
-        {
+    /// SUZURI: Both ends of a drawing map to its top. A selection that ends
+    /// inside it takes it all. One starting at its very end takes none of it.
+    fn go_over_block(at: &mut DisplayPoint, point: Point, bias: Bias, map: &DisplaySnapshot) {
+        let row = at.row();
+        if at.column() > 0 || !map.is_block_line(row) {
             return;
         }
-        let block = map.blocks_in_range(row..row.next_row()).next();
-        if let Some((start, block)) = block
+        let edge = map.display_point_to_point(*at, bias);
+        if point < edge || (point == edge && bias == Bias::Left) {
+            return;
+        }
+        if let Some((start, block)) = map.blocks_in_range(row..row.next_row()).next()
             && block.is_replacement()
         {
-            self.range.end = DisplayPoint::new(DisplayRow(start.0 + block.height()), 0);
+            *at = DisplayPoint::new(DisplayRow(start.0 + block.height()), 0);
         }
     }
 }
@@ -1044,7 +1044,7 @@ impl EditorElement {
                                     && set.start.cmp(&set.end, snapshot.buffer_snapshot()).is_eq()
                             });
                     }
-                    let end = selection.end;
+                    let (start, end) = (selection.start, selection.end);
                     let mut layout = SelectionLayout::new(
                         selection,
                         editor.selections.line_mode(),
@@ -1060,7 +1060,21 @@ impl EditorElement {
                         if is_cursor {
                             layout.range = layout.head..layout.head;
                         } else {
-                            layout.go_over_last_block(end, &snapshot.display_snapshot);
+                            let map = &snapshot.display_snapshot;
+                            if page && !editor.selections.line_mode() {
+                                SelectionLayout::go_over_block(
+                                    &mut layout.range.start,
+                                    start,
+                                    Bias::Right,
+                                    map,
+                                );
+                            }
+                            SelectionLayout::go_over_block(
+                                &mut layout.range.end,
+                                end,
+                                Bias::Left,
+                                map,
+                            );
                         }
                     }
                     if is_newest {

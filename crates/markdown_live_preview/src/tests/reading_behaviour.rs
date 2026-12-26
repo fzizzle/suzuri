@@ -2059,3 +2059,23 @@ async fn test_two_selections_meet_at_a_formula(cx: &mut TestAppContext) {
         "{copy:?}"
     );
 }
+
+#[gpui::test]
+async fn test_a_selection_starting_after_a_drawing_leaves_it_alone(cx: &mut TestAppContext) {
+    let source = "first\n\n$$\nM = F L\n$$\n\nlast";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    for reversed in [false, true] {
+        let start = Point::new(4, 2);
+        let end = Point::new(6, 4);
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+                s.select_ranges([if reversed { end..start } else { start..end }]);
+            });
+        });
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault).as_deref(), Some("\n\nlast"));
+        assert!(!is_marked(drawn, &mut vault));
+    }
+}
