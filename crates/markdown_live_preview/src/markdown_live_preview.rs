@@ -10362,8 +10362,11 @@ fn render_image_block(
                             addon.selected_image = Some(range);
                         }
                         let project = editor.project().cloned();
+                        let ways_on = note_menu::WaysOn::new(editor, cx);
                         let menu = image_context_menu(
                             cx.weak_entity(),
+                            editor.focus_handle(cx),
+                            ways_on,
                             menu_range.clone(),
                             image_path,
                             project,
@@ -13328,6 +13331,8 @@ fn local_image_path(destination: &str, base_directory: Option<&Path>) -> Option<
 /// line of the note, which shows the same image where it is pasted.
 fn image_context_menu(
     editor: WeakEntity<Editor>,
+    focus_handle: gpui::FocusHandle,
+    ways_on: note_menu::WaysOn,
     range: Range<Anchor>,
     image_path: Option<PathBuf>,
     project: Option<Entity<Project>>,
@@ -13336,30 +13341,33 @@ fn image_context_menu(
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, |menu, _, _| {
         let reveal_path = image_path.clone();
-        menu.entry("Copy", None, move |_, cx| {
-            let source = editor.read_with(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                snapshot.text_for_range(range.clone()).collect::<String>()
-            });
-            if let Some(source) = source.log_err() {
-                cx.write_to_clipboard(ClipboardItem::new_string(source));
-            }
-        })
-        .item(
-            ContextMenuEntry::new("Show in Folder")
-                .disabled(image_path.is_none())
-                .handler(move |_, cx| {
-                    let Some(path) = reveal_path.as_deref() else {
-                        return;
-                    };
-                    match project.as_ref() {
-                        Some(project) => {
-                            project.update(cx, |project, cx| project.reveal_path(path, cx))
+        let menu = menu.context(focus_handle);
+        let menu = menu
+            .entry("Copy", None, move |_, cx| {
+                let source = editor.read_with(cx, |editor, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    snapshot.text_for_range(range.clone()).collect::<String>()
+                });
+                if let Some(source) = source.log_err() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(source));
+                }
+            })
+            .item(
+                ContextMenuEntry::new("Show in Folder")
+                    .disabled(image_path.is_none())
+                    .handler(move |_, cx| {
+                        let Some(path) = reveal_path.as_deref() else {
+                            return;
+                        };
+                        match project.as_ref() {
+                            Some(project) => {
+                                project.update(cx, |project, cx| project.reveal_path(path, cx))
+                            }
+                            None => cx.reveal_path(path),
                         }
-                        None => cx.reveal_path(path),
-                    }
-                }),
-        )
+                    }),
+            );
+        ways_on.lines(menu)
     })
 }
 

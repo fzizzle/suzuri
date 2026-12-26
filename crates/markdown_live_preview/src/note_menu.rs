@@ -239,8 +239,9 @@ fn act_on(
     }
 }
 
-/// The last lines of the menu, which are about the note as a whole.
-struct WaysOn {
+/// The last lines of the menu, which are about the note as a whole. Everything in a note that has a
+/// menu of its own ends it with them too.
+pub(crate) struct WaysOn {
     can_undo: bool,
     can_redo: bool,
     is_read: bool,
@@ -253,7 +254,7 @@ struct WaysOn {
 
 impl WaysOn {
     /// For the menu of `editor`, which can also be the text of a callout.
-    fn new(editor: &Editor, cx: &Context<Editor>) -> Self {
+    pub(crate) fn new(editor: &Editor, cx: &Context<Editor>) -> Self {
         let is_read = reading::is_reading(editor);
         // The editor itself is being changed, so only the one around it can be asked.
         let around = editor
