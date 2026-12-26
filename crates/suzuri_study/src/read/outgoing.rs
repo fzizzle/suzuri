@@ -196,8 +196,10 @@ fn omissions(
             at += length;
             continue;
         }
+        // A formula that the study index does not have is one all the same.
+        let is_tex = |word: &str| is_open && looks_like_tex(word) && paragraph(rest).contains('$');
         if begins_word(text, at)
-            && let Some(length) = length_of_address(rest)
+            && let Some(length) = length_of_address(rest).filter(|length| !is_tex(&rest[..*length]))
         {
             changes.push((at..at + length, String::new()));
             at += length;
@@ -308,7 +310,13 @@ fn omit_code(text: &str, range: Range<usize>, links: Links, changes: &mut Vec<Ch
         let length = if is_diagram && rest.starts_with("%%") {
             rest.find('\n').or(Some(rest.len()))
         } else if at == range.start || begins_word(text, at) {
-            length_of_address(rest)
+            length_of_address(rest).or_else(|| {
+                let start = code[..at - range.start]
+                    .rfind('\n')
+                    .map_or(0, |end| end + 1);
+                let line = code[start..].lines().next().unwrap_or("");
+                takes_files(line).then(|| length_of_folder(rest))?
+            })
         } else {
             None
         };
@@ -374,9 +382,7 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
             }
             Some(line.len())
         } else if at == range.start || begins_word(text, at) {
-            // As in "f:\mathbb{R}", which is no drive.
-            length_of_address(rest)
-                .filter(|_| in_words || !rest[ch.len_utf8()..].starts_with(":\\"))
+            length_of_address(rest).filter(|length| in_words || !looks_like_tex(&rest[..*length]))
         } else {
             None
         };
@@ -531,43 +537,136 @@ fn holds_words(command: &str) -> bool {
 }
 
 /// Whether an address could begin here. A slash behind a word or a bracket means "over", as in
-/// `\text{J}/kg/K`.
+/// `\text{J}/kg/K`, but for a folder that every computer has.
 fn begins_word(text: &str, at: usize) -> bool {
     let before = &text[..at];
-    if !text[at..].starts_with('/') {
-        return !before.ends_with(char::is_alphanumeric);
+    let rest = &text[at..];
+    if rest.starts_with('/') {
+        let before = before.trim_end_matches(['*', '_', '~']);
+        return !before.ends_with(char::is_alphanumeric)
+            && (!before.ends_with([')', ']', '}', '$']) || is_in_known_folder(rest));
     }
-    let before = before.trim_end_matches(['*', '_', '~']);
-    !before.ends_with(|c: char| c.is_alphanumeric() || ")]}$".contains(c))
+    // As in "f(x).real".
+    let goes_on = rest.starts_with('.') && before.ends_with([')', ']', '}']);
+    !before.ends_with(char::is_alphanumeric) && !goes_on
+}
+
+/// `/home/a` is no unit.
+fn is_in_known_folder(path: &str) -> bool {
+    let mut parts = path.strip_prefix('/').unwrap_or("").split('/');
+    let is_known = parts.next().is_some_and(|folder| {
+        matches!(
+            folder,
+            "home" | "Users" | "Volumes" | "srv" | "mnt" | "etc" | "usr" | "tmp"
+        )
+    });
+    is_known && parts.next().is_some_and(begins_name)
+}
+
+fn begins_name(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_alphanumeric() || c == '.')
 }
 
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
-/// `/srv/a.pdf` or `C:\a.pdf`. What ends the sentence is not part of it.
+/// `/srv/a.pdf`, `C:\a.pdf` or `\\server\a`. What ends the sentence is not part of it.
 fn length_of_address(rest: &str) -> Option<usize> {
     let first = rest.chars().next()?;
-    if !first.is_alphanumeric() && !matches!(first, '/' | '~' | '.' | '_' | '$') {
+    if !first.is_alphanumeric() && !matches!(first, '/' | '\\' | '~' | '.' | '_' | '$') {
         return None;
     }
     let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
     let word = &rest[..end.unwrap_or(rest.len())];
     let word = word.split('}').next().unwrap_or(word);
     let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
-    let has_name = |after: &str| after.starts_with(|c: char| c.is_alphanumeric() || c == '.');
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
         || scheme.is_some_and(|end| word[end..].starts_with("://"))
-        || word.strip_prefix("www.").is_some_and(has_name)
-        || word.strip_prefix("~/").is_some_and(has_name)
-        || word.strip_prefix("$HOME/").is_some_and(has_name)
+        || word.strip_prefix("www.").is_some_and(begins_name)
+        || word.strip_prefix("~/").is_some_and(begins_name)
+        || word.strip_prefix("$HOME/").is_some_and(begins_name)
+        || is_in_known_folder(word)
         // One slash alone may be meant as "over", and so may two before units.
         || word.strip_prefix('/').is_some_and(|path| {
-            path.split_once('/').is_some_and(|(folder, name)| has_name(folder) && has_name(name))
-                && path.split('/').any(|part| {
-                    part.contains('.') || part.chars().filter(|c| c.is_alphabetic()).count() > 3
-                })
+            path.split_once('/')
+                .is_some_and(|(folder, name)| begins_name(folder) && begins_name(name))
+                && path.split('/').any(|part| part.contains('.') || letters(part) > 3)
         })
-        || (first.is_ascii_alphabetic() && word[1..].strip_prefix(":\\").is_some_and(has_name));
+        || is_on_windows(word)
+        // "mass/length/" can go on in the next line.
+        || is_folder(word) && !(word.ends_with('/') && rest[word.len()..].starts_with('\n'));
     (is_address || is_file(word)).then_some(word.len())
+}
+
+/// In a formula "f:\mathbb{R}" is no drive, "\\ab\beta" no server, and a last slash goes on.
+fn looks_like_tex(word: &str) -> bool {
+    is_on_windows(word) || (is_folder(word) && word.ends_with('/'))
+}
+
+fn letters(word: &str) -> usize {
+    word.chars().filter(|c| c.is_alphabetic()).count()
+}
+
+/// `C:\a` or `\\server\a`. Code has each of these strokes twice.
+fn is_on_windows(word: &str) -> bool {
+    let Some(server) = word.strip_prefix("\\\\") else {
+        let mut chars = word.chars();
+        let has_drive = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+        let after = chars.as_str().strip_prefix(":\\");
+        let after = after.map(|after| after.strip_prefix('\\').unwrap_or(after));
+        return has_drive && after.is_some_and(begins_name);
+    };
+    let (server, stroke) = match server.strip_prefix("\\\\") {
+        Some(server) => (server, "\\\\"),
+        None => (server, "\\"),
+    };
+    server.split_once(stroke).is_some_and(|(server, folder)| {
+        let is_name = server
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        is_name && letters(server) > 1 && begins_name(folder)
+    })
+}
+
+/// `notes/a/` or `.config/a`. Without the last slash it could be "mass/length".
+fn is_folder(word: &str) -> bool {
+    let parts = word.trim_end_matches('/').split('/').collect::<Vec<_>>();
+    let is_marked = word.ends_with('/')
+        || word.strip_prefix('.').is_some_and(|name| {
+            name.starts_with(char::is_alphabetic) && parts.iter().all(|part| letters(part) > 0)
+        });
+    parts.len() > 1
+        && is_marked
+        && parts.iter().all(|part| begins_name(part))
+        && parts.iter().any(|part| letters(part) > 3)
+}
+
+/// Whether this line of code is a command that takes files. A slash in it then means a folder.
+fn takes_files(line: &str) -> bool {
+    let line = line.trim_start_matches([' ', '\t', '>', '`', '$']);
+    let command = line.split(' ').next().unwrap_or(line);
+    command.len() < line.len()
+        && matches!(
+            command,
+            "cd" | "ls"
+                | "mkdir"
+                | "rmdir"
+                | "rm"
+                | "cp"
+                | "mv"
+                | "cat"
+                | "touch"
+                | "open"
+                | "source"
+                | "python"
+                | "python3"
+        )
+}
+
+/// A word of such a command that has a folder in it.
+fn length_of_folder(rest: &str) -> Option<usize> {
+    let end = rest.find(|c: char| c.is_whitespace() || "<>\"'`|;&()".contains(c));
+    let word = &rest[..end.unwrap_or(rest.len())];
+    (begins_name(word) && word.contains('/')).then_some(word.len())
 }
 
 fn is_file(word: &str) -> bool {
@@ -576,40 +675,11 @@ fn is_file(word: &str) -> bool {
         return false;
     };
     let suffix = suffix.to_ascii_lowercase();
-    // The name of a program alone, as in "run it with Node.js", is a word.
-    let is_program = matches!(
-        suffix.as_str(),
-        "py" | "ipynb"
-            | "rs"
-            | "c"
-            | "h"
-            | "cpp"
-            | "java"
-            | "js"
-            | "ts"
-            | "m"
-            | "r"
-            | "sh"
-            | "yaml"
-            | "yml"
-            | "toml"
-            | "css"
-            | "bib"
-            | "canvas"
-            | "zip"
-            | "mp3"
-            | "m4a"
-            | "wav"
-            | "mp4"
-            | "mov"
-            | "doc"
-            | "ppt"
-            | "pptx"
-            | "xls"
-    );
-    let folders = file.split('/').rev().skip(1);
-    if is_program && folders.into_iter().any(|folder| folder.len() > 2) {
-        return true;
+    // Alone it could be a word, as "Node.js", or a part of something in code, as "a.c".
+    let needs_folder = matches!(suffix.as_str(), "c" | "h" | "js" | "ts" | "m" | "r" | "doc");
+    let has_folder = || file.split('/').rev().skip(1).any(|folder| folder.len() > 2);
+    if needs_folder {
+        return has_folder();
     }
     matches!(
         suffix.as_str(),
@@ -628,7 +698,28 @@ fn is_file(word: &str) -> bool {
             | "json"
             | "html"
             | "docx"
+            | "xls"
             | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "bib"
+            | "canvas"
+            | "zip"
+            | "mp3"
+            | "m4a"
+            | "wav"
+            | "mp4"
+            | "mov"
+            | "py"
+            | "ipynb"
+            | "rs"
+            | "cpp"
+            | "java"
+            | "sh"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "css"
     )
 }
 
@@ -898,5 +989,46 @@ After. %%secret%%";
             }
         }
         assert_eq!(for_talk(notes[notes.len() - 1]), "a\n\n\n\nb");
+    }
+
+    #[test]
+    fn every_kind_of_path_stays_here() {
+        let mut lines = vec![
+            r"It lies at \\server\secret\plan and is large.",
+            r"`\\server\secret`",
+            // As a program writes it.
+            "```python\nopen(\"\\\\\\\\server\\\\secret\")\nopen(\"C:\\\\Users\\\\secret\")\n```",
+            "The table (see)/srv/secret/a is old.",
+            "The table [1]/home/secret is old.",
+            "The table (see)/a/secret.md is old.",
+            "$x$/home/secret",
+            "Look in src/secret/ for it.",
+            "Look in .config/secret for it.",
+            "`cd notes/secret`",
+            "```sh\n$ mkdir -p notes/secret\ncp notes/secret other/secret && ls a/secret\n```",
+            "Run secret.py, `python secret.ipynb` and secret.zip.",
+        ];
+        lines.retain(|line| for_talk(line).contains("secret") || asked(line).contains("secret"));
+        assert_eq!(lines, Vec::<&str>::new());
+        assert_eq!(for_talk("It is in /srv/b/c now."), "It is in  now.");
+    }
+
+    #[test]
+    fn what_only_looks_like_a_path_or_a_mail_address_goes() {
+        let mut lines = vec![
+            "3 m/s, 4 kN/m, 5 J/kg/K, 6 W/m²/K, 7 N/mm², 1/2/3 and 24/12/2025.",
+            "It is and/or, yes/no/maybe, mass/length/time, (force)/area/time or [a]/length/time.",
+            r"$\text{J}/kg/K$, $(x)/usr$, $f:\mathbb{R}\to\R$ and $\frac{a}{b}/length/time$.",
+            r"$\begin{matrix} 1 \\ab\beta \\ length/time/ 2 \end{matrix}$",
+            "A $x\n\\\\ab\\cdot c$ end.",
+            "`a/b/c`, `r = force/area`, `f(x).real/two`, `x \\ y`, `[1](x)`",
+            r#"`re.match(r"\\d\\w", s)`, `A@B.T`, `W@h.size`, `xs@ys.mean()` and `@app.route`"#,
+            "```matlab\ny = A\\b; % half\nz = mass/length/time;\ncat(a/b)\n```",
+            "It is made with Node.js, e.g. U.S. steel, i.e. S235, at 5 o'clock.",
+            "| km/h | m/s |\n| ---- | --- |\n| 3,6  | 1   |",
+            "It is $T/tmp/h$, or x/tmp/y, in kg/mol/ s, or mass/length/\ntime.",
+        ];
+        lines.retain(|line| for_talk(line) != *line || asked(line) != *line);
+        assert_eq!(lines, Vec::<&str>::new());
     }
 }
