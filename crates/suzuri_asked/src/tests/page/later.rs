@@ -285,3 +285,89 @@ async fn removed_line_gets_an_explanation(cx: &mut TestAppContext) {
     }));
     assert_eq!(claude.count(), 1);
 }
+
+#[gpui::test]
+async fn a_quote_covered_in_another_view(cx: &mut TestAppContext) {
+    for away in [true, false] {
+        let text = NOTE.replace(
+            "Now $b$ and $P$ stay.",
+            "Further down.\n\nThe copper gate swings through a quarter turn.",
+        );
+        let mut desk = Desk::open(cx, &text).await;
+        let claude = StandIn::new(&mut desk);
+        desk.ask_the_unsaid();
+        let (_, reply) = claude.waiting();
+        if away {
+            palette(&mut desk);
+        }
+        let note = desk.note.clone();
+        let other = desk.cx.update(|window, cx| {
+            let buffer = note
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .expect("the same note");
+            gpui::AppContext::new(cx, |cx| Editor::for_buffer(buffer, None, window, cx))
+        });
+        desk.draw();
+        desk.cx.update(|window, cx| {
+            other.update(cx, |other, cx| {
+                let text = other.buffer().read(cx).snapshot(cx);
+                let at = text.text().find("Further down.").expect("the answer");
+                markdown_live_preview::lay_sheet(
+                    other,
+                    text.anchor_before(multi_buffer::MultiBufferOffset(at)),
+                    window,
+                    cx,
+                );
+                assert!(covered_from(other, cx).is_some());
+            });
+        });
+        let answer = "The copper gate swings through a quarter turn.";
+        reply.send(says("swing", answer)).expect("still wanted");
+        if away {
+            desk.keys("escape");
+        }
+        desk.wait(Duration::from_secs(1));
+        assert!(!desk.is_shown("asked-answer"));
+        other.update_in(desk.cx, |other, window, cx| {
+            markdown_live_preview::lift_sheet(other, window, cx);
+        });
+        desk.wait(Duration::from_secs(1));
+        assert_eq!(desk.stage(), agent("swing", answer));
+        assert_eq!(claude.count(), 1);
+    }
+}
+
+#[gpui::test]
+async fn the_question_stays_with_its_open_buffer(cx: &mut TestAppContext) {
+    for moved in [true, false] {
+        let mut desk = Desk::open(cx, NOTE).await;
+        let claude = StandIn::new(&mut desk);
+        desk.ask_the_unsaid();
+        let (_, reply) = claude.waiting();
+        palette(&mut desk);
+        let path = Path::new(path!("/notes/Swing.md"));
+        if moved {
+            desk.fs
+                .rename(path, Path::new(path!("/notes/Gate.md")), Default::default())
+                .await
+                .expect("move");
+        } else {
+            desk.fs
+                .remove_file(path, Default::default())
+                .await
+                .expect("remove");
+        }
+        desk.draw();
+        assert_eq!(desk.text(), NOTE);
+        reply
+            .send(says("swing", "How fast it swings."))
+            .expect("still wanted");
+        desk.keys("escape");
+        desk.wait(Duration::from_secs(1));
+        assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
+        assert_eq!(claude.count(), 1);
+    }
+}

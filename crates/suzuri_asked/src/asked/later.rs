@@ -116,10 +116,7 @@ impl NoteAsked {
         }
         // A sheet can have been laid over its line.
         let covered = self.covered(cx);
-        let is_free = |later: &mut Later| {
-            let at = later.question.at();
-            at.is_some_and(|at| !later.question.is_covered(at, &covered))
-        };
+        let is_free = |later: &mut Later| later.question.may_return(&covered);
         let Some(Later {
             mut question,
             reply,
@@ -148,6 +145,16 @@ impl NoteAsked {
 }
 
 impl Question {
+    /// A sheet in either view may now cover the answer, even with its sign still visible.
+    pub(super) fn may_return(&self, covered: &[Range<usize>]) -> bool {
+        self.at().is_some_and(|at| !self.is_covered(at, covered))
+            && covered.iter().all(|range| {
+                self.covered_at_send
+                    .iter()
+                    .any(|old| old.start <= range.start && range.end <= old.end)
+            })
+    }
+
     fn is_in_sight(&self, page: &TextOverlayContext, editor: &Entity<Editor>, cx: &App) -> bool {
         let seen = markdown_live_preview::page_in_sight(editor, cx).unwrap_or(page.text_bounds);
         let line = self.line.as_ref();

@@ -380,6 +380,8 @@ pub(crate) struct Question {
     pub(crate) is_stale: bool,
     /// Asks the agent for as long as it is here.
     agent: Option<Task<()>>,
+    /// A reply may use anything that was in sight when the reader asked.
+    covered_at_send: Vec<Range<usize>>,
     /// Which question to the agent it waits for.
     number: usize,
 }
@@ -738,6 +740,7 @@ impl NoteAsked {
             offered_claude: false,
             is_stale: false,
             agent: None,
+            covered_at_send: Vec::new(),
             number: 0,
         });
         self.take_keys(window, cx);
@@ -1224,6 +1227,7 @@ impl NoteAsked {
         self.number += 1;
         let number = self.number;
         question.number = number;
+        question.covered_at_send = covered;
         // A closed tab can outlive its place in a pane, for instance in the history.
         let id = editor.entity_id();
         let removed = editor.read(cx).workspace().map(|workspace| {
@@ -1282,7 +1286,12 @@ impl NoteAsked {
         if !waits {
             return;
         }
-        if self.is_kept_from_view(cx) {
+        if self.is_kept_from_view(cx)
+            || self
+                .question
+                .as_ref()
+                .is_some_and(|question| !question.may_return(&self.covered(cx)))
+        {
             self.put_off(window, cx);
             if let Some(later) = &mut self.later {
                 later.take_reply(number, reply);
