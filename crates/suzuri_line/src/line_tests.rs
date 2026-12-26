@@ -2115,3 +2115,44 @@ fn test_what_belongs_to_a_hint() {
         assert_eq!(pieces(foot), [piece(&foot.replace("**", ""), None)]);
     }
 }
+
+#[gpui::test]
+async fn ask_me_later_follows_the_chosen_row_when_the_line_closes(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with(cx, |cx| cx.set_global(db::AppDatabase::test_new())).await;
+    cx.simulate_resize(gpui::size(px(1280.), px(900.)));
+    let path = path!("/course/Plate.md");
+    let text = format!(
+        "---\ntitle: A plate\nmetal: tin\nthickness: thin\n---\n\n# A plate\n\n{}\n\nThe plate is resting on a scale at $x = 0$.\n\n{}",
+        "A little more about the material.\n\n".repeat(8),
+        "Another piece.\n\n".repeat(20)
+    );
+    desk.file_system
+        .insert_file(Path::new(path), text.into_bytes())
+        .await;
+    let note = open_at(&desk, path, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(300, cx);
+    choose_text(&note, "The plate is resting", cx);
+    let row = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let chosen = chosen_row(note.read(cx)).expect("chosen");
+            markdown_live_preview::bounds_of(&note, chosen, cx).expect("row on the page")
+        })
+    };
+    let before = row(cx);
+    open_line(cx);
+    cx.simulate_input("ask me later");
+    wait(400, cx);
+    press("enter", cx);
+    wait(500, cx);
+    let field = cx.debug_bounds("mdlp-question-box").expect("question");
+    let after = row(cx);
+    assert!(
+        field.top() >= after.bottom() - px(1.) && field.top() <= after.bottom() + px(12.),
+        "before {before:?}, after {after:?}, box {field:?}"
+    );
+    cx.simulate_input("What does the scale read?");
+    press("enter", cx);
+    let kept = cx.debug_bounds("mdlp-question-kept").expect("saved");
+    assert!(kept.intersects(&field), "{kept:?} away from {field:?}");
+}

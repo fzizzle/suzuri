@@ -1149,3 +1149,44 @@ async fn an_edit_in_another_view_keeps_both_exercises_covered(cx: &mut TestAppCo
         assert!(kept.contains(answer), "{answer} is visible: {kept}");
     }
 }
+
+#[gpui::test]
+async fn the_offer_to_print_leaves_the_new_page_clear(cx: &mut TestAppContext) {
+    use workspace::{Toast, notifications::NotificationId};
+    let text = ROD.replace("# A copper rod", "# A copper rod\n\n## Question 1");
+    let (desk, cx) = Desk::read(&text, cx).await;
+    let workspace = desk
+        .note
+        .read_with(cx, |editor, _| editor.workspace().expect("workspace"));
+    let offer = NotificationId::unique::<crate::print::SheetToast>();
+    let other = NotificationId::Named("some other work".into());
+    workspace.update(cx, |workspace, cx| {
+        workspace.show_toast(Toast::new(other.clone(), "Other work"), cx)
+    });
+    for page in ["sheet", "stand", "exam"] {
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_toast(Toast::new(offer.clone(), "Install the printer?"), cx)
+        });
+        draw(cx);
+        assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&offer)));
+        match page {
+            "sheet" => cx.dispatch_action(markdown_live_preview::ToggleSheet),
+            "stand" => cx.dispatch_action(suzuri_stand::TheStand),
+            _ => cx.dispatch_action(suzuri_clock::AnExam),
+        }
+        draw(cx);
+        let id = match page {
+            "sheet" => "sheet-lift",
+            "stand" => "stand",
+            _ => "exam-begin",
+        };
+        assert!(cx.debug_bounds(id).is_some(), "{page} opens");
+        assert!(
+            !workspace.read_with(cx, |workspace, _| workspace.has_notification(&offer)),
+            "{page}"
+        );
+        assert!(workspace.read_with(cx, |workspace, _| workspace.has_notification(&other)));
+        tap("escape", cx);
+        draw(cx);
+    }
+}

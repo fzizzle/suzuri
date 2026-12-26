@@ -23,7 +23,7 @@ pub struct SheetsFolder(pub PathBuf);
 
 impl Global for SheetsFolder {}
 
-pub(crate) struct SheetToast;
+pub(crate) use markdown_live_preview::SheetToast;
 
 /// What of a note is to be printed.
 struct Wanted {

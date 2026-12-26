@@ -1776,3 +1776,27 @@ async fn the_stand_says_when_the_next_click_will_close_it(cx: &mut TestAppContex
     click_words("stand-finish", cx);
     assert!(!is_open(cx));
 }
+
+#[gpui::test]
+async fn the_sheet_still_says_how_to_lift_it_after_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    resize(1280., 900., cx);
+    let note = desk.read("Rod.md", cx).await;
+    choose_text(&note, r"\sigma = \frac{F}{S}", cx);
+    key("f7 down", cx);
+    let edge = covered(&note, cx);
+    assert!(edge.is_some() && cx.debug_bounds("sheet-lift").is_some());
+    open_stand(cx);
+    assert!(is_open(cx));
+    click_words("stand-close", cx);
+    assert_eq!(covered(&note, cx), edge);
+    let lift = cx
+        .debug_bounds("sheet-lift")
+        .expect("the sheet still lies here");
+    assert!(
+        lift.bottom() <= px(900.) && lift.top() >= px(0.),
+        "{lift:?}"
+    );
+    click_words("sheet-lift", cx);
+    assert!(covered(&note, cx).is_none());
+}
