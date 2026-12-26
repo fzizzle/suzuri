@@ -1118,6 +1118,27 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_different_end_keeps_the_end_already_in_the_note(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for typed in ["\\end", "\\endless", "\\end{cases}"] {
+            rows_after("a &= 1ˇ", &format!("\n{typed}"), &mut cx);
+            assert!(cx.buffer_text().ends_with("\n\\end{aligned}\n$$\n"));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_matching_end_does_not_consume_blank_lines_or_quotes(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        cx.set_state("\\begin{aligned}\na &= 1ˇ\n\n> \\end{aligned}\n");
+        write("\n\\end{aligned}", &mut cx);
+        assert!(
+            cx.buffer_text().ends_with("\n\n> \\end{aligned}\n"),
+            "{}",
+            cx.buffer_text()
+        );
+    }
+
+    #[gpui::test]
     async fn a_second_enter_keeps_a_break_already_in_the_note(cx: &mut gpui::TestAppContext) {
         let mut cx = markdown_editor(cx).await;
         assert_eq!(rows_after("a &= 1 \\\\ˇ", "\n\n", &mut cx), "a &= 1 \\\\\n");

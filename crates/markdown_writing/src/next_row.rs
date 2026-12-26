@@ -292,7 +292,7 @@ impl NextRow {
         let line_break = end..end + line_break.map_or(0, str::len);
 
         let mut gone = Vec::new();
-        match gives_way(&row, is_aligned) {
+        match gives_way(&row, is_aligned, &self.end_of_rows) {
             GivesWay::Nothing => {}
             GivesWay::Relation if is_aligned && !signs.is_empty() => {
                 gone.push(signs.start + "&".len()..own_start)
@@ -307,15 +307,13 @@ impl NextRow {
                     gone.push(start..start + LINE_BREAK.len());
                 }
                 gone.push(signs);
-                // One stands there already when the formula was whole before.
-                let space = snapshot
-                    .chars_at(MultiBufferOffset(line_break.end))
-                    .take_while(|character| *character == '\n' || is_prefix_character(*character))
-                    .map(char::len_utf8)
-                    .sum::<usize>();
-                let below = line_break.end + space;
-                if snapshot.contains_str_at(MultiBufferOffset(below), &self.end_of_rows) {
-                    gone.push(line_break.start..below + self.end_of_rows.len());
+                // Only a complete, matching end on the very next line.
+                // A blank line or another quote belongs to the reader.
+                let prefix = self.above.strip_prefix(LINE_BREAK).unwrap_or(&self.above);
+                let next_line = format!("{prefix}{}", self.end_of_rows);
+                let at = MultiBufferOffset(line_break.end);
+                if snapshot.contains_str_at(at, &next_line) {
+                    gone.push(line_break.start..line_break.end + next_line.len());
                 } else {
                     gone.push(line_break.clone());
                 }
@@ -364,14 +362,14 @@ impl NextRow {
 
 /// `row` is what is written behind the signs that Enter wrote. While a command is still being
 /// typed it can become another one, and nothing goes.
-fn gives_way(row: &str, is_aligned: bool) -> GivesWay {
+fn gives_way(row: &str, is_aligned: bool, end_of_rows: &str) -> GivesWay {
     let row = row.trim_start();
     let Some(first) = next_token(row) else {
         return GivesWay::Nothing;
     };
     let is_finished = |token: &str, rest: &str| token.len() == 1 || !rest.is_empty();
     let rest = &row[first.len()..];
-    if first == "\\end" {
+    if row.trim_end() == end_of_rows {
         return GivesWay::Row;
     }
     if first == "&" {
