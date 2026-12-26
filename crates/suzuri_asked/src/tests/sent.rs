@@ -333,3 +333,15 @@ fn outgoing_tex_leaves_out_comments_and_paths() {
     let sent = asked(note, "x =", &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
+
+#[test]
+fn outgoing_sign_does_not_repeat_a_private_fragment() {
+    let reading = Reading::new("$x$".into(), None);
+    let sent = question(
+        &reading,
+        Some(r"x \text{/srv/secret/a} % secret".into()),
+        1,
+        &[],
+    );
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}

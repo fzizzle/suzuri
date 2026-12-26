@@ -32,7 +32,13 @@ pub(crate) fn question(
     let changes = changes(reading, covered);
     AgentQuestion {
         about: match sign {
-            Some(tex) => About::Sign { tex },
+            Some(tex) => {
+                let mut changes = Vec::new();
+                omit_tex(&tex, 0..tex.len(), &mut changes);
+                About::Sign {
+                    tex: written(&tex, &changes, 0..tex.len()),
+                }
+            }
             None => About::Row,
         },
         row: row(reading, &changes, at),
