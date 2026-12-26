@@ -1763,3 +1763,336 @@ async fn test_a_key_that_goes_on_never_turns_back(cx: &mut TestAppContext) {
         press(&mut vault, "f7");
     }
 }
+
+const COVERED_FORMULA: &str = "Before\n\n$$\n\\begin{aligned}\na &= b \\\\\n&= secret_1 \\\\\n&= secret_2\n\\end{aligned}\n$$\n\nAfter\n";
+
+#[gpui::test]
+async fn test_copy_stops_at_the_first_covered_row(cx: &mut TestAppContext) {
+    let source = COVERED_FORMULA;
+    for reading in [true, false] {
+        let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+        if reading {
+            switch(&mut vault);
+        }
+        press(&mut vault, "f7 down");
+        let covered = |vault: &mut Vault| {
+            active(vault).update(vault.cx, |editor, cx| {
+                crate::sheet::covered_from(editor, cx)
+            })
+        };
+        assert_eq!(covered(&mut vault), Some(Point::new(5, 0)));
+        vault.cx.dispatch_action(editor::actions::SelectAll);
+        frames(&mut vault);
+        assert_eq!(covered(&mut vault), Some(Point::new(5, 0)));
+        let copy = copied(&mut vault).expect("a copy");
+        assert!(
+            copy.contains("a &= b") && !copy.contains("secret") && !copy.contains("After"),
+            "reading {reading}: {copy:?}"
+        );
+        assert_eq!(covered(&mut vault), Some(Point::new(5, 0)));
+    }
+}
+
+#[gpui::test]
+async fn test_a_drag_into_a_half_covered_formula(cx: &mut TestAppContext) {
+    let source = COVERED_FORMULA;
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    press(&mut vault, "f7 down");
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    let from = gpui::point(
+        px(left(&mut vault) + 1.),
+        px(y_of(&mut vault, "Before") + 8.),
+    );
+    vault
+        .cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_move(drawn.center(), MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    for held in [true, false] {
+        if !held {
+            vault
+                .cx
+                .simulate_mouse_up(drawn.center(), MouseButton::Left, Modifiers::none());
+            frames(&mut vault);
+        }
+        let copy = copied(&mut vault).expect("a copy");
+        assert!(
+            copy.contains("a &= b") && !copy.contains("secret") && !copy.contains("After"),
+            "held {held}: {copy:?}"
+        );
+        assert_eq!(
+            active(&mut vault).update(vault.cx, |editor, cx| crate::sheet::covered_from(
+                editor, cx
+            )),
+            Some(Point::new(5, 0))
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_copying_lines_stops_at_the_first_covered_row(cx: &mut TestAppContext) {
+    let source = COVERED_FORMULA;
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    press(&mut vault, "f7 down");
+    active(&mut vault).update(vault.cx, |editor, _| editor.selections.set_line_mode(true));
+    vault.cx.dispatch_action(editor::actions::SelectAll);
+    frames(&mut vault);
+    let copy = copied(&mut vault).expect("a copy");
+    assert!(
+        copy.contains("a &= b") && !copy.contains("secret") && !copy.contains("After"),
+        "{copy:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_drag_past_the_sheet_copies_only_what_shows(cx: &mut TestAppContext) {
+    let source = "First line\n\nA hidden answer\n\nMore words\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    press(&mut vault, "f7");
+    let from = gpui::point(
+        px(left(&mut vault) + 1.),
+        px(y_of(&mut vault, "First") + 8.),
+    );
+    let to = gpui::point(from.x + px(300.), from.y + px(120.));
+    vault
+        .cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    assert!(active(&mut vault).read_with(vault.cx, |e, _| e.selections.pending_anchor().is_some()));
+    assert_eq!(
+        copied(&mut vault).as_deref().map(str::trim),
+        Some("First line")
+    );
+    vault
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    assert_eq!(
+        copied(&mut vault).as_deref().map(str::trim),
+        Some("First line")
+    );
+}
+
+#[gpui::test]
+async fn test_a_cursor_does_not_add_its_line_to_a_copy(cx: &mut TestAppContext) {
+    let source = "top\n\nfirst line\n\n$$\nF = ma\n$$\n\nlast\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([
+                Point::new(2, 5)..Point::new(2, 0),
+                Point::new(5, 1)..Point::new(5, 1),
+            ]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(!is_marked(drawn, &mut vault));
+    assert_eq!(copied(&mut vault).as_deref(), Some("first"));
+}
+
+#[gpui::test]
+async fn test_a_cursor_in_code_still_copies_its_line(cx: &mut TestAppContext) {
+    let source = "fn square(x: i32) -> i32 {\n    x * x\n}\n";
+    let mut vault = read(cx, &[("sample.rs", source)], "sample.rs").await;
+    put_cursor(&mut vault, 1);
+    assert!(!active(&mut vault).read_with(vault.cx, |e, _| e.is_page() || is_reading(e)));
+    assert_eq!(copied(&mut vault).as_deref(), Some("    x * x\n"));
+}
+
+#[gpui::test]
+async fn test_line_mode_copies_the_painted_line(cx: &mut TestAppContext) {
+    let source = "top\n\nFirst **bold** line.\n\n$$\nF = ma\n$$\n\nlast\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.selections.set_line_mode(true);
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([Point::new(2, 0)..Point::new(2, 11)]);
+        });
+    });
+    frames(&mut vault);
+    assert_eq!(
+        copied(&mut vault).as_deref(),
+        Some("First **bold** line.\n")
+    );
+}
+
+#[gpui::test]
+async fn test_line_mode_paints_and_copies_a_single_line(cx: &mut TestAppContext) {
+    let source = "top\n\nFirst line.\n\nlast\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    put_cursor(&mut vault, 2);
+    active(&mut vault).update(vault.cx, |note, cx| {
+        note.selections.set_line_mode(true);
+        cx.notify();
+    });
+    frames(&mut vault);
+    assert!(!super::book::painted_areas(&mut vault).is_empty());
+    assert_eq!(copied(&mut vault).as_deref(), Some("First line.\n"));
+}
+
+#[gpui::test]
+async fn test_a_drag_still_held_over_a_formula(cx: &mut TestAppContext) {
+    let formula = "$$\nF = ma\n$$";
+    let source = format!("top\n\nfirst\n\n{formula}\n\nlast\n");
+    let mut vault = read(cx, &[("Note.md", &source)], "Note.md").await;
+    switch(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    let x = left(&mut vault);
+    for (from, expected) in [
+        (
+            gpui::point(gpui::px(x + 1.), gpui::px(y_of(&mut vault, "first") + 8.)),
+            format!("first\n\n{formula}"),
+        ),
+        (
+            gpui::point(gpui::px(x + 200.), gpui::px(y_of(&mut vault, "last") + 8.)),
+            format!("{formula}\n\nlast"),
+        ),
+    ] {
+        vault
+            .cx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vault
+            .cx
+            .simulate_mouse_move(drawn.center(), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        assert!(
+            active(&mut vault).read_with(vault.cx, |e, _| e.selections.pending_anchor().is_some())
+        );
+        assert!(is_marked(drawn, &mut vault), "{expected}");
+        let copy = copied(&mut vault);
+        assert_eq!(copy.as_deref().map(str::trim), Some(expected.as_str()));
+        vault
+            .cx
+            .simulate_mouse_up(drawn.center(), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault), copy);
+    }
+}
+
+#[gpui::test]
+async fn test_two_parts_of_one_drawing_make_one_copy(cx: &mut TestAppContext) {
+    let source = "first\n\n$$\nM = F L\n$$\n\nlast";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([
+                Point::new(0, 0)..Point::new(3, 1),
+                Point::new(3, 4)..Point::new(6, 4),
+            ]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(is_marked(drawn, &mut vault));
+    assert_eq!(copied(&mut vault).as_deref(), Some(source));
+}
+
+#[gpui::test]
+async fn test_a_partial_block_is_copied_as_painted(cx: &mut TestAppContext) {
+    for block in [
+        "$$\nM = F L\n$$",
+        "| a | b |\n| - | - |\n| 1 | 2 |",
+        "> [!note] Box\n> The scale is long.",
+    ] {
+        let source = format!("top\n\nfirst\n\n{block}\n\nlast\n");
+        let mut vault = read(cx, &[("Note.md", &source)], "Note.md").await;
+        switch(&mut vault);
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+                s.select_ranges([Point::new(5, 2)..Point::new(2, 0)]);
+            });
+        });
+        frames(&mut vault);
+        if let Some(drawn) = vault.cx.debug_bounds("mdlp-math") {
+            assert!(is_marked(drawn, &mut vault));
+        }
+        assert_eq!(copied(&mut vault), Some(format!("first\n\n{block}")));
+        let last = source.find("last").expect("the last line");
+        let inside = source.find(block).expect("the block") + 2;
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+                s.select_ranges([MultiBufferOffset(inside)..MultiBufferOffset(last + 4)]);
+            });
+        });
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault), Some(format!("{block}\n\nlast")));
+    }
+}
+
+#[gpui::test]
+async fn test_two_selections_meet_at_a_formula(cx: &mut TestAppContext) {
+    let source = "top\n\nfirst line\n\n$$\nF = ma\n$$\n\nlast line\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([
+                Point::new(2, 0)..Point::new(4, 0),
+                Point::new(5, 2)..Point::new(8, 4),
+            ]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(
+        is_marked(drawn, &mut vault),
+        "the second selection starts in the formula"
+    );
+    let copy = copied(&mut vault).expect("two selections");
+    assert!(
+        copy.starts_with("first line\n\n")
+            && copy.contains("$$\nF = ma\n$$")
+            && copy.ends_with("last"),
+        "{copy:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_selection_starting_after_a_drawing_leaves_it_alone(cx: &mut TestAppContext) {
+    let source = "first\n\n$$\nM = F L\n$$\n\nlast";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    for reversed in [false, true] {
+        let start = Point::new(4, 2);
+        let end = Point::new(6, 4);
+        active(&mut vault).update_in(vault.cx, |note, window, cx| {
+            note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+                s.select_ranges([if reversed { end..start } else { start..end }]);
+            });
+        });
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault).as_deref(), Some("\n\nlast"));
+        assert!(!is_marked(drawn, &mut vault));
+    }
+}
+
+#[gpui::test]
+async fn test_a_line_within_a_drawing_copies_the_painted_block(cx: &mut TestAppContext) {
+    let source = "top\n\n$$\nM = F L\n$$\n\nlast";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.selections.set_line_mode(true);
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([Point::new(3, 0)..Point::new(3, 1)]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(is_marked(drawn, &mut vault));
+    assert_eq!(copied(&mut vault).as_deref(), Some("$$\nM = F L\n$$\n"));
+}

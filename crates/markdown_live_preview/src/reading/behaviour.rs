@@ -121,9 +121,13 @@ pub(crate) fn register(
 
     // With nothing selected the editor would copy the line of the cursor.
     subscriptions.push(on_page_if::<keys::Copy>(editor, cx, |editor, _, cx| {
+        // In line mode the editor copies the complete lines, marks and all.
+        if editor.selections.line_mode() {
+            return false;
+        }
         if has_selection(editor) {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let (text, is_mended) = copied::selected_source(editor, &snapshot);
+            let (text, is_mended) = copied::selected_source(editor, &snapshot, cx);
             if is_mended {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
@@ -449,7 +453,7 @@ fn selected_text(editor: &Editor, cx: &mut App) -> Option<String> {
             }
             // A selection that ends where a drawn formula begins has nothing of the formula.
             let snapshot = body.buffer().read(cx).snapshot(cx);
-            Some(copied::selected_source(body, &snapshot).0)
+            Some(copied::selected_source(body, &snapshot, cx).0)
         })
     })
 }

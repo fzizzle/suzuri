@@ -191,6 +191,11 @@ fn show_source_before<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) 
     editor.register_action::<A>(move |_, _, cx| {
         weak_editor
             .update(cx, |editor, cx| {
+                // On a page a selected line inside a drawing means the whole
+                // drawing. Leave it in place for the editor to include it.
+                if editor.is_page() && editor.selections.line_mode() {
+                    return;
+                }
                 let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
                 show_hidden_text(editor, &reach, true, cx);
                 take_widgets_off(editor, &reach, cx);
