@@ -23,6 +23,11 @@ use suzuri_kept::{
 };
 use tempfile::TempDir;
 
+// A line of seven equals signs is also an ordinary Markdown underline.
+// The first line tells which separator the driver used.
+const START_MARK: &str = "<<<<<<< changes on this computer";
+const NEXT_MARK: &str = "======= other version";
+
 /// Has the paths of the notes that were changed on both sides.
 const LIST: &str = "SUZURI_SYNC_NOTES";
 
@@ -62,8 +67,8 @@ impl NotesApart {
         // If any of it fails, git is to stop at once and not to take one side for the whole. Git
         // reads the signs with one `%` itself.
         let driver = format!(
-            "{{ printf '%%s\\n' %P >> \"${LIST}\" && printf '{HERE}\\n' && cat %A && \
-             printf '\\n{BEFORE}\\n' && cat %O && printf '\\n{MIDDLE}\\n' && cat %B && \
+            "{{ printf '%%s\\n' %P >> \"${LIST}\" && printf '{START_MARK}\\n' && cat %A && \
+             printf '\\n{BEFORE}\\n' && cat %O && printf '\\n{NEXT_MARK}\\n' && cat %B && \
              printf '\\n{THERE}\\n'; }} > %A.both && mv -f %A.both %A || exit 129; exit 1"
         );
         let settings = [
@@ -115,13 +120,18 @@ impl<'a> Versions<'a> {
     fn in_file(text: &'a str) -> Option<Self> {
         let once = |text: &'a str, mark: &str| {
             let (before, after) = text.split_once(&format!("\n{mark}\n"))?;
-            (!after.contains(mark)).then_some((before, after))
+            (!after.lines().any(|line| line == mark)).then_some((before, after))
         };
-        let text = text.strip_prefix(HERE)?.strip_prefix('\n')?;
+        let (first, text) = text.split_once('\n')?;
+        let next = match first {
+            START_MARK => NEXT_MARK,
+            HERE => MIDDLE,
+            _ => return None,
+        };
         let text = text.strip_suffix('\n')?.strip_suffix(THERE)?;
         let text = text.strip_suffix('\n')?;
         let (ours, rest) = once(text, BEFORE)?;
-        let (base, theirs) = once(rest, MIDDLE)?;
+        let (base, theirs) = once(rest, next)?;
         Some(Self { ours, base, theirs })
     }
 
@@ -279,8 +289,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn seven_equals_signs_also_make_a_heading() {
+        let heading = "Loading\n=======\n";
+        let file = format!(
+            "{START_MARK}\n{heading}\n{BEFORE}\n{heading}\n{NEXT_MARK}\n{heading}\n{THERE}\n"
+        );
+        let versions = Versions::in_file(&file).unwrap();
+        assert_eq!(
+            [versions.ours, versions.base, versions.theirs],
+            [heading; 3]
+        );
+        assert!(Versions::in_file(&file.replace("Loading", NEXT_MARK)).is_none());
+    }
+
     #[gpui::test]
-    #[ignore = "shows a fault: an underlined heading leaves three versions in the note after sync"]
     async fn notes_safe_an_underlined_heading(cx: &mut gpui::TestAppContext) {
         let base = BASE.replace("# Beam", "Beam loads\n==========");
         let ours = base.replace("First.", "Ours.");
