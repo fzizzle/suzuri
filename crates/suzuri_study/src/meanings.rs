@@ -272,20 +272,27 @@ impl Meanings {
                     && self.parts.is_about(value.range.start, at)
             })
         };
-        let number = said
-            .number
-            .clone()
-            .filter(|_| said.from <= at && still_holds())
-            .or_else(|| {
-                if !said.is_label || self.is_counted_along(&said.key) {
-                    return None;
-                }
-                let (value, is_here) = self.told_value(&said.key, at, end)?;
-                if !is_here {
-                    return None;
-                }
-                value.words.strip_prefix("is ").map(str::to_string)
-            });
+        let told = if (said.is_label || said.number.is_some()) && !self.is_counted_along(&said.key)
+        {
+            self.told_value(&said.key, at, end)
+        } else {
+            None
+        };
+        let told = told
+            .filter(|(_, is_here)| *is_here)
+            .and_then(|(value, _)| value.words.strip_prefix("is "))
+            .map(str::to_string);
+        let number = told.or_else(|| {
+            let own = said
+                .number
+                .clone()
+                .filter(|_| said.from <= at && still_holds())?;
+            let values = self.values_of(&said.key, at, end).into_iter();
+            let mut values = values.filter(|value| self.parts.is_about(value.range.start, at));
+            values
+                .all(|value| value.words.strip_prefix("is ") == Some(&own))
+                .then_some(own)
+        });
         let words = match number {
             Some(number) => format!("{}, {number}", said.words),
             None => said.words.clone(),
@@ -341,9 +348,11 @@ impl Meanings {
                 let is_doubted = others.any(|other| {
                     let comes_since =
                         other.range.start > last.range.start && other.may_count_from <= at;
-                    // One that is told in the same breath is as good.
+                    // One that is told in the same breath is as good. A name before the sign is
+                    // short, and says something else only where both name a quantity.
                     let is_beside = other.may_count_from == last.may_count_from
-                        && !(other.is_label || last.is_label);
+                        && (other.is_label == last.is_label
+                            || names_quantity(&other.words) && names_quantity(&last.words));
                     (comes_since || is_beside) && differ(other, last)
                 });
                 if is_doubted {
@@ -459,10 +468,41 @@ impl Meanings {
                 && value.may_count_from <= at
                 && !values::is_same(&value.value, &first.value)
         });
-        if is_set_again || is_collection(&first.words) && !self.stands_alone(at) {
+        if is_set_again
+            || self.is_renamed(first, at, end)
+            || is_collection(&first.words) && !self.stands_alone(at)
+        {
             return None;
         }
         Some((first, nearest.is_some()))
+    }
+
+    /// Whether the sign has got another meaning between its value and a place. Without a name for it
+    /// before, one that comes in the same part goes with the value.
+    fn is_renamed(&self, value: &Said, at: usize, end: usize) -> bool {
+        let is_here = |said: &&Said| {
+            said.key == value.key
+                && said.range.end <= end
+                && self.example_at(said.range.start) == self.example_at(at)
+                && self.parts.is_about(said.range.start, at)
+        };
+        let named = self.said.iter().filter(is_here);
+        let before = named
+            .filter(|said| said.range.start < value.range.end)
+            .last();
+        let mut names = self.said.iter().chain(&self.hinted).filter(is_here);
+        names.any(|said| {
+            said.range.start >= value.range.end
+                && said.may_count_from <= at
+                && match before {
+                    Some(before) => differ(before, said),
+                    None => {
+                        let part = |at: usize| self.parts.path(at);
+                        !self.said.iter().any(|plain| plain.range == said.range)
+                            || part(said.range.start) != part(value.range.start)
+                    }
+                }
+        })
     }
 
     /// The value from a formula on lines of its own, if all of these for the place agree. Whoever
@@ -473,6 +513,7 @@ impl Meanings {
             let said = &drawn.said;
             said.key == key
                 && said.range.end <= end
+                && self.example_at(said.range.start) == self.example_at(at)
                 && self.parts.is_about(said.range.start, at)
                 && self.example_at(said.range.start) == self.example_at(at)
         });
@@ -487,6 +528,7 @@ impl Meanings {
             && said.from <= at
             && (!is_here || first.is_used)
             && said.words.len() <= LONGEST
+            && !self.is_renamed(said, at, end)
             && !is_collection(&said.words))
         .then(|| said.quoted())
     }
