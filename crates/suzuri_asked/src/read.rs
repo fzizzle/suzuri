@@ -1011,6 +1011,23 @@ impl Paragraph {
             if flat.contains(['[', ']', '`', '<', '\\', '?', '=']) || !is_statement(flat) {
                 continue;
             }
+            // A legend below a formula often leaves out every "is the".
+            // Require parallel entries, so a sentence about one sign is not a name.
+            if let Some(entries) = legend(flat) {
+                for (start, words) in entries {
+                    let start = sentence.start + start;
+                    let index = self.flat[..start].matches(FORMULA).count();
+                    if let Some(key) = only_sign(&text[self.formulas[index].clone()]) {
+                        let end = start + FORMULA.len_utf8() + 1 + words.len();
+                        said.push(Said {
+                            key,
+                            range: self.in_note(start..end),
+                            words: words.to_string(),
+                        });
+                    }
+                }
+                continue;
+            }
             let mut clauses: Vec<(usize, usize)> = Vec::new();
             let mut is_list = false;
             for (at, sign) in flat.match_indices(FORMULA) {
@@ -1121,6 +1138,97 @@ impl Paragraph {
         }
         hinted
     }
+}
+
+/// Short labels in a list such as "$m$ mass, $v$ speed". A shared
+/// punctuation pattern alone would also match "$m$ rises, $v$ falls".
+fn legend(sentence: &str) -> Option<Vec<(usize, &str)>> {
+    if !sentence.starts_with(FORMULA) {
+        return None;
+    }
+    let mut entries = Vec::new();
+    let mut start = 0;
+    for part in sentence.trim_end_matches('.').split([',', ';']) {
+        let item = part.trim_start();
+        let item = item.strip_prefix("and ").unwrap_or(item);
+        let words = item.strip_prefix(FORMULA)?.strip_prefix(' ')?;
+        // A unit in parentheses belongs to the label. Never read an
+        // equation or a further clause as a unit.
+        let name = if let Some((name, unit)) = words.split_once(" (") {
+            if !unit
+                .strip_suffix(')')?
+                .chars()
+                .all(|c| c.is_alphanumeric() || "/·^-".contains(c))
+            {
+                return None;
+            }
+            name
+        } else {
+            words
+        };
+        if !is_quantity(name) {
+            return None;
+        }
+        entries.push((start + part.len() - item.len(), words));
+        start += part.len() + 1;
+    }
+    (entries.len() >= 2).then_some(entries)
+}
+
+fn is_quantity(name: &str) -> bool {
+    const NOUNS: &[&str] = &[
+        "area",
+        "density",
+        "mass",
+        "load",
+        "speed",
+        "velocity",
+        "acceleration",
+        "displacement",
+        "length",
+        "force",
+        "moment",
+        "pressure",
+        "temperature",
+        "volume",
+        "time",
+        "stress",
+        "strain",
+        "stiffness",
+        "power",
+        "inertia",
+        "energy",
+        "height",
+        "width",
+        "depth",
+    ];
+    const MODIFIERS: &[&str] = &[
+        "distributed",
+        "vertical",
+        "horizontal",
+        "linear",
+        "angular",
+        "axial",
+        "cross-sectional",
+        "bending",
+        "second",
+        "initial",
+        "final",
+        "total",
+        "normal",
+        "shear",
+        "fluid",
+    ];
+    let (name, unit) = name
+        .split_once(" per unit ")
+        .or_else(|| name.split_once(" of "))
+        .map_or((name, None), |(name, unit)| (name, Some(unit)));
+    let (modifier, noun) = name
+        .split_once(' ')
+        .map_or((None, name), |(first, last)| (Some(first), last));
+    NOUNS.contains(&noun)
+        && modifier.is_none_or(|word| MODIFIERS.contains(&word))
+        && unit.is_none_or(|word| NOUNS.contains(&word))
 }
 
 /// The key of a formula that is one sign and nothing else.

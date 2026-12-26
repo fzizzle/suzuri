@@ -1601,7 +1601,10 @@ async fn the_answer_lets_the_next_click_choose_another_row(cx: &mut TestAppConte
     let words = desk.words("Take another step with $x$.");
     desk.click(words.center());
     assert!(!desk.is_asking() && desk.has_keys());
-    assert_eq!(desk.chosen().as_deref(), Some("Take another step with $x$."));
+    assert_eq!(
+        desk.chosen().as_deref(),
+        Some("Take another step with $x$.")
+    );
     assert_eq!(desk.text(), source);
 }
 
@@ -1620,4 +1623,21 @@ async fn the_answer_does_not_need_a_change_of_focus_to_close(cx: &mut TestAppCon
     desk.click(answer.center());
     assert!(!desk.is_asking());
     assert_eq!(desk.text(), NOTE);
+}
+
+#[gpui::test]
+async fn a_short_list_below_the_formula_answers_a_click(cx: &mut TestAppContext) {
+    let source = r"$$\rho h = q$$
+
+$\rho$ density, $h$ depth, $q$ mass per unit area (kg/m²), $v(r,t)$ angular velocity.
+";
+    let mut desk = Desk::open_with(cx, source, "{}").await;
+    let claude = agent::StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.click_sign(point(formula.left() + px(4.), formula.center().y));
+    assert_eq!(desk.answer(), answered(r"\rho", "density"));
+    desk.click(point(formula.right() - px(4.), formula.center().y));
+    assert_eq!(desk.answer(), answered("q", "mass per unit area (kg/m²)"));
+    assert_eq!(claude.count(), 0);
+    assert_eq!(desk.text(), source);
 }
