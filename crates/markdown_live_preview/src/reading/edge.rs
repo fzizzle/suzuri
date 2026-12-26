@@ -794,6 +794,7 @@ pub(crate) fn draw(
         let y = scrolled(editor, cx);
         let height = f64::from(bounds.size.height / line_height);
         let end = map.visual_y_for_row(f64::from(map.max_point().row().0 + 1));
+        journey::refresh_cover(editor, y, &map, window, cx);
         let ends_itself = page_layer::ends_the_page(editor);
         let edge = state(editor)?;
         let mut covered = edge
@@ -802,6 +803,28 @@ pub(crate) fn draw(
         if ends_itself && let Some(covered) = &mut covered {
             covered.below = px(0.);
         }
+        // The lines inside a box or a table are known only after it
+        // has been drawn. Finish above a cut line. The following page
+        // repeats this much of the box so the line will be there whole.
+        let settled = edge.travel.purpose().is_none() && (y == 0. || edge.stands_on.is_some());
+        if settled && !ends_itself && foot == px(0.) {
+            let foot = bounds.bottom() - covered.map_or(px(0.), |cover| cover.below);
+            if let Some(line) = crate::page::Page::of(cx.entity_id(), editor, cx)
+                .and_then(|page| page.line_at(foot))
+                && line.start < foot - px(1.)
+                && foot + px(1.) < line.end
+                && foot - line.start <= line_height * super::screens::PARTS_SHARE as f32
+            {
+                covered
+                    .get_or_insert(journey::Covered {
+                        above: px(0.),
+                        below: px(0.),
+                        share: 1.,
+                    })
+                    .below += foot - line.start;
+            }
+        }
+        let edge = state(editor)?;
         edge.covered = covered;
         let is_long = end > height * LEAST_SCREENS;
         let share = if is_long { edge.shown.value(now) } else { 0. };

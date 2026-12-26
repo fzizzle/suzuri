@@ -13,16 +13,16 @@ const STRIP: &str = "mdlp-question-strip";
 
 /// Something that has to be seen as a whole on some page.
 #[derive(Clone, Debug)]
-struct Item {
+pub(super) struct Item {
     /// The line of the note it begins in, and how many rows of that are above it.
-    place: (u32, u32),
-    is_widget: bool,
-    top: f32,
-    bottom: f32,
+    pub(super) place: (u32, u32),
+    pub(super) is_widget: bool,
+    pub(super) top: f32,
+    pub(super) bottom: f32,
 }
 
 /// All lines and widgets, from the top of the window.
-fn items(vault: &mut Vault) -> Vec<Item> {
+pub(super) fn items(vault: &mut Vault) -> Vec<Item> {
     active(vault).update_in(vault.cx, |editor, window, cx| {
         let map = editor.display_snapshot(cx);
         let bounds = *editor.last_bounds().expect("the note is drawn");
@@ -113,7 +113,7 @@ fn seen(vault: &mut Vault) -> Vec<Item> {
         .collect()
 }
 
-fn scrolled(vault: &mut Vault) -> f64 {
+pub(super) fn scrolled(vault: &mut Vault) -> f64 {
     active(vault).update(vault.cx, |editor, cx| {
         let row = editor.scroll_position(cx).y;
         editor.display_snapshot(cx).visual_y_for_row(row)
@@ -159,7 +159,7 @@ fn turn_all_pages(vault: &mut Vault) -> Vec<Item> {
     missed
 }
 
-fn pin_question(vault: &mut Vault) {
+pub(super) fn pin_question(vault: &mut Vault) {
     vault.cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
@@ -173,7 +173,7 @@ fn pin_question(vault: &mut Vault) {
 }
 
 /// A beam with its load, `height` pixels high.
-fn drawing(height: u32) -> String {
+pub(super) fn drawing(height: u32) -> String {
     format!(
         "<svg width=\"300\" height=\"{height}\">\
          <rect x=\"5\" y=\"5\" width=\"280\" height=\"{}\" fill=\"#335577\"/></svg>\n\n",

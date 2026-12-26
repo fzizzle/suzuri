@@ -48,6 +48,8 @@ pub(super) struct Row {
     /// What a question pinned to the top covers of a screen that begins here.
     pub(super) covered: f64,
     kind: Kind,
+    split: bool,
+    overlap: f64,
     /// No screen should end with it.
     stays_with_next: bool,
     /// It is better if no screen ends with it.
@@ -140,7 +142,6 @@ impl Screen {
         let by = moved - self.moved;
         self.moved = moved;
         self.top += by;
-        self.scroll += by;
         if let Some(begins) = &mut self.own.0 {
             *begins += by;
         }
@@ -169,7 +170,7 @@ pub(super) struct BeginsWith {
 
 /// The screens of a note, for one way it was laid out.
 pub(super) struct Screens {
-    rows: RowsId,
+    pub(super) rows: RowsId,
     room: Room,
     pub(super) list: Vec<Screen>,
     /// The scroll positions that show all of a figure, coming from above and coming from below.
@@ -224,8 +225,18 @@ pub(super) fn screens<'a>(
     let screens = match known {
         Some(known) if known.rows == rows_id => known,
         known => {
-            let rows = rows(editor, &map, &room, f64::MIN..f64::MAX, line_height, cx);
-            let kept = known.map_or(Vec::new(), |known| kept(&known, y, &rows, &map));
+            let mut rows = rows(editor, &map, &room, f64::MIN..f64::MAX, line_height, cx);
+            let kept = known
+                .as_ref()
+                .map_or(Vec::new(), |known| kept(known, y, &rows, &map));
+            // The strip may just have been measured more closely. The
+            // pages already visited must still start at the same height.
+            if let Some(known) = &known {
+                for (&index, screen) in kept.iter().zip(&known.list) {
+                    let row = &mut rows[index];
+                    row.covered = (screen.top - screen.moved - screen.scroll - room.above).max(0.);
+                }
+            }
             Screens {
                 rows: rows_id,
                 room,
@@ -368,7 +379,10 @@ fn kept(known: &Screens, y: f64, rows: &[Row], map: &DisplaySnapshot) -> Vec<usi
         };
         starts.push(start);
         // Heights above may have changed as well, so the page is found by the line at its top.
-        if (rows[start].top + screen.moved - screen.top + screen.scroll - y).abs() < NEAR {
+        if (rows[start].top - rows[start].overlap + screen.moved - screen.top + screen.scroll - y)
+            .abs()
+            < NEAR
+        {
             return starts;
         }
     }
@@ -390,13 +404,14 @@ fn screen(rows: &[Row], range: Range<usize>, room: &Room, map: &DisplaySnapshot)
         .take_while(|row| row.row == first.row)
         .last()
         .map_or(first.top, |row| row.top);
+    let top = first.top - first.overlap;
     let own = (
         range
             .start
             .checked_sub(1)
             .map(|before| match (&rows[before], first) {
                 // Parts have lines in common.
-                (_, first) if first.kind == Kind::FurtherPart => first.top,
+                (_, first) if first.kind == Kind::FurtherPart => top,
                 (before, first) => (before.bottom + first.top) / 2.,
             }),
         rows.get(range.end).map(|after| match after.kind {
@@ -409,7 +424,7 @@ fn screen(rows: &[Row], range: Range<usize>, room: &Room, map: &DisplaySnapshot)
         last: snapshot.anchor_before(last.at(map)),
         into: first.top - begins,
         moved: 0.,
-        top: first.top,
+        top,
         #[cfg(test)]
         bottom: last.bottom,
         scroll: (first.top - above(rows, range.start, room)).max(0.),
@@ -424,7 +439,7 @@ fn above(rows: &[Row], index: usize, room: &Room) -> f64 {
     if index == 0 {
         row.top.max(row.covered)
     } else {
-        room.above + row.covered
+        room.above + row.covered + row.overlap
     }
 }
 
@@ -466,6 +481,14 @@ fn cut(rows: &[Row], kept: &[usize], room: &Room) -> Vec<Range<usize>> {
             match rows.get(next) {
                 Some(row) => {
                     cost += 3.2 * empty * empty;
+                    // Start a long box on this page if moving it would
+                    // leave more than a quarter of the page empty.
+                    if empty > 0.25 && row.bottom - rows[start].top <= full + NEAR {
+                        cost += 20. + 10. * empty;
+                    }
+                    if row.kind == Kind::FurtherPart {
+                        cost += 1.5;
+                    }
                     if last.stays_with_next {
                         cost += 12.;
                     } else if last.leans_on_next {
@@ -629,6 +652,12 @@ fn rows(
                 at: Some(at),
                 top: y(start.0) + f64::from(room_above(editor, custom.id)),
                 bottom: y(row),
+                split: matches!(
+                    &widget.kind,
+                    BlockRenderKind::Table(_)
+                        | BlockRenderKind::Quote
+                        | BlockRenderKind::Callout { .. }
+                ),
                 kind: match &widget.kind {
                     BlockRenderKind::Math { .. } => Kind::Formula,
                     BlockRenderKind::Image { .. }
@@ -640,7 +669,11 @@ fn rows(
                 ..Row::default()
             };
             let widget = beside_reason(widget, at, &mut rows);
-            push_widget(&mut rows, widget, room);
+            if room.above == 0. {
+                push_widget(&mut rows, widget, room);
+            } else if widget.bottom > widget.top + NEAR {
+                rows.push(widget);
+            }
             continue;
         }
         let display_row = DisplayRow(row);
@@ -704,7 +737,35 @@ fn rows(
             row.covered = f64::from(covered / line_height);
         }
     }
-    rows
+    if room.above == 0. {
+        return rows;
+    }
+    // The lines inside a box are known only once it is drawn. Offer
+    // possible breaks a line apart and fit them to the drawn lines later.
+    let mut parts = Vec::with_capacity(rows.len());
+    for row in rows {
+        let full = room.between(room.above + row.covered);
+        let height = row.bottom - row.top;
+        if row.is_text() || (!row.split && height <= full + NEAR) || height <= 3. {
+            parts.push(row);
+            continue;
+        }
+        let mut part = row.clone();
+        let share = PARTS_SHARE.min(full / 4.);
+        part.bottom = (row.top + share + 1.).min(row.bottom);
+        loop {
+            let next = part.bottom;
+            parts.push(part.clone());
+            if next >= row.bottom {
+                break;
+            }
+            part.kind = Kind::FurtherPart;
+            part.overlap = share;
+            part.top = next;
+            part.bottom = (next + 1.).min(row.bottom);
+        }
+    }
+    parts
 }
 
 #[derive(Clone, Copy, PartialEq)]
