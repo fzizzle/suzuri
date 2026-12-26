@@ -19,14 +19,25 @@ pub(crate) struct Found {
 /// What the worked part of a step finds: of each thing it is about the last that it says, and
 /// what it sets in a box.
 pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
-    let mut said = worked
-        .iter()
-        .filter_map(|piece| match &piece.kind {
-            PieceKind::Formula(latex) => Some(statements(latex)),
-            _ => None,
-        })
-        .flatten()
-        .collect::<Vec<_>>();
+    let mut said = Vec::new();
+    let mut about = String::new();
+    for piece in worked {
+        let PieceKind::Formula(latex) = &piece.kind else {
+            about.clear();
+            continue;
+        };
+        for mut statement in statements(latex) {
+            // The next display can start with the equals sign of the preceding one.
+            if let [left, _, ..] = statement.sides.as_mut_slice() {
+                if left.is_empty() {
+                    left.clone_from(&about);
+                } else {
+                    about.clone_from(left);
+                }
+            }
+            said.push(statement);
+        }
+    }
     if said.is_empty() {
         said = worked
             .iter()

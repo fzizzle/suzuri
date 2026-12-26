@@ -467,3 +467,10 @@ fn test_each_result_of_a_step_has_its_own_task() {
     }
     assert_eq!(steps[0].range.end, steps[1].range.start);
 }
+
+#[test]
+fn a_display_row_can_continue_in_a_second_display() {
+    let note = "## Question\n\nFind the moment.\n\n### Step 1: Integrate\n\nThe result is $M(x) = 37 x$.\n\n$$\nM(x) = R x\n$$\n\n$$\n= 37 x\n$$";
+    let step = &exercises(note)[0].steps[0];
+    assert!(!texts(&step.say).join(" ").contains("37"), "{step:?}");
+}
