@@ -3203,3 +3203,26 @@ async fn the_remaining_column_keeps_the_unrecognised_note_covered(cx: &mut TestA
     tap("escape", cx);
     assert!(!takes_exam(&second, cx));
 }
+
+#[gpui::test]
+async fn a_column_keeps_its_own_exam_when_another_window_has_started_one(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    let mut app = cx.cx.clone();
+    let (other, there) = Desk::window(files(&desk, cx), &mut app).await;
+    let separate = other.read("note.md", there).await;
+    begin(there);
+    activate_column(&desk, &first, cx);
+    desk.close(first, cx);
+    activate_column(&desk, &second, cx);
+    let shown = page(&second, cx);
+    assert!(
+        takes_exam(&second, cx) && shown.contains("Compute") && !shown.contains("namely"),
+        "{shown}"
+    );
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&second, cx) && takes_exam(&separate, there));
+    tap("escape", there);
+    tap("escape", there);
+    assert!(!takes_exam(&separate, there));
+}

@@ -1010,11 +1010,15 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
 }
 
 /// The open view of the same note that takes an exam, in whatever window.
-fn owner_beside(editor: &Editor, cx: &Context<Editor>) -> Option<Entity<Editor>> {
+fn owner_beside(
+    editor: &Editor,
+    cx: &Context<Editor>,
+    accepts: impl Fn(&Exam) -> bool,
+) -> Option<Entity<Editor>> {
     let path = path(editor, cx)?;
     note_editors(cx).into_iter().find(|other| {
         other.entity_id() != cx.entity_id()
-            && exam(other.read(cx)).is_some()
+            && exam(other.read(cx)).is_some_and(&accepts)
             && is_open(other, cx)
             && self::path(other.read(cx), cx).as_ref() == Some(&path)
     })
@@ -1032,9 +1036,10 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     if exam(editor).is_some() {
         return;
     }
-    let owner = owner_beside(editor, cx).and_then(|owner| {
-        let exam = exam(owner.read(cx))?;
-        (exam.window == window.window_handle()).then(|| (owner.clone(), exam.has_ended.clone()))
+    let here = window.window_handle();
+    let owner = owner_beside(editor, cx, |exam| exam.window == here).and_then(|owner| {
+        let has_ended = exam(owner.read(cx))?.has_ended.clone();
+        Some((owner, has_ended))
     });
     let following = editor
         .addon::<Exams>()
@@ -1043,7 +1048,8 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
         if following.is_some() {
             // A tab that moves to another pane is nowhere for a moment.
             cx.defer_in(window, |editor, window, cx| {
-                if owner_beside(editor, cx).is_none() {
+                if owner_beside(editor, cx, |exam| exam.window == window.window_handle()).is_none()
+                {
                     take_over(editor, window, cx);
                 }
             });
@@ -1131,9 +1137,7 @@ fn resume(
 ) -> bool {
     // A second view follows the live exam. Starting a second clock from the saved place
     // would leave it on that question even after the reader ends the exam.
-    if owner_beside(editor, cx)
-        .is_some_and(|owner| exam(owner.read(cx)).is_some_and(|exam| exam.id == under_way.id))
-    {
+    if owner_beside(editor, cx, |exam| exam.id == under_way.id).is_some() {
         follow_owner(editor, window, cx);
         return true;
     }
