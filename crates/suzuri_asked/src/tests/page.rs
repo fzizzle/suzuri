@@ -1875,3 +1875,24 @@ async fn a_click_in_a_named_piece_takes_the_sign_and_then_the_piece(cx: &mut Tes
     desk.click(speed);
     assert_eq!(asked_tex(&mut desk).as_deref(), Some("U"));
 }
+
+#[gpui::test]
+async fn a_question_in_own_words_stands_as_it_was_typed(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    for (typed, has_words) in [("why is it half", false), ("P", true), ("whirl", true)] {
+        desk.keys("?");
+        for (index, word) in typed.split(' ').enumerate() {
+            if index > 0 {
+                desk.keys("space");
+            }
+            desk.write(word);
+        }
+        assert!(desk.is_shown("asked-question"));
+        assert_eq!(desk.is_shown("asked-what-is"), has_words, "{typed}");
+        desk.keys("enter");
+        assert_eq!(desk.is_shown("asked-what-is"), has_words, "{typed}");
+        desk.keys("escape escape");
+    }
+}

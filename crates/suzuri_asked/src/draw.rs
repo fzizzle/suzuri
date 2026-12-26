@@ -502,16 +502,21 @@ impl NoteAsked {
                 (!question.typed.is_empty()).then(|| pen.said(&question.typed, false, 1., pen.ink))
             }
         };
+        let is_own_question =
+            question.texts.sign.is_none() && crate::signs::is_question(&question.typed);
         let asks = div()
             .debug_selector(|| "asked-question".into())
             .flex()
             .flex_row()
             .items_center()
             // All as text with formulas, so that they stand on one baseline.
-            .child(
-                pen.words(&self.what_is, true, 1., pen.quiet, window, cx)
-                    .mr(pen.size * 0.28),
-            )
+            .when(!is_own_question, |this| {
+                this.child(
+                    pen.words(&self.what_is, true, 1., pen.quiet, window, cx)
+                        .debug_selector(|| "asked-what-is".into())
+                        .mr(pen.size * 0.28),
+                )
+            })
             .when(!is_asked && !is_meant, |this| this.child(caret()))
             .children(sign)
             .when(!is_asked && is_meant, |this| this.child(caret()))

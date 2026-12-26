@@ -578,3 +578,12 @@ fn study_keys_keep_covered_words_out_of_the_names_and_the_row() {
     assert!(!sent.row.contains("9"));
     assert!(asked(note, "u =", &[]).context.contains("stiffness"));
 }
+
+#[test]
+fn a_question_in_own_words_is_sent_as_one() {
+    let reading = Reading::new(BAR.into(), None);
+    let at = BAR.find("k u_2 - k u_1").expect("a row");
+    let sent = |typed: &str| message(&question(&reading, Some(typed.into()), at, &[]));
+    assert!(sent("why is it zero").ends_with("\nThe question: why is it zero?"));
+    assert!(sent("u_2").ends_with("\nThe sign: $u_2$"));
+}

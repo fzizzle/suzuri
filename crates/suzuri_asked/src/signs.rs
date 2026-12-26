@@ -727,6 +727,24 @@ pub(crate) fn in_general(derivative: &str) -> Option<String> {
     })
 }
 
+/// The first words of a question.
+const ASKING: [&str; 28] = [
+    "why", "what", "whats", "how", "where", "when", "who", "which", "is", "are", "does", "do",
+    "did", "can", "could", "should", "would", "was", "were", "explain", "show", "pourquoi",
+    "comment", "où", "quand", "quel", "quelle", "est-ce",
+];
+
+/// Whether what was typed is a question of its own, as "why is it half" is, and no sign or name
+/// that "What is" can stand before.
+pub(crate) fn is_question(typed: &str) -> bool {
+    let mut words = typed.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    let first = first.to_lowercase().replace(['\'', '’'], "");
+    ASKING.contains(&first.as_str()) && (first.chars().count() > 2 || words.next().is_some())
+}
+
 /// How a sign can be typed, without what only TeX needs: `sigma_max` for
 /// `\sigma_{\text{max}}`. Dashes, brackets and indices stay.
 pub(crate) fn typed(sign: &str) -> String {
