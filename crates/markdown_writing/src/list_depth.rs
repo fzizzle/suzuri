@@ -498,9 +498,26 @@ impl List {
             if line.text.trim().is_empty() {
                 continue;
             }
-            let (indent, len) = indent_of(&line.text);
-            let indent = indent.saturating_add_signed(by);
-            line.text.replace_range(..len, &" ".repeat(indent));
+            // The rest of the indentation may be literal code.
+            if by > 0 {
+                line.text.insert_str(0, &" ".repeat(by as usize));
+                continue;
+            }
+            let mut columns = 0;
+            let mut len = 0;
+            for byte in line.text.bytes() {
+                if columns >= by.unsigned_abs() {
+                    break;
+                }
+                match byte {
+                    b' ' => columns += 1,
+                    b'\t' => columns += 4 - columns % 4,
+                    _ => break,
+                }
+                len += 1;
+            }
+            let left = columns.saturating_sub(by.unsigned_abs());
+            line.text.replace_range(..len, &" ".repeat(left));
         }
     }
 
@@ -670,5 +687,13 @@ mod tests {
             moved(source, "5. b", true),
             source.replace("5. b", "   1. b")
         );
+    }
+
+    #[test]
+    fn a_tab_inside_code_is_not_indentation_of_the_list() {
+        let note = "- a\n- b\n  ~~~\n  \tword\n  ~~~\n- c";
+        let inside = moved(note, "b", true);
+        assert_eq!(inside, "- a\n  - b\n    ~~~\n    \tword\n    ~~~\n- c");
+        assert_eq!(moved(&inside, "b", false), note);
     }
 }
