@@ -571,6 +571,8 @@ pub(crate) struct Reader<'a> {
     quantities: HashSet<String>,
     is_proof: bool,
     after_formula: bool,
+    /// What was covered says what came out, and not only how to get there.
+    has_result: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -593,6 +595,7 @@ impl<'a> Reader<'a> {
             quantities: HashSet::default(),
             is_proof: false,
             after_formula: false,
+            has_result: false,
         };
         if asks(title) && !reader.asks_later(blocks) {
             reader.note_question(title);
@@ -632,6 +635,8 @@ impl<'a> Reader<'a> {
         if shows {
             self.shown.push(range);
         } else {
+            let own = plain(self.get(&range));
+            self.has_result |= tells_value(&own) || self.gives_what_is_asked(&own);
             self.covered.push_str(self.get(&range));
             self.covered.push('\n');
             self.has_answer = true;
@@ -888,7 +893,8 @@ impl<'a> Reader<'a> {
             } else if asks
                 && (!self.has_answer
                     || is_of_list && place == 0
-                    || opens_with(
+                    // The work on an answer has requests of its own: "Compute the area: 2 m²".
+                    || self.has_result && !own.contains(':') && opens_with(
                         &own,
                         &[
                             "compute",

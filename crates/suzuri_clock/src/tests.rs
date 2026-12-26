@@ -2663,3 +2663,16 @@ fn a_table_or_a_list_that_answers_is_covered() {
     }
     assert!(told.is_empty(), "the answer shows: {told:#?}");
 }
+
+#[test]
+fn a_step_of_the_work_is_not_a_new_request() {
+    for work in [
+        "The speed is namely 3 m/s.\n\nCompute the area of the front: namely 2 m².",
+        "We write the balance, namely.\n\nFind the constant from the end, namely zero.",
+        "It is namely 3 N.\n\nCalculate the area: $A = 2$ namely.",
+    ] {
+        let note = format!("## Question 1\n\nCompute the drag of the car.\n\n{work}\n");
+        let shown = &asked(&note)[0].shown;
+        assert!(!shown.contains("namely"), "{shown}");
+    }
+}
