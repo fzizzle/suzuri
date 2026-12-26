@@ -84,6 +84,8 @@ pub(crate) struct QuestionStrip {
     /// In the order they are worked on. A question whose parts are worked on
     /// under headings of their own is here once for each.
     pub(crate) questions: Vec<Question>,
+    /// Where work can start after a question in a run of separate boxes.
+    after_boxes: HashMap<usize, usize>,
     /// Shown in place of a pinned question.
     pub(crate) asked_again: Option<Strip>,
     /// What to draw for each text the strip can show.
@@ -168,6 +170,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     let strip = &addon.question_strip;
+    let mut after_boxes = HashMap::default();
     let questions = if addon.markers.is_some() && addon.callout.is_none() && strip.is_pinned(cx) {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let hidden = addon
@@ -175,7 +178,16 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             .as_ref()
             .map(|markers| markers.hidden_offsets(&snapshot))
             .unwrap_or_default();
-        let mut questions = questions(&comments::blank_ranges(&snapshot.text(), &hidden));
+        let source = snapshot.text();
+        let text = comments::blank_ranges(&source, &hidden);
+        let mut questions = questions(&text);
+        for question in &questions {
+            if !after_boxes.contains_key(&question.source.start)
+                && let Some(start) = after_sibling_boxes(&text, question)
+            {
+                after_boxes.insert(question.source.start, start);
+            }
+        }
         // A gap in place of a comment could split a word or undo its emphasis.
         for question in &mut questions {
             question
@@ -194,8 +206,30 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.question_strip.questions = questions;
+        addon.question_strip.after_boxes = after_boxes;
         addon.question_strip.words = words;
     }
+}
+
+/// Boxes following a question box are not in it. The question can
+/// still be the statement for work after them, even when folded.
+fn after_sibling_boxes(text: &str, question: &Question) -> Option<usize> {
+    let source = text.get(question.source.clone())?;
+    if unquoted(source.lines().next()?, 2).0 != 1 {
+        return None;
+    }
+    let rest = text
+        .get(question.source.end..question.scope_end)?
+        .trim_start();
+    parse_callout_header(rest.lines().next()?)?;
+    let mut start = question.scope_end - rest.len();
+    for line in rest.split_inclusive('\n') {
+        if !line.trim().is_empty() && !line.trim_start().starts_with('>') {
+            break;
+        }
+        start += line.len();
+    }
+    Some(start)
 }
 
 /// Shows a question about a line in the strip, or puts it away with `None`.
@@ -506,9 +540,14 @@ fn strip_at(
     {
         top = point;
     }
-    let has_gone =
-        |question: &&Question| top.row > clipped(question.source.end, buffer).to_point(buffer).row;
     let offset = top.to_offset(buffer).0;
+    let has_gone = |question: &&Question| {
+        top.row > clipped(question.source.end, buffer).to_point(buffer).row
+            && strip
+                .after_boxes
+                .get(&question.source.start)
+                .is_none_or(|start| offset >= *start)
+    };
     let question = question_at(&strip.questions, offset).filter(has_gone)?;
     let next = if let Some((line, page)) = page {
         after_short_tail(&snapshot, line, page, question.scope_end)

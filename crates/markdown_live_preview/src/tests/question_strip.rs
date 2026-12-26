@@ -1845,6 +1845,7 @@ async fn a_check_after_the_result_does_not_put_every_part_in_the_strip(cx: &mut 
     }
     panic!("did not see the result");
 }
+
 #[gpui::test]
 async fn the_strip_follows_the_first_work_on_each_page_in_both_directions(cx: &mut TestAppContext) {
     use super::reading_behaviour::{active, frames, line_of, press, read, switch};
@@ -1940,4 +1941,44 @@ async fn only_a_short_tail_can_give_way_to_a_heading_in_the_top_third(cx: &mut T
         assert_eq!(ahead(2, 30.), Some(next));
         assert_eq!(ahead(2, 6.), None);
     });
+}
+
+#[gpui::test]
+async fn a_folded_question_does_not_name_unrelated_boxes(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let boxes = "> [!tip] Tools\n> Always clean the ruler.\n\n".repeat(36);
+    for fold in ["-", "+", ""] {
+        let work = "Use the measured distance.\n".repeat(90);
+        cx.set_state(&format!("# Box samples\n\n> [!question]{fold} A sample\n> What is the rate?\n\n{boxes}## Solution\n\n{work}ˇEnd."));
+        for _ in 0..2 {
+            for _ in 0..3 {
+                draw_frame(&mut cx);
+            }
+            cx.update_editor(|editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., 16.), window, cx);
+            });
+            draw_frame(&mut cx);
+            assert_eq!(cx.cx.debug_bounds(STRIP), None);
+            let at = cx.update_editor(|editor, _, cx| {
+                let offset = editor.text(cx).find("## Solution").expect("heading");
+                let map = editor.display_snapshot(cx);
+                let heading = map
+                    .buffer_snapshot()
+                    .anchor_before(MultiBufferOffset(offset));
+                f64::from(heading.to_display_point(&map).row().0)
+            });
+            let top = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
+            assert!(
+                (8. ..at).contains(&top),
+                "inside the other boxes: {top} {at}"
+            );
+            cx.update_editor(|editor, window, cx| {
+                editor.set_scroll_position(gpui::point(0., at + 8.), window, cx)
+            });
+            draw_frame(&mut cx);
+            assert!(cx.cx.debug_bounds(STRIP).is_some());
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+        }
+    }
 }
