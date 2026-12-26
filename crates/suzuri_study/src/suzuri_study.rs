@@ -13,6 +13,7 @@ mod look;
 mod moves;
 mod names;
 mod paint;
+pub mod parts;
 mod read;
 #[cfg(test)]
 mod tests;
@@ -27,7 +28,7 @@ pub use look::{
 };
 pub use read::{
     Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, kept_on,
-    one_line, read, shortened, which_of,
+    one_line, read, rows_with, shortened, which_of,
 };
 
 actions!(

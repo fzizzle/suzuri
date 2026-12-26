@@ -19,7 +19,9 @@ use std::{
 
 use serde::Deserialize;
 
-pub use kept::{KeptReason, kept_on, one_line, shortened, which_of};
+use crate::parts::Parts;
+
+pub use kept::{KeptReason, kept_on, one_line, rows_with, shortened, which_of};
 use tex::{Shapes, TexRow};
 pub use uses::{Lean, Place, Shown};
 
@@ -200,9 +202,14 @@ pub fn read(note: &str, file: &str) -> Study {
         .collect::<Vec<_>>();
     let asked = kept::entries(file.asked);
     let mut kept = Vec::new();
+    let mut kept_with = Vec::new();
+    let listed = names.len();
     if !asked.is_empty() {
         let rows = kept::Rows::new(note, &found, &written);
-        names.extend(kept::names(&asked, &names, &rows));
+        for (name, formulas) in kept::names(&asked, &names, &rows) {
+            names.push(name);
+            kept_with.push(formulas);
+        }
         kept = kept::reasons(asked, &rows);
     }
 
@@ -210,8 +217,9 @@ pub fn read(note: &str, file: &str) -> Study {
         .iter()
         .map(|name| tex::loosen(&name.written))
         .collect::<Vec<_>>();
+    let mut shapes = Shapes::default();
     // What was kept is looked for behind the list, so that it takes no sign away from that.
-    let mut shapes = [Shapes::default(), Shapes::default()];
+    let mut kept_shapes = Vec::new();
     let mut named = HashMap::new();
     for (entry, (name, source)) in names.iter().zip(&sign_sources).enumerate() {
         if let Some(name) = name.written.strip_prefix('@') {
@@ -219,9 +227,40 @@ pub fn read(note: &str, file: &str) -> Study {
         } else if let Some(rows) = tex::parse(source)
             && let Some(row) = rows.first()
         {
-            shapes[usize::from(name.is_agents)].insert(row.texts().collect(), entry);
+            let shape = row.texts().collect::<Vec<_>>();
+            match entry.checked_sub(listed) {
+                Some(kept) => kept_shapes.push((shape, entry, &kept_with[kept])),
+                None => shapes.insert(shape, entry),
+            }
         }
     }
+    let parts = if kept_shapes.is_empty() {
+        Parts::default()
+    } else {
+        Parts::new(note)
+    };
+    // A letter can mean another thing in another exercise.
+    let kept_for = |formula: usize| {
+        let at = found[formula].start;
+        let mut near = kept_shapes
+            .iter()
+            .filter_map(|(shape, entry, formulas)| {
+                let nearness = formulas.iter().filter_map(|&other| {
+                    if other == formula {
+                        return Some(usize::MAX);
+                    }
+                    parts.nearness(found[other].start, at)
+                });
+                Some((nearness.max()?, shape, *entry))
+            })
+            .collect::<Vec<_>>();
+        near.sort_by_key(|(nearness, ..)| *nearness);
+        let mut shapes = Shapes::default();
+        for (_, shape, entry) in near {
+            shapes.insert(shape.clone(), entry);
+        }
+        shapes
+    };
 
     let copy_sources = file
         .rows
@@ -250,6 +289,7 @@ pub fn read(note: &str, file: &str) -> Study {
         .zip(&written)
         .enumerate()
         .map(|(formula, (place, rows))| {
+            let shapes = [&shapes, &kept_for(formula)];
             let rows = rows
                 .iter()
                 .enumerate()
@@ -451,7 +491,7 @@ fn read_row(
     offset: usize,
     row: &TexRow,
     copy: Option<&TexRow>,
-    shapes: &[Shapes; 2],
+    shapes: &[&Shapes; 2],
     named: &HashMap<&str, usize>,
     names: &[Name],
 ) -> Row {

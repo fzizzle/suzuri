@@ -721,3 +721,71 @@ fn a_kept_sign_takes_none_from_the_list() {
     };
     assert_eq!(own(read(&file)), own(read(&without)));
 }
+
+/// The meanings under `Space` of the letter `T` in each formula of a note.
+fn meanings_of_t(note: &str, asked: serde_json::Value) -> Vec<String> {
+    let file = serde_json::json!({"study": 1, "list": [], "asked": asked});
+    let study = read(note, &file.to_string());
+    let meaning = |formula: &Formula| {
+        let mut names = formula.names.iter().map(|&name| &study.names[name]);
+        let name = names.find(|name| name.written == "T");
+        name.map_or(String::new(), |name| name.means.clone())
+    };
+    study.formulas.iter().map(meaning).collect()
+}
+
+#[test]
+fn a_kept_sign_is_for_its_own_exercise() {
+    let kept = |row: &str, name: &str| serde_json::json!({"sign": "T", "row": row, "name": name, "says": "So it is."});
+    let pull = kept("T = 2 a", "pull");
+    let warmth = kept("T = 3 b", "warmth");
+    for [first, second] in [
+        ["## Exercise 1", "## Exercise 2"],
+        ["**Exercise 1**", "**Exercise 2**"],
+        ["## The rope", "## The oven"],
+    ] {
+        let note = format!(
+            "# Two\n\n{first}\n\n$$\nT = 2 a\n$$\n\nand $T > 0$\n\n{second}\n\n$$\nT = 3 b\n$$\n\nand $T < 9$\n"
+        );
+        let read = |asked| meanings_of_t(&note, asked);
+        assert_eq!(
+            read(serde_json::json!([pull])),
+            ["pull", "pull", "", ""],
+            "{note}"
+        );
+        assert_eq!(
+            read(serde_json::json!([pull, warmth])),
+            ["pull", "pull", "warmth", "warmth"],
+            "{note}"
+        );
+    }
+    let note = "$T = 2 a$\n\n## Exercise 1\n\n$T > 0$\n\n## Exercise 2\n\n$T = 3 b$\n\n$T < 9$\n";
+    assert_eq!(
+        meanings_of_t(note, serde_json::json!([warmth, pull])),
+        ["pull", "pull", "warmth", "warmth"],
+        "what is said above all exercises is for all, but one can say another thing"
+    );
+}
+
+#[test]
+fn a_kept_sign_tells_which_of_two_rows_it_is_from() {
+    let note = "## Exercise 1\n\n$$\nT = 2 a\n$$\n\n## Exercise 2\n\n$$\nT = 2 a\n$$\n";
+    let kept = |name: &str, nth: Option<[usize; 2]>| serde_json::json!({"sign": "T", "row": "T = 2 a", "name": name, "says": "So it is.", "nth": nth});
+    let read = |asked| meanings_of_t(note, asked);
+    assert_eq!(
+        read(serde_json::json!([kept("warmth", Some([2, 2]))])),
+        ["", "warmth"]
+    );
+    assert_eq!(
+        read(serde_json::json!([
+            kept("warmth", Some([2, 2])),
+            kept("pull", Some([1, 2]))
+        ])),
+        ["pull", "warmth"]
+    );
+    assert_eq!(
+        read(serde_json::json!([kept("pull", None)])),
+        ["pull", "pull"],
+        "one from before that does not say it"
+    );
+}

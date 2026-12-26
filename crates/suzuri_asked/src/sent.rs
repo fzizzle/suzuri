@@ -6,11 +6,11 @@
 
 use std::{collections::VecDeque, ops::Range};
 
-use suzuri_study::one_line;
+use suzuri_study::{one_line, parts::plain};
 
 use crate::{
     agent::{About, AgentQuestion},
-    read::{Reading, line_around, plain},
+    read::{Reading, line_around},
 };
 
 /// All of the note that is sent, in bytes, with its headings and names.

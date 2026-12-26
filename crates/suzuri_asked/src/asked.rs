@@ -920,7 +920,7 @@ impl NoteAsked {
         let reply = match &sign {
             Some(sign) => reading.answer(sign, at),
             None => {
-                let kept = reading.kept(&signs::key(&question.typed));
+                let kept = reading.kept(&signs::key(&question.typed), at);
                 kept.map_or(Reply::Silent, |entry| Reply::Kept(entry.clone()))
             }
         };
@@ -1877,15 +1877,15 @@ impl Question {
     /// An answer about the row has no sign, and tells which one it is of several that read the same.
     pub(crate) fn kept_for(&self) -> Option<(Option<String>, String, Option<[usize; 2]>)> {
         let reading = self.reading.as_ref()?;
-        let row = reading.row_at(self.at()?).or_else(|| {
-            let asked = self.asked.as_ref()?;
-            reading.row_at(asked.range.start)
-        })?;
+        let at = self.at()?;
+        let row = reading
+            .row_at(at)
+            .or_else(|| reading.row_with(self.asked.as_ref()?, at))?;
         let text = one_line(&reading.text[row.range.clone()]);
         Some(if self.is_about_row {
             (None, text, reading.which_of(row))
         } else {
-            (Some(self.tex()), text, None)
+            (Some(self.tex()), text, reading.which_for_signs(row))
         })
     }
 
