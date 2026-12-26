@@ -431,6 +431,7 @@ fn attach_live_preview(
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
             EditorEvent::Reparsed(_) => recompute(editor, cx),
+            EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
             EditorEvent::SelectionsChanged { .. } => {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                     let resizing = addon
@@ -755,6 +756,10 @@ fn attach_live_preview(
 
     use editor::actions::{MoveLeft, MoveRight, SelectLeft, SelectRight};
     subscriptions.extend([
+        return_keys_on::<editor::actions::MoveToBeginningOfLine>(editor, cx),
+        return_keys_on::<editor::actions::MoveToEndOfLine>(editor, cx),
+        return_keys_on::<editor::actions::MoveToBeginning>(editor, cx),
+        return_keys_on::<editor::actions::MoveToEnd>(editor, cx),
         step_past_edge_widget_on::<MoveRight>(Step::ONWARD, editor, cx),
         step_past_edge_widget_on::<MoveDown>(Step::ONWARD, editor, cx),
         step_past_edge_widget_on::<SelectRight>(Step::ONWARD.extending(), editor, cx),
@@ -1330,6 +1335,22 @@ impl Step {
     }
 }
 
+/// At an edge a motion can return to the cursor without changing the selection.
+fn return_keys_to_cursor(editor: &mut Editor) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = false;
+    }
+}
+
+fn return_keys_on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
+    let weak = cx.weak_entity();
+    editor.register_action::<A>(move |_, _, cx| {
+        weak.update(cx, |editor, _| return_keys_to_cursor(editor))
+            .log_err();
+        cx.propagate();
+    })
+}
+
 fn step_past_edge_widget_on<A: Action>(
     step: Step,
     editor: &mut Editor,
@@ -1347,6 +1368,7 @@ fn step_past_edge_widget_on<A: Action>(
         let mut cell = None;
         let is_done = weak_editor
             .update(cx, |editor, cx| {
+                return_keys_to_cursor(editor);
                 if let Some(table) = table_reached(step, is_vertical, editor, cx) {
                     let snapshot = editor.buffer().read(cx).snapshot(cx);
                     if step.extends_selection {

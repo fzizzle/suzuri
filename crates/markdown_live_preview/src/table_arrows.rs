@@ -167,6 +167,7 @@ fn leave(
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
+    crate::return_keys_to_cursor(editor);
     refocus_main_editor(editor, window, cx);
 }
 
