@@ -6121,6 +6121,12 @@ fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
     Some(path)
 }
 
+/// How the page follows a cursor that a click has put into something drawn, whose source comes in
+/// its place: not at all, unless that has moved the cursor out of the window.
+fn clicked_in_sight() -> editor::SelectionEffects {
+    editor::SelectionEffects::scroll(editor::scroll::Autoscroll::in_sight())
+}
+
 /// Click-to-reveal for a block widget: puts the cursor at the block's first
 /// offset, which makes `recompute` drop the widget and show the raw markdown.
 ///
@@ -6145,7 +6151,7 @@ fn reveal_source_on_mouse_down(
             .update(cx, |editor, cx| {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let offset = start.to_offset(&snapshot);
-                editor.change_selections(Default::default(), window, cx, |selections| {
+                editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                     selections.select_ranges([offset..offset]);
                 });
             })
@@ -6370,7 +6376,7 @@ fn reveal_at_source_index(
                 MultiBufferOffset((start + source_index).min(end)),
                 text::Bias::Left,
             );
-            editor.change_selections(Default::default(), window, cx, |selections| {
+            editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                 selections.select_ranges([offset..offset]);
             });
         })
@@ -11958,7 +11964,7 @@ impl CalloutBodyEditor {
                     .update(cx, |editor, cx| {
                         let snapshot = editor.buffer().read(cx).snapshot(cx);
                         let position = parent.position(head, &snapshot);
-                        editor.change_selections(Default::default(), window, cx, |selections| {
+                        editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                             selections.select_ranges([position..position]);
                         });
                         // SUZURI: The parent never hears of a press that the body took, so a
