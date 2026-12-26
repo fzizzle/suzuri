@@ -36,7 +36,7 @@ pub(crate) fn question(
                 let mut changes = Vec::new();
                 omit_tex(&tex, 0..tex.len(), &mut changes);
                 About::Sign {
-                    tex: written(&tex, &changes, 0..tex.len()),
+                    tex: cut(&written(&tex, &changes, 0..tex.len()), MOST_ROW).to_string(),
                 }
             }
             None => About::Row,
@@ -52,15 +52,10 @@ type Change = (Range<usize>, String);
 /// The row of a formula in dollars, or the line of text.
 fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
     let text = &reading.text;
-    if let Some(row) = reading.row_at(at)
-        && reading.study.formulas[row.formula].display
-    {
-        return format!(
-            "$${}$$",
-            one_line(&written(text, changes, row.range.clone()))
-        );
-    }
-    let line = line_around(text, at);
+    let formula = reading
+        .row_at(at)
+        .filter(|row| reading.study.formulas[row.formula].display);
+    let line = formula.map_or_else(|| line_around(text, at), |row| row.range.clone());
     let around = if line.len() <= MOST_ROW {
         line
     } else {
@@ -69,7 +64,13 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
         let end = text.floor_char_boundary(at + MOST_ROW / 2);
         start.max(line.start)..end.min(line.end)
     };
-    one_line(&written(text, changes, around))
+    let words = one_line(&written(text, changes, around));
+    let words = cut(&words, MOST_ROW);
+    if formula.is_some() {
+        format!("$${words}$$")
+    } else {
+        words.to_string()
+    }
 }
 
 fn context(reading: &Reading, changes: &[Change], at: usize) -> String {

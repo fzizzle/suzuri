@@ -345,3 +345,11 @@ fn outgoing_sign_does_not_repeat_a_private_fragment() {
     );
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
+
+#[test]
+fn outgoing_row_and_sign_have_a_limit_too() {
+    let long = "x".repeat(MOST * 2);
+    let reading = Reading::new(format!("$$\n{long}\n$$"), None);
+    let sent = question(&reading, Some(long), 3, &[]);
+    assert!(sent.row.len() <= 604 && message(&sent).len() < MOST * 2);
+}
