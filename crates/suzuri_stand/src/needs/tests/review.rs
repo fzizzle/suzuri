@@ -121,3 +121,24 @@ fn a_picture_below_an_answer_line_is_not_the_question() {
     let all = exercises(note);
     assert!(all[0].question_figure.is_none(), "{all:?}");
 }
+
+#[test]
+fn a_warning_table_does_not_give_the_result_away() {
+    let note = "## Question\n\nFind the length.\n\n### Step 1: Start\n\n> [!warning] Check\n>\n> | $L$ | Unit |\n> | --- | --- |\n> | 87 | mm |\n\n$$\nL = 87\n$$";
+    let ex = &exercises(note)[0];
+    assert!(ex.steps[0].clue.is_none(), "{ex:?}");
+}
+
+#[test]
+fn the_sign_and_the_value_of_a_result_can_stand_side_by_side() {
+    for form in [
+        "| Sign | Value |\n| --- | --- |\n| $v$ | 278 |",
+        "| $v$ | Unit |\n| --- | --- |\n| 278 m/s | m/s |",
+    ] {
+        let note = format!(
+            "## Question\n\nFind the speed.\n\n### Step 1: Report\n\nThe answer is $v=278$ m/s.\n\n{form}"
+        );
+        let all = exercises(&note);
+        assert!(all[0].steps[0].say.is_empty(), "{all:?}");
+    }
+}

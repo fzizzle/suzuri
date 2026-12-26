@@ -5,6 +5,7 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser};
 
 use crate::{
+    before::{number_at, sign_of_cell},
     statements::{Left, Statement, is_a_place, is_number, is_same_value, statements},
     steps::{Piece, PieceKind},
 };
@@ -84,7 +85,11 @@ pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
     };
     let mut found = Vec::new();
     for row in rows {
+        let mut sign_in_row = None;
         for (title, cell) in head.iter().zip(row) {
+            if let Some(sign) = sign_of_cell(cell) {
+                sign_in_row = Some(sign);
+            }
             let formulas = inline_formulas(cell);
             for (_, latex) in &formulas {
                 for statement in statements(latex) {
@@ -98,12 +103,19 @@ pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
             }
             let value = match formulas.as_slice() {
                 [(_, value)] => value.as_str(),
-                [] => cell.trim(),
+                [] => number_at(cell),
                 _ => continue,
             };
-            if is_number(value)
-                && let [(_, sign)] = inline_formulas(title).as_slice()
-            {
+            if !is_number(value) {
+                continue;
+            }
+            // The sign can stand over the value or to its left.
+            let heading = inline_formulas(title);
+            let sign = match heading.as_slice() {
+                [(_, sign)] => Some(sign),
+                _ => sign_in_row.as_ref(),
+            };
+            if let Some(sign) = sign {
                 found.push(Found {
                     left: Left::new(sign),
                     value: value.to_string(),
@@ -112,6 +124,14 @@ pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
         }
     }
     found
+}
+
+pub(crate) fn table_tells(rows: &[Vec<String>], results: &[Found]) -> bool {
+    table_results(rows).iter().any(|cell| {
+        results
+            .iter()
+            .any(|result| cell.left.is(&result.left) && is_same_value(&cell.value, &result.value))
+    }) || rows.iter().flatten().any(|cell| tells(cell, results))
 }
 
 /// The things that a step says the value of anywhere under its first result, also in words.

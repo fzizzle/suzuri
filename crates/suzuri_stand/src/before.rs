@@ -1252,7 +1252,7 @@ fn columns_with(rows: &[Vec<String>], wanted: &[String]) -> Vec<usize> {
 }
 
 /// The sign that is all of a cell.
-fn sign_of_cell(cell: &str) -> Option<String> {
+pub(crate) fn sign_of_cell(cell: &str) -> Option<String> {
     let latex = cell.trim().strip_prefix('$')?.strip_suffix('$')?;
     let left = Left::new(latex);
     (!latex.contains(['$', '=']) && left.signs.len() == 1 && left.place.is_none())
@@ -1260,7 +1260,7 @@ fn sign_of_cell(cell: &str) -> Option<String> {
 }
 
 /// The number that a cell begins with, without its unit; nothing for a number of a row.
-fn number_at(cell: &str) -> &str {
+pub(crate) fn number_at(cell: &str) -> &str {
     let cell = cell.trim();
     if let Some(latex) = cell.strip_prefix('$') {
         let latex = latex.split('$').next().unwrap_or_default();

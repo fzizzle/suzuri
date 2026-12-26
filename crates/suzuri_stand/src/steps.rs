@@ -11,7 +11,7 @@ use markdown_live_preview::{Question, note_questions, question_text::asks, witho
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use suzuri_study::parts::Parts;
 
-use crate::results::{formula_tells, results, tells, without_results};
+use crate::results::{formula_tells, results, table_tells, tells, without_results};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Exercise {
@@ -491,6 +491,7 @@ fn read_exercise(
             let safe = |piece: &Piece| match &piece.kind {
                 PieceKind::Text(text) => !tells(text, &later),
                 PieceKind::Formula(latex) => !formula_tells(latex, &later),
+                PieceKind::Table(rows) => !table_tells(rows, &later),
                 _ => true,
             };
             step.say.retain(safe);
@@ -507,6 +508,7 @@ fn read_exercise(
         question.retain(|piece| match &piece.kind {
             PieceKind::Text(text) => !tells(text, &found),
             PieceKind::Formula(latex) => !formula_tells(latex, &found),
+            PieceKind::Table(rows) => !table_tells(rows, &found),
             _ => true,
         });
     }
@@ -704,6 +706,7 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
     let tells_it = |piece: &Piece| match &piece.kind {
         PieceKind::Text(text) => tells(text, &found),
         PieceKind::Formula(latex) => formula_tells(latex, &found),
+        PieceKind::Table(rows) => table_tells(rows, &found),
         _ => false,
     };
     if let Some(from) = say.iter().position(tells_it) {
