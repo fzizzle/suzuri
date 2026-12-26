@@ -309,3 +309,14 @@ fn heading_answer() {
         ],
     );
 }
+
+#[test]
+fn a_solution_can_start_with_an_instruction() {
+    exercise(
+        "## Q1\n\nFind the shear.\n\n## Q2\n\nCompute the rotation.\n\n## Solutions\n\n### Q2\n\nFind the slope first. The rotation is 0.03 rad.\n\n### Q1\n\nDraw a section. The shear is 17 kN.",
+        &[
+            ("1", "Find the shear.", "17 kN"),
+            ("2", "Compute the rotation.", "0.03 rad"),
+        ],
+    );
+}

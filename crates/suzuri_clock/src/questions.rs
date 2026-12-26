@@ -646,16 +646,20 @@ impl Note<'_> {
             .collect();
         let mut section_start = 0;
         let mut section_title = "";
+        let mut section_level = 0;
+        let mut solution_level = None;
         let ends = self
             .headings_in(&(0..self.text.len()))
-            .map(|(line, _, title)| (line.start, title))
-            .chain([(self.text.len(), "")]);
-        for (section_end, next_title) in ends {
+            .map(|(line, level, title)| (line.start, level, title))
+            .chain([(self.text.len(), 0, "")]);
+        for (section_end, next_level, next_title) in ends {
             let section = section_start..section_end;
             let is_free = !taken
                 .iter()
                 .any(|taken| taken.start < section.end && section.start < taken.end);
-            if is_free {
+            // A heading such as Q2 under Solutions names an answer, even
+            // when the first sentence tells the student to find something.
+            if is_free && solution_level.is_none() {
                 if let Some((line, level, title)) = self.headings_in(&section).next()
                     && let Some(until) = line.answer_in_title()
                 {
@@ -673,7 +677,11 @@ impl Note<'_> {
                     found.extend(self.named_in_section(&section, section_title));
                 }
             }
+            solution_level = solution_level
+                .or_else(|| names_solution(section_title).then_some(section_level))
+                .filter(|level| next_level > *level);
             section_start = section_end;
+            section_level = next_level;
             section_title = next_title;
         }
     }
