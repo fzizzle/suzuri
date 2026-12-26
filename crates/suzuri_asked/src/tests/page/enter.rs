@@ -83,12 +83,10 @@ fn ask(desk: &mut Desk, way: Way) {
             desk.double_click(letter);
         }
         Way::ClickInText => {
-            let note = desk.note.clone();
-            let place = desk.cx.update(|window, cx| {
-                let at = ROWS.find("m a").expect("the formula in the text");
-                crate::page::formula_in_text(&note, &(at..at + 3), window, cx)
-            });
-            let place = place.expect("it is in sight");
+            let place = desk
+                .cx
+                .debug_bounds("mdlp-formula-m a")
+                .expect("it is in sight");
             desk.click_sign(point(place.left() + px(4.), place.center().y));
         }
         Way::Row => {

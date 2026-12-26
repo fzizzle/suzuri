@@ -1951,7 +1951,7 @@ impl NoteAsked {
         let mut in_text = None;
         let mut drawn = formula_near(&editor, position, 0., cx);
         if drawn.is_none() {
-            in_text = self.formula_in_text_at(&reading, &editor, position, window, cx);
+            in_text = self.formula_in_text_at(&reading, &editor, position, cx);
             // The picture of a formula ends where its signs do, and a click may be a little off.
             if in_text.is_none() {
                 drawn = formula_near(&editor, position, NEAR, cx);
@@ -2008,8 +2008,7 @@ impl NoteAsked {
         reading: &Reading,
         editor: &Entity<Editor>,
         position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
+        cx: &App,
     ) -> Option<(usize, Bounds<Pixels>)> {
         let lines = lines_in_sight(reading, editor, cx);
         let on_line = lines
@@ -2020,7 +2019,7 @@ impl NoteAsked {
             .collect::<HashSet<_>>();
         on_line.into_iter().find_map(|formula| {
             let read = &reading.study.formulas[formula];
-            let picture = formula_in_text(editor, &read.range, window, cx)?;
+            let picture = formula_in_text(editor, &read.range, cx)?;
             (!read.display && picture.contains(&position)).then_some((formula, picture))
         })
     }

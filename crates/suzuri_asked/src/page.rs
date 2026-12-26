@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
-use gpui::{App, Bounds, Entity, Pixels, Point, Window, point, px, size};
+use gpui::{App, Bounds, Entity, Pixels, Point, px};
 use markdown_live_preview::{Thing, ThingKind, bounds_of, formulas_on_page, thing_containing};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 
@@ -205,30 +205,22 @@ pub(crate) fn line_at(
     })
 }
 
-/// Where a formula in the note's own text is drawn, roughly in its height: from
-/// `range`, which is between its dollars.
+/// Use the actual line, with each picture at its drawn width. Laying out
+/// the text again measures the placeholders instead.
 pub(crate) fn formula_in_text(
     editor: &Entity<Editor>,
     range: &Range<usize>,
-    window: &mut Window,
-    cx: &mut App,
+    cx: &App,
 ) -> Option<Bounds<Pixels>> {
-    editor.update(cx, |editor, cx| {
-        let drawn = editor.drawn_text()?;
-        let snapshot = drawn.snapshot();
-        let buffer = snapshot.buffer_snapshot();
-        let [start, end] = [range.start.checked_sub(1)?, range.end + 1]
-            .map(|at| anchor(buffer, at).to_display_point(snapshot));
-        let row = drawn.row_bounds(start.row())?;
-        if start.row() != end.row() {
-            return None;
-        }
-        let details = editor.text_layout_details(window, cx);
-        let [left, right] =
-            [start, end].map(|at| drawn.text_left() + snapshot.x_for_display_point(at, &details));
-        Some(Bounds::new(
-            point(left, row.top()),
-            size(right - left, row.size.height),
-        ))
-    })
+    let drawn = editor.read(cx).drawn_text()?;
+    let snapshot = drawn.snapshot();
+    let buffer = snapshot.buffer_snapshot();
+    let start = anchor(buffer, range.start.checked_sub(1)?).to_display_point(snapshot);
+    let end = buffer
+        .anchor_before(MultiBufferOffset(range.end + 1))
+        .to_display_point(snapshot);
+    if start.row() != end.row() {
+        return None;
+    }
+    Some(drawn.words(start..end).first()?.bounds)
 }
