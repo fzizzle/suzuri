@@ -8,6 +8,7 @@ mod behaviour;
 pub(crate) mod book;
 pub(crate) mod callout;
 mod chosen_row;
+mod copied;
 mod edge;
 mod journey;
 mod kept;
