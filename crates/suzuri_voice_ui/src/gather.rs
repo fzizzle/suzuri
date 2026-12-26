@@ -42,18 +42,52 @@ pub struct NoteView {
     pub situation: Situation,
 }
 
+// A sheet in an already open column can stand higher than this one.
+pub(crate) fn sheet_row(editor: &Editor, cx: &mut Context<Editor>) -> Option<u32> {
+    let mut edge = covered_from(editor, cx).map(|start| start.row);
+    let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+        return edge;
+    };
+    for other in note_editors(cx) {
+        if other.entity_id() != cx.entity_id()
+            && markdown_live_preview::sheet_is_laid(other.read(cx))
+            && other.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
+            && let Some(from) = other.update(cx, |other, cx| covered_from(other, cx))
+        {
+            edge = Some(edge.map_or(from.row, |row| row.min(from.row)));
+        }
+    }
+    edge
+}
+
+/// A covered formula may start partway through a line. Leave the entire
+/// line out, and give the partner a place for the cover instruction.
+pub(crate) fn above_sheet(mut text: String, edge: Option<u32>) -> String {
+    if let Some(row) = edge {
+        let start = text
+            .split_inclusive('\n')
+            .take(row as usize)
+            .map(str::len)
+            .sum();
+        text.truncate(start);
+        text.push_str("[Covered]");
+    }
+    text
+}
+
 /// Copies the whole text, so only for a question.
 pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Editor>) -> NoteView {
-    let covered_from = covered_from(editor, cx).map(|start| start.row);
+    let covered_from = sheet_row(editor, cx);
     let kept_from_view = rows_kept_from_view(editor, cx.entity_id(), cx);
     let text = editor.buffer().read(cx).snapshot(cx).text();
     let changes = outgoing::talk_changes(&text);
     NoteView {
-        text: outgoing::keeping_lines(&text, &changes),
+        text: above_sheet(outgoing::keeping_lines(&text, &changes), covered_from),
         situation: Situation {
             on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,
-            selected: selected(editor, &changes, cx),
+            selected: selected(editor, &changes, cx)
+                .filter(|selection| covered_from.is_none_or(|from| *selection.rows.end() < from)),
             covered_from,
             kept_from_view,
         },
@@ -108,11 +142,11 @@ fn rows_kept_in(editor: &Editor, cx: &App) -> Vec<Rows> {
 /// The open note with its figures and the notes it links to. Files are found the
 /// way a click finds them.
 pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
-    let (text, on_screen) = editor.update(cx, |editor, cx| {
+    let (text, on_screen, covered) = editor.update(cx, |editor, cx| {
         let text = editor.buffer().read(cx).snapshot(cx).text();
-        let covered = covered_from(editor, cx).map(|start| start.row);
+        let covered = sheet_row(editor, cx);
         let kept = rows_kept_from_view(editor, cx.entity_id(), cx);
-        (text, rows_on_screen(editor, covered, &kept, cx))
+        (text, rows_on_screen(editor, covered, &kept, cx), covered)
     });
     let (title, own_path, fs) = {
         let editor = editor.read(cx);
@@ -131,8 +165,8 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
     cx.spawn(async move |cx| {
         let (text, found) = cx
             .background_spawn(async move {
-                let found = scan(&outgoing::for_local_lookup(&text));
-                (outgoing::for_talk(&text), found)
+                let found = scan(&above_sheet(outgoing::for_local_lookup(&text), covered));
+                (above_sheet(outgoing::for_talk(&text), covered), found)
             })
             .await;
 

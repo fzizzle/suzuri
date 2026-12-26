@@ -15,7 +15,7 @@ use collections::HashSet;
 use db::{AppDatabase, kvp::KeyValueStore};
 use editor::Editor;
 use gpui::{App, AppContext as _, Context, Entity, SharedString, Subscription, Task, WeakEntity};
-use markdown_live_preview::{covered_from, thing_containing};
+use markdown_live_preview::thing_containing;
 use multi_buffer::MultiBufferRow;
 use settings::Settings as _;
 use suzuri_voice::{
@@ -689,16 +689,14 @@ impl Talking {
             return;
         };
         let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
-        let Some(row) =
-            context.row_of(at.line, &suzuri_study::outgoing::for_talk(&snapshot.text()))
-        else {
+        let edge = note.update(cx, |note, cx| crate::gather::sheet_row(note, cx));
+        let sent =
+            crate::gather::above_sheet(suzuri_study::outgoing::for_talk(&snapshot.text()), edge);
+        let Some(row) = context.row_of(at.line, &sent) else {
             return;
         };
-        let covered_from = note.update(cx, |note, cx| covered_from(note, cx));
         let kept = rows_kept_from_view(note.read(cx), note.entity_id(), cx);
-        if covered_from.is_some_and(|covered_from| covered_from.row <= row)
-            || kept.iter().any(|kept| kept.contains(&row))
-        {
+        if edge.is_some_and(|from| from <= row) || kept.iter().any(|kept| kept.contains(&row)) {
             return;
         }
         let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));

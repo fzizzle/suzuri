@@ -118,3 +118,33 @@ async fn shared_cover_in_a_second_column_stops_speech(cx: &mut TestAppContext) {
     finish_speaking(&mut desk);
     assert_eq!((desk.sessions(), desk.questions()), (0, 0));
 }
+
+#[gpui::test]
+async fn a_spoken_question_does_not_send_the_sheet(cx: &mut TestAppContext) {
+    let mut desk = listening(cx).await;
+    desk.put_cursor("What holds");
+    desk.cx.dispatch_action(ToggleSheet);
+    draw(desk.cx);
+    assert!(
+        desk.note
+            .read_with(desk.cx, |note, _| markdown_live_preview::sheet_is_laid(
+                note
+            ))
+    );
+    finish_speaking(&mut desk);
+    let opening = text_of(&desk.session().opening.message);
+    assert!(
+        !opening.contains("namely-2") && opening.contains("What holds"),
+        "{opening}"
+    );
+    let question = desk.asked().pop().expect("a question").1;
+    assert!(
+        question.contains("Covered: line") && !question.contains("namely-2"),
+        "{question}"
+    );
+    desk.answer("Because.\n");
+    desk.change("namely-2", "hidden-edit");
+    desk.write("And now?");
+    let question = desk.asked().pop().expect("the next question").1;
+    assert!(!question.contains("hidden-edit"), "{question}");
+}

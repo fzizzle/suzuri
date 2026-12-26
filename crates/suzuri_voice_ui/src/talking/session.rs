@@ -92,6 +92,7 @@ impl Talking {
         let number = self.sessions;
         let edits = note.read(cx).buffer().read(cx).snapshot(cx).edit_count();
         let covers = crate::gather::covered_paths(cx);
+        let edge = note.update(cx, |note, cx| crate::gather::sheet_row(note, cx));
         let source = gather(&note, cx);
         let note = note.downgrade();
         let earlier = earlier_text(running.talk.turns());
@@ -120,6 +121,7 @@ impl Talking {
                 };
                 if current.downgrade() != note
                     || crate::gather::covered_paths(cx) != covers
+                    || current.update(cx, |note, cx| crate::gather::sheet_row(note, cx)) != edge
                     || current.read(cx).buffer().read(cx).snapshot(cx).edit_count() != edits
                 {
                     this.read_for_talk(turn, question, cx);
