@@ -638,13 +638,14 @@ fn attach_live_preview(
     // instead of editing text; without a selection they pass through.
     let weak_editor = cx.weak_entity();
     subscriptions.push(editor.register_action::<editor::actions::Backspace>(
-        move |_, _window, cx| {
+        move |_, window, cx| {
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
                     && !deleting::protects_block(&weak_editor, false, cx)
                     && !delete_adjacent_citation(&weak_editor, false, cx)
+                    && !deleting::enter_inline(&weak_editor, false, false, window, cx)
                     && !delete_adjacent_to_block(&weak_editor, false, cx)
             {
                 cx.propagate();
@@ -653,13 +654,14 @@ fn attach_live_preview(
     ));
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<editor::actions::Delete>(move |_, _window, cx| {
+        editor.register_action::<editor::actions::Delete>(move |_, window, cx| {
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
                     && !deleting::protects_block(&weak_editor, true, cx)
                     && !delete_adjacent_citation(&weak_editor, true, cx)
+                    && !deleting::enter_inline(&weak_editor, true, false, window, cx)
                     && !delete_adjacent_to_block(&weak_editor, true, cx)
             {
                 cx.propagate();
