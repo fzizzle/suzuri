@@ -2172,3 +2172,11 @@ fn test_an_exercise_under_a_top_heading_ends_with_the_next_one() {
     );
     assert!(question_for(&flat, &found, "checked").is_some());
 }
+
+#[test]
+fn test_top_exercise_stops_before_a_new_lesson_without_work_headings() {
+    let text = "# Exercise 1\n\n> [!question] Task\n> Find the mass.\n\nIt weighs little.\n\n# Heat transfer\n\nConduction.\n";
+    let found = questions(text);
+    assert!(question_for(text, &found, "It weighs").is_some());
+    assert_eq!(question_for(text, &found, "Conduction."), None);
+}

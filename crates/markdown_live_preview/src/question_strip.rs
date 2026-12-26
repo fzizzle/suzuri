@@ -1420,7 +1420,7 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
 /// Where another part of the note begins after an exercise with a title of the highest level, which
 /// no heading above it ends. The work on it is then under deeper headings. Without those it can be
 /// under more headings of that level, as everywhere.
-fn end_of_top_exercise(candidate: &Candidate, headings: &[Heading]) -> Option<usize> {
+fn end_of_top_exercise(text: &str, candidate: &Candidate, headings: &[Heading]) -> Option<usize> {
     if candidate.last_level > 0 {
         return None;
     }
@@ -1435,7 +1435,11 @@ fn end_of_top_exercise(candidate: &Candidate, headings: &[Heading]) -> Option<us
         .iter()
         .skip_while(|heading| heading.start < candidate.source.end)
         .peekable();
-    if !is_under_title || after.peek().is_none_or(|heading| heading.level == 1) {
+    let first = after.peek()?;
+    // A heading immediately after the question can itself begin the work.
+    if !is_under_title
+        || first.level == 1 && text[candidate.source.end..first.start].trim().is_empty()
+    {
         return None;
     }
     let mut has_named_part = false;
@@ -1463,7 +1467,7 @@ pub fn questions(text: &str) -> Vec<Question> {
         let next_question = candidates
             .get(index + 1)
             .map_or(text.len(), |next| next.source.start);
-        let next_question = end_of_top_exercise(candidate, &headings)
+        let next_question = end_of_top_exercise(text, candidate, &headings)
             .map_or(next_question, |end| end.min(next_question));
         let work: Vec<&Heading> = headings
             .iter()
