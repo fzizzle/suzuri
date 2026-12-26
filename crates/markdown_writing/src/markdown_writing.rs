@@ -7,9 +7,12 @@
 
 use std::{any::TypeId, ops::Range};
 
-use editor::{Editor, actions::Newline};
+use editor::{
+    Editor, EditorEvent,
+    actions::{Backspace, Newline, Paste},
+};
 use gpui::{App, Context, DispatchPhase, Window, actions};
-use language::{BufferSnapshot, LanguageName};
+use language::{BufferSnapshot, LanguageName, TransactionId};
 use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
 
@@ -17,8 +20,10 @@ use emphasis::Emphasis;
 
 mod carry_line;
 mod emphasis;
+mod next_row;
 mod word_count;
 
+pub use next_row::{NextRow, Offer};
 pub use word_count::{WordCount, WordCountSettings};
 
 actions!(
@@ -67,7 +72,7 @@ pub fn init(cx: &mut App) {
     cx.observe_new(register_editor).detach();
 }
 
-fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, _cx: &mut Context<Editor>) {
+fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut Context<Editor>) {
     if !editor.mode().is_full() {
         return;
     }
@@ -96,7 +101,17 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, _cx: &mut 
     register::<ToggleHeading5>(editor, |text, selection| set_heading(text, selection, 5));
     register::<ToggleHeading6>(editor, |text, selection| set_heading(text, selection, 6));
     register::<ClearHeading>(editor, |text, selection| set_heading(text, selection, 0));
-    register_quote_continuation(editor);
+    register_key::<Newline>(editor, |editor, window, cx| {
+        carry_line::carry_line_at_cursor(editor, window, cx) || continue_quotes(editor, window, cx)
+    });
+    register_key::<Backspace>(editor, carry_line::delete_carried_row);
+    register_key::<Paste>(editor, carry_line::paste_in_carried_row);
+    cx.subscribe_self(|editor, event, cx| {
+        if let EditorEvent::SelectionsChanged { .. } = event {
+            carry_line::leave_carried_row(editor, cx);
+        }
+    })
+    .detach();
 }
 
 fn register<A: gpui::Action>(editor: &mut Editor, transform: fn(&str, Range<usize>) -> Change) {
@@ -166,7 +181,7 @@ fn apply_changes(
     mut changes: Vec<Change>,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) {
+) -> Option<TransactionId> {
     changes.sort_by_key(|change| change.range.start);
     // Two cursors in the same word would produce overlapping edits; the
     // first one wins rather than the buffer receiving a contradiction.
@@ -205,7 +220,7 @@ fn apply_changes(
         editor.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges(new_selections);
         });
-    });
+    })
 }
 
 /// One replacement in the source: `range` becomes `text`, and `selection` is
@@ -631,31 +646,23 @@ fn set_heading(text: &str, selection: Range<usize>, level: usize) -> Change {
     }
 }
 
-/// Enter in a block quote continues the quote, as Obsidian and Typora do: the
-/// new line repeats the `>` markers, and a list item inside the quote
-/// continues as a list item. Enter on a quote line with nothing after its
-/// markers leaves one level of the quote instead. Zed continues lists but
-/// knows nothing of quotes, so without this the new line drops out of the
-/// quote, and the list indentation it carries over shows up once a `>` is
-/// typed back in.
-///
-/// Before that, Enter at the end of a row of a derivation carries the row.
-fn register_quote_continuation(editor: &mut Editor) {
+/// For a key that means something else in some places of a note. `run` says whether it took it.
+fn register_key<A: gpui::Action>(
+    editor: &mut Editor,
+    run: fn(&mut Editor, &mut Window, &mut Context<Editor>) -> bool,
+) {
     editor
-        .register_action_renderer(|editor, window, cx| {
+        .register_action_renderer(move |editor, window, cx| {
             if !is_markdown(editor, cx) {
                 return;
             }
             let weak_editor = cx.weak_entity();
-            window.on_action(TypeId::of::<Newline>(), move |_, phase, window, cx| {
+            window.on_action(TypeId::of::<A>(), move |_, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
                 let handled = weak_editor
-                    .update(cx, |editor, cx| {
-                        carry_line::carry_line_at_cursor(editor, window, cx)
-                            || continue_quotes(editor, window, cx)
-                    })
+                    .update(cx, |editor, cx| run(editor, window, cx))
                     .log_err()
                     .unwrap_or(false);
                 if !handled {
@@ -666,6 +673,14 @@ fn register_quote_continuation(editor: &mut Editor) {
         .detach();
 }
 
+/// Enter in a block quote continues the quote, as Obsidian and Typora do: the
+/// new line repeats the `>` markers, and a list item inside the quote
+/// continues as a list item. Enter on a quote line with nothing after its
+/// markers leaves one level of the quote instead. Zed continues lists but
+/// knows nothing of quotes, so without this the new line drops out of the
+/// quote, and the list indentation it carries over shows up once a `>` is
+/// typed back in.
+///
 /// Continues the quote at every cursor, or returns false, leaving the buffer
 /// untouched, when any selection is not a cursor on a quote line, so Zed's own
 /// newline (indentation, list continuation) handles the rest.
@@ -856,6 +871,32 @@ fn list_item(body: &str) -> Option<(usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use editor::test::editor_test_context::EditorTestContext;
+
+    pub(crate) async fn markdown_editor(cx: &mut gpui::TestAppContext) -> EditorTestContext {
+        cx.update(|cx| {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            editor::init(cx);
+            init(cx);
+        });
+        let mut cx = EditorTestContext::new(cx).await;
+        cx.update_buffer(|buffer, cx| buffer.set_language(Some(language::markdown_lang()), cx));
+        cx
+    }
+
+    /// Types `text` key by key, with Enter at the end of every line.
+    pub(crate) fn write(text: &str, cx: &mut EditorTestContext) {
+        for character in text.chars() {
+            if character == '\n' {
+                cx.dispatch_action(Newline);
+            } else {
+                cx.simulate_input(&character.to_string());
+            }
+            cx.executor().run_until_parked();
+        }
+    }
 
     /// The Format menu greys an item out when `is_action_available` finds no
     /// listener, and a buffer's language can arrive after its editor exists.

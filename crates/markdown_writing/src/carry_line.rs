@@ -3,12 +3,15 @@
 
 use std::ops::Range;
 
-use editor::Editor;
-use gpui::{Context, Window};
+use editor::{Addon, Editor, actions::Paste};
+use gpui::{Context, EntityInputHandler as _, Window};
 use language::Point;
 use multi_buffer::{MultiBufferOffset, MultiBufferRow};
 
-use crate::{Change, apply_changes, enclosing_block};
+use crate::{
+    Change, apply_changes, enclosing_block,
+    next_row::{LINE_BREAK, NextRow, Offer, is_prefix_character, next_token},
+};
 
 const ENVIRONMENTS: [&str; 5] = ["aligned", "align", "align*", "split", "gathered"];
 
@@ -28,7 +31,6 @@ const RELATIONS: [&str; 12] = [
 ];
 
 const ALIGNMENT: &str = "&= ";
-const LINE_BREAK: &str = " \\\\";
 
 /// Carries the row the only cursor is on, or returns false, leaving the buffer
 /// untouched, when Enter means something else there.
@@ -71,8 +73,10 @@ pub(crate) fn carry_line_at_cursor(
     // a blank line parse as that, but are still a derivation.
     let row_in_code =
         block_at(line_at(&text, selection.start.0).start) == Some("fenced_code_block");
-    let begin_in_code = enclosing_derivation(&text, selection.start.0)
-        .and_then(|derivation| block_at(derivation.begin))
+    let Some(derivation) = enclosing_derivation(&text, selection.start.0) else {
+        return false;
+    };
+    let begin_in_code = block_at(derivation.begin)
         .is_some_and(|block| matches!(block, "fenced_code_block" | "indented_code_block"));
     if row_in_code || begin_in_code {
         return false;
@@ -81,11 +85,154 @@ pub(crate) fn carry_line_at_cursor(
     // Enter soon after typing would join the typing's undo step, and undoing
     // the carried row would take the row it came from along.
     editor.finalize_last_transaction(cx);
-    apply_changes(editor, vec![change], window, cx);
+    let selection = change.selection.clone();
+    let offer = Offer {
+        start: change.range.start,
+        written: change.text.clone(),
+        replaced: text[change.range.clone()].to_string(),
+        signs: selection.start.saturating_sub(ALIGNMENT.len())..selection.start,
+        end: selection.end,
+        environment: derivation.name.to_string(),
+        transaction: apply_changes(editor, vec![change], window, cx),
+    };
+    // Nothing is selected in the place of a row that was taken away.
+    if !selection.is_empty() {
+        // What is typed in the row is a step of its own too.
+        editor.finalize_last_transaction(cx);
+        if let Some(row) = NextRow::new(offer, editor, cx) {
+            editor.register_addon(CarriedRow(row));
+        }
+    }
     // A next row often starts with a bracket, which would otherwise be put
     // around the carried text instead of replacing it.
     editor.suspend_auto_surround();
     true
+}
+
+/// The row that Enter started, as long as the cursor is in it.
+struct CarriedRow(NextRow);
+
+impl Addon for CarriedRow {
+    fn typed_text(&self) -> Option<editor::TypedText> {
+        Some(type_in_carried_row)
+    }
+
+    fn to_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// See [`Addon::typed_text`]. All that takes the place of nothing that Enter wrote is typed as
+/// everywhere else.
+fn type_in_carried_row(
+    editor: &mut Editor,
+    text: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(text) = text else {
+        return false;
+    };
+    // What an input method has composed takes the place of what it showed so far.
+    if editor.marked_text_range(window, cx).is_some() {
+        return false;
+    }
+    let write = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+        editor.handle_input(text, window, cx)
+    };
+    write_in_carried_row(text, write, editor, window, cx)
+}
+
+pub(crate) fn paste_in_carried_row(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if editor.read_only(cx) || editor.addon::<CarriedRow>().is_none() {
+        return false;
+    }
+    let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        return false;
+    };
+    let write = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+        editor.paste(&Paste, window, cx)
+    };
+    write_in_carried_row(&text, write, editor, window, cx)
+}
+
+fn write_in_carried_row(
+    text: &str,
+    write: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>),
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(CarriedRow(row)) = editor.addon::<CarriedRow>() else {
+        return false;
+    };
+    let row = row.clone();
+    let display = editor.display_snapshot(cx);
+    let selections = editor.selections.all::<MultiBufferOffset>(&display);
+    let [selection] = selections.as_slice() else {
+        return false;
+    };
+    let snapshot = display.buffer_snapshot();
+    let line = snapshot.offset_to_point(selection.start).row;
+    let line_len = snapshot.line_len(MultiBufferRow(line));
+    let line_end = snapshot.point_to_offset(Point::new(line, line_len));
+    row.make_way(
+        text,
+        selection.start.0..selection.end.0,
+        line_end.0,
+        write,
+        editor,
+        window,
+        cx,
+    )
+}
+
+/// Backspace behind the signs that Enter wrote, with nothing after them, takes the row away.
+pub(crate) fn delete_carried_row(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(CarriedRow(row)) = editor.addon::<CarriedRow>() else {
+        return false;
+    };
+    let row = row.clone();
+    let display = editor.display_snapshot(cx);
+    let selections = editor.selections.all::<MultiBufferOffset>(&display);
+    let [selection] = selections.as_slice() else {
+        return false;
+    };
+    let own_start = MultiBufferOffset(row.own_start(display.buffer_snapshot()));
+    !editor.read_only(cx)
+        && selection.start == own_start
+        && selection.end == own_start
+        && row.delete_emptied(editor, window, cx)
+}
+
+/// Once the cursor is somewhere else, a row that nobody wrote in goes away again.
+pub(crate) fn leave_carried_row(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(CarriedRow(row)) = editor.addon::<CarriedRow>() else {
+        return;
+    };
+    let row = row.clone();
+    let display = editor.display_snapshot(cx);
+    let snapshot = display.buffer_snapshot();
+    let line = snapshot
+        .offset_to_point(MultiBufferOffset(row.own_start(snapshot)))
+        .row;
+    let is_in_row = editor
+        .selections
+        .all::<Point>(&display)
+        .iter()
+        .all(|selection| selection.start.row == line && selection.end.row == line);
+    if !is_in_row {
+        editor.unregister_addon::<CarriedRow>();
+        row.take_back(editor, cx);
+    }
 }
 
 /// What Enter does in a derivation: at the end of a row it starts the next one
@@ -163,7 +310,8 @@ fn remove_carried_row(text: &str, rows: usize, selection: Range<usize>) -> Optio
     })
 }
 
-struct Derivation {
+struct Derivation<'a> {
+    name: &'a str,
     /// The offset of its `\begin`.
     begin: usize,
     /// Where its first row starts, after the `\begin{…}`.
@@ -172,7 +320,7 @@ struct Derivation {
 
 /// The derivation `offset` is directly inside, and not in a matrix, say,
 /// within one of its rows.
-fn enclosing_derivation(text: &str, offset: usize) -> Option<Derivation> {
+fn enclosing_derivation(text: &str, offset: usize) -> Option<Derivation<'_>> {
     let mut closed = 0;
     let mut end = offset;
     loop {
@@ -186,6 +334,7 @@ fn enclosing_derivation(text: &str, offset: usize) -> Option<Derivation> {
             if closed == 0 {
                 let (name, _) = rest.split_once('}')?;
                 return ENVIRONMENTS.contains(&name).then_some(Derivation {
+                    name,
                     begin: position,
                     rows: position + "\\begin{".len() + name.len() + "}".len(),
                 });
@@ -248,10 +397,6 @@ fn line_at(text: &str, offset: usize) -> Range<usize> {
 /// The quote markers and indentation a line starts with.
 fn line_prefix(line: &str) -> &str {
     &line[..line.len() - line.trim_start_matches(is_prefix_character).len()]
-}
-
-fn is_prefix_character(character: char) -> bool {
-    matches!(character, ' ' | '\t' | '>')
 }
 
 struct Row {
@@ -408,24 +553,6 @@ fn last_row(source: &str) -> Option<Row> {
     })
 }
 
-/// A command such as `\frac` or `\\`, or a single character.
-fn next_token(source: &str) -> Option<&str> {
-    let mut characters = source.chars();
-    let mut len = characters.next()?.len_utf8();
-    if source.starts_with('\\') {
-        let letters = source[len..]
-            .bytes()
-            .take_while(u8::is_ascii_alphabetic)
-            .count();
-        len += if letters > 0 {
-            letters
-        } else {
-            characters.next().map_or(0, char::len_utf8)
-        };
-    }
-    Some(&source[..len])
-}
-
 /// The length of the `{…}` that `source` starts with.
 fn group_len(source: &str) -> Option<usize> {
     let mut depth = 0;
@@ -445,11 +572,12 @@ fn group_len(source: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{parse, run};
+    use crate::tests::{markdown_editor, parse, run, write};
     use editor::{
-        actions::{MoveRight, Newline, SelectLeft, Undo},
+        actions::{Backspace, MoveRight, Newline, Paste, SelectLeft, Undo},
         test::editor_test_context::EditorTestContext,
     };
+    use zed_actions::editor::{MoveDown, MoveUp};
 
     fn enter(marked: &str) -> Option<String> {
         let (text, selection) = parse(marked);
@@ -680,19 +808,6 @@ mod tests {
         );
     }
 
-    async fn markdown_editor(cx: &mut gpui::TestAppContext) -> EditorTestContext {
-        cx.update(|cx| {
-            let store = settings::SettingsStore::test(cx);
-            cx.set_global(store);
-            theme_settings::init(theme::LoadThemes::JustBase, cx);
-            editor::init(cx);
-            crate::init(cx);
-        });
-        let mut cx = EditorTestContext::new(cx).await;
-        cx.update_buffer(|buffer, cx| buffer.set_language(Some(language::markdown_lang()), cx));
-        cx
-    }
-
     #[gpui::test]
     async fn one_undo_removes_a_carried_row(cx: &mut gpui::TestAppContext) {
         let mut cx = markdown_editor(cx).await;
@@ -783,5 +898,222 @@ mod tests {
         cx.executor().run_until_parked();
         cx.dispatch_action(Newline);
         cx.assert_editor_state("\\begin{aligned}\ny &= x\nˇ\nz &= w\nˇ\n\\end{aligned}\n");
+    }
+
+    /// The rows of an `aligned` after `keys` were typed at the end of `rows`.
+    fn rows_after(rows: &str, keys: &str, cx: &mut EditorTestContext) -> String {
+        cx.set_state(&format!(
+            "$$\n\\begin{{aligned}}\n{rows}\n\\end{{aligned}}\n$$\n"
+        ));
+        cx.executor().run_until_parked();
+        write(keys, cx);
+        rows_now(cx)
+    }
+
+    fn rows_now(cx: &mut EditorTestContext) -> String {
+        let text = cx.buffer_text();
+        text.strip_prefix("$$\n\\begin{aligned}\n")
+            .and_then(|text| text.strip_suffix("\n\\end{aligned}\n$$\n"))
+            .unwrap_or_else(|| panic!("only the rows change: {text}"))
+            .to_string()
+    }
+
+    #[gpui::test]
+    async fn a_formula_typed_with_all_its_signs_is_what_was_typed(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for (name, rows) in [
+            ("aligned", "a &= 1 \\\\\nb &= 2"),
+            ("aligned", "a &= 1 \\\\\nb &= 2 \\\\\nc &= 3"),
+            ("aligned", "a &= 1 \\\\[4pt]\n&= 2 \\\\\nx + y &\\approx 3"),
+            ("aligned", "a &= 1 \\\\\nb & = 2"),
+            ("aligned", "  a &= 1 \\\\\nb &= 2 \\\\"),
+            ("align*", "a &= 1 \\\\\nb &= 2"),
+            ("split", "a &= 1 \\\\\nb &= 2"),
+            ("cases", "1 & x = 0 \\\\\n2 & x = 1"),
+            ("matrix", "1 & 2 \\\\\n3 & 4"),
+            ("pmatrix", "a &= 1 \\\\\nb &= 2"),
+            ("array}{cc", "1 & x = 2 \\\\\n3 & 4"),
+            ("gather", "a = 1 \\\\\nb = 2"),
+            ("gathered", "a = 1 \\\\\nb = 2"),
+            (
+                "aligned",
+                "a &= \\begin{cases} 1 & x = 0 \\\\\n2 & x = 1 \\end{cases} \\\\\nb &= 2",
+            ),
+        ] {
+            let end = name.split('}').next().expect("it has a name");
+            for (open, close) in [("$$\n", "\n$$\n"), ("$$", "$$\n")] {
+                if open == "$$" && name != "aligned" {
+                    continue;
+                }
+                let formula = format!("{open}\\begin{{{name}}}\n{rows}\n\\end{{{end}}}{close}");
+                cx.set_state("ˇ");
+                write(&formula, &mut cx);
+                // The second row is as deep as the one above it, as anywhere in a note.
+                let without_depth = |text: &str| text.replace("\n  ", "\n");
+                pretty_assertions::assert_eq!(
+                    without_depth(&cx.buffer_text()),
+                    without_depth(&formula)
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn the_last_row_keeps_no_line_break(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        cx.set_state("ˇ");
+        write(
+            "$$\n\\begin{aligned}\na &= 1\nb &= 2\n\\end{aligned}\n$$\n",
+            &mut cx,
+        );
+        pretty_assertions::assert_eq!(
+            cx.buffer_text(),
+            "$$\n\\begin{aligned}\na &= 1 \\\\\nb &= 2\n\\end{aligned}\n$$\n"
+        );
+
+        cx.set_state("> $$\n> \\begin{aligned}\n>   a &= 1ˇ\n");
+        write("\n2\n\\end{aligned}\n$$", &mut cx);
+        pretty_assertions::assert_eq!(
+            cx.buffer_text(),
+            "> $$\n> \\begin{aligned}\n>   a &= 1 \\\\\n>   &= 2\n>   \\end{aligned}\n> $$\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_typed_end_takes_the_place_of_the_one_below(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        assert_eq!(rows_after("a &= 1ˇ", "\n\\end{aligned}", &mut cx), "a &= 1");
+        cx.set_state("\\begin{aligned}\na &= 1ˇ\n\\end{cases}\n");
+        write("\n\\end{aligned}", &mut cx);
+        assert_eq!(
+            cx.buffer_text(),
+            "\\begin{aligned}\na &= 1\n\\end{aligned}\n\\end{cases}\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_typed_relation_takes_the_place_of_the_one_that_is_there(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut cx = markdown_editor(cx).await;
+        for (typed, row) in [
+            ("2", "&= 2"),
+            ("= 2", "&= 2"),
+            ("&= 2", "&= 2"),
+            ("& = 2", "& = 2"),
+            ("\\approx 3.2", "&\\approx 3.2"),
+            ("\\le{3}", "&\\le{3}"),
+            ("&\\leq 3", "&\\leq 3"),
+            ("\\left( 3 \\right)", "&= \\left( 3 \\right)"),
+            ("\\eta", "&= \\eta"),
+            ("\\{ 2 \\& 3 \\}", "&= \\{ 2 \\& 3 \\}"),
+            ("2 = 3", "&= 2 = 3"),
+            // Another pair of columns begins behind what is written.
+            ("2 && \\text{here}", "&= 2 && \\text{here}"),
+            ("2 & \\text{here}", "&= 2 & \\text{here}"),
+            ("2 &\\qquad b", "&= 2 &\\qquad b"),
+            ("2 &\\theta", "2 &\\theta"),
+            (
+                "\\begin{matrix} 1 & 2 \\end{matrix}",
+                "&= \\begin{matrix} 1 & 2 \\end{matrix}",
+            ),
+        ] {
+            assert_eq!(
+                rows_after("a &= 1ˇ", &format!("\n{typed}"), &mut cx),
+                format!("a &= 1 \\\\\n{row}"),
+                "{typed}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn pasted_rows_bring_their_own_signs(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for (pasted, rows) in [
+            ("2", "a &= 1 \\\\\n&= 2"),
+            ("b &= 2", "a &= 1 \\\\\nb &= 2"),
+            ("&= 2", "a &= 1 \\\\\n&= 2"),
+            ("= 2", "a &= 1 \\\\\n&= 2"),
+            ("b &= 2 \\\\\nc &= 3", "a &= 1 \\\\\nb &= 2 \\\\\nc &= 3"),
+            ("2 \\\\\nc &= 3", "a &= 1 \\\\\n&= 2 \\\\\nc &= 3"),
+            ("\\end{aligned}", "a &= 1"),
+        ] {
+            rows_after("a &= 1ˇ", "\n", &mut cx);
+            let carried = cx.buffer_text();
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted.to_string()));
+            cx.dispatch_action(Paste);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), rows, "{pasted}");
+            cx.dispatch_action(Undo);
+            cx.executor().run_until_parked();
+            assert_eq!(cx.buffer_text(), carried, "{pasted}");
+        }
+    }
+
+    #[gpui::test]
+    async fn an_untouched_row_goes_away_with_the_cursor(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for (rows, left) in [
+            ("a &= 1ˇ", "a &= 1"),
+            ("a &= 1 \\\\ˇ", "a &= 1 \\\\"),
+            ("a &= 1ˇ\nb &= 2", "a &= 1\nb &= 2"),
+            ("a &= 1 \\\\ˇ\nb &= 2", "a &= 1 \\\\\nb &= 2"),
+        ] {
+            assert_ne!(rows_after(rows, "\n", &mut cx), left);
+            cx.dispatch_action(MoveUp);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), left);
+
+            rows_after(rows, "\n", &mut cx);
+            cx.dispatch_action(MoveDown);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), left);
+
+            // Emptied, it holds nothing that anybody wrote either.
+            rows_after(rows, "\n", &mut cx);
+            cx.dispatch_action(Backspace);
+            cx.dispatch_action(MoveDown);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), left);
+
+            rows_after(rows, "\n", &mut cx);
+            cx.dispatch_action(Backspace);
+            cx.dispatch_action(Backspace);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), left);
+        }
+
+        // Written, it stays.
+        rows_after("a &= 1ˇ", "\n2", &mut cx);
+        cx.dispatch_action(MoveUp);
+        cx.executor().run_until_parked();
+        assert_eq!(rows_now(&mut cx), "a &= 1 \\\\\n&= 2");
+    }
+
+    #[gpui::test]
+    async fn one_undo_takes_back_one_step(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        // Somebody who types fast.
+        cx.update_multibuffer(|buffer, cx| {
+            buffer.set_group_interval(std::time::Duration::from_secs(60), cx)
+        });
+        for typed in ["2", "b &= 2", "\\end{aligned}"] {
+            assert_eq!(rows_after("a &= ˇ", "1", &mut cx), "a &= 1");
+            write("\n", &mut cx);
+            let carried = cx.buffer_text();
+            assert_eq!(rows_now(&mut cx), "a &= 1 \\\\\n&= 1");
+            write(typed, &mut cx);
+            assert_ne!(cx.buffer_text(), carried);
+            cx.dispatch_action(Undo);
+            cx.executor().run_until_parked();
+            assert_eq!(cx.buffer_text(), carried, "{typed}");
+            // And the same is typed again as if nothing had been.
+            write(typed, &mut cx);
+            let again = cx.buffer_text();
+            cx.dispatch_action(Undo);
+            cx.dispatch_action(Undo);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), "a &= 1", "{typed}: {again}");
+        }
     }
 }

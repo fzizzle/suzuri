@@ -25,15 +25,13 @@ use gpui::{
     AnyWindowHandle, App, Bounds, Context, Focusable as _, MouseDownEvent, Pixels, SharedString,
     WeakEntity, Window,
 };
+use markdown_writing::NextRow;
 use math_render::{
     DrawnRow, EDGE_EM, MathStyle, MathTheme, NumbersPlace, OpenRows, RowKind, RowPlace, WrittenRow,
     draw_row, rows_to_open,
 };
-use multi_buffer::{
-    Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
-};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use settings::Settings as _;
-use text::TransactionId;
 use util::ResultExt as _;
 use vim_mode_setting::{HelixModeSetting, VimModeSetting};
 
@@ -171,19 +169,12 @@ impl Row {
 /// A row that Enter made of the one above it.
 #[derive(Clone)]
 struct Carried {
-    /// Where that is what Enter wrote.
-    range: Range<Anchor>,
-    /// All that Enter wrote: the row with its line break, or the whole derivation it made of a
-    /// single formula.
-    written: String,
-    /// What stood there before.
-    replaced: String,
-    /// Of the note when Enter had written it.
-    version: clock::Global,
+    next_row: NextRow,
     /// Where the row begins, and what it says.
     text_start: Anchor,
     text: String,
-    transaction: Option<TransactionId>,
+    /// The signs it begins with, before what is to be written over.
+    signs: String,
     /// Where the page was before.
     scroll: gpui::Point<f64>,
 }
@@ -584,8 +575,9 @@ impl OpenFormula {
         let carried = self.carried.as_ref()?;
         let start = carried.text_start.to_offset(snapshot);
         self.rows.iter().position(|row| {
+            let text = row.text.trim_end();
             row.text_start.to_offset(snapshot) == start
-                && row.text.trim_end() == carried.text.trim_end()
+                && (text == carried.text.trim_end() || text == carried.signs.trim_end())
         })
     }
 
@@ -817,9 +809,10 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         match formula.unwritten_row(&snapshot) {
             Some(row) if formula.is_open() && row == formula.open => {}
             Some(_) => unwritten.extend(formula.carried.take()),
-            None if formula.carried.as_ref().is_some_and(|carried| {
-                carried.range.start.to_offset(&snapshot) == carried.range.end.to_offset(&snapshot)
-            }) =>
+            None if formula
+                .carried
+                .as_ref()
+                .is_some_and(|carried| carried.next_row.is_gone(&snapshot)) =>
             {
                 // It was undone.
                 formula.carried = None;
@@ -839,7 +832,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     if !unwritten.is_empty() {
         for carried in unwritten {
-            take_back(editor, carried, cx);
+            carried.next_row.take_back(editor, cx);
         }
         refresh(editor, cx);
     }
@@ -950,40 +943,6 @@ pub(crate) fn open_block(
         .blocks
         .iter()
         .position(|block| draws_formula_at(block, start, snapshot))
-}
-
-/// Takes a row that Enter made and nobody wrote out of the text again, and out of what can be
-/// undone. Only if what Enter wrote still stands there to the letter: anything else in it was
-/// written by somebody, here or in another program, and then all of it stays.
-fn take_back(editor: &mut Editor, carried: Carried, cx: &mut Context<Editor>) {
-    editor.buffer().clone().update(cx, |buffer, cx| {
-        let as_enter_wrote_it = |buffer: &MultiBuffer, cx: &App| {
-            let snapshot = buffer.snapshot(cx);
-            let range =
-                carried.range.start.to_offset(&snapshot)..carried.range.end.to_offset(&snapshot);
-            let text: String = snapshot.text_for_range(range.clone()).collect();
-            (text == carried.written).then_some(range)
-        };
-        let Some(range) = as_enter_wrote_it(buffer, cx) else {
-            return;
-        };
-        // Undoing takes away the letters that Enter wrote, and not others that say the same.
-        let is_untouched = buffer.as_singleton().is_some_and(|buffer| {
-            let buffer = buffer.read(cx);
-            let range = buffer.anchor_before(range.start.0)..buffer.anchor_after(range.end.0);
-            !buffer.has_edits_since_in_range(&carried.version, range)
-        });
-        if let Some(transaction) = carried.transaction.filter(|_| is_untouched) {
-            buffer.undo_transaction(transaction, cx);
-            buffer.forget_transaction(transaction, cx);
-        }
-        // The step can be gone, as when the note was read from the disk again.
-        if let Some(range) = as_enter_wrote_it(buffer, cx) {
-            buffer.finalize_last_transaction(cx);
-            buffer.edit([(range, carried.replaced.as_str())], None, cx);
-            buffer.finalize_last_transaction(cx);
-        }
-    });
 }
 
 /// Forgets the formulas that are closed once they are drawn as a whole again.
