@@ -1352,6 +1352,8 @@ async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext
         answered("J", "is the inertia of the silver wheel")
     );
     desk.keys("f7");
+    assert_eq!(desk.stage(), None);
+    desk.keys("? enter");
     assert_eq!(desk.stage(), Some(Stage::UnderSheet));
     desk.keys("f7");
     assert_eq!(desk.stage(), Some(Stage::Asking));
@@ -1774,4 +1776,37 @@ async fn signs_in_a_box_answer_in_the_sentence_and_on_their_own_row(cx: &mut Tes
         desk.click(at);
         assert_eq!(desk.answer(), answered(sign, name), "{selector}");
     }
+}
+
+#[gpui::test]
+async fn opening_the_exam_closes_the_question_at_the_foot(cx: &mut TestAppContext) {
+    let note = NOTE
+        .replace("## Question", "## Question 1\n\nState how it moves.")
+        .replace("## Step 1", "### Step 1: Moments");
+    let mut desk = Desk::open(cx, &note).await;
+    desk.cx.simulate_resize(size(px(700.), px(900.)));
+    desk.draw();
+    let sign = desk.sign("J");
+    desk.click_sign(sign.center());
+    assert!(desk.is_shown("asked-question"));
+    desk.cx.deactivate_window();
+    desk.cx.dispatch_action(suzuri_clock::AnExam);
+    desk.draw();
+    assert!(desk.is_shown("exam-begin"));
+    desk.cx.update(|window, _| window.activate_window());
+    desk.draw();
+    assert!(desk.stage().is_none());
+    assert!(!desk.is_shown("asked-question"));
+}
+
+#[gpui::test]
+async fn opening_the_sheet_closes_the_question_at_the_foot(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let sign = desk.sign("J");
+    desk.click_sign(sign.center());
+    assert!(desk.is_shown("asked-question"));
+    desk.keys("f7");
+    assert!(desk.is_shown("sheet-lift"));
+    assert!(desk.stage().is_none());
+    assert!(!desk.is_shown("asked-question"));
 }

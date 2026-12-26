@@ -1656,10 +1656,10 @@ fn cover_all(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
 struct ExamLayer(WeakEntity<Editor>);
 
 impl ExamLayer {
-    fn action(
-        &self,
-        act: fn(&mut Editor, &mut Window, &mut Context<Editor>),
-    ) -> impl Fn(&mut Window, &mut App) + Clone + use<> {
+    fn action<F>(&self, act: F) -> impl Fn(&mut Window, &mut App) + Clone + use<F>
+    where
+        F: Fn(&mut Editor, &mut Window, &mut Context<Editor>) + Clone + 'static,
+    {
         let note = self.0.clone();
         move |window, cx| {
             note.update(cx, |editor, cx| {
@@ -1671,6 +1671,30 @@ impl ExamLayer {
             })
             .ok();
         }
+    }
+
+    fn number(&self, index: usize) -> gpui::Stateful<gpui::Div> {
+        let choose = self.action(move |editor, window, cx| {
+            if exam(editor).is_some_and(|exam| {
+                !exam.is_lost && index != exam.current && index < exam.questions.len()
+            }) {
+                go_to(editor, index, window, cx);
+            }
+        });
+        h_flex()
+            .id(("exam-question", index))
+            .debug_selector(move || format!("exam-question-{index}"))
+            .cursor_pointer()
+            .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                if event.click_count() == 1 {
+                    choose(window, cx);
+                }
+            })
     }
 
     fn directions(&self, exam: &Exam, short: bool, cx: &App) -> gpui::Div {
@@ -1776,7 +1800,12 @@ impl ExamLayer {
         div()
             .size_full()
             .block_mouse_except_scroll()
-            .child(menu.trigger(move |_, _, _| page))
+            .child(menu.trigger(move |open, _, _| {
+                // A press beside the menu belongs to it, even over the hint at the foot.
+                page.when(open, |page| {
+                    page.child(gpui::deferred(div().absolute().inset_0().occlude()))
+                })
+            }))
             .into_any_element()
     }
 }
@@ -1846,13 +1875,19 @@ impl PageLayer for ExamLayer {
         if let Some(paper) = paper {
             over_page = over_page.child(draw_paper(paper, exam, column, page, is_beside, cx));
         }
+        let number = |index| self.number(index);
         let lying = if is_beside {
-            over_page =
-                over_page.child(thread.upright(page.text_bounds, column.left, words_beside, cx));
+            over_page = over_page.child(thread.upright(
+                page.text_bounds,
+                column.left,
+                words_beside,
+                number,
+                cx,
+            ));
             None
         } else {
             let margin = column.left.max(px(20.));
-            Some(thread.lying(page.text_bounds.size.width, margin, cx))
+            Some(thread.lying(page.text_bounds.size.width, margin, number, cx))
         };
 
         let over_page = self.mouse(over_page, page.text_bounds.size.height, exam);

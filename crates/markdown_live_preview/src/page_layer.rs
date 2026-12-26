@@ -143,6 +143,9 @@ pub trait PageLayer: 'static {
         Vec::new()
     }
 
+    /// Another view of the page is taking the place of the question.
+    fn close_question(&self, _window: &mut Window, _cx: &mut App) {}
+
     /// Escape was pressed. Returns whether that put something away.
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool;
 }
@@ -322,6 +325,13 @@ pub fn note_editors(cx: &App) -> Vec<Entity<Editor>> {
         .flat_map(|editors| editors.0.iter())
         .filter_map(|editor| editor.upgrade())
         .collect()
+}
+
+/// Close the whole question, including a visit to another row or a departing answer.
+pub fn close_question(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    if let Some(layer) = &layers(editor.read(cx)).0[LayerOwner::Asked as usize] {
+        layer.close_question(window, cx);
+    }
 }
 
 /// Puts away what the layer of `owner` has, as Escape on it would. Returns whether it had
