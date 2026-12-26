@@ -122,6 +122,18 @@ pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Con
     })
     .detach();
     let weak = this.downgrade();
+    let here = window.window_handle().window_id();
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        let view = weak.clone();
+        addon
+            ._subscriptions
+            .push(cx.on_window_closed(move |cx, closed| {
+                if here == closed {
+                    forget(&view, cx);
+                    page_layer::forget_note_editor(&view, cx);
+                }
+            }));
+    }
     cx.on_release(move |_, cx| forget(&weak, cx)).detach();
     follow(editor, window, cx);
 }

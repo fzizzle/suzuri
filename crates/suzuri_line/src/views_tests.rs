@@ -555,3 +555,21 @@ async fn two_covers_do_not_hold_each_other_down(cx: &mut TestAppContext) {
         assert!(there.contains("wall") && there.contains("brick"), "{there}");
     }
 }
+
+#[gpui::test]
+async fn a_closed_exam_window_no_longer_covers_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Closed", cx).await;
+    let other = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+    assert!(!shown(&other, cx).contains("walrus"));
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(
+        other
+            .update(cx, |note, cx| note.display_text(cx))
+            .expect("other window")
+            .contains("walrus")
+    );
+}

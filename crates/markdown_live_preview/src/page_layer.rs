@@ -299,6 +299,12 @@ pub(crate) fn remember_note_editor(editor: WeakEntity<Editor>, cx: &mut App) {
     editors.push(editor);
 }
 
+pub(crate) fn forget_note_editor(view: &WeakEntity<Editor>, cx: &mut App) {
+    cx.default_global::<NoteEditors>()
+        .0
+        .retain(|editor| editor != view);
+}
+
 /// The open editors, in whatever window, that can show a note. Ask [`is_partly_off_page`] of each.
 /// They must not be read while one of them is in an update.
 pub fn note_editors(cx: &App) -> Vec<Entity<Editor>> {
