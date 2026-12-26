@@ -4065,12 +4065,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     })
                     .collect();
                 table_cells.insert(table_start, used_cells);
-                let column_metrics = table_column_metrics(structure, &snapshot);
                 render_table_block(
                     structure.clone(),
                     header_markdown,
                     rows_markdown,
-                    column_metrics,
                     weak_editor.clone(),
                     marker.range.clone(),
                     marker.indent_columns,
@@ -6533,7 +6531,7 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
     Cow::Owned(out)
 }
 
-/// A table column's size in characters of the buffer font.
+/// A table column's measured size in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TableColumnMetrics {
     /// The width the column takes when the table fits the editor: its longest
@@ -6550,23 +6548,9 @@ struct TableColumnMetrics {
     length: f32,
 }
 
-const MIN_TABLE_COLUMN_CHARACTERS: f32 = 3.;
 const MAX_TABLE_COLUMN_CHARACTERS: f32 = 60.;
 
 impl TableColumnMetrics {
-    /// Makes room for the text of one more cell of the column.
-    fn take_in(&mut self, text: &str) {
-        let length = text.trim().chars().count() as f32;
-        let clamp =
-            |length: f32| length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS);
-        self.length = self.length.max(length);
-        self.natural = self.natural.max(clamp(length));
-        self.word = self.word.max(clamp(longest_run(text, words(text)) as f32));
-        self.minimum = self
-            .minimum
-            .max(clamp(longest_run(text, unbreakable_runs(text)) as f32));
-    }
-
     /// Makes room for the measured text of one more cell of the column.
     fn take_in_widths(&mut self, widths: callout_title::TextWidths) {
         self.natural = self.natural.max(f32::from(widths.line));
@@ -6574,53 +6558,6 @@ impl TableColumnMetrics {
         self.minimum = self.minimum.max(f32::from(widths.held));
         self.word = self.word.max(f32::from(widths.word));
     }
-}
-
-fn table_column_metrics(
-    structure: &TableStructure,
-    snapshot: &MultiBufferSnapshot,
-) -> Vec<TableColumnMetrics> {
-    let columns = structure.header.len().max(
-        structure
-            .rows
-            .iter()
-            .map(|row| row.len())
-            .max()
-            .unwrap_or(0),
-    );
-    let mut metrics = vec![
-        TableColumnMetrics {
-            natural: MIN_TABLE_COLUMN_CHARACTERS,
-            word: MIN_TABLE_COLUMN_CHARACTERS,
-            minimum: MIN_TABLE_COLUMN_CHARACTERS,
-            length: MIN_TABLE_COLUMN_CHARACTERS,
-        };
-        columns
-    ];
-    let mut measure = |cells: &[Range<Anchor>]| {
-        for (index, range) in cells.iter().enumerate() {
-            let start = range.start.to_offset(snapshot);
-            let end = range.end.to_offset(snapshot);
-            let text: String = snapshot.text_for_range(start..end).collect();
-            if let Some(column) = metrics.get_mut(index) {
-                column.take_in(&text);
-            }
-        }
-    };
-    measure(&structure.header);
-    for row in &structure.rows {
-        measure(row);
-    }
-    metrics
-}
-
-/// The length in characters of the longest of `runs` in `text`.
-fn longest_run(text: &str, runs: Vec<Range<usize>>) -> usize {
-    runs.into_iter()
-        .filter_map(|run| text.get(run))
-        .map(|run| run.chars().count())
-        .max()
-        .unwrap_or(0)
 }
 
 /// The stretches of `text` that cannot wrap, without the space around them.
@@ -8653,7 +8590,6 @@ fn render_table_block(
     structure: TableStructure,
     header_markdown: Vec<Vec<CellPiece>>,
     rows_markdown: Vec<Vec<Vec<CellPiece>>>,
-    column_metrics: Vec<TableColumnMetrics>,
     editor: WeakEntity<Editor>,
     table_range: Range<Anchor>,
     indent_columns: u32,
@@ -8823,11 +8759,7 @@ fn render_table_block(
         // flex growth: growing distributed leftover space equally, which
         // ballooned short columns whenever the block was wider than the
         // table's content.
-        // Cells render in the buffer font, so the per-character budget has to
-        // come from that font's own advance: a fixed estimate wraps every
-        // header as soon as the buffer font is larger than the guess.
-        // `block_cx.em_width` is the ink width of `m`, narrower than the
-        // advance, so it would still wrap.
+        // A cap on a long paragraph, in the font of the page.
         let character_width = {
             let font = look.font(block_cx.app);
             let font_size = look.text_size(block_cx.app);
@@ -8850,7 +8782,6 @@ fn render_table_block(
         };
         // What is being written in a cell is not in the note yet, so its
         // column is made as wide as that text asks, not the saved one.
-        let mut column_metrics = column_metrics.clone();
         let mut active_column: Option<(usize, bool, String)> = None;
         if let (Some(snapshot), Some(active), Some(active_editor)) =
             (&resolved, &active_range, &active_editor)
@@ -8870,9 +8801,6 @@ fn render_table_block(
                 });
             if let Some((column_index, is_header)) = found {
                 let text = active_editor.read(block_cx.app).text(block_cx.app);
-                if let Some(column) = column_metrics.get_mut(column_index) {
-                    column.take_in(&text);
-                }
                 active_column = Some((column_index, is_header, text));
             }
         }
@@ -8882,39 +8810,46 @@ fn render_table_block(
             .map(|((column, _, _), cell)| (*column, cell.entity_id()));
         let mut column_widths = match &measures {
             None => {
-                let measured = writing_columns.get(
+                // Only the drawn pieces need room. Counting the source too
+                // would make even a short fraction as wide as its LaTeX.
+                let mut columns = writing_columns.get(
                     std::iter::once(&header_markdown).chain(&rows_markdown),
                     block_cx.window,
                     block_cx.app,
                 );
-                let max_width = f32::from(character_width * MAX_TABLE_COLUMN_CHARACTERS);
-                let mut columns: Vec<TableColumnMetrics> = column_metrics
-                    .iter()
-                    .enumerate()
-                    .map(|(index, column)| {
-                        let shaped = measured.get(index).copied().unwrap_or_default();
-                        let counted = |characters: f32| f32::from(character_width * characters);
-                        TableColumnMetrics {
-                            natural: counted(column.natural).max(shaped.natural).min(max_width),
-                            word: counted(column.word).max(shaped.word).min(max_width),
-                            minimum: counted(column.minimum).max(shaped.minimum).min(max_width),
-                            length: counted(column.length).max(shaped.length),
-                        }
-                    })
-                    .collect();
                 if let Some((index, is_header, text)) = active_column
                     && let Some(column) = columns.get_mut(index)
                 {
-                    column.take_in_widths(callout_title::text_widths(
-                        Look::Writing,
-                        &text,
-                        is_header,
-                        block_cx.window,
-                        block_cx.app,
-                    ));
-                    column.natural = column.natural.min(max_width);
-                    column.minimum = column.minimum.min(max_width);
-                    column.word = column.word.min(max_width);
+                    // This cell alone shows the Markdown itself. Leave room
+                    // for the source where it fits, or let the editor wrap it.
+                    let mut font = look.font(block_cx.app);
+                    if is_header {
+                        font.weight = FontWeight::BOLD;
+                    }
+                    let size = look.text_size(block_cx.app);
+                    for line in text.lines() {
+                        let run = gpui::TextRun {
+                            len: line.len(),
+                            font: font.clone(),
+                            ..Default::default()
+                        };
+                        let line = block_cx.window.text_system().shape_line(
+                            line.to_owned().into(),
+                            size,
+                            &[run],
+                            None,
+                        );
+                        column.take_in_widths(callout_title::TextWidths {
+                            line: line.width().ceil(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                let max_width = f32::from(character_width * MAX_TABLE_COLUMN_CHARACTERS);
+                for column in &mut columns {
+                    // A long line of words can wrap. A single formula cannot.
+                    column.natural = column.natural.min(max_width).max(column.word);
+                    column.minimum = column.minimum.min(column.natural);
                 }
                 fit_table_column_widths(&columns, room.width, |content| {
                     (gpui::px(content) + cell_padding).max(gpui::px(48.))

@@ -146,3 +146,73 @@ async fn only_the_edge_with_more_columns_fades(cx: &mut TestAppContext) {
     }
     unchanged(&mut vault, NOTE);
 }
+
+#[gpui::test]
+async fn the_source_of_a_short_formula_does_not_push_other_columns_off_the_page(
+    cx: &mut TestAppContext,
+) {
+    let term = r"$\frac{\mathrm{a}}{\mathrm{b}}$";
+    let note = format!(
+        "Ratios\n\n| A | B | C | D |\n| --- | --- | --- | --- |\n| {term} | {term} | {term} | {term} |\n"
+    );
+    let mut vault = open(cx, &note).await;
+    narrow(&mut vault);
+    for _ in 0..2 {
+        let view = bounds(&mut vault, "mdlp-table-scroll");
+        let last = bounds(&mut vault, "mdlp-cell-0-3");
+        assert!(last.right() <= view.right() + px(1.), "{last:?} {view:?}");
+        toggle_reading(&mut vault);
+    }
+    // Only the cell being written shows its source. Give that cell room
+    // for the backslashes and braces, then shrink it again on Tab.
+    vault.cx.simulate_resize(size(px(900.), px(900.)));
+    draw(&mut vault);
+    let first = bounds(&mut vault, "mdlp-cell-0-0");
+    vault.cx.simulate_click(first.center(), Modifiers::none());
+    draw(&mut vault);
+    let editing = bounds(&mut vault, "mdlp-cell-0-0");
+    assert!(
+        editing.size.width > first.size.width,
+        "{editing:?} vs {first:?}"
+    );
+    assert!(
+        editing.size.height <= first.size.height + px(1.),
+        "{editing:?} vs {first:?}"
+    );
+    vault.cx.dispatch_action(editor::actions::Tab);
+    draw(&mut vault);
+    assert_eq!(
+        bounds(&mut vault, "mdlp-cell-0-0").size.width,
+        first.size.width
+    );
+    unchanged(&mut vault, &note);
+}
+
+#[gpui::test]
+async fn even_a_formula_wider_than_the_page_stays_inside_its_column(cx: &mut TestAppContext) {
+    let term = "p+".repeat(45) + "q";
+    let note = format!("Sum\n\n| Total | Unit |\n| --- | --- |\n| ${term}$ | kg |\n");
+    let mut vault = open(cx, &note).await;
+    narrow(&mut vault);
+    for _ in 0..2 {
+        let cell = bounds(&mut vault, "mdlp-cell-0-0");
+        let ink = bounds(&mut vault, "mdlp-cell-0-0-piece-0");
+        assert!(
+            ink.left() >= cell.left() && ink.right() <= cell.right(),
+            "{ink:?} in {cell:?}"
+        );
+        scroll(
+            &mut vault,
+            ScrollDelta::Pixels(point(px(-5000.), px(0.))),
+            false,
+        );
+        let last = bounds(&mut vault, "mdlp-cell-0-1");
+        let view = bounds(&mut vault, "mdlp-table-scroll");
+        assert!(
+            (last.right() - view.right()).abs() <= px(1.),
+            "{last:?} {view:?}"
+        );
+        toggle_reading(&mut vault);
+    }
+    unchanged(&mut vault, &note);
+}
