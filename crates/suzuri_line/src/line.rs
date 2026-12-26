@@ -2277,6 +2277,7 @@ impl TheLine {
         let is_short = matches!(self.said, Some(Said::Missing(_) | Said::NotTogether));
         // Nothing of this note may mean that it is under the cover, and no more than that is said.
         if self.kept_here.is_some()
+            && self.list != Some(List::Recent)
             && !self.text(cx).trim().is_empty()
             && (is_short || !self.has_row_of_page(cx))
         {

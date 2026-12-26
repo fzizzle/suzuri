@@ -223,6 +223,18 @@ async fn test_a_word_that_would_do_nothing_says_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_foot_of_recent_beside_a_covered_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    desk.open_note(cx).await;
+    let vessels = open_at(&desk, VESSELS, cx).await;
+    lay_sheet_at(&vessels, "Twice", cx);
+    let found = ask(&desk, "recent", cx);
+    assert_eq!(found, ["Kiln"]);
+    assert!(!desk.foot(cx).contains("covered"), "{}", desk.foot(cx));
+}
+
+#[gpui::test]
 async fn test_the_same_in_french(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.open_note(cx).await;
