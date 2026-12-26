@@ -543,6 +543,81 @@ async fn test_the_page_is_thumbed_through_at_its_edge(cx: &mut TestAppContext) {
     assert!((scrolled(&mut vault) - last).abs() < 0.05);
 }
 
+/// The names at the edge, each clicked in turn, bring their headings to the same height near the
+/// top, wherever the screens begin. What the window has room for below is seen: a key goes on to
+/// what it leaves out, but after a click nothing explains a blank foot.
+#[gpui::test]
+async fn test_a_name_leads_to_the_top_and_leaves_no_blank_foot(cx: &mut TestAppContext) {
+    let drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 500 420\" width=\"500\" \
+                   height=\"420\"><path d=\"M10 10h480v400h-480z\"/></svg>";
+    let words = "A kiln keeps its heat for a long time after the fire has gone out. ".repeat(6);
+    let long = format!("{words}\n\n{words}\n\n{drawing}\n\n{words}\n\n{words}\n\n");
+    let short = "It is swept once in a year.\n\n";
+    let note = format!(
+        "# Kilns\n\n## Walls\n\n{long}## Doors\n\n{long}## Flues\n\n{short}## Roofs\n\n{short}\
+         ## Fires\n\n{long}"
+    );
+    let mut vault = open(cx, &note).await;
+    vault.cx.simulate_resize(size(px(1300.), px(700.)));
+    rest(&mut vault);
+    let foot = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |editor, _| {
+            crate::reading::covered(editor.addon::<LivePreviewAddon>().expect("a note"))[1]
+        })
+    };
+    let known = screens(&mut vault);
+    let mut blank = foot(&mut vault);
+    for _ in 1..known.len() {
+        press(&mut vault, "space");
+        blank = blank.max(foot(&mut vault));
+    }
+    assert!(blank > px(200.), "a key leaves out a drawing: {blank:?}");
+    press(&mut vault, "home");
+    rest(&mut vault);
+
+    let line_height = 700. / visible(&mut vault);
+    let mut tops = Vec::new();
+    for name in ["Doors", "Flues", "Roofs", "Fires", "Doors"] {
+        for x in [600., 1275.] {
+            let at = point(px(x), px(350.));
+            vault.cx.simulate_mouse_move(at, None, Modifiers::none());
+            frames(&mut vault);
+        }
+        frames(&mut vault);
+        let names =
+            active(&mut vault).read_with(vault.cx, |editor, _| crate::reading::test_names(editor));
+        let (_, place) = names
+            .into_iter()
+            .find(|(title, _)| title.contains(name))
+            .expect("the chapter has a name");
+        vault.cx.simulate_mouse_move(place, None, Modifiers::none());
+        frames(&mut vault);
+        vault.cx.simulate_click(place, Modifiers::none());
+        rest(&mut vault);
+        assert!(
+            foot(&mut vault) < px(line_height as f32 * 2.),
+            "{name} has a blank foot: {:?}",
+            foot(&mut vault)
+        );
+        tops.push((name, f64::from(y_of(&mut vault, name))));
+    }
+    for (name, top) in &tops {
+        assert!(
+            (top - tops[0].1).abs() < 1. && *top < line_height * 4.,
+            "{name} stands elsewhere: {tops:?}"
+        );
+    }
+
+    // The key goes on to the next screen, which shows what comes after this one.
+    let place = scrolled(&mut vault);
+    let next = screens(&mut vault)
+        .into_iter()
+        .find(|screen| screen.scroll > place + 3.)
+        .expect("a screen after it");
+    press(&mut vault, "space");
+    assert!((scrolled(&mut vault) - next.scroll).abs() < 0.05);
+}
+
 /// A search puts the cursor into a line that is on the window, but belongs to the next screen.
 #[gpui::test]
 async fn test_a_line_that_is_jumped_to_is_not_covered(cx: &mut TestAppContext) {

@@ -492,10 +492,15 @@ fn let_go(editor: &mut Editor, at: Option<usize>, window: &mut Window, cx: &mut 
             }
         }
     }
-    let to = match (screen, between) {
-        (Some(screen), _) => screens.list[screen].scroll,
-        (None, Some(position)) => position / lines,
-        (None, None) => y,
+    // The mark of a chapter leads where its name does.
+    let named = at
+        .and_then(|chapter| screens.chapter_at(chapters[chapter]))
+        .map(|named| named.scroll);
+    let to = match (named, screen, between) {
+        (Some(named), ..) => named,
+        (None, Some(screen), _) => screens.list[screen].scroll,
+        (None, None, Some(position)) => position / lines,
+        (None, None, None) => y,
     };
     let from = scrolled(editor, cx);
     let way = Duration::from_secs_f64((to - from).abs() * lines / 520.);
@@ -506,19 +511,14 @@ fn let_go(editor: &mut Editor, at: Option<usize>, window: &mut Window, cx: &mut 
     if let Some(heading) = chapter.and_then(|chapter| chapter_at(editor, chapter)) {
         light::turn_on(editor, heading, takes, window, cx);
     }
-    if let Some(screen) = screen {
-        journey::go_to_screen(
-            editor,
-            screen,
-            takes,
-            Pace::Out,
-            Purpose::Settle,
-            window,
-            cx,
-        );
+    let (pace, purpose) = (Pace::Out, Purpose::Settle);
+    if let Some(chapter) = at.filter(|_| named.is_some()) {
+        journey::go_to_chapter(editor, chapters[chapter], takes, pace, purpose, window, cx);
+    } else if let Some(screen) = screen {
+        journey::go_to_screen(editor, screen, takes, pace, purpose, window, cx);
     } else if between.is_some() {
         let to = Spot::at(to, &map);
-        journey::go_to(editor, to, takes, Pace::Out, Purpose::Settle, window, cx);
+        journey::go_to(editor, to, takes, pace, purpose, window, cx);
     }
     let stays = if chapter.is_some() {
         STAYS_AT_NAME
@@ -535,8 +535,8 @@ fn go_to_name(editor: &mut Editor, chapter: usize, window: &mut Window, cx: &mut
     let Some(at) = chapter_at(editor, chapter) else {
         return;
     };
-    let Some(screen) =
-        screens(editor, y, window, cx).map(|screens| screens.containing(y_of(at, &map)))
+    let heading = y_of(at, &map);
+    let Some(screen) = screens(editor, y, window, cx).map(|screens| screens.containing(heading))
     else {
         return;
     };
@@ -546,15 +546,11 @@ fn go_to_name(editor: &mut Editor, chapter: usize, window: &mut Window, cx: &mut
     }
     show(editor, window, cx);
     light::turn_on(editor, at, TO_NAME, window, cx);
-    journey::go_to_screen(
-        editor,
-        screen,
-        TO_NAME,
-        Pace::InOut,
-        Purpose::Name,
-        window,
-        cx,
-    );
+    let (pace, purpose) = (Pace::InOut, Purpose::Name);
+    if !journey::go_to_chapter(editor, heading, TO_NAME, pace, purpose, window, cx) {
+        // Its heading is folded away.
+        journey::go_to_screen(editor, screen, TO_NAME, pace, purpose, window, cx);
+    }
     journey::set_home(editor, home);
     hide_after(editor, TO_NAME + TO_NAME, window, cx);
 }
@@ -602,8 +598,11 @@ fn thumb(editor: &mut Editor, at: Pixels, window: &mut Window, cx: &mut Context<
     let mut above = (names.leaves.start, 0.);
     let mut below = (names.leaves.end, last);
     for chapter in &names.chapters {
-        let screen = screens.containing(y_of(chapter.at, &map));
-        let stop = (chapter.mark, screens.list[screen].scroll);
+        let heading = y_of(chapter.at, &map);
+        let leads_to = screens
+            .chapter_at(heading)
+            .unwrap_or_else(|| &screens.list[screens.containing(heading)]);
+        let stop = (chapter.mark, leads_to.scroll);
         if stop.0 <= at {
             above = stop;
         } else {
@@ -612,7 +611,8 @@ fn thumb(editor: &mut Editor, at: Pixels, window: &mut Window, cx: &mut Context<
         }
     }
     let share = ((at - above.0) / (below.0 - above.0).max(px(0.1))).clamp(0., 1.);
-    let y = above.1 + (below.1 - above.1) * f64::from(share);
+    // A last chapter can be led to further down than the last screen begins.
+    let y = above.1 + (below.1 - above.1).max(0.) * f64::from(share);
     edge.came_to = names
         .chapters
         .iter()
@@ -1209,4 +1209,24 @@ impl EdgeDrawing {
         );
         name.paint(origin, true, accent, window, cx);
     }
+}
+
+/// The middle of each name that is at the edge now, in the window.
+#[cfg(test)]
+pub(crate) fn test_names(editor: &Editor) -> Vec<(String, Point<Pixels>)> {
+    let edge = &editor
+        .addon::<LivePreviewAddon>()
+        .expect("a note")
+        .reading
+        .edge;
+    let names = edge.names.as_ref().expect("the edge was there");
+    let page = editor.drawn_text().expect("the note is drawn").bounds();
+    names
+        .chapters
+        .iter()
+        .filter_map(|chapter| {
+            let place = names.bounds_of(chapter, page)?.center();
+            Some((chapter.title.clone(), place))
+        })
+        .collect()
 }
