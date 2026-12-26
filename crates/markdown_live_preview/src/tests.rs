@@ -62,6 +62,7 @@ mod svg_block;
 mod table_keys;
 mod table_rewrites;
 mod turns;
+mod typing_cost;
 mod writing_pages;
 
 fn init_test(cx: &mut TestAppContext) {
