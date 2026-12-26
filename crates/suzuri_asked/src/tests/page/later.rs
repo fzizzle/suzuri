@@ -424,3 +424,35 @@ async fn an_answer_waits_for_the_stand_to_close(cx: &mut TestAppContext) {
     assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
     assert_eq!(claude.count(), 1);
 }
+
+#[gpui::test]
+async fn two_replies_return_to_their_own_windows_in_reverse_order(cx: &mut TestAppContext) {
+    let mut second = cx.clone();
+    let mut gate = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut gate);
+    gate.ask_the_unsaid();
+    let (_, first) = claude.waiting();
+    palette(&mut gate);
+    gate.fs
+        .insert_file(
+            Path::new(path!("/notes/Door.md")),
+            NOTE.replace("gate", "door").into_bytes(),
+        )
+        .await;
+    let mut door = Desk::window(&mut second, gate.fs.clone(), "Door.md").await;
+    door.ask_the_unsaid();
+    let (_, last) = claude.waiting();
+    palette(&mut door);
+    last.send(says("door", "The door swings.")).expect("door");
+    first.send(says("gate", "The gate swings.")).expect("gate");
+    door.keys("escape");
+    door.wait(Duration::from_secs(1));
+    assert_eq!(door.stage(), agent("door", "The door swings."));
+    assert!(!gate.is_asking());
+    gate.cx.update(|window, _| window.activate_window());
+    gate.draw();
+    gate.keys("escape");
+    gate.wait(Duration::from_secs(1));
+    assert_eq!(gate.stage(), agent("gate", "The gate swings."));
+    assert_eq!(claude.count(), 2);
+}
