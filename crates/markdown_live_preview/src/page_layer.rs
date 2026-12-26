@@ -709,8 +709,33 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
     })
 }
 
+/// The whole phrase in a hint does what it says. Its click is never also a page turn.
+pub fn hint_words(
+    id: &'static str,
+    words: impl Into<SharedString>,
+    cx: &App,
+    act: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let color = cx.theme().colors().text;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .text_color(cx.theme().colors().text_muted)
+        .hover(move |style| style.text_color(color))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            act(window, cx);
+        })
+        .child(words.into())
+}
+
 /// What the edge of the sheet says to a reader, who would only see that the page ends.
-pub(crate) fn sheet_words(editor: &Editor, window: &Window, cx: &App) -> String {
+pub(crate) fn sheet_words(editor: &Editor, window: &Window, cx: &App) -> [String; 2] {
     let focus = editor.focus_handle(cx);
     let key = |action: &dyn gpui::Action, default: &str| {
         let bindings = window.bindings_for_action_in(action, &focus);
@@ -726,10 +751,13 @@ pub(crate) fn sheet_words(editor: &Editor, window: &Window, cx: &App) -> String 
     };
     let down = key(&zed_actions::editor::MoveDown, "down");
     let lift = key(&ToggleSheet, "f7");
-    format!("{down} shows the next piece. {lift} takes the sheet away.")
+    [
+        format!("{down} shows more. So does a click below."),
+        format!("{lift} lifts the sheet."),
+    ]
 }
 
-fn sheet_hint(
+fn draw_sheet(
     editor: &Entity<Editor>,
     page: &TextOverlayContext,
     window: &mut Window,
@@ -737,25 +765,73 @@ fn sheet_hint(
 ) -> Option<AnyElement> {
     let note = editor.read(cx);
     let addon = note.addon::<LivePreviewAddon>()?;
-    let has_room = addon.sheet_hint.as_ref()?.has_room;
-    addon.sheet.as_ref().filter(|_| reading::is_reading(note))?;
+    addon.sheet.as_ref()?;
+    if is_partly_off_page(note) {
+        return None;
+    }
     let foot = page.text_bounds.size.height - addon.covered_foot.get();
     let drawn = note.drawn_text()?;
     let map = drawn.snapshot();
     let end = f64::from(map.max_point().row().0) + 1.;
     let top = map.visual_viewport_y(end, page.top_row, page.line_height);
+    let note_to_uncover = editor.downgrade();
+    let next = move |window: &mut Window, cx: &mut App| {
+        note_to_uncover
+            .update(cx, |editor, cx| {
+                sheet::uncover_next(editor, window, cx);
+            })
+            .ok();
+    };
+    let click = next.clone();
+    let surface = div().size_full().overflow_hidden().child(
+        div()
+            .id("sheet")
+            .absolute()
+            .top(top.max(px(0.)))
+            .bottom_0()
+            .w_full()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                click(window, cx);
+            }),
+    );
+    let Some(hint) = addon.sheet_hint.as_ref() else {
+        return Some(surface.into_any_element());
+    };
+    let has_room = hint.has_room;
     let cursor = note.selections.newest_anchor().head();
     let row = f64::from(cursor.to_display_point(map).row().0);
     let piece_top = map.visual_viewport_y(row, page.top_row, page.line_height);
 
-    let words = sheet_words(note, window, cx);
-    let color = cx.theme().colors().text_muted;
-    let words = || div().text_sm().text_color(color).child(words.clone());
+    let [more, lift] = sheet_words(note, window, cx);
+    let words = |cx: &App| {
+        let note = editor.downgrade();
+        h_flex()
+            .flex_wrap()
+            .gap_x_2()
+            .text_sm()
+            .child(hint_words("sheet-next", more.clone(), cx, next.clone()))
+            .child(hint_words(
+                "sheet-lift",
+                lift.clone(),
+                cx,
+                move |window, cx| {
+                    note.update(cx, |editor, cx| {
+                        sheet::lift_sheet(editor, window, cx);
+                    })
+                    .ok();
+                },
+            ))
+    };
     if !has_room {
         let width = (page.text_bounds.size.width - page.margin).max(px(0.));
         let height = div()
             .w(width)
-            .child(words())
+            .child(words(cx))
             .into_any_element()
             .layout_as_root(size(width, page.text_bounds.size.height).into(), window, cx)
             .height;
@@ -767,11 +843,9 @@ fn sheet_hint(
         }
     }
     Some(
-        div()
-            .size_full()
-            .overflow_hidden()
+        surface
             .child(
-                words()
+                words(cx)
                     .absolute()
                     .top(top)
                     .left(page.margin)
@@ -814,7 +888,7 @@ pub(crate) fn draw(
 ) -> Option<AnyElement> {
     let mut over_page = Vec::new();
     over_page.extend(crate::ask_again::kept(editor.read(cx), cx));
-    over_page.extend(sheet_hint(editor, page, window, cx));
+    over_page.extend(draw_sheet(editor, page, window, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
     let mut feet = Vec::new();
     let layers = layers(editor.read(cx));
