@@ -42,6 +42,7 @@ pub(crate) fn thing_in(editor: &Entity<Editor>, range: &Range<usize>, cx: &App) 
 }
 
 fn text_row(editor: &Entity<Editor>, anchor: &Anchor, cx: &App) -> Option<Bounds<Pixels>> {
+    let (editor, anchor) = markdown_live_preview::drawn_in(editor, *anchor, cx);
     let drawn = editor.read(cx).drawn_text()?;
     let row = anchor.to_display_point(drawn.snapshot()).row();
     drawn.row_bounds(row)
@@ -212,15 +213,12 @@ pub(crate) fn formula_in_text(
     range: &Range<usize>,
     cx: &App,
 ) -> Option<Bounds<Pixels>> {
-    let drawn = editor.read(cx).drawn_text()?;
-    let snapshot = drawn.snapshot();
-    let buffer = snapshot.buffer_snapshot();
-    let start = anchor(buffer, range.start.checked_sub(1)?).to_display_point(snapshot);
-    let end = buffer
-        .anchor_before(MultiBufferOffset(range.end + 1))
-        .to_display_point(snapshot);
-    if start.row() != end.row() {
+    let buffer = editor.read(cx).buffer().read(cx).snapshot(cx);
+    let start = anchor(&buffer, range.start.checked_sub(1)?);
+    let end = buffer.anchor_before(MultiBufferOffset(range.end + 1));
+    let rows = markdown_live_preview::text_on_page(editor, &(start..end), cx);
+    let [row] = rows.as_slice() else {
         return None;
-    }
-    Some(drawn.words(start..end).first()?.bounds)
+    };
+    Some(row.words.bounds)
 }

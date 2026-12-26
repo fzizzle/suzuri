@@ -1752,3 +1752,26 @@ async fn the_top_of_a_fraction_in_a_list_is_not_its_denominator(cx: &mut TestApp
     desk.click(at(0.8, 0.77));
     assert_eq!(desk.answer(), answered("{z}", "way of the third lever"));
 }
+
+#[gpui::test]
+async fn signs_in_a_box_answer_in_the_sentence_and_on_their_own_row(cx: &mut TestAppContext) {
+    let source = "> [!note] Balance\n> 1. Take $x$ and $y$ together.  \n>    $y = 3x$\n>\n> $$z = x + y$$\n\nAfter the box.\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    for (selector, sign, name) in [
+        ("mdlp-formula-x", "x", "way of the first lever"),
+        ("mdlp-formula-y", "y", "way of the second lever"),
+        ("mdlp-formula-y = 3x", "y", "way of the second lever"),
+        ("mdlp-formula-z = x + y", "z", "way of the third lever"),
+    ] {
+        let picture = desk
+            .cx
+            .debug_bounds(selector)
+            .expect("a picture in the box");
+        let at = point(picture.left() + px(4.), picture.center().y);
+        if desk.chosen().is_none() {
+            desk.click(at);
+        }
+        desk.click(at);
+        assert_eq!(desk.answer(), answered(sign, name), "{selector}");
+    }
+}

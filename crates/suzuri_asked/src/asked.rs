@@ -2077,6 +2077,18 @@ fn is_on_dollars(editor: &Entity<Editor>, position: Point<Pixels>, cx: &App) -> 
     let Some(row) = drawn.row_at(position.y) else {
         return false;
     };
+    // A callout draws its own lines. The parent sees only the box.
+    if drawn.snapshot().is_block_line(row) {
+        return markdown_live_preview::thing_at(editor, position, cx)
+            .filter(|thing| thing.kind == markdown_live_preview::ThingKind::Text)
+            .is_some_and(|thing| {
+                drawn
+                    .snapshot()
+                    .buffer_snapshot()
+                    .text_for_range(thing.range)
+                    .any(|text| text.contains('$'))
+            });
+    }
     if !drawn
         .row_bounds(row)
         .is_some_and(|bounds| bounds.contains(&position))
