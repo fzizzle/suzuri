@@ -2377,6 +2377,7 @@ struct ActiveTableCell {
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
     source: field_source::FieldSource,
+    checked_at: usize,
     /// The last step when the cell opened or its own editor took a step in the note.
     opened_after: Option<text::TransactionId>,
     /// The step that added this cell with Tab, and the cell the key was pressed in.
@@ -7169,6 +7170,7 @@ fn start_cell_edit(
                 cell_range,
                 source: field_source::FieldSource::new(&snapshot, start..end),
                 editor: cell_editor,
+                checked_at: snapshot.edit_count(),
                 opened_after,
                 came_from: None,
                 _subscriptions: subscriptions,
@@ -7819,6 +7821,7 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     let written = span.start + bar.len()..span.start + replacement.len();
     let step = active.source.write(&buffer, span, replacement, cx);
     let snapshot = buffer.read(cx).snapshot(cx);
+    active.checked_at = snapshot.edit_count();
     active.cell_range = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
     cell_steps::remember(editor, step, cx);
     cx.notify();

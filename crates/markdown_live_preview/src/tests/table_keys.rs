@@ -1815,3 +1815,14 @@ async fn cell_redo_after_the_note_took_back_its_own_words(cx: &mut TestAppContex
     type_text(&mut vault, "z");
     assert_eq!(text(&mut vault), NOTE.replace("1", "1z"));
 }
+
+#[gpui::test]
+async fn cell_refresh_when_the_table_delimiter_is_gone(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    click(&mut vault, "mdlp-cell-0-0");
+    rewrite(&mut vault, "| - | - |", "No more table");
+    draw(&mut vault);
+    type_text(&mut vault, "X");
+    assert_eq!(text(&mut vault), NOTE.replace("| - | - |", "No more table"));
+    assert_eq!(active_text(&mut vault), None);
+}

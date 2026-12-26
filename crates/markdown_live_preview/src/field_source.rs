@@ -145,7 +145,9 @@ fn refresh_cell(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<()> {
-    if cell.source.place(snapshot).is_some() {
+    // A change elsewhere can remove the table without touching these words.
+    // Letters written through this field already have a known place.
+    if cell.checked_at == snapshot.edit_count() {
         return Some(());
     }
     let start = cell.cell_range.start.to_offset(snapshot);
@@ -158,6 +160,10 @@ fn refresh_cell(
             && range.start.to_offset(snapshot) == start
             && range.end.to_offset(snapshot) == end
     })?;
+    cell.checked_at = snapshot.edit_count();
+    if cell.source.place(snapshot).is_some() {
+        return Some(());
+    }
     cell.source = FieldSource::new(snapshot, start..end);
     let raw = cell.source.text.trim();
     refill(&cell.editor, &raw.replace(r"\|", "|"), window, cx);
