@@ -276,24 +276,17 @@ pub fn gives_way(old: &str, new: &str) -> Vec<String> {
     missing
 }
 
-/// Extending a paragraph still merits a copy, but need not interrupt the reader.
+/// A continuation at the end of one paragraph. Words put before it can reverse its meaning.
 pub(crate) fn only_extended(old: &str, new: &str, gone: &[String]) -> bool {
-    let written = new_blocks(old, new);
-    gone.iter().all(|block| {
-        written.iter().any(|text| {
-            text.match_indices(block.as_str()).any(|(start, _)| {
-                let end = start + block.len();
-                let before = text[..start].chars().next_back();
-                let after = text[end..].chars().next();
-                // Continuing a word is common in headings. Continuing
-                // a number, on the other hand, changes its value.
-                before.is_none_or(char::is_whitespace)
-                    && after.is_none_or(|next| {
-                        next.is_whitespace()
-                            || next.is_alphabetic() && block.ends_with(char::is_alphabetic)
-                    })
+    let [block] = gone else {
+        return false;
+    };
+    new_blocks(old, new).iter().any(|text| {
+        text.strip_prefix(block.as_str())
+            .and_then(|end| end.chars().next())
+            .is_some_and(|next| {
+                next.is_whitespace() || next.is_alphabetic() && block.ends_with(char::is_alphabetic)
             })
-        })
     })
 }
 
@@ -1366,7 +1359,7 @@ mod tests {
         let written_on = NOTE.replace("Second.", "On. Second. And on.");
         assert_eq!(gives_way(NOTE, &written_on), ["Second."]);
         assert!(only_extended("# Beam", "# Beams", &["# Beam".into()]));
-        assert!(only_extended(
+        assert!(!only_extended(
             NOTE,
             &written_on,
             &gives_way(NOTE, &written_on)

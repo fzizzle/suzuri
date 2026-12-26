@@ -1084,3 +1084,60 @@ async fn last_look_another_start_must_leave_the_live_backup(cx: &mut TestAppCont
     assert_eq!(kept_texts(&fs), [OLD]);
     assert_eq!(other.all_untold(fs.as_ref()).await.unwrap().len(), 1);
 }
+
+#[gpui::test]
+async fn last_look_keep_the_last_handwritten_paragraph_before_an_agent_continues(
+    cx: &mut TestAppContext,
+) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let note = Path::new(NOTE);
+    let mine = "The gate is";
+    save(
+        fs.as_ref(),
+        &cx.executor(),
+        &store,
+        note,
+        new_text(mine, Some(OLD)),
+    )
+    .await
+    .unwrap();
+    let mut before = mine.to_string();
+    for word in [" open", " until", " noon"] {
+        let after = format!("{before}{word}");
+        assert!(
+            store
+                .keep_before(fs.as_ref(), note, &before, &after, Why::GaveWay)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store.take_in(fs.as_ref(), note, &after).await.unwrap();
+        before = after;
+    }
+    assert_eq!(kept_texts(&fs), [mine]);
+}
+
+#[gpui::test]
+async fn last_look_typed_words_can_be_negated(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let note = Path::new(NOTE);
+    let mine = "The gate is open.";
+    store
+        .note_written(fs.as_ref(), note, OLD, mine)
+        .await
+        .unwrap();
+    store
+        .keep_before(
+            fs.as_ref(),
+            note,
+            mine,
+            "False: The gate is open.",
+            Why::GaveWay,
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept_texts(&fs), [mine]);
+    assert_eq!(store.all_untold(fs.as_ref()).await.unwrap().len(), 1);
+}

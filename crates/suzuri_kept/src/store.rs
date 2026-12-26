@@ -412,10 +412,19 @@ impl Store {
         why: Why,
     ) -> Result<Option<Kept>> {
         let missing = join::gives_way(old, new);
-        // An agent can write a paragraph word by word, and each time the page follows.
-        if missing.is_empty()
-            || join::only_extended(old, new, &missing)
-            || self.is_from_here(fs, note, old, new).await
+        if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
+            return Ok(None);
+        }
+        // A page can follow an agent word by word. Only skip copies after the first
+        // change to what was typed here. An unsaved page can differ from the last file.
+        if why == Why::GaveWay
+            && join::only_extended(old, new, &missing)
+            && let Ok(file) = where_it_leads(fs, note).await
+            && self.last_saved(&file).await.lock().await.text != hash(old.as_bytes())
+            && self
+                .seen(fs, note, "file")
+                .await?
+                .is_none_or(|seen| seen == old)
         {
             return Ok(None);
         }
