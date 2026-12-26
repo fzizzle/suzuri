@@ -6870,13 +6870,39 @@ fn start_cell_edit(
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
             commit_active_cell(editor, cx);
         }));
+        // Ask for a finished formula while the cell still has the keys.
+        // On leaving it, the table can draw it on the very first frame.
+        let formulas = Rc::new(std::cell::RefCell::new(PieceFormulas::new(
+            cell_editor.downgrade(),
+        )));
+        cell_editor.update(cx, |_, cx| {
+            let formulas = formulas.clone();
+            cx.on_release(move |_, cx| {
+                formulas.borrow_mut().show_keys(HashSet::default(), cx);
+            })
+            .detach();
+        });
         subscriptions.push(cx.subscribe_in(
             &cell_editor,
             window,
-            |editor, blurred, event: &EditorEvent, window, cx| {
+            move |editor, blurred, event: &EditorEvent, window, cx| {
                 // The column grows with what is written, so the table is
                 // drawn again at each letter.
                 if matches!(event, EditorEvent::BufferEdited) {
+                    let field = blurred.read(cx).text(cx);
+                    let keys = if field.contains('$') || field.contains(r"\)") {
+                        let text = spell_out_norms(&field).replace(r"\|", "|");
+                        cell_math_ranges(&text)
+                            .into_iter()
+                            .map(|(_, source)| MathKey {
+                                source: text[source].to_string().into(),
+                                style: MathStyle::Inline,
+                            })
+                            .collect()
+                    } else {
+                        HashSet::default()
+                    };
+                    formulas.borrow_mut().show_keys(keys, cx);
                     cx.notify();
                     return;
                 }
