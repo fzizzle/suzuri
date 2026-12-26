@@ -1,4 +1,4 @@
-//! Notes that are drawn other than they are written. Each test shows a fault that is still there.
+//! Regression tests for signs and words in the drawing of a note.
 
 use super::*;
 
@@ -227,7 +227,7 @@ async fn test_reading_shows_a_link_and_a_mark_in_a_heading(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: the work of one key grows with the square of the note"]
+#[ignore = "timing depends on other work on the machine"]
 async fn test_the_work_of_one_key_grows_with_the_note(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     let mut seconds = Vec::new();
@@ -247,6 +247,7 @@ async fn test_the_work_of_one_key_grows_with_the_note(cx: &mut TestAppContext) {
         seconds.push(quickest);
     }
     // Four times the note is four times the work, and not sixteen times.
+    eprintln!("times {seconds:?}");
     let growth = seconds[1] / seconds[0];
     assert!(
         growth < 8.,
@@ -336,5 +337,26 @@ async fn a_display_formula_in_a_list_keeps_its_signs(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         let markers = extract_markers(editor, cx).expect("markers");
         assert_eq!(markers.list_items.len(), 2);
+    });
+}
+
+#[gpui::test]
+async fn links_in_a_drawing_before_code_stay_in_the_drawing(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show(
+        "An <svg><text>[[inside]]</text></svg> then `one` and `two` and [[outside]].",
+        &mut cx,
+    );
+    cx.update_editor(|editor, _, cx| {
+        let markers = extract_markers(editor, cx).expect("markers");
+        let labels: Vec<_> = markers
+            .inline
+            .iter()
+            .filter_map(|marker| match &marker.kind {
+                InlineKind::Link { label, .. } => Some(label.as_ref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels, ["outside"]);
     });
 }

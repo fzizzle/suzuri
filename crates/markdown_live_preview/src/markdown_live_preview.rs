@@ -13111,6 +13111,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         .is_some_and(|callout| callout.starts_in_comment);
     extraction.scan_comments(starts_in_comment);
     extraction.scan_drawings();
+    order_spans(&mut extraction.code_spans);
     extraction.scan_wikilinks();
     extraction.scan_citations();
     extraction.scan_footnotes();
@@ -13221,6 +13222,19 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         own_sections,
         hidden,
     })
+}
+
+// A drawing or comment may enclose other spans. Keep both ends in order
+// so later scans can find the first possible overlap by halves.
+fn order_spans(spans: &mut Vec<Range<usize>>) {
+    spans.sort_by_key(|range| range.start);
+    spans.dedup_by(|next, previous| {
+        if next.start >= previous.end {
+            return false;
+        }
+        previous.end = previous.end.max(next.end);
+        true
+    });
 }
 
 struct Extraction<'a> {
@@ -14394,11 +14408,26 @@ impl Extraction<'_> {
         }
     }
 
+    fn overlaps_code(&self, range: Range<usize>) -> bool {
+        let first = self
+            .code_spans
+            .partition_point(|span| span.end <= range.start);
+        self.code_spans
+            .get(first)
+            .is_some_and(|span| span.start < range.end)
+    }
+
     /// Conceal Obsidian-style wikilinks: `[[Note]]`, `[[Note|alias]]`, and
     /// `[[Note#heading]]`. Zed's markdown grammar has no wikilink nodes, so
     /// this scans the prose regions directly, skipping code spans; embeds
     /// (`![[...]]`) are left raw.
     fn scan_wikilinks(&mut self) {
+        if !self.text.contains("[[") {
+            return;
+        }
+        let mut replaced = Vec::new();
+        let mut links = std::mem::take(&mut self.link_text);
+        let mut inline = std::mem::take(&mut self.inline);
         let regions = std::mem::take(&mut self.prose_regions);
         for region in &regions {
             let Some(region_text) = self.text.get(region.clone()) else {
@@ -14420,15 +14449,11 @@ impl Extraction<'_> {
                 let is_embed = region_text[..open].ends_with('!');
                 let start = region.start + open;
                 let end = region.start + close + 2;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 if is_embed {
-                    self.embed_block(start - 1, end, inner);
+                    self.embed_block(start - 1, end, inner, &mut replaced);
                     continue;
                 }
 
@@ -14440,7 +14465,7 @@ impl Extraction<'_> {
                     None => (inner, inner, start + 2),
                 };
                 // The grammar takes the inner brackets for a link of their own.
-                self.forget_link_within(start..end);
+                replaced.push(start..end);
                 let range = self.anchor_range(label_start..end - 2);
                 self.link_text.push(range);
                 // As with a Markdown link, a formula in the label is drawn in the text.
@@ -14461,17 +14486,20 @@ impl Extraction<'_> {
             }
         }
         self.prose_regions = regions;
-    }
 
-    /// Takes back the signs hidden for a link in `range`, and its text.
-    fn forget_link_within(&mut self, range: Range<usize>) {
+        // Remove the inner links once, before adding the labels and markers
+        // just made. Each search only has to check one wikilink.
+        replaced.sort_by_key(|range| range.start);
         let snapshot = self.snapshot;
         let is_within = |inner: &Range<Anchor>| {
-            range.start <= inner.start.to_offset(snapshot).0
-                && inner.end.to_offset(snapshot).0 <= range.end
+            let start = inner.start.to_offset(snapshot).0;
+            let index = replaced.partition_point(|range| range.end <= start);
+            replaced.get(index).is_some_and(|range| {
+                range.start <= start && inner.end.to_offset(snapshot).0 <= range.end
+            })
         };
-        self.link_text.retain(|text| !is_within(text));
-        self.inline.retain(|marker| {
+        links.retain(|text| !is_within(text));
+        inline.retain(|marker| {
             let InlineKind::Hide { reveal_span } = &marker.kind else {
                 return true;
             };
@@ -14481,6 +14509,10 @@ impl Extraction<'_> {
                 .is_some_and(|text| text.starts_with('['));
             !starts_with_bracket || !is_within(reveal_span)
         });
+        links.append(&mut self.link_text);
+        inline.append(&mut self.inline);
+        self.link_text = links;
+        self.inline = inline;
     }
 
     /// Renders an Obsidian embed as a block widget when it is the only
@@ -14495,7 +14527,13 @@ impl Extraction<'_> {
     /// Anything else is a note transclusion (`![[Some Note]]`,
     /// `![[Some Note#Part]]`), whose target is a note name resolved against
     /// the whole project rather than a path.
-    fn embed_block(&mut self, embed_start: usize, embed_end: usize, inner: &str) {
+    fn embed_block(
+        &mut self,
+        embed_start: usize,
+        embed_end: usize,
+        inner: &str,
+        replaced: &mut Vec<Range<usize>>,
+    ) {
         let row = self
             .snapshot
             .offset_to_point(MultiBufferOffset(embed_start))
@@ -14508,7 +14546,7 @@ impl Extraction<'_> {
                 self.push_block_rows(row, row, height, kind);
             } else {
                 // The grammar takes the inner brackets for a link of their own.
-                self.forget_link_within(embed_start..embed_end);
+                replaced.push(embed_start..embed_end);
                 self.picture_in_line(embed_start..embed_end, kind, height);
             }
             return;
@@ -14597,11 +14635,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + open;
                 let end = region.start + close + 1;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
 
@@ -14632,11 +14666,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + key.start;
                 let end = region.start + key.end;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 self.bare_citations.push(self.anchor_range(start..end));
@@ -14674,11 +14704,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + open;
                 let end = region.start + close + 1;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 search_from = close + 1;
@@ -14748,11 +14774,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + open;
                 let end = region.start + close + 2;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 search_from = close + 2;
@@ -14878,12 +14900,7 @@ impl Extraction<'_> {
             };
             for span in quarto_attribute_spans(text) {
                 let range = region.start + span.start..region.start + span.end;
-                if self
-                    .code_spans
-                    .iter()
-                    .chain(&self.bracket_math)
-                    .any(|other| other.start < range.end && range.start < other.end)
-                {
+                if self.overlaps_code(range.clone()) {
                     continue;
                 }
                 self.hide(range.clone(), range);
@@ -14923,11 +14940,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + hash;
                 let end = start + 1 + body.len();
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 let range = self.anchor_range(start..end);
