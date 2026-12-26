@@ -415,7 +415,7 @@ pub fn cut_at_relations(source: &str, starts: &[usize]) -> Option<Redrawn> {
 }
 
 /// Where the `\tag{…}` of a formula is that is not in a row of its own.
-fn number_of(source: &str) -> Option<Range<usize>> {
+pub(crate) fn number_of(source: &str) -> Option<Range<usize>> {
     let mut braces = 0usize;
     let mut tokens = Tokens::new(source);
     while let Some((range, token)) = tokens.next() {
@@ -447,6 +447,18 @@ const ROWS: &[&str] = &[
     "equation",
     "equation*",
 ];
+
+/// Only an unnumbered result trades its frame for larger type on the reading page.
+pub fn unnumbered_result(source: &str) -> Option<Redrawn> {
+    let plain = without_box(source)?;
+    let numbered = Tokens::new(source).any(|(_, token)| {
+        matches!(
+            token,
+            Token::Command("tag") | Token::Begin("align" | "alignat" | "equation" | "gather")
+        )
+    });
+    (!numbered).then_some(plain)
+}
 
 /// The formula without the boxes that hold all of it or all of one of its rows, or `None` when it
 /// has no such box. One around a part says which part is the result, and stays.

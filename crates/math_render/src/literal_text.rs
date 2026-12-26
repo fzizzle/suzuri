@@ -21,7 +21,13 @@ pub(crate) struct Read {
 
 /// Only a source that RaTeX refuses is read again, so every other formula stays as it was.
 pub(crate) fn read(source: &str) -> ParseResult<Read> {
-    read_or_recover(source, source.trim(), ratex_parser::parse(source))
+    let lexed = source.trim();
+    let first = if lexed.contains(r"\boxed") && lexed.contains(r"\tag") && !lexed.starts_with('$') {
+        parse_ordered(lexed, Parser::new(lexed))
+    } else {
+        ratex_parser::parse(source)
+    };
+    read_or_recover(source, lexed, first)
 }
 
 pub(crate) fn parse(source: &str) -> ParseResult<Vec<ParseNode>> {
@@ -31,7 +37,7 @@ pub(crate) fn parse(source: &str) -> ParseResult<Vec<ParseNode>> {
 /// The same, with the places of the signs counted from the start of `source`, whose spaces the
 /// engine otherwise takes off.
 pub(crate) fn read_in_place(source: &str) -> ParseResult<Read> {
-    read_or_recover(source, source, Parser::new(source).parse())
+    read_or_recover(source, source, parse_ordered(source, Parser::new(source)))
 }
 
 pub(crate) fn parse_in_place(source: &str) -> ParseResult<Vec<ParseNode>> {
@@ -156,6 +162,11 @@ fn parse_literal_text(
             .gullet
             .set_macro_global(name.clone(), definition.clone());
     }
+    parse_ordered(source, parser)
+}
+
+fn parse_ordered(source: &str, mut parser: Parser<'_>) -> ParseResult<Vec<ParseNode>> {
+    crate::equation_numbers::order_boxed_tags(source, &mut parser);
     parser.parse()
 }
 

@@ -52,7 +52,9 @@ pub use equation_numbers::{NUMBER_GAP_EM, NumbersPlace};
 pub use number_check::{NumberMismatch, check_numbers, count_checked_pairs};
 pub use open_row::{Caret, DrawnRow, OpenRows, RowKind, WrittenRow, draw_row, rows_to_open};
 pub use pieces::{Area, Pieces, Sign, cut};
-pub use relations::{BOX_EM, FirstRow, Redrawn, Relation, cut_at_relations, is_chain, without_box};
+pub use relations::{
+    BOX_EM, FirstRow, Redrawn, Relation, cut_at_relations, is_chain, unnumbered_result, without_box,
+};
 pub use row_places::RowPlace;
 pub use sign_places::{DrawnSign, Letter, sign_places, source_position};
 
