@@ -245,7 +245,6 @@ fn each_trouble_has_its_line() {
 }
 
 #[test]
-#[ignore = "shows a fault: comments and paths in a heading are sent"]
 fn a_heading_is_sent_without_its_paths_and_comments() {
     let note = "# Bar, see [the table](/srv/me/table.pdf) %%mine%%\n\n\
                 ## Rows as in [[Folder/Other bar|the other bar]] <!-- later -->\n\n\
@@ -257,7 +256,6 @@ fn a_heading_is_sent_without_its_paths_and_comments() {
 }
 
 #[test]
-#[ignore = "shows a fault: code in a line and some paths are sent"]
 fn code_in_a_line_and_every_path_stay_here() {
     let note = "# Bar\n\nRun `/srv/code/run.py` first. From [the table][1].\n\n\
                 <iframe src=\"/srv/frame/bar.html\"></iframe>\n\n\
@@ -267,4 +265,29 @@ fn code_in_a_line_and_every_path_stay_here() {
     let sent = ["/srv/code", "/srv/frame", "/srv/anchor", "/srv/reference"];
     let sent = sent.into_iter().filter(|private| context.contains(private));
     assert_eq!(sent.collect::<Vec<_>>(), Vec::<&str>::new(), "{context}");
+}
+
+#[test]
+fn what_only_looks_like_a_path_or_code_is_sent() {
+    let note = "# Bar\n\nIt moves at 3 km/h and/or stops, for x <y or y> 2, `not closed.\n\n\
+                It is <b>firm</b>.[^1] The slope is /4 or a/b. See [the\ntable](/srv/a_(1).pdf)!\n\n\
+                From https://example.org/private?key=1, ~/bars/a.md and /srv/bars/b.md.\n\n\
+                <script>\n\nlet path = 1;\n\n</script>\n\n<https://example.org/two>\n\n\
+                [Load]: The load is known.\n\n[^1]: Firm as a wall.\n\n$$\nk u_2 = F\n$$\n";
+    let context = asked(note, "u_2", &[]).context;
+    for wanted in [
+        "3 km/h and/or stops",
+        "`not closed.",
+        "It is firm.",
+        "The slope is /4 or a/b. See the\ntable!",
+        "From ,  and .",
+        "[Load]: The load is known.",
+        "[^1]: Firm as a wall.",
+        "k u_2 = F",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    for private in ["srv", "example", "bars", "path", "key"] {
+        assert!(!context.contains(private), "{private} is in {context}");
+    }
 }

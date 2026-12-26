@@ -358,11 +358,18 @@ impl Reading {
         part.is_some_and(|part| states_problem(&part.title) && self.is_about(part.start, at))
     }
 
-    /// The headings over a place, the outermost first.
-    pub fn titles_above(&self, at: usize) -> Vec<&str> {
-        let path = self.path(at).into_iter();
-        path.map(|part| self.parts[part].title.as_str())
-            .filter(|title| !title.is_empty())
+    /// Where the headings over a place stand in the note, the outermost first and without their
+    /// hashes.
+    pub fn headings_above(&self, at: usize) -> Vec<Range<usize>> {
+        let path = self.path(at).into_iter().map(|part| &self.parts[part]);
+        path.filter(|part| !part.title.is_empty())
+            .map(|part| {
+                let line = line_around(&self.text, part.start);
+                let written = &self.text[line.clone()];
+                let hashes = written.find('#').unwrap_or(0);
+                let title = written[hashes..].trim_start_matches('#');
+                line.end - title.len()..line.end
+            })
             .collect()
     }
 
@@ -811,7 +818,7 @@ fn without_list_mark(line: &str) -> &str {
 }
 
 /// A title as it is read: emphasis goes, formulas stay in their dollars.
-fn plain(title: &str) -> String {
+pub(crate) fn plain(title: &str) -> String {
     title
         .split('$')
         .enumerate()
