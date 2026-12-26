@@ -680,6 +680,45 @@ async fn test_all_steps_have_one_size_of_letters_and_nothing_is_cut(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn test_the_foot_says_how_to_go_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let is_there = |name: &'static str, cx: &mut VisualTestContext| {
+        draw(cx);
+        cx.debug_bounds(name).is_some()
+    };
+    assert!(!is_there("stand-back", cx), "nothing is behind");
+    assert!(is_there("stand-held", cx));
+    tap(cx);
+    tap(cx);
+    tap(cx);
+    assert_eq!(shown(cx), (vec![2], false, false));
+    for (width, height) in [(1252., 614.), (640., 720.)] {
+        resize(width, height, cx);
+        let mut ends = px(0.);
+        let mut line = None;
+        for name in ["stand-on", "stand-back", "stand-held", "stand-close"] {
+            let Some(words) = cx.debug_bounds(name) else {
+                assert!(name == "stand-held" && width < 900., "{name} at {width}");
+                continue;
+            };
+            assert!(words.left() >= ends, "{name} at {width}");
+            let line = *line.get_or_insert(words.size.height);
+            assert_eq!(words.size.height, line, "{name} at {width} has one line");
+            ends = words.right();
+        }
+        assert!(ends <= px(width), "{ends:?} at {width}");
+    }
+    key("left", cx);
+    assert_eq!(shown(cx), (vec![1], true, true));
+    let words = cx.debug_bounds("stand-back").expect("the words");
+    cx.simulate_click(words.center(), gpui::Modifiers::default());
+    draw(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+}
+
+#[gpui::test]
 async fn test_formulas_are_there_in_the_first_frame(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.read("Rod.md", cx).await;

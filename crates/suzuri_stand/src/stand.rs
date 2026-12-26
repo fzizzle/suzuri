@@ -688,6 +688,16 @@ impl Stand {
 
     // --- The look ---
 
+    /// What Space shows first while it is held, in words.
+    pub fn held(&self) -> Option<&'static str> {
+        let own = &self.exercise.steps[self.at.step].figure;
+        if own.is_some() || self.exercise.question_figure.is_some() {
+            Some("the drawing")
+        } else {
+            (!self.question.is_empty()).then_some("the question")
+        }
+    }
+
     /// What there is to see while Space is held, in the order in which Tab brings it.
     fn looks(&self, cx: &mut App) -> Vec<Look> {
         let own = self.exercise.steps[self.at.step].figure.as_ref();
