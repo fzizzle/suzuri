@@ -1221,11 +1221,15 @@ fn unit_after(words: &str) -> &str {
     for (at, character) in written.char_indices().chain([(written.len(), ' ')]) {
         match character {
             '(' => depth += 1,
-            ')' if depth == 0 => break,
-            ')' => depth -= 1,
+            ')' if depth > 0 => {
+                depth -= 1;
+                continue;
+            }
             _ => {}
         }
-        if depth != 0 || !character.is_whitespace() && !matches!(character, ',' | ';' | ':' | '|') {
+        if depth != 0
+            || !character.is_whitespace() && !matches!(character, ',' | ';' | ':' | '|' | ')')
+        {
             continue;
         }
         let word = written[end..at].trim();
@@ -1246,7 +1250,7 @@ fn unit_after(words: &str) -> &str {
 fn is_unit(word: &str) -> bool {
     let parts = word.split(['/', '·', '*', ' ', '(', ')']);
     let mut parts = parts.filter(|part| !part.is_empty()).peekable();
-    let known = parts.peek().is_some()
+    parts.peek().is_some()
         && !word.starts_with('(')
         && parts.all(|part| {
             let part = part.trim_end_matches(|character: char| {
@@ -1254,8 +1258,7 @@ fn is_unit(word: &str) -> bool {
                     || matches!(character, '²' | '³' | '⁴' | '^' | '-' | '⁻' | '¹')
             });
             UNITS.contains(&part)
-        });
-    known
+        })
 }
 
 /// The columns that have one of the signs in a cell.

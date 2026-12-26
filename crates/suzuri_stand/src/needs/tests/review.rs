@@ -329,3 +329,11 @@ fn the_first_box_below_a_heading_can_also_hold_the_answer() {
     let all = exercises(note);
     assert!(all[0].question_figure.is_none(), "{all:?}");
 }
+
+#[test]
+fn closing_punctuation_does_not_eat_the_unit() {
+    let note =
+        "## Question\n\nUse the smaller beam ($L=39$ mm).\n\n### Step 1: Divide\n\n$$\nD=L/2\n$$";
+    let rows = side(note);
+    assert!(rows[0].contains("39$ mm"), "{rows:?}");
+}
