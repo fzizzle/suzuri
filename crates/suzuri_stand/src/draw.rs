@@ -697,6 +697,18 @@ impl Stand {
             stand.update(cx, |stand, cx| stand.close(window, cx)).ok();
         };
         let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
+        let finished = self.next_place().is_none();
+        let (name, words) = if finished {
+            (
+                "stand-finish",
+                format!("Click or press {} to return to the note.", key("space")),
+            )
+        } else {
+            (
+                "stand-on",
+                format!("Click or press {} to go on.", key("space")),
+            )
+        };
         let hint = h_flex()
             .absolute()
             .bottom_0()
@@ -705,12 +717,7 @@ impl Stand {
             .justify_center()
             .text_sm()
             .gap_2()
-            .child(hint_words(
-                "stand-on",
-                format!("Click or press {} to go on.", key("space")),
-                cx,
-                on.clone(),
-            ))
+            .child(hint_words(name, words, cx, on.clone()))
             .child(hint_words(
                 "stand-close",
                 format!("{} closes.", key("escape")),
@@ -724,7 +731,7 @@ impl Stand {
             ui::ContextMenu::build(window, cx, |menu, _, _| {
                 let previous = stand.clone();
                 let show = stand.clone();
-                menu.entry("Next", None, on.clone())
+                menu.when(!finished, |menu| menu.entry("Next", None, on.clone()))
                     .when(back, |menu| {
                         menu.entry("Back", None, move |_, cx| {
                             previous.update(cx, |stand, cx| stand.go_back(cx)).ok();

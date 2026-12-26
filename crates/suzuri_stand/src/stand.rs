@@ -587,32 +587,52 @@ impl Stand {
         self.go_on(window, cx);
     }
 
-    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The words at the foot tell the reader when the next click returns to the note.
+    pub fn next_place(&self) -> Option<Place> {
         let Place { step, shows, leaf } = self.at;
-        if shows != Shows::Clue && leaf + 1 < self.leaves(step, shows) {
-            self.at.leaf += 1;
-            self.turn_leaf(cx);
-            return;
-        }
         let texts = &self.texts[step];
-        self.at.shows = match shows {
-            Shows::Task if texts.clue.is_some() => Shows::Clue,
-            Shows::Task | Shows::Clue if !texts.worked.is_empty() => {
-                self.at.leaf = 0;
-                Shows::Result
-            }
-            _ if step + 1 < self.texts.len() => {
-                self.send_result_on(cx);
-                self.at.step += 1;
-                self.at.leaf = 0;
-                Shows::Task
-            }
-            _ => {
-                self.close(window, cx);
-                return;
-            }
+        if shows != Shows::Clue && leaf + 1 < self.leaves(step, shows) {
+            Some(Place {
+                leaf: leaf + 1,
+                ..self.at
+            })
+        } else if shows == Shows::Task && texts.clue.is_some() {
+            Some(Place {
+                shows: Shows::Clue,
+                ..self.at
+            })
+        } else if shows != Shows::Result && !texts.worked.is_empty() {
+            Some(Place {
+                step,
+                shows: Shows::Result,
+                leaf: 0,
+            })
+        } else if step + 1 < self.texts.len() {
+            Some(Place {
+                step: step + 1,
+                shows: Shows::Task,
+                leaf: 0,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(next) = self.next_place() else {
+            self.close(window, cx);
+            return;
         };
-        self.turn(cx);
+        let before = self.at;
+        if next.step != before.step {
+            self.send_result_on(cx);
+        }
+        self.at = next;
+        if next.step == before.step && next.shows == before.shows {
+            self.turn_leaf(cx);
+        } else {
+            self.turn(cx);
+        }
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {

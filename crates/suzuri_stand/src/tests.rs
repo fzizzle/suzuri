@@ -1758,3 +1758,21 @@ async fn opening_the_stand_closes_the_question_at_the_foot(cx: &mut TestAppConte
     click_words("stand-close", cx);
     assert!(cx.debug_bounds("asked-question").is_none());
 }
+
+#[gpui::test]
+async fn the_stand_says_when_the_next_click_will_close_it(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    for _ in 1..TAPS.len() {
+        click_words("stand-on", cx);
+    }
+    assert_eq!(shown(cx), (vec![3], false, true));
+    let at = cx.debug_bounds("stand").expect("page").center();
+    right_click(at, cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    click_words("MENU_ITEM-Back", cx);
+    click_words("stand-on", cx);
+    click_words("stand-finish", cx);
+    assert!(!is_open(cx));
+}
