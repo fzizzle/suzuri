@@ -313,6 +313,17 @@ fn omissions(
             },
             '!' | '[' => match link(rest) {
                 Some((length, caption)) => {
+                    // A comment can start in a caption and end beyond the link.
+                    let length = if caption.matches("%%").count() % 2 == 1 {
+                        length_to(rest, length, "%%")
+                    } else if caption
+                        .rsplit_once("<!--")
+                        .is_some_and(|(_, tail)| !tail.contains("-->"))
+                    {
+                        length_to(rest, length, "-->")
+                    } else {
+                        length
+                    };
                     let overlaps = covered
                         .iter()
                         .any(|range| range.start < at + length && range.end > at);

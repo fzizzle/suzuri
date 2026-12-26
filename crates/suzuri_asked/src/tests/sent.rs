@@ -353,3 +353,14 @@ fn outgoing_row_and_sign_have_a_limit_too() {
     let sent = question(&reading, Some(long), 3, &[]);
     assert!(sent.row.len() <= 604 && message(&sent).len() < MOST * 2);
 }
+
+#[test]
+fn outgoing_comments_which_cross_markup_stay_here() {
+    for line in [
+        "[first %%secret](x) secret%%",
+        "[<!-- secret](x) secret -->",
+    ] {
+        let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
+        assert!(!message(&sent).contains("secret"), "{sent:?}");
+    }
+}
