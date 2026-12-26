@@ -25,7 +25,7 @@ mod settling;
 pub(crate) mod table;
 mod writing_pages;
 
-use std::{any::TypeId, cell::Cell, rc::Rc};
+use std::{any::TypeId, cell::Cell, path::Path, rc::Rc};
 
 use collections::HashSet;
 use editor::Editor;
@@ -311,6 +311,7 @@ pub(crate) fn register(
             .detach();
         }),
         cx.observe_in(&this, window, |editor, _, window, cx| {
+            show_name_of_empty(editor, window, cx);
             search::follow(editor, window, cx)
         }),
         edge::listen_to_scrolling(editor, cx),
@@ -467,6 +468,25 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     if addon.reading.on != read {
         addon.reading.on = read;
         changed(editor, read, cx);
+    }
+}
+
+/// An empty note has its name where the first line will be, until the first letter.
+fn show_name_of_empty(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let buffer = editor.buffer().read(cx);
+    if !buffer.read(cx).is_empty() || !editor.addon::<LivePreviewAddon>().is_some_and(is_note) {
+        return;
+    }
+    let file = buffer
+        .as_singleton()
+        .and_then(|buffer| buffer.read(cx).file().cloned());
+    let Some(file) = file else {
+        return;
+    };
+    let name = Path::new(file.file_name(cx)).with_extension("");
+    let name = name.to_string_lossy();
+    if editor.placeholder_text(cx).as_deref() != Some(&*name) {
+        editor.set_placeholder_text(&name, window, cx);
     }
 }
 

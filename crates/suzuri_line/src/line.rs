@@ -2940,27 +2940,15 @@ fn new_note(
         open.as_ref().map(|open| &*open.path),
         &folder.snapshot(),
     );
-    let is_there = folder.entry_for_path(&path).is_some();
+    // Its file is made when it is saved, so that nothing is left of a note without a word.
     let path = ProjectPath {
         worktree_id: folder.id(),
         path,
     };
-    let made = (!is_there).then(|| {
-        project.update(cx, |project, cx| {
-            project.create_entry(path.clone(), false, cx)
-        })
-    });
-    cx.spawn_in(window, async move |workspace, cx| {
-        if let Some(made) = made {
-            made.await?;
-        }
-        workspace
-            .update_in(cx, |workspace, window, cx| match opens {
-                Opens::Here => workspace.open_path(path, None, true, window, cx),
-                Opens::Beside => workspace.split_path(path, window, cx),
-            })?
-            .await
-    })
+    match opens {
+        Opens::Here => workspace.open_path(path, None, true, window, cx),
+        Opens::Beside => workspace.split_path(path, window, cx),
+    }
 }
 
 #[cfg(test)]

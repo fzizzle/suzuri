@@ -624,6 +624,12 @@ async fn test_an_empty_note_still_opens_to_be_written_after_a_start(cx: &mut Tes
     let window = suzuri.start(&[FOLDER], cx).await;
     let empty = open_note(window, path!("/notes/a/Empty.md"), cx).await;
     assert!(!page(&empty, cx));
+    // Its name stands there until the first letter.
+    let name = |note: &Entity<Editor>, cx: &mut TestAppContext| {
+        note.update(cx, |note, cx| note.placeholder_text(cx))
+    };
+    assert_eq!(name(&empty, cx).as_deref(), Some("Empty"));
+    assert_eq!(name(&tab(window, "Note.md", cx), cx), None);
     assert!(page(&tab(window, "Note.md", cx), cx));
 }
 

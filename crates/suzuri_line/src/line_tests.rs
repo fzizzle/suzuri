@@ -314,8 +314,42 @@ async fn test_nothing_is_said_of_a_word_that_is_being_typed(cx: &mut TestAppCont
     press("enter", cx);
     wait(300, cx);
     assert!(desk.line(cx).is_none());
-    let made = Path::new(path!("/course/airship.md"));
-    assert!(desk.file_system.is_file(made).await);
+    assert!(is_made(&desk, "airship", cx).await);
+}
+
+#[gpui::test]
+async fn test_a_new_note_has_no_file_until_something_is_written(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    for (typed, words) in [("airship", ""), ("zeppelin", "It floats.")] {
+        assert_eq!(ask(&desk, typed, cx), [format!("new: {typed}")]);
+        press("enter", cx);
+        wait(1000, cx);
+        assert!(desk.line(cx).is_none());
+        assert!(is_made(&desk, typed, cx).await);
+        let made = Path::new(path!("/course")).join(format!("{typed}.md"));
+        let note = desk.workspace.read_with(cx, |workspace, cx| {
+            workspace.active_item_as::<Editor>(cx).expect("the note")
+        });
+        assert_eq!(from_cursor(&note, cx), "");
+        assert!(before(&note, cx).is_focused);
+        assert!(!desk.file_system.is_file(&made).await, "{typed}");
+        if words.is_empty() {
+            cx.dispatch_action(workspace::CloseActiveItem::default());
+            wait(500, cx);
+            assert!(!cx.has_pending_prompt());
+        } else {
+            cx.simulate_input(words);
+            let saved = desk.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+            });
+            saved.await.expect("it is saved");
+            let text = desk.file_system.load(&made).await;
+            assert!(text.expect("it is saved").starts_with(words));
+        }
+    }
+    let empty = Path::new(path!("/course/airship.md"));
+    assert!(!desk.file_system.is_file(empty).await);
 }
 
 #[gpui::test]
@@ -1637,9 +1671,14 @@ fn close(cx: &mut VisualTestContext) {
     wait(700, cx);
 }
 
-async fn is_made(desk: &Desk, name: &str) -> bool {
-    let path = Path::new(path!("/course")).join(format!("{name}.md"));
-    desk.file_system.is_file(&path).await
+/// Whether there is a note of this name, as a file or only on the page.
+async fn is_made(desk: &Desk, name: &str, cx: &mut VisualTestContext) -> bool {
+    let name = format!("{name}.md");
+    let is_open = desk.workspace.read_with(cx, |workspace, cx| {
+        open_file(workspace, cx).is_some_and(|open| open.ends_with(&name))
+    });
+    let path = Path::new(path!("/course")).join(name);
+    is_open || desk.file_system.is_file(&path).await
 }
 
 /// The text of `note` from the cursor on.
@@ -1703,7 +1742,7 @@ async fn test_a_covered_note_is_searched_by_the_headings_that_show(cx: &mut Test
         wait(400, cx);
         press("enter", cx);
         wait(400, cx);
-        assert!(desk.line(cx).is_some() && !is_made(&desk, typed).await);
+        assert!(desk.line(cx).is_some() && !is_made(&desk, typed, cx).await);
         close(cx);
     }
     assert!(!ask(&desk, "step 3", cx).contains(&"Exchanger".to_string()));
@@ -1717,11 +1756,11 @@ async fn test_a_covered_note_is_searched_by_the_headings_that_show(cx: &mut Test
     wait(1500, cx);
     press("enter", cx);
     wait(400, cx);
-    assert!(desk.line(cx).is_some() && !is_made(&desk, "quasar").await);
+    assert!(desk.line(cx).is_some() && !is_made(&desk, "quasar", cx).await);
     press("down", cx);
     press("enter", cx);
     wait(2000, cx);
-    assert!(desk.line(cx).is_none() && is_made(&desk, "quasar").await);
+    assert!(desk.line(cx).is_none() && is_made(&desk, "quasar", cx).await);
 }
 
 /// The same where the offer stands under a file, so that typing on has a row to go back to.
@@ -1747,7 +1786,7 @@ async fn test_a_letter_more_leaves_the_offer_of_a_new_note(cx: &mut TestAppConte
     // Enter goes to the first row again, and not to the offer, nor nowhere.
     press("enter", cx);
     wait(2000, cx);
-    assert!(desk.line(cx).is_none() && !is_made(&desk, "quasa").await);
+    assert!(desk.line(cx).is_none() && !is_made(&desk, "quasa", cx).await);
 }
 
 #[gpui::test]
@@ -1784,7 +1823,7 @@ async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppCon
         ask(&desk, typed, cx);
         press("enter", cx);
         wait(1000, cx);
-        assert!(!is_made(&desk, typed).await, "a note called {typed}");
+        assert!(!is_made(&desk, typed, cx).await, "a note called {typed}");
         if desk.line(cx).is_some() {
             close(cx);
         }
@@ -1806,7 +1845,7 @@ async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppCon
         assert_eq!(ask(&desk, typed, cx), ["Loose"]);
         press("enter", cx);
         wait(1000, cx);
-        assert!(desk.line(cx).is_none() && !is_made(&desk, typed).await);
+        assert!(desk.line(cx).is_none() && !is_made(&desk, typed, cx).await);
     }
 
     // What is no wish and no heading is begun by one Enter, as before.
@@ -1814,7 +1853,7 @@ async fn test_one_enter_makes_no_note_of_a_wish_or_a_heading(cx: &mut TestAppCon
     ask(&desk, "xylophone", cx);
     press("enter", cx);
     wait(2000, cx);
-    assert!(is_made(&desk, "xylophone").await);
+    assert!(is_made(&desk, "xylophone", cx).await);
 }
 
 #[gpui::test]
