@@ -2859,3 +2859,31 @@ async fn a_note_that_is_renamed_keeps_its_exam(cx: &mut TestAppContext) {
         "it comes back the next day"
     );
 }
+
+#[gpui::test]
+async fn marks_of_an_exam_are_kept_when_another_began_elsewhere(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files(&desk, cx), &mut app).await;
+    let note = second.read("note.md", other).await;
+    begin(cx);
+    begin(other);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    tap("tab", cx);
+    assert!(
+        is_drawn(LINE, cx),
+        "it says that the note opens here tomorrow"
+    );
+    tap("escape", cx);
+    tap("escape", other);
+    tap("escape", other);
+    second.close(note, other);
+    desk.close(first, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
+    assert!(is_covered, "the marked question is asked again");
+}
