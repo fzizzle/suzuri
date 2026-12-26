@@ -2,6 +2,7 @@
 //! tell what a sign is. Nothing is worked out. What could be about another sign, or could be meant
 //! in another way, counts as not said.
 
+mod labels;
 pub mod signs;
 mod values;
 mod words;
@@ -16,7 +17,7 @@ use crate::{
     read::{Formula, Name},
 };
 use words::{
-    FORMULA, Paragraph, Said, TO_FIND, is_about_same, is_collection, is_same, meaning,
+    Drawn, FORMULA, Paragraph, Said, TO_FIND, differ, is_about_same, is_collection, meaning,
     names_quantity, split,
 };
 
@@ -35,7 +36,7 @@ pub struct Meanings {
     /// Where a sign gets its value.
     values: Vec<Said>,
     /// The same in formulas on lines of their own.
-    drawn: Vec<Said>,
+    drawn: Vec<Drawn>,
     /// Formulas in the text that are one sign, and that are in no list of several.
     alone: Vec<Range<usize>>,
     /// Units after a number, which can look just like a named variable.
@@ -106,6 +107,16 @@ impl Meanings {
                 .flat_map(|paragraph| read(paragraph, text))
                 .collect::<Vec<_>>()
         };
+        let mut said = of_all(Paragraph::said);
+        for label in of_all(Paragraph::labels) {
+            // "Find the speed `$v$`" was read already.
+            let is_known = |said: &Said| said.key == label.key && said.range.end == label.range.end;
+            if !said.iter().any(is_known) {
+                said.push(label);
+            }
+        }
+        said.extend(words::said_in_tables(text));
+        said.sort_by_key(|said| said.range.start);
         Self {
             named,
             units: formulas
@@ -115,7 +126,7 @@ impl Meanings {
                     values::units_in(source).map(|at| formula.range.start + at)
                 })
                 .collect(),
-            said: of_all(Paragraph::said),
+            said,
             hinted: of_all(Paragraph::hinted),
             alone: paragraphs
                 .iter()
@@ -248,6 +259,11 @@ impl Meanings {
         let here = said.iter().copied().filter(|said| is_here(said));
         let here = here.collect::<Vec<_>>();
         let Some(first) = here.first() else {
+            // The names of another exercise are its own.
+            let said = said
+                .into_iter()
+                .filter(|said| !said.is_label || self.parts.is_same_exercise(said.range.start, at))
+                .collect::<Vec<_>>();
             return match said.first() {
                 None => Nearest::Unsaid,
                 Some(first) if all_same(&said) => Nearest::Elsewhere(first.range.clone()),
@@ -266,20 +282,29 @@ impl Meanings {
         let before = here.iter().filter(|said| said.from <= at);
         match before.max_by_key(|said| (said.from, said.range.start)) {
             Some(last) => {
-                // One that is told in the same breath is as good.
                 let is_doubted = others.any(|other| {
-                    (other.range.start > last.range.start && other.may_count_from <= at
-                        || other.may_count_from == last.may_count_from)
-                        && !is_same(&other.words, &last.words)
+                    let comes_since =
+                        other.range.start > last.range.start && other.may_count_from <= at;
+                    // One that is told in the same breath is as good.
+                    let is_beside = other.may_count_from == last.may_count_from
+                        && !(other.is_label || last.is_label);
+                    (comes_since || is_beside) && differ(other, last)
                 });
                 if is_doubted {
-                    Nearest::Unsure
-                } else {
-                    Nearest::Said(last)
+                    return Nearest::Unsure;
                 }
+                // More than a name may have been told before, and nothing else since.
+                let since = here
+                    .iter()
+                    .rev()
+                    .filter(|said| said.range.start < last.range.start);
+                let fuller = since
+                    .take_while(|said| !differ(said, last))
+                    .find(|said| !said.is_label);
+                Nearest::Said(fuller.filter(|_| last.is_label).unwrap_or(last))
             }
             // It is told only further down.
-            None if others.all(|other| is_same(&other.words, &first.words)) => Nearest::Said(first),
+            None if others.all(|other| !differ(other, first)) => Nearest::Said(first),
             None => Nearest::Unsure,
         }
     }
@@ -295,7 +320,7 @@ impl Meanings {
         };
         let mut said = self.said.iter().filter(comes_before);
         let mut hints = self.hinted.iter().filter(comes_before);
-        said.any(|said| !is_about_same(means, &said.words))
+        said.any(|said| denies(said, means))
             || hints.any(|hint| {
                 self.parts.is_about(hint.range.start, at)
                     && names_quantity(&hint.words)
@@ -334,7 +359,9 @@ impl Meanings {
         let of_sign = of_sign
             .map(|value| (self.parts.nearness(value.range.start, at), value))
             .collect::<Vec<_>>();
-        let nearest = of_sign.iter().map(|(nearness, _)| *nearness).max()?;
+        let Some(nearest) = of_sign.iter().map(|(nearness, _)| *nearness).max() else {
+            return self.drawn_value(key, at, end);
+        };
         let mut near = of_sign
             .iter()
             .filter(|(nearness, _)| *nearness == nearest)
@@ -344,7 +371,8 @@ impl Meanings {
             return None;
         }
         // It may have been set again since.
-        let mut later = self.values.iter().chain(&self.drawn).filter(is_of_sign);
+        let drawn = self.drawn.iter().map(|drawn| &drawn.said);
+        let mut later = self.values.iter().chain(drawn).filter(is_of_sign);
         let is_set_again = later.any(|value| {
             value.range.start > first.range.start
                 && value.may_count_from <= at
@@ -357,6 +385,29 @@ impl Meanings {
             Some(_) => first.quoted(),
             None => Meaning::Elsewhere(first.range.clone()),
         })
+    }
+
+    /// The value from a formula on lines of its own, if all of these for the place agree. Whoever
+    /// asks at the formula itself has read it, unless it stands there beside another one.
+    fn drawn_value(&self, key: &str, at: usize, end: usize) -> Option<Meaning> {
+        const LONGEST: usize = 160;
+        let drawn = self.drawn.iter().filter(|drawn| {
+            let said = &drawn.said;
+            said.key == key && said.range.end <= end && self.parts.is_about(said.range.start, at)
+        });
+        let drawn = drawn.collect::<Vec<_>>();
+        let first = drawn.first()?;
+        let agree = drawn
+            .iter()
+            .all(|drawn| values::is_same(&drawn.said.value, &first.said.value));
+        let said = &first.said;
+        let is_here = (said.from..=said.range.end).contains(&at);
+        (agree
+            && said.from <= at
+            && (!is_here || first.is_used)
+            && said.words.len() <= LONGEST
+            && !is_collection(&said.words))
+        .then(|| said.quoted())
     }
 
     /// Where the note has these words, if it has them once.
@@ -399,8 +450,13 @@ impl Meanings {
 }
 
 fn all_same(said: &[&Said]) -> bool {
-    said.windows(2)
-        .all(|two| is_same(&two[0].words, &two[1].words))
+    said.windows(2).all(|two| !differ(two[0], two[1]))
+}
+
+/// Whether a sentence tells something else than the list. A name before the sign is short, and says
+/// so only where both name a quantity.
+fn denies(said: &Said, means: &str) -> bool {
+    (!said.is_label || names_quantity(means)) && !is_about_same(means, &said.words)
 }
 
 /// Whether two answers say the same, however each leads to it.

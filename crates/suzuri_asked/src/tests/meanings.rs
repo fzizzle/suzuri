@@ -283,3 +283,179 @@ fn a_function_with_a_meaning_of_its_own_is_not_its_letter() {
     let told = told_of(&read(text, &[]), "k(T)");
     assert_eq!(told, ["is the conductivity at a temperature"; 2]);
 }
+
+/// The name stands right before the sign: "of height `$H$`".
+#[test]
+fn a_name_before_the_sign_tells_what_it_is() {
+    for (text, sign, means) in [
+        (
+            "A tube of height $H$, inner radius $R_1$ and outer radius $R_2$ turns.",
+            "R_1",
+            "inner radius",
+        ),
+        (
+            "A tube of height $H$, inner radius $R_1$ and outer radius $R_2$ turns.",
+            "R_2",
+            "outer radius",
+        ),
+        (
+            "A bar of length $L$, section $A$, is pulled.",
+            "A",
+            "section",
+        ),
+        ("The shear force $V$ is large.", "V", "shear force"),
+        (
+            "Its second moment of area $I$ is known.",
+            "I",
+            "second moment of area",
+        ),
+        (
+            "Young's modulus $E$ is the same for both.",
+            "E",
+            "Young's modulus",
+        ),
+        (
+            "Un tube de rayon intérieur $r$ tourne.",
+            "r",
+            "rayon intérieur",
+        ),
+        (
+            "La masse volumique $\\rho$ ne change pas.",
+            "\\rho",
+            "masse volumique",
+        ),
+        (
+            "Both are equal; call the common value $k$ and go on.",
+            "k",
+            "common value",
+        ),
+        // What says more comes first.
+        (
+            "The force $F$ pulls. $F$ is the pull on the rope.",
+            "F",
+            "is the pull on the rope",
+        ),
+    ] {
+        let text = format!("{text}\n\n$$q = {sign} z$$\n");
+        let told = told_of(&read(&text, &[]), sign);
+        assert_eq!(told.last().map(String::as_str), Some(means), "{text}");
+    }
+    for (text, sign) in [
+        // The mass has another name.
+        ("The centre of mass $G$ moves.", "G"),
+        ("The inner and outer radius $a$ and $b$ are known.", "a"),
+        ("The length and width $a$ and $b$ are known.", "a"),
+        ("The load per unit length $q$ is known.", "q"),
+        ("The supposed load $P$ is known.", "P"),
+        ("The lengths $a$ and $b$ are known.", "a"),
+        ("It has the length $2 a$.", "a"),
+        ("> [!warning] Mistake\n> The force $F$ is gone.", "F"),
+    ] {
+        let text = format!("{text}\n\n$$s = {sign} z$$\n");
+        let told = told_of(&read(&text, &[]), sign);
+        assert_eq!(told.last().map(String::as_str), Some(""), "{text}");
+    }
+}
+
+#[test]
+fn a_name_before_the_sign_counts_in_its_place() {
+    check(&[
+        // Two tubes and a wall, and only the wall is in the list.
+        Note {
+            text: "## Exercise 1\n\nA bar of radius $R$ turns.\n\n$$A = \\pi R^2$$\n\n\
+                   ## Exercise 2\n\nThe wall pushes back with the reaction $R$.\n\n$$R = F$$\n",
+            list: &["R  reaction at the wall"],
+            sign: "R",
+            told: &[
+                "radius",
+                "radius",
+                "reaction at the wall",
+                "reaction at the wall",
+            ],
+        },
+        // The same in other words is the same.
+        Note {
+            text: "The speed $v$ is known.\n\n$$s = v t$$\n\nThe displacement $w$ follows.",
+            list: &["v  velocity of the cart", "w  shape of the rope"],
+            sign: "v",
+            told: &["velocity of the cart", "velocity of the cart"],
+        },
+        Note {
+            text: "The displacement $w$ is small.\n\n$$w = 0$$",
+            list: &["w  shape of the rope"],
+            sign: "w",
+            told: &["shape of the rope", "shape of the rope"],
+        },
+        // A name that comes later is the nearer one.
+        Note {
+            text: "$h$ is the thickness of the plate.\n\n$$V = A h$$\n\n\
+                   A tank of height $h$ is filled.\n\n$$p = r g h$$\n\n\
+                   ### Step 1\n\nThe force $F$ on the thickness $h$ of the plate.\n\n\
+                   ### Step 2\n\n$$q = h$$",
+            list: &[],
+            sign: "h",
+            told: &[
+                "is the thickness of the plate",
+                // The next words speak of the other one.
+                "",
+                "height",
+                "height",
+                "thickness",
+                "",
+            ],
+        },
+    ]);
+}
+
+/// Symbols in a table with a head that says so.
+#[test]
+fn a_table_of_signs_tells_what_they_are() {
+    let table = "| Symbol | Meaning | Value |\n| --- | --- | --- |\n\
+                 | $k$ | stiffness of the spring | 3 kN/m |\n| $m$ | mass of the cart | |\n";
+    let text = format!(
+        "## Symbols\n\n{table}\n## Pull\n\n$$F = k u$$\n\n## Heat\n\n\
+         Here $k$ is the conductivity.\n\n$$q = k T$$\n"
+    );
+    let reading = read(&text, &[]);
+    let told = told_of(&reading, "k");
+    let spring = "stiffness of the spring";
+    let wall = "is the conductivity";
+    assert_eq!(told, [spring, spring, wall, wall]);
+    let french = "| Signe | Signification |\n|---|---|\n| $h$ | hauteur |\n\n$$V = A h$$\n";
+    assert_eq!(told_of(&read(french, &[]), "h"), ["hauteur"; 2]);
+    for table in [
+        "| Bar | Load |\n|---|---|\n| $a$ | large |\n\n$$s = a$$",
+        "| Symbol | Meaning |\n|---|---|\n| $a$ and $b$ | lengths |\n\n$$s = a$$",
+        "| Symbol | Meaning |\n|---|---|\n| $a$ | |\n\n$$s = a$$",
+    ] {
+        let told = told_of(&read(table, &[]), "a");
+        assert!(told.iter().all(String::is_empty), "{table}: {told:?}");
+    }
+}
+
+#[test]
+fn a_formula_on_its_own_line_can_give_the_value() {
+    // In the same row, and further down.
+    let text = "$$e = k y, \\qquad k = (1 + n) a / E$$\n\n$$f = -k x$$\n";
+    let told = told_of(&read(text, &[]), "k");
+    assert_eq!(told, ["is $(1 + n) a / E$"; 3]);
+    // Whoever asks at the row itself has just read it.
+    let text = "$$k = \\frac{E S}{L}$$\n\n$$F = k u$$\n";
+    assert_eq!(told_of(&read(text, &[]), "k"), ["", "is $\\frac{E S}{L}$"]);
+    for text in [
+        // Two of them.
+        "$$k = 2$$\n\n$$k = 3$$\n\n$$F = k u$$",
+        // It holds at one place only.
+        "$$k = 0 \\text{ at the wall}$$\n\n$$F = k u$$",
+        "$$\\text{If } k = 0$$\n\n$$F = k u$$",
+        "$$2 k = 3$$\n\n$$F = k u$$",
+        // It is told of something else by then.
+        "## Exercise 1\n\n$$k = 2$$\n\n## Exercise 2\n\n$$F = k u$$",
+        "$$F = k u$$\n\n$$k = 2$$",
+    ] {
+        let told = told_of(&read(text, &[]), "k");
+        let at = text.matches('k').count() - 1;
+        let last = if text.starts_with("$$F") { 0 } else { at };
+        assert_eq!(told[last], "", "{text}");
+    }
+}

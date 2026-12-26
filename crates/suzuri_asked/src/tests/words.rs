@@ -359,7 +359,7 @@ fn the_names_of_the_second_file_come_first_and_keep_to_their_places() {
 #[test]
 fn a_letter_that_is_not_explained_is_not_guessed() {
     for text in [
-        "The load $P$ pulls. $P$ rises.",
+        "The one $P$ pulls. $P$ rises.",
         "$P$ is not the load.",
         "$P$ is the load? $P$",
         "Suppose $P$ is the load.",
@@ -697,13 +697,19 @@ fn the_quantity_named_in_an_instruction_can_answer_for_a_function() {
     assert_eq!(covered.above_sheet(&asked, at, edge), None);
     for instruction in [
         "Find the angular velocity $v(t) + c$.",
-        "Find the angular velocity $v(t)$ if the drive fails.",
-        "Is the angular velocity $v(t)$?",
         "Find the angular velocity $v(t)$. Find the pressure $v(t)$.",
-        "Find the value of the angular velocity $v(t)$.",
-        "Find the angular velocity $v(t)$ measures.",
     ] {
         let reading = Reading::new(format!("{instruction}\n\n$$v(t) = a t$$"), None);
         assert_eq!(says(&reading, "v(t)", "$$"), None, "{instruction}");
+    }
+    // The name before the sign is one, whatever is asked of it.
+    for instruction in [
+        "Find the angular velocity $v(t)$ if the drive fails.",
+        "Is the angular velocity $v(t)$?",
+        "Find the value of the angular velocity $v(t)$.",
+    ] {
+        let reading = Reading::new(format!("{instruction}\n\n$$v(t) = a t$$"), None);
+        let words = says(&reading, "v(t)", "$$");
+        assert_eq!(words.as_deref(), Some("angular velocity"), "{instruction}");
     }
 }

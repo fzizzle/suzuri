@@ -524,7 +524,7 @@ async fn the_answer_itself_cannot_give_consent(cx: &mut TestAppContext) {
 async fn an_offer_can_be_clicked_without_a_keyboard(cx: &mut TestAppContext) {
     let mut desk = Desk::open_with(
         cx,
-        "A force $q$.\n\n> [!note] Measurements\n> Take $x$ and $y$.\n",
+        "The letter $q$.\n\n> [!note] Measurements\n> Take $x$ and $y$.\n",
         QUIET,
     )
     .await;
