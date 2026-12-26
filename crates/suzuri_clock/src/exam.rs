@@ -29,7 +29,7 @@ use markdown_live_preview::{
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
 use text::Selection;
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -39,7 +39,7 @@ use crate::{
         self, BESIDE_TEXT, Thread, WORDS_BESIDE_TEXT, background, line_of_keys, window_y_below,
     },
     questions::{self, ExamQuestion, all_but},
-    storage::{ExamUnderWay, ExamsDb},
+    storage::{Differed, ExamUnderWay, ExamsDb},
     time::{left_in_words, next_day, now, seconds},
 };
 
@@ -95,6 +95,8 @@ const SHORTEST_STEP: Duration = Duration::from_secs(3);
 const LONGEST_STEP: Duration = Duration::from_secs(30);
 /// Over the last minute the flame sinks into the end of its thread.
 const FLAME_SINKS: f32 = 60.;
+/// For so long after its end an exam is there also when midnight has passed.
+const SECONDS_IT_STAYS: i64 = 4 * 60 * 60;
 const LINE_STAYS: Duration = Duration::from_secs(5);
 const AROUND_PAPER: Pixels = px(10.);
 const FRAMES_TO_SETTLE: usize = 4;
@@ -117,8 +119,9 @@ impl Timing {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Stage {
+    #[default]
     Running,
     /// The thread has burned down, and the last question still shows.
     Over,
@@ -153,6 +156,15 @@ impl Line {
     }
 }
 
+/// How far an exam has come.
+#[derive(Default)]
+struct Reached {
+    current: usize,
+    stage: Stage,
+    compared: BTreeSet<usize>,
+    differed: BTreeSet<usize>,
+}
+
 /// Space, from when it goes down until it comes up.
 enum Press {
     Down {
@@ -175,6 +187,9 @@ struct Exam {
     timing: Timing,
     stage: Stage,
     line: Option<Line>,
+    /// The questions whose answers have been on the page.
+    compared: BTreeSet<usize>,
+    /// Those of them whose answer was not the reader's.
     differed: BTreeSet<usize>,
     /// After the exam: the question that showed is gone from the text, and the answer of the one
     /// that stands there now stays off the page until the reader asks for it.
@@ -253,11 +268,9 @@ impl Exam {
                 self.paper_moves = false;
             }
         }
-        self.differed = self
-            .differed
-            .iter()
-            .filter_map(|index| found(*index))
-            .collect();
+        for questions in [&mut self.compared, &mut self.differed] {
+            *questions = questions.iter().filter_map(|index| found(*index)).collect();
+        }
     }
 }
 
@@ -438,18 +451,30 @@ pub(crate) fn begin(
     editor: &mut Editor,
     questions: Vec<ExamQuestion>,
     timing: Timing,
-    current: usize,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    take_up(editor, questions, timing, Reached::default(), window, cx);
+}
+
+fn take_up(
+    editor: &mut Editor,
+    questions: Vec<ExamQuestion>,
+    timing: Timing,
+    reached: Reached,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
-    let current = current.min(questions.len().saturating_sub(1));
-    let awake = cx.prevent_idle_sleep("A practice exam is under way");
-    let awake = cx.spawn(async move |_, _| {
-        if let Some(_guard) = awake.await.log_err() {
-            std::future::pending::<()>().await;
-        }
+    let current = reached.current.min(questions.len().saturating_sub(1));
+    let awake = (reached.stage == Stage::Running).then(|| {
+        let awake = cx.prevent_idle_sleep("A practice exam is under way");
+        cx.spawn(async move |_, _| {
+            if let Some(_guard) = awake.await.log_err() {
+                std::future::pending::<()>().await;
+            }
+        })
     });
     let Some(exams) = editor.addon_mut::<Exams>() else {
         return;
@@ -461,9 +486,10 @@ pub(crate) fn begin(
         is_lost: false,
         current,
         timing,
-        stage: Stage::Running,
+        stage: reached.stage,
         line: None,
-        differed: BTreeSet::new(),
+        compared: reached.compared,
+        differed: reached.differed,
         is_held_back: false,
         paper_moves: false,
         press: None,
@@ -471,7 +497,7 @@ pub(crate) fn begin(
         is_on_page: true,
         place_before,
         _clock: None,
-        _awake: Some(awake),
+        _awake: awake,
     });
     if tick(editor, cx) {
         let clock = run_clock(timing, window, cx);
@@ -479,6 +505,8 @@ pub(crate) fn begin(
             exam._clock = Some(clock);
         }
     }
+    say_about_answer(editor);
+    note_compared(editor, cx);
     keep_under_way(editor, cx);
     show(editor, true, window, cx);
 }
@@ -671,12 +699,33 @@ fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Con
     exam.current = question;
     exam.paper_moves = false;
     exam.is_held_back = false;
-    let has_answer = exam
-        .question()
-        .is_some_and(|question| !question.answer.is_empty());
-    exam.line = (exam.shows_answer() && !has_answer).then_some(Line::NoAnswer);
+    say_about_answer(editor);
+    note_compared(editor, cx);
     keep_under_way(editor, cx);
     show(editor, true, window, cx);
+}
+
+/// Says that a question has no answer, or how to mark one before the first is marked.
+fn say_about_answer(editor: &mut Editor) {
+    let Some(exam) = exam_mut(editor) else { return };
+    let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+    let is_first = exam.compared.is_empty();
+    exam.line = match exam.stage {
+        Stage::Answers if !has_answer => Some(Line::NoAnswer),
+        Stage::Answers if is_first => Some(Line::HowToMark),
+        _ => None,
+    };
+}
+
+/// What is kept from another exam about the question on the page is over once its answer shows.
+fn note_compared(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(exam) = exam_mut(editor).filter(|exam| exam.has_answer_on_page()) else {
+        return;
+    };
+    let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
+    if has_answer && exam.compared.insert(exam.current) {
+        keep_differed(editor, cx);
+    }
 }
 
 fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Context<Editor>) {
@@ -700,6 +749,8 @@ fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
     if exam.is_held_back && has_answer {
         exam.is_held_back = false;
+        note_compared(editor, cx);
+        keep_under_way(editor, cx);
         show(editor, false, window, cx);
         bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
         cx.notify();
@@ -722,13 +773,7 @@ fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     exam.stage = Stage::Answers;
     exam._clock = None;
     exam._awake = None;
-    forget_under_way(editor, cx);
-    // What differed the last time has been asked again now.
-    keep_differed(editor, cx);
     go_to(editor, 0, window, cx);
-    if let Some(exam) = exam_mut(editor) {
-        exam.line.get_or_insert(Line::HowToMark);
-    }
 }
 
 fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -768,18 +813,20 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 // --- What is kept ---
 
 fn keep_under_way(editor: &Editor, cx: &App) {
-    let Some(exam) = exam(editor).filter(|exam| !exam.shows_answer()) else {
-        return;
-    };
+    let Some(exam) = exam(editor) else { return };
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
     let started_at = seconds(exam.timing.started_at);
     let length = exam.timing.length.as_secs() as i64;
     let question = exam.current as i64;
+    let answers = match exam.stage {
+        Stage::Running | Stage::Over => 0,
+        Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
+    };
     db::write_and_log(cx, move || async move {
         database
-            .save_under_way(path, started_at, length, question)
+            .save_under_way(path, started_at, length, question, answers)
             .await
     });
 }
@@ -790,6 +837,11 @@ fn forget_under_way(editor: &Editor, cx: &App) {
     }
 }
 
+fn row_named_at(question: &ExamQuestion, snapshot: &MultiBufferSnapshot) -> u32 {
+    let named_at = MultiBufferOffset(question.named_at);
+    named_at.to_point(snapshot).row
+}
+
 fn keep_differed(editor: &Editor, cx: &App) {
     let Some(exam) = exam(editor) else { return };
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
@@ -797,17 +849,20 @@ fn keep_differed(editor: &Editor, cx: &App) {
     };
     let text = editor.text(cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let differed = exam
-        .differed
-        .iter()
-        .filter_map(|index| {
-            let named_at = MultiBufferOffset(exam.questions.get(*index)?.named_at);
-            LineMark::at(&text, named_at.to_point(&snapshot).row)
-        })
+    let row = |index: &usize| {
+        let question = exam.questions.get(*index)?;
+        Some(row_named_at(question, &snapshot))
+    };
+    let compared = exam.compared.iter().filter_map(row).collect();
+    let differed = exam.differed.iter().filter_map(row);
+    let differed = differed
+        .filter_map(|row| LineMark::at(&text, row))
         .collect();
     let due_at = next_day(seconds(now(cx)));
     db::write_and_log(cx, move || async move {
-        database.replace_differed(path, differed, due_at).await
+        database
+            .replace_differed(path, text, compared, differed, due_at)
+            .await
     });
 }
 
@@ -834,7 +889,7 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
                 return;
             }
             if let Some(under_way) = under_way
-                && resume(editor, under_way, window, cx)
+                && resume(editor, under_way, &differed, window, cx)
             {
                 return;
             }
@@ -848,6 +903,7 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
 fn resume(
     editor: &mut Editor,
     under_way: ExamUnderWay,
+    kept: &[Differed],
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
@@ -856,21 +912,51 @@ fn resume(
             + Duration::from_secs(under_way.started_at.max(0) as u64),
         length: Duration::from_secs(under_way.seconds.max(0) as u64),
     };
-    let is_of_today = seconds(now(cx)) < next_day(under_way.started_at);
-    let questions = questions::find(&editor.text(cx));
-    if questions.is_empty() || (timing.left(cx).is_zero() && !is_of_today) {
+    // An exam can begin on one day and end on the next.
+    let ends_at = under_way.started_at + under_way.seconds;
+    let is_of_today = seconds(now(cx)) < next_day(ends_at).max(ends_at + SECONDS_IT_STAYS);
+    let shows_answers = under_way.answers > 0;
+    let is_asked = !shows_answers && !timing.left(cx).is_zero();
+    let text = editor.text(cx);
+    let questions = questions::find(&text);
+    if questions.is_empty() || (!is_asked && !is_of_today) {
         forget_under_way(editor, cx);
         return false;
     }
     read(editor, window, cx);
-    let current = under_way.question.max(0) as usize;
-    begin(editor, questions, timing, current, window, cx);
+    let mut reached = Reached {
+        current: under_way.question.max(0) as usize,
+        ..Reached::default()
+    };
+    if shows_answers {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        reached.stage = Stage::Answers;
+        reached.compared = (0..under_way.answers as usize)
+            .filter(|index| {
+                questions
+                    .get(*index)
+                    .is_some_and(|it| !it.answer.is_empty())
+            })
+            .collect();
+        // What was marked in this exam. What is kept from another is about answers to come.
+        reached.differed = kept
+            .iter()
+            .filter(|differed| differed.due_at > under_way.started_at)
+            .filter_map(|differed| {
+                let row = differed.asked.find(&text)?;
+                let mut questions = questions.iter();
+                questions.position(|question| row_named_at(question, &snapshot) == row)
+            })
+            .filter(|index| reached.compared.contains(index))
+            .collect();
+    }
+    take_up(editor, questions, timing, reached, window, cx);
     true
 }
 
 fn ask_again(
     editor: &mut Editor,
-    differed: Vec<crate::storage::Differed>,
+    differed: Vec<Differed>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -883,9 +969,9 @@ fn ask_again(
         .filter(|differed| differed.due_at <= now)
         .filter_map(|differed| {
             let row = differed.asked.find(&text)?;
-            let question = questions.iter().find(|question| {
-                MultiBufferOffset(question.named_at).to_point(&snapshot).row == row
-            })?;
+            let question = questions
+                .iter()
+                .find(|question| row_named_at(question, &snapshot) == row)?;
             Some((question, differed))
         })
         .min_by_key(|(question, _)| question.named_at);
@@ -1214,6 +1300,7 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
         exam.follow_text(&asked, &questions, &asks);
     } else {
         exam.current = exam.current.min(questions.len() - 1);
+        exam.compared.retain(|index| *index < questions.len());
         exam.differed.retain(|index| *index < questions.len());
     }
     exam.asked = asks;

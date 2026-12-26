@@ -1964,7 +1964,6 @@ async fn test_a_clock_that_is_put_back_gives_no_time(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: an exam that ends after midnight is gone without a word"]
 async fn test_an_exam_that_ends_after_midnight_is_still_there(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
     let midnight = crate::time::next_day(NOON as i64) as u64 - NOON;
@@ -1978,10 +1977,17 @@ async fn test_an_exam_that_ends_after_midnight_is_still_there(cx: &mut TestAppCo
     set_clock(midnight + 16 * MINUTE, cx);
     let note = desk.open("note.md", cx).await;
     assert!(takes_exam(&note, cx));
+    // The answers come after midnight too, in an exam that was over a little before it.
+    tap("escape", cx);
+    set_clock(midnight - 50 * MINUTE, cx);
+    begin(cx);
+    desk.close(note, cx);
+    set_clock(midnight + 10 * MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(takes_exam(&note, cx));
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a note closed among the answers does not come back to them"]
 async fn test_the_answers_are_there_after_a_restart(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
     let note = desk.read("note.md", cx).await;
@@ -1994,10 +2000,32 @@ async fn test_the_answers_are_there_after_a_restart(cx: &mut TestAppContext) {
     set_clock(MINUTE, cx);
     let note = desk.open("note.md", cx).await;
     assert!(takes_exam(&note, cx), "two answers are not compared yet");
+    let shown = page(&note, cx);
+    assert!(shown.contains("second zero"), "{shown}");
+
+    // What was marked is marked still, and can be taken back.
+    tap("tab", cx);
+    tap("space", cx);
+    desk.close(note, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(page(&note, cx).contains("times the flight"));
+    assert!(!is_drawn(PAPER, cx));
+    tap("up", cx);
+    assert!(is_drawn(PAPER, cx) && page(&note, cx).contains("second zero"));
+    tap("tab", cx);
+    tap("down", cx);
+    tap("up", cx);
+    assert!(!is_drawn(PAPER, cx) && page(&note, cx).contains("second zero"));
+
+    // Once it is ended there is nothing to come back to.
+    tap("escape", cx);
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(!takes_exam(&note, cx) && sheet_from(&note, cx).is_none());
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: what differed is forgotten before it is compared again"]
 async fn test_what_differed_is_kept_until_it_is_compared_again(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
     let note = desk.read("note.md", cx).await;
@@ -2016,6 +2044,7 @@ async fn test_what_differed_is_kept_until_it_is_compared_again(cx: &mut TestAppC
     desk.close(note, cx);
     set_clock(DAY, cx);
     let note = desk.open("note.md", cx).await;
+    assert!(!takes_exam(&note, cx));
     let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
     assert!(is_covered, "the second question is asked again");
 }
