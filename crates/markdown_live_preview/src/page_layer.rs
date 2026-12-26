@@ -709,6 +709,31 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
     })
 }
 
+/// The whole phrase in a hint does what it says. Its click is never also a page turn.
+pub fn hint_words(
+    id: &'static str,
+    words: impl Into<SharedString>,
+    cx: &App,
+    act: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let color = cx.theme().colors().text;
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .text_color(cx.theme().colors().text_muted)
+        .hover(move |style| style.text_color(color))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            act(window, cx);
+        })
+        .child(words.into())
+}
+
 /// What the edge of the sheet says to a reader, who would only see that the page ends.
 pub(crate) fn sheet_words(editor: &Editor, window: &Window, cx: &App) -> String {
     let focus = editor.focus_handle(cx);

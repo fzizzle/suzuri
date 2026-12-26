@@ -576,6 +576,16 @@ impl Stand {
         })
     }
 
+    pub fn click(&mut self, clue: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() || !matches!(self.space, Space::Free) {
+            return;
+        }
+        if clue {
+            self.at.leaf = self.leaves(self.at.step, Shows::Task).saturating_sub(1);
+        }
+        self.go_on(window, cx);
+    }
+
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Place { step, shows, leaf } = self.at;
         if shows != Shows::Clue && leaf + 1 < self.leaves(step, shows) {
