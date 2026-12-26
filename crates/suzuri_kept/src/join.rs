@@ -4,7 +4,7 @@
 //! properties are one block however many blank lines they have inside, so nothing is
 //! ever joined in the middle of one.
 
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
 
@@ -163,8 +163,9 @@ fn common_words(new: &str, old: &str) -> usize {
 
 /// Whether git has just put both versions into the file, and the sync is about to take them apart.
 pub fn is_between_versions(text: &str) -> bool {
+    // An older version of the program on another computer still begins as the notes do.
     let first = text.lines().next();
-    first == Some(HERE) && text.lines().any(|line| line == BEFORE)
+    (first == Some(START) || first == Some(HERE)) && text.lines().any(|line| line == BEFORE)
 }
 
 /// Whether two versions stand in the text with the marks of a conflict around them.
@@ -178,7 +179,10 @@ pub fn has_marks(text: &str) -> bool {
 
 /// Git takes these for the marks of a conflict, and a sync waits until they are gone.
 pub const HERE: &str = "<<<<<<< this computer";
-/// Only while git and the sync are at it.
+/// These two and the one between them are there only while git and the sync are at it. They differ
+/// from those that a note can have, so that no line of a note is taken for one of them.
+pub const START: &str = "<<<<<<< changes on this computer";
+pub const NEXT: &str = "======= other version";
 pub const BEFORE: &str = "||||||| before";
 pub const MIDDLE: &str = "=======";
 pub const THERE: &str = ">>>>>>> the other computer";
@@ -252,30 +256,38 @@ pub fn gone_and_new(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
     )
 }
 
-/// The blocks of `old` that are not in `new`, as they were or as the beginning, the end or the
-/// middle of one that `old` did not have. Single words are not enough to go by: a "not" that goes
-/// from one sentence can stand in another.
+/// Only an entire block accounts for another. A shorter number, for
+/// example, can be part of a longer one with quite a different meaning.
 pub fn gives_way(old: &str, new: &str) -> Vec<String> {
     if old == new {
         return Vec::new();
     }
-    let old = Blocks::of(old).blocks;
-    let new = Blocks::of(new).blocks;
-    let known = texts(&old);
-    let left = texts(&new);
-    let written = new
-        .iter()
-        .filter(|block| !known.contains(block.text))
-        .collect::<Vec<_>>();
-    old.iter()
-        .filter(|block| {
-            !left.contains(block.text)
-                && !written
-                    .iter()
-                    .any(|written| written.text.contains(block.text))
-        })
-        .map(|block| block.text.to_string())
-        .collect()
+    let mut left = HashMap::default();
+    for block in Blocks::of(new).blocks {
+        *left.entry(block.text).or_insert(0usize) += 1;
+    }
+    let mut missing = Vec::new();
+    for block in Blocks::of(old).blocks {
+        match left.get_mut(block.text) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => missing.push(block.text.to_owned()),
+        }
+    }
+    missing
+}
+
+/// A continuation at the end of one paragraph. Words put before it can reverse its meaning.
+pub(crate) fn only_extended(old: &str, new: &str, gone: &[String]) -> bool {
+    let [block] = gone else {
+        return false;
+    };
+    new_blocks(old, new).iter().any(|text| {
+        text.strip_prefix(block.as_str())
+            .and_then(|end| end.chars().next())
+            .is_some_and(|next| {
+                next.is_whitespace() || next.is_alphabetic() && block.ends_with(char::is_alphabetic)
+            })
+    })
 }
 
 /// Whether `new` can be `old` in a file that was emptied or not written to its end.
@@ -1340,12 +1352,24 @@ mod tests {
         assert!(joined_cleanly > 300, "only {joined_cleanly} joined");
     }
     #[test]
-    fn what_is_written_on_does_not_give_way() {
+    fn whole_blocks_are_kept_even_when_their_words_are_used_again() {
         let none: [&str; 0] = [];
         assert_eq!(gives_way(NOTE, NOTE), none);
         assert_eq!(gives_way(NOTE, &format!("New.\n\n{NOTE}")), none);
         let written_on = NOTE.replace("Second.", "On. Second. And on.");
-        assert_eq!(gives_way(NOTE, &written_on), none);
+        assert_eq!(gives_way(NOTE, &written_on), ["Second."]);
+        assert!(only_extended("# Beam", "# Beams", &["# Beam".into()]));
+        assert!(!only_extended(
+            NOTE,
+            &written_on,
+            &gives_way(NOTE, &written_on)
+        ));
+        assert!(!only_extended(
+            "Turns = 1",
+            "Turns = 10",
+            &["Turns = 1".into()]
+        ));
+        assert_eq!(gives_way("One.\n\nOne.", "One."), ["One."]);
         assert_eq!(gives_way(&written_on, NOTE), ["On. Second. And on."]);
         assert_eq!(gives_way(NOTE, &NOTE.replace("Third.\n\n", "")), ["Third."]);
         // It is no word of the paragraph that was there before.

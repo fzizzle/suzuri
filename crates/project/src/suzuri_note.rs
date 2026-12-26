@@ -26,8 +26,8 @@ pub(crate) fn save(
     path: Arc<RelPath>,
     cx: &mut App,
 ) -> Option<Task<Result<(Arc<File>, Option<MTime>)>>> {
-    let (store, _) =
-        KeptVersions::store(cx).filter(|_| suzuri_kept::is_note(path.as_std_path()))?;
+    let (store, _) = KeptVersions::store(cx)
+        .filter(|_| suzuri_kept::is_note(&worktree.read(cx).absolutize(&path)))?;
     let page = buffer.entity_id().as_u64();
     let buffer = buffer.read(cx);
     let text = buffer.text_snapshot();
@@ -76,7 +76,7 @@ pub(crate) struct OldNames(HashMap<ProjectPath, (BufferId, Instant)>);
 impl OldNames {
     pub(crate) fn note(&mut self, old_file: &File, buffer: BufferId, now: Instant, cx: &App) {
         self.0.retain(|_, (_, at)| now.duration_since(*at) < SOON);
-        if suzuri_kept::is_note(old_file.path.as_std_path()) {
+        if suzuri_kept::is_note(&old_file.worktree.read(cx).absolutize(&old_file.path)) {
             let path = ProjectPath {
                 worktree_id: old_file.worktree.read(cx).id(),
                 path: old_file.path.clone(),
@@ -97,7 +97,7 @@ pub(crate) fn in_its_place<'a>(
     entry: &Entry,
     snapshot: &'a Snapshot,
 ) -> Option<&'a Entry> {
-    if entry.path == old_file.path || !suzuri_kept::is_note(old_file.path.as_std_path()) {
+    if entry.path == old_file.path || !suzuri_kept::is_note(&snapshot.absolutize(&old_file.path)) {
         return None;
     }
     let other = snapshot.entry_for_path(&old_file.path)?;
@@ -114,4 +114,55 @@ pub(crate) fn to_the_end<T: 'static>(work: Task<Result<T>>, cx: &App) -> Task<Re
     })
     .detach();
     cx.spawn(async move |_| receiver.await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs::{FakeFs, Fs};
+    use settings::SettingsStore;
+    use std::path::Path;
+    use util::path;
+
+    #[gpui::test]
+    async fn save_keeps_an_unseen_change_to_each_kind_of_standalone_note(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = FakeFs::new(cx.executor());
+        let store = cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+            KeptVersions::store(cx).unwrap().0
+        });
+        let folder = Path::new(path!("/notes"));
+        fs.create_dir(folder).await.unwrap();
+        for name in ["Beam.md", "Beam.markdown", "Beam.QMD", "Beam.study"] {
+            let path = folder.join(name);
+            fs.write(&path, b"Before.").await.unwrap();
+            let project = crate::Project::test(fs.clone(), [path.as_path()], cx).await;
+            let buffer = project
+                .update(cx, |project, cx| project.open_local_buffer(&path, cx))
+                .await
+                .unwrap();
+            buffer.update(cx, |buffer, cx| {
+                buffer.set_text("Here.", cx);
+            });
+            fs.pause_events();
+            fs.write(&path, b"Elsewhere.").await.unwrap();
+            project
+                .update(cx, |project, cx| project.save_buffer(buffer, cx))
+                .await
+                .unwrap();
+            fs.unpause_events_and_flush();
+            assert_eq!(fs.load(&path).await.unwrap(), "Here.", "{name}");
+            let kept = store.versions(fs.as_ref(), &path).await.unwrap();
+            assert_eq!(kept.len(), 1, "{name}");
+            assert_eq!(
+                fs.load(&kept[0].path).await.unwrap(),
+                "Elsewhere.",
+                "{name}"
+            );
+        }
+    }
 }

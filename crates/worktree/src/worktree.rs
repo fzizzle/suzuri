@@ -7,7 +7,8 @@ use clock::ReplicaId;
 use collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use encoding_rs::Encoding;
 use file_content::{
-    ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_text, read_byte_header,
+    ByteContent, DecodingReader, decode_byte_header, detect_encoding, encode_for_save,
+    read_byte_header,
 };
 use fs::{
     CreateOptions, Fs, MTime, PathEvent, PathEventKind, RemoveOptions, TrashId, Watcher,
@@ -1925,7 +1926,7 @@ impl LocalWorktree {
                     LineEnding::Windows => text_string.replace('\n', "\r\n"),
                 };
 
-                let bytes = encode_text(normalized_text, encoding, has_bom);
+                let bytes = encode_for_save(normalized_text, encoding, has_bom)?;
                 fs.write(&abs_path, &bytes).await
             }
         });

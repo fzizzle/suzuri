@@ -42,12 +42,12 @@ impl Default for Format {
 }
 
 impl Format {
-    pub fn write(self, text: &str) -> Vec<u8> {
+    pub fn write(self, text: &str) -> Result<Vec<u8>> {
         let text = match self.line_ending {
             LineEnding::Unix => text.to_string(),
             LineEnding::Windows => text.replace('\n', "\r\n"),
         };
-        file_content::encode_text(text, self.encoding, self.has_bom)
+        file_content::encode_for_save(text, self.encoding, self.has_bom)
     }
 
     fn read(self, bytes: &[u8]) -> Option<String> {
@@ -93,7 +93,16 @@ impl NewText {
             return Unseen::Unreadable;
         };
         let expected = self.expected_text();
-        if text == expected {
+        // The *next* encoding need not be the one in which this page was opened.
+        if text == expected
+            || (self.format.encoding != encoding_rs::UTF_8
+                && std::str::from_utf8(bytes).is_ok_and(|old| {
+                    let old = old.strip_prefix('\u{feff}').unwrap_or(old);
+                    old == expected
+                        || old.contains('\r')
+                            && old.replace("\r\n", "\n").replace('\r', "\n") == expected
+                }))
+        {
             return Unseen::AsExpected;
         }
         let not_expected = join::gives_way(&text, expected);
@@ -144,7 +153,7 @@ pub async fn save(
     new: NewText,
 ) -> Result<Saved> {
     let file = where_it_leads(fs, note).await?;
-    let bytes = new.format.write(&new.text);
+    let bytes = new.format.write(&new.text)?;
     let written = store.note_written(fs, note, new.expected_text(), &new.text);
     if let Err(error) = written.await {
         log::error!("it will not be known who wrote what in {note:?}: {error:#}");
@@ -275,7 +284,13 @@ impl Saving<'_> {
     /// be in it.
     fn label(&self) -> String {
         let name = self.note.file_name().unwrap_or_default();
-        let expected = self.new.format.write(self.new.expected_text());
+        let expected = self.new.expected_text();
+        // The note can be about to get an encoding that does not have all the letters it had.
+        let expected = self
+            .new
+            .format
+            .write(expected)
+            .unwrap_or_else(|_| expected.into());
         format!("{}-{}", hash(name.as_encoded_bytes()), hash(&expected))
     }
 
@@ -321,7 +336,7 @@ impl Saving<'_> {
                 }
             }
         };
-        remove(self.fs, beside).await?;
+        self.finish_with(beside).await;
         Ok(Saved { mtime, kept })
     }
 
@@ -347,35 +362,67 @@ impl Saving<'_> {
         Ok(())
     }
 
-    /// Where two files cannot change places, or the note would not be the same file afterwards.
-    async fn write_over(&self) -> Result<Saved> {
-        let (old, _) = self.fs.read_with_mtime(self.note).await.map_err(say_gone)?;
-        let unseen = self.unseen_in(&old);
-        let kept = if unseen.is_nothing() {
-            None
-        } else {
-            Some(self.keep(&old, &unseen).await?)
-        };
-        let aside = self.store.put_aside(self.fs, self.name, &old).await?;
-        match self.fs.overwrite(self.note, self.bytes).await {
-            Ok(mtime) => {
-                remove(self.fs, &aside).await?;
-                Ok(Saved { mtime, kept })
-            }
-            Err(error) => {
-                let is_as_before = match self.fs.load_bytes(self.note).await {
-                    Ok(now) if now == old => true,
-                    Ok(_) => self.fs.overwrite(self.note, &old).await.is_ok(),
-                    Err(_) => false,
-                };
-                // Else it is found at the next start.
-                if is_as_before {
-                    remove(self.fs, &aside).await?;
-                }
-                Err(say_gone(error))
-            }
+    /// The note is already safe. A copy left here can be found again at the next start.
+    async fn finish_with(&self, path: &Path) {
+        if let Err(error) = remove(self.fs, path).await {
+            log::error!("could not remove the copy at {path:?}: {error:#}");
         }
     }
+
+    /// Where two files cannot change places, or the note would not be the same file afterwards: it
+    /// can have a second name or belong to somebody else. It stays there all the time, for whoever
+    /// watches it. What it had is put aside meanwhile, as the program can end in the middle.
+    async fn write_over(&self) -> Result<Saved> {
+        const TRIES: usize = 5;
+
+        let mut kept = None;
+        for _ in 0..TRIES {
+            let (old, _) = self.fs.read_with_mtime(self.note).await.map_err(say_gone)?;
+            let unseen = self.unseen_in(&old);
+            if !unseen.is_nothing() {
+                kept = Some(self.keep(&old, &unseen).await?);
+            }
+            let (aside, _writing) = self.store.put_aside(self.fs, self.name, &old).await?;
+            let written = self.fs.overwrite_if(self.note, &old, self.bytes).await;
+            let error = match written {
+                Ok(Some(mtime)) => {
+                    self.finish_with(&aside).await;
+                    return Ok(Saved { mtime, kept });
+                }
+                // Somebody else has written it since it was read.
+                Ok(None) => {
+                    self.finish_with(&aside).await;
+                    continue;
+                }
+                Err(error) => error,
+            };
+            let is_as_before = match self.fs.load_bytes(self.note).await {
+                Ok(now) if now == old => true,
+                Ok(now) if is_half_written(&now, &old, self.bytes) => {
+                    let back = self.fs.overwrite_if(self.note, &now, &old).await;
+                    back.is_ok_and(|written| written.is_some())
+                }
+                _ => false,
+            };
+            // Else it is found at the next start.
+            if is_as_before {
+                self.finish_with(&aside).await;
+            }
+            return Err(say_gone(error));
+        }
+        bail!("Another program is writing this file")
+    }
+}
+
+/// Whether `now` is what is there when writing `new` over `old` stops in the middle, and not what
+/// another program has written.
+fn is_half_written(now: &[u8], old: &[u8], new: &[u8]) -> bool {
+    let same = now.iter().zip(new).take_while(|(now, new)| now == new);
+    let (start, rest) = now.split_at(same.count());
+    let old_rest = old.get(start.len()..).unwrap_or_default();
+    // The end of a longer text comes first.
+    let end = new.get(old.len().max(start.len())..).unwrap_or_default();
+    rest == old_rest || rest == [old_rest, end].concat()
 }
 
 fn say_gone(error: io::Error) -> anyhow::Error {
@@ -390,4 +437,30 @@ fn is_already_there(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
         .is_some_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_a_text_is_told_from_that_of_another_program() {
+        for (old, new) in [
+            ("First.", "Second one."),
+            ("A longer text.", "Short."),
+            ("", "New."),
+        ] {
+            let (old, new) = (old.as_bytes(), new.as_bytes());
+            let with_end = [old, new.get(old.len()..).unwrap_or_default()].concat();
+            for there in [old, &with_end] {
+                for length in 0..=new.len().min(old.len()) {
+                    let now = [&new[..length], &there[length..]].concat();
+                    assert!(is_half_written(&now, old, new), "{now:?}");
+                }
+            }
+            for other in ["Winter.", "First. And more.", "Second one. And more."] {
+                assert!(!is_half_written(other.as_bytes(), old, new), "{other}");
+            }
+        }
+    }
 }

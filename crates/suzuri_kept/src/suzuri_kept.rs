@@ -14,11 +14,12 @@ mod store;
 mod tests;
 mod unread;
 
+pub use file_content::DoesNotFit;
 pub use left_behind::clean_up;
 pub use own::{Own, has_to_be_told};
 pub use questions::{Asking, Question, Questions};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
-pub use store::{Kept, Store, Why};
+pub use store::{Kept, Store, Why, base_digest};
 pub use unread::Unread;
 
 use anyhow::{Error, Result};
@@ -36,6 +37,8 @@ pub use text::LineEnding;
 use text::Rope;
 
 const SOON: Duration = Duration::from_secs(3);
+/// An agent or a sync that is at work all day changes a note again and again.
+const TIDIED_EVERY: Duration = Duration::from_secs(60 * 60);
 /// By then the sync has taken two versions apart that git put into one file, or never will.
 const TAKEN_APART: Duration = Duration::from_secs(30);
 
@@ -47,6 +50,7 @@ pub struct KeptVersions {
     untold: Shared<Task<Vec<Kept>>>,
     /// The notes for which what their pages were given last was written in another window.
     followed_from_here: HashSet<PathBuf>,
+    _tidying: Task<()>,
 }
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
@@ -68,6 +72,12 @@ pub enum KeptEvent {
 
 impl EventEmitter<KeptEvent> for KeptVersions {}
 
+async fn tidy(fs: &dyn Fs, store: &Store) {
+    if let Err(error) = store.tidy(fs, Local::now()).await {
+        log::error!("could not tidy up what is kept: {error:#}");
+    }
+}
+
 impl KeptVersions {
     /// Before this is called, notes are saved as other files are.
     pub fn init(folder: PathBuf, fs: Arc<dyn Fs>, cx: &mut App) {
@@ -78,6 +88,7 @@ impl KeptVersions {
             store,
             untold,
             followed_from_here: HashSet::default(),
+            _tidying: Task::ready(()),
         });
         cx.set_global(GlobalKeptVersions(this));
     }
@@ -96,18 +107,27 @@ impl KeptVersions {
     pub fn clean_up(&mut self, cx: &mut Context<Self>) {
         let (store, fs) = (self.store.clone(), self.fs.clone());
         let untold = cx.background_spawn(async move {
-            if let Err(error) = clean_up(fs.as_ref(), &store).await {
+            let mut pending = clean_up(fs.as_ref(), &store).await.unwrap_or_else(|error| {
                 log::error!("could not look for what was left behind: {error:#}");
-            }
-            if let Err(error) = store.tidy(fs.as_ref(), Local::now()).await {
-                log::error!("could not tidy up what is kept: {error:#}");
-            }
-            store.all_untold(fs.as_ref()).await.unwrap_or_else(|error| {
-                log::error!("could not look through what is kept: {error:#}");
                 Vec::new()
-            })
+            });
+            tidy(fs.as_ref(), &store).await;
+            match store.all_untold(fs.as_ref()).await {
+                Ok(untold) => pending.extend(untold),
+                Err(error) => log::error!("could not look through what is kept: {error:#}"),
+            }
+            pending
         });
         self.untold = untold.shared();
+
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        let executor = cx.background_executor().clone();
+        self._tidying = cx.background_spawn(async move {
+            loop {
+                executor.timer(TIDIED_EVERY).await;
+                tidy(fs.as_ref(), &store).await;
+            }
+        });
     }
 
     pub fn untold(&self) -> Shared<Task<Vec<Kept>>> {
@@ -259,8 +279,16 @@ pub fn note_of_second_file(path: &Path) -> Option<PathBuf> {
 
 /// A note, or the file with the names of its formulas.
 pub fn is_note(path: &Path) -> bool {
+    is_markdown(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("study"))
+}
+
+/// Study files need the same protection, but cannot be joined as Markdown paragraphs.
+pub fn is_markdown(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
-        ["md", "qmd", "markdown", "study"]
+        ["md", "markdown", "qmd"]
             .iter()
             .any(|note| extension.eq_ignore_ascii_case(note))
     })

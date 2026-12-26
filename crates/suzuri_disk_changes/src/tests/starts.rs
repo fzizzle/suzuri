@@ -9,20 +9,20 @@ const OTHER: &str = "A second tab with something unsaved.";
 const PAGE: &str = "A page without a file.";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Start {
+pub(super) enum Start {
     Nothing,
     Folder,
     File,
     Both,
 }
 
-struct Program {
+pub(super) struct Program {
     app_state: Arc<AppState>,
-    fs: Arc<FakeFs>,
+    pub(super) fs: Arc<FakeFs>,
 }
 
 impl Program {
-    async fn new(cx: &mut TestAppContext) -> Self {
+    pub(super) async fn new(cx: &mut TestAppContext) -> Self {
         init_test(cx);
         let app_state = cx.update(|cx| AppState::test(cx));
         cx.update(|cx| {
@@ -43,7 +43,7 @@ impl Program {
         Self { app_state, fs }
     }
 
-    async fn open(
+    pub(super) async fn open(
         &self,
         paths: &[&str],
         cx: &mut TestAppContext,
@@ -89,7 +89,12 @@ impl Program {
         quit(&workspace, cx).await
     }
 
-    async fn start(&self, start: Start, saved: &SessionWorkspace, cx: &mut TestAppContext) {
+    pub(super) async fn start(
+        &self,
+        start: Start,
+        saved: &SessionWorkspace,
+        cx: &mut TestAppContext,
+    ) {
         let folder = path!("/notes");
         let note = path!("/notes/note.md");
         if matches!(start, Start::Nothing | Start::File) {
@@ -130,7 +135,7 @@ impl Program {
     }
 }
 
-fn editors(cx: &mut TestAppContext) -> Vec<Entity<Editor>> {
+pub(super) fn editors(cx: &mut TestAppContext) -> Vec<Entity<Editor>> {
     let windows = cx.windows();
     let windows = windows
         .into_iter()
@@ -154,7 +159,7 @@ fn is_on_a_page(words: &str, cx: &mut TestAppContext) -> bool {
         .any(|editor| editor.read_with(cx, |editor, cx| editor.text(cx).contains(words)))
 }
 
-async fn open_file(
+pub(super) async fn open_file(
     workspace: &Entity<Workspace>,
     path: &str,
     cx: &mut VisualTestContext,
@@ -167,7 +172,10 @@ async fn open_file(
     editor
 }
 
-async fn quit(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> SessionWorkspace {
+pub(super) async fn quit(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> SessionWorkspace {
     wait(SETTLED, cx);
     workspace
         .update_in(cx, |workspace, window, cx| {
@@ -579,4 +587,192 @@ async fn text_that_could_not_be_saved_outlives_its_window(cx: &mut TestAppContex
     assert_eq!(file(&program.fs).await, NOTE);
     program.start(Start::Both, &saved, cx).await;
     assert!(is_on_a_page(MINE, cx));
+}
+
+#[gpui::test]
+async fn notes_safe_failed_save_as_over_an_open_note(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    drop(note);
+    let untitled = workspace
+        .update_in(&mut window, |workspace, window, cx| {
+            Editor::new_in_workspace(workspace, window, cx)
+        })
+        .await
+        .unwrap();
+    window.run_until_parked();
+    untitled.update_in(&mut window, |editor, window, cx| {
+        editor.insert(PAGE, window, cx)
+    });
+    assert!(is_on_a_page(MINE, cx) && is_on_a_page(PAGE, cx));
+
+    program.fs.set_full(true);
+    let save = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    window.run_until_parked();
+    window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+    window.run_until_parked();
+    assert!(save.await.is_err());
+    program.fs.set_full(false);
+    wait(SETTLED, &window);
+    assert_eq!(file(&program.fs).await, NOTE);
+    assert!(is_on_a_page(PAGE, cx));
+    assert!(is_on_a_page(MINE, cx), "the old tab's edit is gone");
+
+    let retry = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    window.run_until_parked();
+    window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+    retry.await.unwrap();
+    wait(SETTLED, &window);
+    assert!(file(&program.fs).await.contains(PAGE));
+    assert!(program.is_in_a_kept_version(MINE, cx).await);
+}
+
+/// The other tab of that name is typed in while the disk is slow. Either nothing is saved yet, or
+/// the tab stays and does not write over the new note.
+#[gpui::test]
+async fn typing_in_a_note_that_another_is_saved_over_loses_nothing(cx: &mut TestAppContext) {
+    let mut outcomes = Vec::new();
+    for step in 0..20 {
+        let program = Program::new(cx).await;
+        let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+        let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+        write(&note, "First.", MINE, &mut window);
+        let untitled = workspace
+            .update_in(&mut window, |workspace, window, cx| {
+                Editor::new_in_workspace(workspace, window, cx)
+            })
+            .await
+            .unwrap();
+        window.run_until_parked();
+        untitled.update_in(&mut window, |editor, window, cx| {
+            editor.insert(PAGE, window, cx)
+        });
+        program.fs.set_flushing_takes(Duration::from_millis(800));
+        let save = workspace.update_in(&mut window, |workspace, window, cx| {
+            workspace.save_active_item(SaveIntent::Save, window, cx)
+        });
+        window.run_until_parked();
+        window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+        wait(Duration::from_millis(400), &window);
+        for _ in 0..step {
+            wait(Duration::from_millis(800), &window);
+        }
+        if file(&program.fs).await != NOTE {
+            assert_eq!(outcomes.first(), Some(&false));
+            assert_eq!(outcomes.last(), Some(&true));
+            return;
+        }
+        write(&note, MINE, OTHER, &mut window);
+        for _ in 0..20 {
+            wait(Duration::from_millis(800), &window);
+        }
+        let is_saved = save.await.is_ok();
+        assert_eq!(is_saved, file(&program.fs).await.contains(PAGE));
+        assert!(is_on_a_page(OTHER, cx), "at step {step}");
+        assert!(is_on_a_page(PAGE, cx), "at step {step}");
+        let has_conflict = note.read_with(&window, |note, cx| note.has_conflict(cx));
+        assert_eq!(has_conflict, is_saved, "at step {step}");
+        outcomes.push(is_saved);
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+    }
+    panic!("more steps are needed");
+}
+
+#[gpui::test]
+async fn last_look_quit_during_an_edit_in_another_tab(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
+                    milliseconds: settings::DelayMs(1000),
+                });
+            })
+        })
+    });
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    // With another tab the rows of those that are gone are cleaned away at the next start.
+    let other = open_file(&workspace, path!("/notes/other.md"), &mut window).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    program.fs.set_flushing_takes(Duration::from_millis(800));
+    let ready = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+    });
+    wait(Duration::from_millis(600), &window);
+    write(&other, "Second.", OTHER, &mut window);
+    wait(Duration::from_millis(300), &window);
+    assert!(other.read_with(&window, |editor, cx| editor.is_dirty(cx)));
+    assert!(
+        !ready.await.unwrap(),
+        "the second note was never offered for saving"
+    );
+}
+
+#[gpui::test]
+async fn last_look_a_replaced_draft_is_reported_once(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    wait(SETTLED, &window);
+    workspace
+        .update_in(&mut window, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        })
+        .await;
+    drop(note);
+    let untitled = workspace
+        .update_in(&mut window, |workspace, window, cx| {
+            Editor::new_in_workspace(workspace, window, cx)
+        })
+        .await
+        .unwrap();
+    window.run_until_parked();
+    untitled.update_in(&mut window, |editor, window, cx| {
+        editor.insert(PAGE, window, cx)
+    });
+    assert!(is_on_a_page(MINE, cx) && is_on_a_page(PAGE, cx));
+
+    let save = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    window.run_until_parked();
+    window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+    save.await.unwrap();
+    wait(SETTLED, &window);
+    assert!(file(&program.fs).await.contains(PAGE));
+    let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+    let mut reports = 0;
+    for kept in kept_lines(&window) {
+        if fs.load(&kept.path).await.unwrap().contains(MINE) {
+            store.mark_told(fs.as_ref(), &kept).await.unwrap();
+            reports += 1;
+        }
+    }
+    assert_eq!(reports, 1);
+    let saved = quit(&workspace, &mut window).await;
+    drop((workspace, untitled));
+    program.start(Start::Folder, &saved, cx).await;
+    let note = Path::new(path!("/notes/note.md"));
+    let mut copies = 0;
+    for kept in store.versions(fs.as_ref(), note).await.unwrap() {
+        if fs.load(&kept.path).await.unwrap().contains(MINE) {
+            copies += 1;
+        }
+    }
+    assert_eq!(copies, 1);
+    for kept in store.untold(fs.as_ref(), note).await.unwrap() {
+        assert!(
+            !fs.load(&kept.path).await.unwrap().contains(MINE),
+            "{kept:?}"
+        );
+    }
 }

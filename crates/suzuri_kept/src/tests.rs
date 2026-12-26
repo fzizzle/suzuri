@@ -1,5 +1,5 @@
 use super::*;
-use crate::left_behind::clean;
+use crate::{left_behind::clean, store::hash};
 use encoding_rs::UTF_8;
 use fs::{FakeFs, Fs};
 use futures::FutureExt as _;
@@ -127,6 +127,84 @@ async fn what_the_page_knows_is_not_kept(cx: &mut TestAppContext) {
     }
 }
 
+/// It comes after the file was read and before it is written, where two files cannot change places.
+#[gpui::test]
+async fn what_comes_right_before_writing_in_place_is_kept(cx: &mut TestAppContext) {
+    let mut found = 0;
+    for steps in 0..STEPS {
+        let fs = disk(cx, OLD).await;
+        fs.set_cannot_change_places(true);
+        let executor = cx.executor();
+        let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+        for _ in 0..steps {
+            if futures::poll!(saving.as_mut()).is_ready() {
+                assert!(found > 0, "nothing came in between");
+                return;
+            }
+        }
+        // Of what this one has, nothing is on the page.
+        fs.write(NOTE.as_ref(), THEIRS.as_bytes()).await.unwrap();
+        let saved = saving.await.unwrap();
+        // It is the last one if it came after the page was written.
+        if text_of(&fs, NOTE.as_ref()) == OURS {
+            assert_eq!(
+                text_of(&fs, &saved.kept.unwrap().path),
+                THEIRS,
+                "after {steps} steps"
+            );
+            found += 1;
+        } else {
+            assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS, "after {steps} steps");
+        }
+        assert_eq!(files_beside(&fs), 0);
+    }
+    panic!("more steps are needed");
+}
+
+/// The old text need not fit the encoding that the note is to have from now on.
+#[gpui::test]
+async fn a_note_gets_another_encoding(cx: &mut TestAppContext) {
+    let there = OLD.replace("First.", "$θ = π$");
+    for cannot_change_places in [false, true] {
+        let fs = disk(cx, &there).await;
+        fs.set_cannot_change_places(cannot_change_places);
+        let store = Store::new(STORE.into());
+        let mut new = new_text("La clé.\n", Some(&there));
+        new.format.encoding = encoding_rs::WINDOWS_1252;
+        let saved = save(fs.as_ref(), &cx.executor(), &store, NOTE.as_ref(), new).await;
+        saved.unwrap();
+        assert_eq!(fs.read_file_sync(NOTE).unwrap(), b"La cl\xe9.\n");
+        assert!(
+            kept_texts(&fs).is_empty(),
+            "the page already had the old text"
+        );
+        assert_eq!(files_beside(&fs), 0);
+    }
+}
+
+/// An agent writes a paragraph word by word into the file, and the page follows.
+#[gpui::test]
+async fn a_paragraph_that_grows_is_not_kept_again_and_again(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+    let store = Store::new(STORE.into());
+    let mut page = OLD.to_string();
+    for _ in 0..50 {
+        let new = format!("{} more\n", page.trim_end());
+        let kept = store.keep_before(fs, note, &page, &new, Why::GaveWay);
+        assert_eq!(kept.await.unwrap(), None);
+        store.take_in(fs, note, &new).await.unwrap();
+        page = new;
+    }
+    assert_eq!(kept_texts(fs).len(), 0);
+    // Of a number that is written on, the first one is something else.
+    let short = page.replace("First.", "Turns = 1");
+    let long = page.replace("First.", "Turns = 10");
+    let kept = store.keep_before(fs, note, &short, &long, Why::GaveWay);
+    kept.await.unwrap();
+    assert_eq!(kept_texts(fs), [short]);
+}
+
 #[gpui::test]
 async fn bytes_that_are_no_text_are_kept_as_they_are(cx: &mut TestAppContext) {
     let fs = disk(cx, OLD).await;
@@ -198,6 +276,53 @@ async fn old_versions_are_tidied_away(cx: &mut TestAppContext) {
         .await
         .unwrap();
     assert_eq!(kept_texts(&fs), ["one", "three", "four"]);
+}
+
+/// The program can be open for weeks.
+#[gpui::test]
+async fn old_versions_are_tidied_away_while_the_program_runs(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    cx.update(|cx| KeptVersions::init(STORE.into(), fs.clone(), cx));
+    let kept_versions = cx.read(KeptVersions::global).unwrap();
+    kept_versions.update(cx, |kept_versions, cx| kept_versions.clean_up(cx));
+    cx.run_until_parked();
+    let store = Store::new(STORE.into());
+    for text in ["one", "two"] {
+        let keep = store.keep(
+            fs.as_ref(),
+            NOTE.as_ref(),
+            text.as_bytes(),
+            None,
+            Why::GaveWay,
+        );
+        let kept = keep.await.unwrap();
+        store.mark_told(fs.as_ref(), &kept).await.unwrap();
+        if text == "one" {
+            let old = kept
+                .path
+                .with_file_name("note, 2020-01-31 10.20.30.456, x.md");
+            fs.rename(&kept.path, &old, Default::default())
+                .await
+                .unwrap();
+        }
+    }
+    for _ in 0..3 {
+        assert_eq!(kept_texts(&fs).len(), 2);
+        cx.executor()
+            .advance_clock(Duration::from_secs(60 * 60 - 1));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(kept_texts(&fs), ["two"]);
+        fs.write(
+            &store
+                .folder_of(NOTE.as_ref())
+                .join("note, 2020-01-31 10.20.30.456, x.md"),
+            b"one",
+        )
+        .await
+        .unwrap();
+    }
 }
 
 /// What was in the file when Suzuri saw it last, and what it has now.
@@ -351,6 +476,111 @@ async fn half_a_text_that_was_written_over_is_found(cx: &mut TestAppContext) {
     assert_eq!(untold[0].why(), Some(Why::LeftBehind));
 }
 
+/// The program ends in the middle of writing in place, or the disk is gone for a moment.
+#[gpui::test]
+async fn half_a_text_is_found_or_taken_back(cx: &mut TestAppContext) {
+    for has_ended in [false, true] {
+        let fs = disk(cx, OLD).await;
+        fs.set_cannot_change_places(true);
+        fs.set_stops_halfway();
+        let executor = cx.executor();
+        let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+        if has_ended {
+            while text_of(&fs, NOTE.as_ref()) == OLD {
+                assert!(futures::poll!(saving.as_mut()).is_pending());
+            }
+            drop(saving);
+            assert_ne!(text_of(&fs, NOTE.as_ref()), OURS);
+        } else {
+            assert!(saving.await.is_err());
+            assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+        }
+        assert_eq!(files_beside(&fs), 0);
+        let store = Store::new(STORE.into());
+        clean(fs.as_ref(), &store, |_| false).await.unwrap();
+        let expected: &[&str] = if has_ended { &[OLD] } else { &[] };
+        assert_eq!(kept_texts(&fs), expected);
+    }
+}
+
+/// The disk is full by the time another version is to be kept. That one stays in the file then, and
+/// the page has its own.
+#[gpui::test]
+async fn what_cannot_be_kept_stays_in_the_file(cx: &mut TestAppContext) {
+    for cannot_change_places in [false, true] {
+        let mut failed = 0;
+        let mut is_over = false;
+        for steps in 0..STEPS {
+            let fs = disk(cx, THEIRS).await;
+            fs.set_cannot_change_places(cannot_change_places);
+            let executor = cx.executor();
+            let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+            for _ in 0..steps {
+                is_over |= futures::poll!(saving.as_mut()).is_ready();
+                if is_over {
+                    break;
+                }
+            }
+            if is_over {
+                break;
+            }
+            fs.set_full(true);
+            if saving.await.is_err() {
+                failed += 1;
+                assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS, "after {steps} steps");
+            } else {
+                assert_eq!(kept_texts(&fs), [THEIRS], "after {steps} steps");
+            }
+            assert_eq!(files_beside(&fs), 0, "after {steps} steps");
+        }
+        assert!(failed > 0 && is_over, "{failed} failed");
+    }
+}
+
+/// The text that a page took to be in the file, when its note is gone from the folder.
+#[gpui::test]
+async fn the_last_text_of_a_note_is_never_removed(cx: &mut TestAppContext) {
+    for is_there in [true, false] {
+        let fs = disk(cx, OURS).await;
+        let label = format!("{}-{}", hash(b"note.md"), hash(OLD.as_bytes()));
+        let beside = fs::path_beside(NOTE.as_ref(), &label);
+        fs.insert_file(&beside, OLD.into()).await;
+        if !is_there {
+            fs.remove_file(NOTE.as_ref(), Default::default())
+                .await
+                .unwrap();
+        }
+        let store = Store::new(STORE.into());
+        store
+            .note_folder(fs.as_ref(), "/notes".as_ref())
+            .await
+            .unwrap();
+        clean(fs.as_ref(), &store, |_| false).await.unwrap();
+        assert!(!fs.is_file(&beside).await);
+        let expected: &[&str] = if is_there { &[] } else { &[OLD] };
+        assert_eq!(kept_texts(&fs), expected);
+    }
+}
+
+/// Of a number that is part of another one, nothing is kept yet.
+#[gpui::test]
+async fn a_version_counts_for_its_whole_paragraphs(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    for (text, count) in [("Turns = 10", 1), ("Turns = 1", 2), ("Turns = 1", 2)] {
+        let missing = [text.to_string()];
+        let keep = store.keep(
+            fs.as_ref(),
+            NOTE.as_ref(),
+            text.as_bytes(),
+            Some(&missing),
+            Why::GaveWay,
+        );
+        keep.await.unwrap();
+        assert_eq!(kept_texts(&fs).len(), count);
+    }
+}
+
 /// Files of other programs, and one that is being used.
 #[gpui::test]
 async fn cleaning_up_touches_nothing_else(cx: &mut TestAppContext) {
@@ -477,6 +707,18 @@ mod on_disk {
             save(self.fs.as_ref(), &self.executor, &self.store, note, new).await
         }
 
+        /// All files with a text of the note, also those that only the program knows of.
+        fn kept_files(&self) -> Vec<String> {
+            let folder = self.store.folder_of(&self.note());
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                return Vec::new();
+            };
+            let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            names
+                .filter(|name| name != ".note" && name != ".writing")
+                .collect()
+        }
+
         fn names(&self) -> Vec<String> {
             let entries = std::fs::read_dir(self.folder.path().join("notes")).unwrap();
             let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -503,7 +745,6 @@ mod on_disk {
         assert_eq!(read(&note), OURS);
         assert_eq!(disk.names(), ["note.md"]);
         let after = std::fs::metadata(&note).unwrap();
-        assert_ne!(after.ino(), before.ino(), "the files changed places");
         assert_eq!(after.mode(), before.mode());
         assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
         assert_eq!(after.modified().unwrap(), saved.mtime.timestamp_for_user());
@@ -515,6 +756,8 @@ mod on_disk {
             let length = getxattr(&note, "user.of_another_program", &mut value[..]).unwrap();
             assert_eq!(&value[..length], b"7");
         }
+        // Last, as a disk that cannot do this has to pass the rest too.
+        assert_ne!(after.ino(), before.ino(), "the files changed places");
     }
 
     #[gpui::test]
@@ -548,9 +791,25 @@ mod on_disk {
         let disk = Disk::new(cx);
         let other = disk.folder.path().join("other.md");
         std::fs::hard_link(disk.note(), &other).unwrap();
-        disk.save(&disk.note(), OURS, OLD).await.unwrap();
-        assert_eq!(read(disk.note()), OURS);
-        assert_eq!(read(other), OURS);
+        let before = std::fs::metadata(disk.note()).unwrap();
+        for (text, old) in [(OURS, OLD), (OLD, OURS), (OURS, OLD)] {
+            let saved = disk.save(&disk.note(), text, old).await.unwrap();
+            assert_eq!(saved.kept, None);
+            assert_eq!(
+                (read(disk.note()), read(&other)),
+                (text.into(), text.into())
+            );
+        }
+        let after = std::fs::metadata(&other).unwrap();
+        assert_eq!(after.ino(), before.ino(), "it is still the same file");
+        assert_eq!(disk.names(), ["note.md"]);
+        // Nothing is left of ordinary saving, however often it is done.
+        assert_eq!(disk.kept_files(), [""; 0]);
+
+        std::fs::write(&other, THEIRS).unwrap();
+        let saved = disk.save(&disk.note(), OLD, OURS).await.unwrap();
+        assert_eq!(read(&other), OLD);
+        assert_eq!(read(saved.kept.unwrap().path), THEIRS);
     }
 
     #[gpui::test]
@@ -594,6 +853,22 @@ mod on_disk {
             let modified = metadata.modified().unwrap();
             assert_eq!(modified, mtime.unwrap().timestamp_for_user());
         }
+        // Only over what is expected there.
+        for (old, new, is_written) in [
+            (OURS, THEIRS, false),
+            (&OLD[..5], THEIRS, false),
+            (OLD, THEIRS, true),
+            (THEIRS, "a", true),
+            ("a", "", true),
+            ("", OURS, true),
+        ] {
+            let before = read(disk.note());
+            let note = disk.note();
+            let written = disk.fs.overwrite_if(&note, old.as_bytes(), new.as_bytes());
+            assert_eq!(written.await.unwrap().is_some(), is_written, "{old:?}");
+            let expected = if is_written { new } else { before.as_str() };
+            assert_eq!(read(disk.note()), expected);
+        }
     }
 
     /// `cargo test -p suzuri_kept --lib -- --ignored --nocapture what_one_save_costs`
@@ -602,30 +877,51 @@ mod on_disk {
     async fn what_one_save_costs(cx: &mut TestAppContext) {
         let disk = Disk::new(cx);
         let paragraph = "A sentence of the note, with $M = q L^2 / 8$ in it.\n\n";
-        let text = |round: usize| format!("Round {round}.\n\n{}", paragraph.repeat(1300));
-        let mut before = Vec::new();
-        let mut now = Vec::new();
-        for round in 1..100 {
-            let started = std::time::Instant::now();
-            let rope = text(round).as_str().into();
-            let saved = disk.fs.save(&disk.note(), &rope, LineEnding::Unix).await;
-            saved.unwrap();
-            before.push(started.elapsed());
-            let started = std::time::Instant::now();
-            let saved = disk
-                .save(&disk.note(), &text(round + 1), &text(round))
-                .await;
-            assert_eq!(saved.unwrap().kept, None);
-            now.push(started.elapsed());
-        }
-        for (name, mut times) in [("before", before), ("now", now)] {
-            times.sort();
-            println!(
-                "{} letters, {name}: half of them under {:?}, 95 of 100 under {:?}",
-                text(1).len(),
-                times[times.len() / 2],
-                times[times.len() * 95 / 100]
-            );
+        for (paragraphs, rounds) in [(1300, 100), (20_000, 20)] {
+            let text = |round: usize| format!("Round {round}.\n\n{}", paragraph.repeat(paragraphs));
+            let mut before = Vec::new();
+            let mut now = Vec::new();
+            let mut in_place = Vec::new();
+            let mut digest = Vec::new();
+            for round in 1..rounds {
+                let started = std::time::Instant::now();
+                let rope = text(round).as_str().into();
+                let saved = disk.fs.save(&disk.note(), &rope, LineEnding::Unix).await;
+                saved.unwrap();
+                before.push(started.elapsed());
+
+                let (old, new) = (text(round), text(round + 1));
+                let started = std::time::Instant::now();
+                let saved = disk.save(&disk.note(), &new, &old).await;
+                now.push(started.elapsed());
+                assert_eq!(saved.unwrap().kept, None);
+
+                let second_name = disk.folder.path().join("a second name");
+                std::fs::hard_link(disk.note(), &second_name).unwrap();
+                let started = std::time::Instant::now();
+                let saved = disk.save(&disk.note(), &old, &new).await;
+                in_place.push(started.elapsed());
+                assert_eq!(saved.unwrap().kept, None);
+                std::fs::remove_file(&second_name).unwrap();
+
+                let started = std::time::Instant::now();
+                assert_ne!(base_digest(&old), base_digest(&new));
+                digest.push(started.elapsed());
+            }
+            for (name, mut times) in [
+                ("as it was once", before),
+                ("a save", now),
+                ("a save in place", in_place),
+                ("two digests", digest),
+            ] {
+                times.sort();
+                println!(
+                    "{} letters, {name}: half of them under {:?}, 95 of 100 under {:?}",
+                    text(1).len(),
+                    times[times.len() / 2],
+                    times[times.len() * 95 / 100]
+                );
+            }
         }
     }
 
@@ -706,4 +1002,220 @@ fn second_files_are_known_by_their_names() {
     ] {
         assert_eq!(note_of_second_file(name.as_ref()), None);
     }
+}
+
+#[gpui::test]
+async fn last_look_cleanup_is_not_a_failed_save(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    fs.set_cannot_change_places(true);
+    let executor = cx.executor();
+    let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+    let aside = loop {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+        if let Some(path) = fs.files().into_iter().find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".written over ")
+        }) {
+            break path;
+        }
+    };
+    fs.set_read_only_path(&aside);
+    let saved = saving.await;
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+    assert!(saved.is_ok(), "{:?}", saved.err());
+}
+
+#[gpui::test]
+async fn last_look_no_room_for_the_backup_leaves_the_file_alone(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    fs.set_cannot_change_places(true);
+    fs.set_read_only_path(STORE.as_ref());
+    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await;
+    assert!(saved.is_err());
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+}
+
+#[gpui::test]
+async fn last_look_recovery_keeps_the_exact_bytes(cx: &mut TestAppContext) {
+    let fs = disk(cx, "").await;
+    let store = Store::new(STORE.into());
+    let old = b"First.\n\nSecond.\n";
+    store
+        .put_aside(fs.as_ref(), NOTE.as_ref(), old)
+        .await
+        .unwrap();
+    // Only the prefix of the new file was written. It has both paragraphs but in the wrong order.
+    fs.write(NOTE.as_ref(), b"Second.\n\nFirst.\n")
+        .await
+        .unwrap();
+    clean(fs.as_ref(), &store, |_| false).await.unwrap();
+    let versions = store.all_untold(fs.as_ref()).await.unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(fs.load_bytes(&versions[0].path).await.unwrap(), old);
+}
+
+#[gpui::test]
+async fn last_look_another_start_must_leave_the_live_backup(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    fs.set_cannot_change_places(true);
+    fs.set_stops_halfway();
+    let executor = cx.executor();
+    let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+    let other = Store::new(STORE.into());
+    loop {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+        if !other
+            .put_aside_before(fs.as_ref())
+            .await
+            .unwrap()
+            .is_empty()
+        {
+            break;
+        }
+    }
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+    clean(fs.as_ref(), &other, |_| false).await.unwrap();
+    while text_of(&fs, NOTE.as_ref()) == OLD {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+    }
+    drop(saving);
+    clean(fs.as_ref(), &other, |_| false).await.unwrap();
+    assert_eq!(kept_texts(&fs), [OLD]);
+    assert_eq!(other.all_untold(fs.as_ref()).await.unwrap().len(), 1);
+}
+
+#[gpui::test]
+async fn last_look_keep_the_last_handwritten_paragraph_before_an_agent_continues(
+    cx: &mut TestAppContext,
+) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let note = Path::new(NOTE);
+    let mine = "The gate is";
+    save(
+        fs.as_ref(),
+        &cx.executor(),
+        &store,
+        note,
+        new_text(mine, Some(OLD)),
+    )
+    .await
+    .unwrap();
+    let mut before = mine.to_string();
+    for word in [" open", " until", " noon"] {
+        let after = format!("{before}{word}");
+        assert!(
+            store
+                .keep_before(fs.as_ref(), note, &before, &after, Why::GaveWay)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        store.take_in(fs.as_ref(), note, &after).await.unwrap();
+        before = after;
+    }
+    assert_eq!(kept_texts(&fs), [mine]);
+}
+
+#[gpui::test]
+async fn last_look_typed_words_can_be_negated(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let note = Path::new(NOTE);
+    let mine = "The gate is open.";
+    store
+        .note_written(fs.as_ref(), note, OLD, mine)
+        .await
+        .unwrap();
+    store
+        .keep_before(
+            fs.as_ref(),
+            note,
+            mine,
+            "False: The gate is open.",
+            Why::GaveWay,
+        )
+        .await
+        .unwrap();
+    assert_eq!(kept_texts(&fs), [mine]);
+    assert_eq!(store.all_untold(fs.as_ref()).await.unwrap().len(), 1);
+}
+
+#[gpui::test]
+async fn last_look_old_text_still_matters_when_the_note_reopens(cx: &mut TestAppContext) {
+    for asked in [false, true] {
+        let fs = disk(cx, OURS).await;
+        let store = Store::new(STORE.into());
+        let note = Path::new(NOTE);
+        if asked {
+            store
+                .ask_about(fs.as_ref(), note, Some(THEIRS), OLD)
+                .await
+                .unwrap();
+        } else {
+            store.take_in(fs.as_ref(), note, THEIRS).await.unwrap();
+        }
+        let later = Local::now() + chrono::TimeDelta::days(400);
+        store.tidy(fs.as_ref(), later).await.unwrap();
+        let found = store.opened(fs.as_ref(), note, OURS, OURS).await.unwrap();
+        assert_eq!(found.len(), 1, "asked = {asked}");
+        assert_eq!(fs.load(&found[0].path).await.unwrap(), THEIRS);
+    }
+}
+
+#[gpui::test]
+async fn last_look_tidy_leaves_a_comparison_open(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let note = Path::new(NOTE);
+    let first = store
+        .keep(fs.as_ref(), note, OLD.as_bytes(), None, Why::GaveWay)
+        .await
+        .unwrap();
+    store.mark_told(fs.as_ref(), &first).await.unwrap();
+    store
+        .keep(fs.as_ref(), note, OURS.as_bytes(), None, Why::GaveWay)
+        .await
+        .unwrap();
+    let reading = first.while_reading(fs.as_ref()).await.unwrap();
+    let other = Store::new(STORE.into());
+    let later = Local::now() + chrono::TimeDelta::days(91);
+    other.tidy(fs.as_ref(), later).await.unwrap();
+    assert!(fs.is_file(&first.path).await);
+    drop(reading);
+    other.tidy(fs.as_ref(), later).await.unwrap();
+    assert!(!fs.is_file(&first.path).await);
+}
+
+#[gpui::test]
+async fn last_look_recovery_can_show_the_backup_even_without_space_for_another_copy(
+    cx: &mut TestAppContext,
+) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    store
+        .put_aside(fs.as_ref(), NOTE.as_ref(), OLD.as_bytes())
+        .await
+        .unwrap();
+    fs.write(NOTE.as_ref(), b"Half").await.unwrap();
+    fs.set_full(true);
+    let versions = cx
+        .update(|cx| {
+            KeptVersions::init(STORE.into(), fs.clone(), cx);
+            KeptVersions::global(cx)
+                .unwrap()
+                .update(cx, |versions, cx| {
+                    versions.clean_up(cx);
+                    versions.untold()
+                })
+        })
+        .await;
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].why(), Some(Why::LeftBehind));
+    assert_eq!(fs.load(&versions[0].path).await.unwrap(), OLD);
+    fs.set_full(false);
+    clean_up(fs.as_ref(), &store).await.unwrap();
+    assert_eq!(kept_texts(&fs), [OLD]);
 }
