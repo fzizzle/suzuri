@@ -6,6 +6,8 @@
 
 use std::ops::Range;
 
+use pulldown_cmark::{Event, Parser, Tag};
+
 use crate::{Change, carry_line::line_at, quote_prefix};
 
 /// What the key does to a list.
@@ -263,30 +265,34 @@ impl List {
             lines,
             items: Vec::new(),
         };
-        list.find_items();
+        list.find_items(text);
         list
     }
 
-    fn find_items(&mut self) {
-        self.items.clear();
+    fn find_items(&mut self, text: &str) {
         let mut around = Vec::<usize>::new();
-        let mut fence = None::<String>;
+        // An opening fence can follow a list marker. Markdown also
+        // knows about longer fences and indented blocks without fences.
+        let mut code = Parser::new(text)
+            .into_offset_iter()
+            .filter_map(|(event, range)| {
+                matches!(event, Event::Start(Tag::CodeBlock(_))).then_some(range)
+            })
+            .peekable();
+        let mut start = 0;
         for (index, line) in self.lines.iter().enumerate() {
-            let text = line.text.trim_start();
-            // A `-` in a box of code is no item.
-            if let Some(open) = &fence {
-                if text.starts_with(open.as_str()) {
-                    fence = None;
-                }
-                continue;
-            }
-            fence = ["```", "~~~"]
-                .into_iter()
-                .find(|fence| text.starts_with(fence))
-                .map(str::to_string);
+            let at = start + line.quote.len();
+            start = at + line.text.len() + 1;
             let Some(marker) = Marker::read(&line.text) else {
                 continue;
             };
+            let sign = at + marker.indent_len;
+            while code.peek().is_some_and(|block| block.end <= sign) {
+                code.next();
+            }
+            if code.peek().is_some_and(|block| block.contains(&sign)) {
+                continue;
+            }
             while around
                 .last()
                 .is_some_and(|item| marker.indent < self.items[*item].marker.text_start())
@@ -641,5 +647,28 @@ mod tests {
     fn numbering_stops_at_the_next_kind_of_list() {
         let note = "3. a\n4. b\n5) c\n6) d";
         assert_eq!(moved(note, "b", true), "3. a\n   1. b\n5) c\n6) d");
+    }
+
+    #[test]
+    fn numbering_never_changes_the_contents_of_code() {
+        for (start, end) in [
+            ("3. a\n4. ```text\n", "   ```\n"),
+            ("3. a\n4. x\n   ~~~~text\n   ~~~\n", "   ~~~~\n"),
+            ("3. a\n4. x\n   ~~~text\n   ~~~more\n", "   ~~~\n"),
+        ] {
+            let code = "   17. first\n   18. second\n";
+            let source = format!("{start}{code}{end}5. b");
+            let inside = moved(&source, "5. b", true);
+            assert!(inside.ends_with("   1. b"), "{inside}");
+            assert!(
+                inside.starts_with(&format!("{start}{code}{end}")),
+                "{inside}"
+            );
+        }
+        let source = "3. a\n4. x\n\n       17. first\n       18. second\n\n5. b";
+        assert_eq!(
+            moved(source, "5. b", true),
+            source.replace("5. b", "   1. b")
+        );
     }
 }
