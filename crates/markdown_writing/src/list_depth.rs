@@ -468,6 +468,10 @@ impl List {
 
     /// Gives an item in an ordered list another number. What is in it stays below its text.
     fn set_number(&mut self, item: usize, number: u64) {
+        // Markdown reads ten digits as ordinary text. Keep the old marker.
+        if number > 999_999_999 {
+            return;
+        }
         let line = self.items[item].line;
         let marker = &mut self.items[item].marker;
         let Some(old) = marker.number.filter(|old| *old != number) else {
@@ -713,5 +717,11 @@ mod tests {
             assert_eq!(moved(&note, "b", true), inside);
             assert_eq!(moved(&inside, "b", false), note);
         }
+    }
+
+    #[test]
+    fn a_moved_item_never_makes_ten_digit_markers() {
+        let note = "999999999. a\n           1. b";
+        assert_eq!(moved(note, "b", false), "999999999. a\n1. b");
     }
 }
