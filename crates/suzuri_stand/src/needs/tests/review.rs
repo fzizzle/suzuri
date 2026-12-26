@@ -257,3 +257,19 @@ fn an_answer_is_not_part_of_the_question_even_in_another_section() {
         "{names:?}"
     );
 }
+
+#[test]
+fn a_starting_condition_is_no_general_value() {
+    for condition in [
+        "At $t=0$, $u=u_0$.",
+        "Initially $u=u_0$.",
+        "$u=u_0$ when $t=0$.",
+        "At the start, $u=u_0$.",
+        "At $t=0$:\n\n$$\nu=u_0\n$$",
+        "$$\nu=u_0 \\quad (t=0)\n$$",
+    ] {
+        let note = format!("## Question\n\n{condition}\n\n### Step 1: Later\n\n$$\nv = 2 u\n$$");
+        let rows = side(&note);
+        assert!(rows[0].is_empty(), "{condition}: {rows:?}");
+    }
+}

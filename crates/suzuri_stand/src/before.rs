@@ -351,7 +351,14 @@ impl<'a> Facts<'a> {
             let of = Left::new(value).signs;
             let is_of_itself = !of.is_empty() && of == left.signs;
             let is_set = value.starts_with(r"\{") && value.ends_with(r"\}") && value.contains(',');
-            if !is_whole(&all) || is_of_itself || is_set {
+            // An initial condition such as u = u_0 may stand on its own
+            // line, away from the words saying when it holds.
+            let initial = matches!(home, Home::Above(_))
+                && left.place.is_none()
+                && bare(value)
+                    .strip_suffix("_0")
+                    .is_some_and(|first| first == bare(side));
+            if !is_whole(&all) || is_of_itself || is_set || initial {
                 continue;
             }
             self.facts.push(Fact {
