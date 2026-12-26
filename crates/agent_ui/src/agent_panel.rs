@@ -6057,7 +6057,8 @@ impl AgentPanel {
                             });
                         }
 
-                        menu
+                        menu.separator()
+                            .action("Close", Box::new(workspace::CloseActiveDock))
                     }))
                 }
             })
@@ -6419,22 +6420,29 @@ impl AgentPanel {
                     thread_view.update(cx, |thread_view, cx| thread_view.render_sandbox_status(cx))
                 });
 
+            let title = h_flex()
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .gap(DynamicSpacing::Base04.rems(cx))
+                .pl(DynamicSpacing::Base04.rems(cx))
+                .debug_selector(|| "chat-title".into())
+                .child(selected_agent.into_any_element())
+                .child(match empty_thread_title {
+                    Some(title) => title,
+                    None => self.render_title_view(window, cx),
+                });
+            let chat = self.focus_handle(cx);
+            let title_menu = ui::right_click_menu("chat-title")
+                .trigger(move |_, _, _| title)
+                .menu(move |window, cx| {
+                    ContextMenu::build(window, cx, |menu, _, _| {
+                        menu.context(chat.clone())
+                            .action("Close", Box::new(workspace::CloseActiveDock))
+                    })
+                });
             base_container
-                .child(
-                    h_flex()
-                        .relative()
-                        .h_full()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .gap(DynamicSpacing::Base04.rems(cx))
-                        .pl(DynamicSpacing::Base04.rems(cx))
-                        .child(selected_agent.into_any_element())
-                        .child(match empty_thread_title {
-                            Some(title) => title,
-                            None => self.render_title_view(window, cx),
-                        }),
-                )
+                .child(div().h_full().flex_1().min_w_0().child(title_menu))
                 .child(
                     h_flex()
                         .px_1()
@@ -14969,6 +14977,48 @@ mod tests {
             assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, false));
             cx.simulate_keystrokes("escape");
             assert_eq!(chat_and_note(&workspace, &panel, &mut cx), (true, true));
+        }
+    }
+
+    #[gpui::test]
+    async fn either_menu_closes_the_chat_and_leaves_the_note(cx: &mut TestAppContext) {
+        let mut computer = FreshComputer::new(None, cx).await;
+        let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
+        have_a_note(&workspace, &mut computer.cx);
+        for title in [false, true] {
+            computer.press_a();
+            if title {
+                computer.answer(Some(&list_with_claude()));
+                computer.have_it_start();
+                computer.cx.simulate_input("How?");
+            } else {
+                computer.answer(None);
+            }
+            let cx = &mut computer.cx;
+            cx.update(|window, cx| {
+                let pane = workspace.read(cx).active_pane();
+                window.focus(&pane.focus_handle(cx), cx);
+            });
+            assert_eq!(chat_and_note(&workspace, &panel, cx), (true, true));
+            let plain = gpui::Modifiers::default();
+            if title {
+                let at = cx.debug_bounds("chat-title").expect("title").center();
+                cx.simulate_mouse_down(at, gpui::MouseButton::Right, plain);
+                cx.simulate_mouse_up(at, gpui::MouseButton::Right, plain);
+            } else {
+                let at = cx.debug_bounds("ICON-Ellipsis").expect("options").center();
+                cx.simulate_click(at, plain);
+            }
+            cx.run_until_parked();
+            let close = cx
+                .debug_bounds("MENU_ITEM-Close")
+                .expect("Close in the menu");
+            assert!(cx.debug_bounds("KEY_BINDING-w").is_some());
+            cx.simulate_click(close.center(), plain);
+            assert_eq!(chat_and_note(&workspace, &panel, cx), (false, true));
+            if title {
+                assert_eq!(computer.text(), format!("{WORDS}How?"));
+            }
         }
     }
 
