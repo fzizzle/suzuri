@@ -9,7 +9,11 @@ use std::{
 };
 
 use collections::{HashMap, HashSet};
-use editor::{Editor, EditorEvent, HighlightKey, scroll::Autoscroll};
+use editor::{
+    Editor, EditorEvent, HighlightKey,
+    actions::{MovePageDown, MovePageUp},
+    scroll::Autoscroll,
+};
 use fs::Fs;
 use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, DismissEvent,
@@ -785,6 +789,27 @@ impl TheLine {
         self.select_previous(window, cx);
     }
 
+    fn move_page(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rows.is_empty() || self.wish.is_some() {
+            return;
+        }
+        let count = self.fitting.max(1);
+        let shift = |index: usize| {
+            if down {
+                index + count
+            } else {
+                index.saturating_sub(count)
+            }
+        };
+        self.chosen = shift(self.chosen).min(self.rows.len() - 1);
+        self.first = shift(self.first).min(self.rows.len().saturating_sub(count));
+        self.help_notice = None;
+        self.choose_new_note();
+        self.typeset(cx);
+        self.tick_soon(window, cx);
+        cx.notify();
+    }
+
     fn menu_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
         self.select_next(window, cx);
     }
@@ -1492,6 +1517,12 @@ impl TheLine {
             .on_action(cx.listener(Self::cancel))
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
+            .on_action(
+                cx.listener(|this, _: &MovePageDown, window, cx| this.move_page(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MovePageUp, window, cx| this.move_page(false, window, cx)),
+            )
             .on_action(cx.listener(Self::menu_next))
             .on_action(cx.listener(Self::menu_previous))
             .children(rest)

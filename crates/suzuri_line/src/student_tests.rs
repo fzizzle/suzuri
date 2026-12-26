@@ -227,3 +227,20 @@ async fn test_each_word_of_the_help_comes_first_when_typed(cx: &mut TestAppConte
         close(cx);
     }
 }
+
+#[gpui::test]
+async fn test_page_keys_move_by_a_screen_in_the_help(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    ask(&desk, "?", cx);
+    let line = desk.line(cx).expect("the line is open");
+    let chosen = |cx: &mut VisualTestContext| line.read_with(cx, |line, _| line.chosen);
+    let start = chosen(cx);
+    press("pagedown", cx);
+    wait(500, cx);
+    let after = chosen(cx);
+    assert!(after > start + 3, "{start} {after}");
+    press("pageup", cx);
+    wait(500, cx);
+    assert!(chosen(cx) <= start, "{}", chosen(cx));
+}
