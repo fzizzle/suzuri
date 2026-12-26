@@ -398,3 +398,20 @@ fn inserting_numbers_uses_the_product_already_found() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_product_uses_the_new_definition_of_its_factor() {
+    let note = "## Question 1\n\nFind the side.\n\n### Step 1: Divide\n\n$$\nR=71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nR I = V\n$$";
+    let rows = side(note);
+    assert!(
+        rows[1].contains("13") && !rows[1].contains("71"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_caption_cannot_state_the_proof_target() {
+    let note = "## Question\n\nShow that $V = 526$.\n\n> [!note] Rule for $V = 526$\n> $$\n> V = R I\n> $$\n\n### Step 1: Multiply\n\n$$\nV = 263 \\cdot 2 = 526\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("526"), "{rows:?}");
+}

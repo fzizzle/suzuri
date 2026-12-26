@@ -524,7 +524,9 @@ impl<'a> Facts<'a> {
             } else if let Some(row) = self.row_that_leaves_open(step, &left) {
                 works_on.push(row);
             } else if left.signs.len() > 1 {
-                works_on.extend(self.rows_of_parts(step, &left));
+                // The factors follow the same definitions as on the right.
+                runs.push(left.signs.clone());
+                works_on.extend(self.matrices_of_parts(step, &left));
             } else if is_numbers {
                 let row = self.formula_for_numbers(step, &left, sides);
                 works_on.extend(row);
@@ -705,12 +707,19 @@ impl<'a> Facts<'a> {
     }
 
     /// For a product that no step has found yet, what they found of its parts.
-    fn rows_of_parts(&self, step: usize, left: &Left) -> Vec<usize> {
+    fn matrices_of_parts(&self, step: usize, left: &Left) -> Vec<usize> {
         let row_of = |sign: &String| {
+            if self
+                .facts
+                .iter()
+                .any(|fact| fact.left.is_only(sign) && self.is_ready(fact, step))
+            {
+                return None;
+            }
             self.facts.iter().rposition(|fact| {
                 matches!(fact.home, Home::Step(_))
                     && matches!(fact.said, Said::Formula(_))
-                    && (fact.left.is_only(sign) || fact.is_matrix_of(sign))
+                    && fact.is_matrix_of(sign)
                     && self.is_ready(fact, step)
             })
         };
