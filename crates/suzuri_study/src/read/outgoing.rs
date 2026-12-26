@@ -580,6 +580,11 @@ fn length_of_address(rest: &str) -> Option<usize> {
     let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
     let word = &rest[..end.unwrap_or(rest.len())];
     let word = word.split('}').next().unwrap_or(word);
+    // In "read('a.png')" the path begins behind the mark.
+    let quoted = word
+        .match_indices('\'')
+        .find(|(at, _)| word[..*at].ends_with(['(', '[', '=', ',']));
+    let word = quoted.map_or(word, |(at, _)| &word[..at]);
     let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
     let is_address = word.starts_with("./") || word.starts_with("../")
@@ -1044,6 +1049,8 @@ After. %%secret%%";
         lines.retain(|line| for_talk(line).contains("secret") || asked(line).contains("secret"));
         assert_eq!(lines, Vec::<&str>::new());
         assert_eq!(for_talk("It is in /srv/b/c now."), "It is in  now.");
+        let call = "`image = plt.imread('a/b/plot.png')`, `f(x, name='plot.png')`";
+        assert_eq!(asked(call), "`image = plt.imread('')`, `f(x, name='')`");
     }
 
     #[test]
