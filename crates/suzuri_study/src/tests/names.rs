@@ -1248,3 +1248,33 @@ async fn a_second_term_can_repeat_the_same_signs_in_reverse(cx: &mut TestAppCont
     }
     desk.look_away();
 }
+
+/// The line of a name that is left fades, also where the lines of the next one cross it.
+#[gpui::test]
+async fn a_line_that_is_left_fades_behind_the_next_ones(cx: &mut TestAppContext) {
+    let text = "$$\nx z + y = z x\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","z  height","y  what is left","@left  first area","@right  second area"],
+        "rows":[{"row":"@left{x z} + y = @right{z x}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    desk.press("tab");
+    desk.press("tab");
+    desk.wait(600);
+    let left = desk.hairlines();
+    assert_eq!(left.len(), 1, "only the line of y");
+    desk.press("tab");
+    desk.wait(40);
+    let turning = desk.hairlines();
+    desk.wait(600);
+    let next = desk.hairlines();
+    assert!(!next.is_empty() && next.iter().all(|(line, _)| *line != left[0].0));
+    let shown = |line: &Vec<Point<f32>>| {
+        let found = turning.iter().find(|(other, _)| other == line);
+        found.map(|(_, color)| color.a)
+    };
+    assert!(shown(&left[0].0).is_some_and(|share| 0. < share && share < 1.));
+    for (line, _) in &next {
+        assert!(shown(line).is_some(), "it is there from the start");
+    }
+    desk.look_away();
+}

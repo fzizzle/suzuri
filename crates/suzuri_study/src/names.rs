@@ -1865,6 +1865,9 @@ impl Laid {
         let mut strokes = Vec::new();
         let colours = self.colours(inks.paper);
         let meant = light.lit.and_then(|lit| self.parts.things.get(lit));
+        // The lines of what is meant that are drawn, and whether one goes to another place than the
+        // first. A line that is left may be crossed while it fades.
+        let mut lit = Vec::new();
         let mut has_other_line = false;
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
@@ -1888,16 +1891,17 @@ impl Laid {
             if grown > 0. && shown > 0. {
                 // Only the first lines were laid out together. Another term can reverse two
                 // signs. Keep their colours but leave out a line that would cross the other.
-                let other = label.wires.first().is_some_and(|(first, _)| first != place);
-                if (other || has_other_line)
-                    && strokes.iter().any(|stroke| {
-                        matches!(stroke, Stroke::Line { points, .. }
-                        if !ways::are_apart(wire, points, ways::APART * self.unit))
-                    })
-                {
-                    continue;
+                if meant.is_none_or(|thing| thing.labels.contains(&index)) {
+                    let other = label.wires.first().is_some_and(|(first, _)| first != place);
+                    let is_crossed = |line: &&Vec<Point<f32>>| {
+                        !ways::are_apart(wire, line, ways::APART * self.unit)
+                    };
+                    if (other || has_other_line) && lit.iter().any(is_crossed) {
+                        continue;
+                    }
+                    has_other_line |= other;
+                    lit.push(wire);
                 }
-                has_other_line |= other;
                 strokes.push(Stroke::Line {
                     points: part_of(wire, grown),
                     color: colour.full.opacity(shown),
