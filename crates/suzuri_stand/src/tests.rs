@@ -7,9 +7,10 @@ use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
 use editor::{Editor, display_map::ToDisplayPoint as _};
 use fs::{FakeFs, Fs as _};
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, Hsla, IntoElement, KeyDownEvent,
-    KeyUpEvent, Keystroke, Pixels, PlatformInput, Point, Render, Rgba, Styled as _, TestAppContext,
-    VisualTestContext, Window, point, px, size,
+    App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Pixels,
+    PlatformInput, Point, Render, Rgba, Styled as _, TestAppContext, VisualTestContext, Window,
+    div, point, px, size,
 };
 use indoc::indoc;
 use language::{Language, LanguageConfig};
@@ -25,7 +26,7 @@ use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;
-use workspace::{Item as _, MultiWorkspace, Workspace};
+use workspace::{Item as _, ModalView, MultiWorkspace, Workspace};
 
 use crate::{TheStand, stand::HOLD};
 
@@ -553,6 +554,97 @@ async fn test_the_sheet_says_where_to_begin_and_is_gone_after_the_last_step(
     }
     assert!(!is_open(cx));
     assert_eq!(covered(&note, cx), None);
+}
+
+#[gpui::test]
+async fn test_keys_for_the_page_do_nothing_on_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        command_palette_hooks::init(cx);
+        suzuri_asked::init(cx);
+    });
+    let note = desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    key("?", cx);
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("tab", cx);
+    let reading = if cfg!(target_os = "macos") {
+        "cmd-e"
+    } else {
+        "ctrl-e"
+    };
+    for other in ["?", "a", "f7", "shift-f7", reading, "enter"] {
+        key(other, cx);
+        assert!(is_open(cx), "{other}");
+        assert!(is_read(&note, cx), "{other}");
+        assert_eq!(covered(&note, cx), None, "{other}");
+    }
+    // Run from elsewhere than a key, the question does not open under the stand
+    // and take the keys from it.
+    cx.dispatch_action(suzuri_asked::AskHere);
+    draw(cx);
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("tab", cx);
+    assert_eq!(shown(cx), (vec![1], false, false));
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("escape", cx);
+    assert!(!is_open(cx));
+}
+
+/// Stands for the file finder, or anything else that lies over the window.
+struct Over(FocusHandle);
+
+gpui::actions!(stand_test, [OpenOver]);
+
+impl EventEmitter<DismissEvent> for Over {}
+
+impl Focusable for Over {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl ModalView for Over {}
+
+impl Render for Over {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().track_focus(&self.0)
+    }
+}
+
+#[gpui::test]
+async fn test_the_stand_has_its_keys_again_after_something_over_it(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-p"
+    } else {
+        "ctrl-p"
+    };
+    desk.workspace.update(cx, |workspace, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(shortcut, OpenOver, Some("Workspace"))]);
+        workspace.register_action(|workspace, _: &OpenOver, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| Over(cx.focus_handle()));
+        });
+        cx.notify();
+    });
+    draw(cx);
+    key(shortcut, cx);
+    assert!(desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<Over>(cx).is_some()
+    }));
+    key(shortcut, cx);
+    assert!(desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<Over>(cx).is_none()
+    }));
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("escape", cx);
+    assert!(!is_open(cx));
 }
 
 #[gpui::test]
