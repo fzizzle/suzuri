@@ -835,3 +835,98 @@ async fn an_arrow_stays_in_a_field_with_more_than_one_cursor(cx: &mut TestAppCon
     type_text(&mut vault, "z");
     assert_eq!(finished_note(&mut vault), source.replace("ABC", "AzBCz"));
 }
+
+fn active_text(vault: &mut Vault) -> Option<String> {
+    vault.editor.read_with(vault.cx, |editor, cx| {
+        active_cell_editor(editor).map(|field| field.read(cx).text(cx))
+    })
+}
+
+#[gpui::test]
+async fn arrows_at_the_two_ends_of_a_note_can_return_to_the_table(cx: &mut TestAppContext) {
+    let table = "| a | b |\n| - | - |\n| c | d |";
+    let mut vault = open(cx, "").await;
+    let mut errors = Vec::new();
+    for source in [
+        table.to_string(),
+        format!("{table}\n\nbody"),
+        format!("body\n\n{table}"),
+    ] {
+        for onward in [true, false] {
+            if onward && !source.starts_with('|') || !onward && !source.ends_with('|') {
+                continue;
+            }
+            for horizontal in [false, true] {
+                set_note(&mut vault, &source);
+                let place = if onward { 0 } else { source.len() };
+                put_cursor(&mut vault, place);
+                let step = |vault: &mut Vault, forward: bool| {
+                    match (horizontal, forward) {
+                        (true, true) => vault.cx.dispatch_action(MoveRight),
+                        (true, false) => vault.cx.dispatch_action(MoveLeft),
+                        (false, true) => vault.cx.dispatch_action(MoveDown),
+                        (false, false) => vault.cx.dispatch_action(MoveUp),
+                    };
+                    draw(vault);
+                };
+                step(&mut vault, onward);
+                let target = if onward { "a" } else { "d" };
+                if active_text(&mut vault).as_deref() != Some(target) {
+                    errors.push(format!(
+                        "{source:?}, horizontal {horizontal}, from {place}: {:?}",
+                        active_text(&mut vault)
+                    ));
+                    continue;
+                }
+                step(&mut vault, !onward);
+                assert_eq!(active_text(&mut vault), None);
+                step(&mut vault, onward);
+                type_text(&mut vault, "z");
+                let expected = source.replace(
+                    &format!(" {target} |"),
+                    if onward { " za |" } else { " dz |" },
+                );
+                assert_eq!(finished_note(&mut vault), expected);
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[gpui::test]
+async fn arrows_keep_the_column_across_short_rows_and_commit_the_last_cell(
+    cx: &mut TestAppContext,
+) {
+    let source = "Above\n\n| a | b |\n| - | - |\n| 1 |\n| 2 | 3 |\n\n| x | y |\n| - | - |\n| i | j |\n\nBelow\n";
+    let mut vault = open(cx, source).await;
+    put_cursor(&mut vault, source.find('|').expect("table") - 1);
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("a"));
+    for _ in 0..2 {
+        vault.cx.dispatch_action(MoveRight);
+        draw(&mut vault);
+    }
+    assert_eq!(active_text(&mut vault).as_deref(), Some("b"));
+    type_text(&mut vault, "Ω");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("3"));
+    type_text(&mut vault, "Z");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault), None);
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("x"));
+    vault.cx.dispatch_action(editor::actions::SelectRight);
+    draw(&mut vault);
+    type_text(&mut vault, "Q");
+    assert_eq!(
+        finished_note(&mut vault),
+        source
+            .replace(" b ", " Ωb ")
+            .replace(" 3 ", " Z3 ")
+            .replace(" x ", " Q ")
+    );
+}

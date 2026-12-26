@@ -1333,11 +1333,8 @@ fn step_past_edge_widget_on<A: Action>(
         let mut cell = None;
         let is_done = weak_editor
             .update(cx, |editor, cx| {
-                if step_past_edge_widget(step, editor, window, cx) {
-                    return true;
-                }
                 cell = cell_to_enter(step, is_vertical, editor, cx);
-                cell.is_some()
+                cell.is_some() || step_past_edge_widget(step, editor, window, cx)
             })
             .unwrap_or(false);
         if let Some(cell) = cell {
@@ -1487,20 +1484,37 @@ fn cell_to_enter(
     if selection.tail().to_point(snapshot) != cursor {
         return None;
     }
-    let from = cursor.to_display_point(&map);
-    let to = match (is_vertical, step.onward) {
-        (true, true) => DisplayPoint::new(from.row().next_row(), 0),
-        (true, false) => DisplayPoint::new(from.row().previous_row(), 0),
-        (false, true) => movement::right(&map, from),
-        (false, false) => movement::left(&map, from),
+    // Leaving the outermost cell at an end of the note parks the cursor
+    // on that end of the table itself. A step back has no row to cross.
+    let edge = if step.onward {
+        Point::zero()
+    } else {
+        snapshot.max_point()
     };
-    if to.row() == from.row() || to.row() > map.max_point().row() {
-        return None;
+    let table = if cursor == edge {
+        tables.iter().find(|table| {
+            let at = if step.onward { table.start } else { table.end };
+            at.to_point(snapshot) == edge
+        })
+    } else {
+        None
     }
-    let reached = map.display_point_to_point(to, text::Bias::Left);
-    let table = tables.iter().find(|table| {
-        let rows = table.start.to_point(snapshot).row..=table.end.to_point(snapshot).row;
-        rows.contains(&reached.row) && !rows.contains(&cursor.row)
+    .or_else(|| {
+        let from = cursor.to_display_point(&map);
+        let to = match (is_vertical, step.onward) {
+            (true, true) => DisplayPoint::new(from.row().next_row(), 0),
+            (true, false) => DisplayPoint::new(from.row().previous_row(), 0),
+            (false, true) => movement::right(&map, from),
+            (false, false) => movement::left(&map, from),
+        };
+        if to.row() == from.row() || to.row() > map.max_point().row() {
+            return None;
+        }
+        let reached = map.display_point_to_point(to, text::Bias::Left);
+        tables.iter().find(|table| {
+            let rows = table.start.to_point(snapshot).row..=table.end.to_point(snapshot).row;
+            rows.contains(&reached.row) && !rows.contains(&cursor.row)
+        })
     })?;
     let (_, structure) = parse_table_at(snapshot, table.start.to_offset(snapshot))?;
     let mut cells = structure
