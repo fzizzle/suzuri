@@ -284,3 +284,17 @@ async fn an_inactive_window_cannot_consent(cx: &mut TestAppContext) {
     desk.keys("enter");
     assert_eq!(claude.count(), 0);
 }
+
+#[gpui::test]
+async fn enabling_claude_does_not_consent_to_a_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    assert_eq!(desk.stage(), Some(Stage::Silent));
+    let claude = StandIn::new(&mut desk);
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+    assert_eq!(desk.stage(), Some(Stage::Offered));
+    desk.say_yes();
+    assert_eq!(claude.count(), 1);
+}

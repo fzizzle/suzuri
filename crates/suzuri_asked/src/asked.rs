@@ -359,6 +359,7 @@ pub(crate) struct Question {
     /// Since when its answer stands, or an Enter was too soon to mean it.
     stands_since: Instant,
     is_enter_down: bool,
+    offered_claude: bool,
     /// The note is not the one that was read.
     pub(crate) is_stale: bool,
     /// Asks the agent for as long as it is here.
@@ -667,6 +668,7 @@ impl NoteAsked {
             lifted: None,
             stands_since: now,
             is_enter_down: false,
+            offered_claude: false,
             is_stale: false,
             agent: None,
             number: 0,
@@ -916,7 +918,9 @@ impl NoteAsked {
                 }
             }
             Stage::Elsewhere(_) | Stage::General | Stage::Silent | Stage::Offered => {
-                self.ask_agent(true, window, cx);
+                let said_yes = question.stage == Stage::Offered
+                    || (question.offered_claude && question.stage != Stage::Silent);
+                self.ask_agent(said_yes, window, cx);
             }
             Stage::Trouble(problem) => match problem {
                 Problem::NotInstalled | Problem::TooOld => cx.open_url(INSTALL_PAGE),
@@ -1011,6 +1015,7 @@ impl NoteAsked {
         question.answer_show = Tween::still(0., now);
         let begins = if has_thread { now + THREAD } else { now };
         question.answer_show.go(1., begins, come, now);
+        question.offered_claude = can_ask;
         question.stage = stage;
         question.stands_since = now;
         self.changed(cx);
@@ -1874,6 +1879,7 @@ impl Question {
         self.turned = None;
         self.asked = None;
         self.stage = Stage::Asking;
+        self.offered_claude = false;
         self.notice = None;
         self.said_at = None;
         self.thread = None;
