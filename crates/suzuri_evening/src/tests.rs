@@ -1349,3 +1349,70 @@ async fn the_evening_does_not_come_over_a_page_that_nobody_sees(cx: &mut TestApp
     assert!(desk.evening(cx).is_some());
     assert!(!is_open.get(), "what lay over the page is closed first");
 }
+
+/// The lit row and the field of the evening that is there.
+fn row_and_field(desk: &Desk, cx: &mut VisualTestContext) -> (String, Bounds<Pixels>) {
+    cx.update(|_, cx| {
+        let evening = desk.workspace.read(cx).active_modal::<Evening>(cx);
+        let evening = evening.expect("the evening comes").read(cx);
+        let line = evening.paper.line().expect("a row").range.clone();
+        let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+        let field = evening.input.read(cx).drawn_text().expect("the field");
+        let line = text.text_for_range(line).collect::<String>();
+        (line.trim().to_string(), field.bounds())
+    })
+}
+
+/// Moves the page so that `bounds` is where the eye is.
+fn bring_to_the_eye(note: &Entity<Editor>, bounds: Bounds<Pixels>, cx: &mut VisualTestContext) {
+    note.update_in(cx, |note, window, cx| {
+        let page = note.drawn_text().expect("a page").bounds();
+        let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
+        let eye = page.top() + page.size.height * 0.455;
+        let map = note.display_snapshot(cx);
+        let mut scroll = note.scroll_position(cx);
+        let by = f64::from((bounds.center().y - eye) / row);
+        scroll.y = map.row_after_visual_offset(scroll.y, by);
+        note.set_scroll_position(scroll, window, cx);
+    });
+    frames(cx);
+}
+
+/// No row is chosen, and the eye is on a formula that is part of a list item.
+#[gpui::test]
+async fn the_words_clear_the_line_after_a_formula_in_a_list(cx: &mut TestAppContext) {
+    let before = "Read the scale.\n\n".repeat(20);
+    let after = "Write it down.\n\n".repeat(20);
+    let source = format!(
+        "# Count\n\n{before}1. Take both sums:\n   $$x = 3$$\n   $$y = \\frac{{4}}{{5}}$$\n2. Compare them.\n\n{after}"
+    );
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    frames(cx);
+    let item = rows_of_far(&desk.note, "Take both sums:", cx);
+    bring_to_the_eye(&desk.note, item, cx);
+    let formulas = cx.update(|_, cx| formulas_on_page(&desk.note, cx));
+    bring_to_the_eye(&desk.note, formulas[1].picture, cx);
+
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    let (row, field) = row_and_field(&desk, cx);
+    assert_eq!(row, "$$y = \\frac{4}{5}$$");
+    let next = rows_of(&desk.note, "Compare them.", cx)[0];
+    assert!(field.bottom() <= next.top(), "{field:?} on {next:?}");
+    let formulas = cx.update(|_, cx| formulas_on_page(&desk.note, cx));
+    assert!(formulas[1].picture.bottom() <= field.top());
+}
+
+/// The first row of `words`, which need not be in sight yet.
+fn rows_of_far(note: &Entity<Editor>, words: &str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    note.update_in(cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let start = MultiBufferOffset(text.text().find(words).expect("it is in the note"));
+        let map = note.display_snapshot(cx);
+        let row = start.to_display_point(&map).row();
+        note.set_scroll_position(gpui::point(0., f64::from(row.0) - 3.), window, cx);
+    });
+    frames(cx);
+    rows_of(note, words, cx)[0]
+}

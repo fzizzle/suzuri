@@ -2022,6 +2022,16 @@ impl<'a> Page<'a> {
             is_text(&above) && is_text(&line) && list_marker(&self.source(line)).is_none()
         };
         let mut first = row_of(at);
+        // A formula in a list item is no text, and what is under it is opened in another way.
+        let here = self.without_space(line(first));
+        if let Some((_, block)) = self.block_around(&here)
+            && block != range
+            && range.start <= block.start
+            && block.end <= range.end
+            && let Some(inside) = self.containing(here)
+        {
+            return inside;
+        }
         while first > row_of(range.start) && goes_on_at(first) {
             first -= 1;
         }
