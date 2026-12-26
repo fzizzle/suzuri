@@ -9,8 +9,8 @@ use editor::{
     actions::{Copy, Cut, Paste, Redo, Undo},
 };
 use gpui::{
-    Action, App, Bounds, ClipboardItem, Context, Entity, Focusable as _, MouseDownEvent,
-    SharedString, WeakEntity, Window, point, px, size,
+    Action, App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable as _,
+    MouseDownEvent, SharedString, WeakEntity, Window, point, px, size,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use text::Bias;
@@ -115,19 +115,27 @@ fn build_at(
         (None, None) => Thing::Line,
     };
     let is_widget = matches!(thing, Thing::Widget(_));
+    let is_read = reading::is_reading(editor);
+    // With the cursor in it a formula is shown as it is written, which can be a lot longer, and
+    // the page would move away from the mouse.
+    let is_drawn_formula = match &thing {
+        Thing::Formula {
+            block: Some(block), ..
+        } => !is_read && !has_cursor_in(editor, block, cx),
+        _ => false,
+    };
     // The text of a callout is a copy, whose cursor and selection are the note's. So is its menu.
     if is_body && (is_selected || is_widget || matches!(thing, Thing::Line)) {
         open_in_note(map.buffer_snapshot().anchor_before(offset), window, cx);
         return None;
     }
-    if !is_body && !is_selected && !is_widget {
+    if !is_body && !is_selected && !is_widget && !is_drawn_formula {
         // What the menu does is done at the cursor.
         editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
             selections.select_ranges([offset..offset]);
         });
     }
 
-    let is_read = reading::is_reading(editor);
     // On a page the cursor has no line to copy.
     let can_copy = !is_body
         && if is_read {
@@ -161,34 +169,25 @@ fn build_at(
         let menu = menu.context(focus_handle.clone());
         let menu = match formula.zip(formula_text) {
             Some((range, text)) => {
-                let editor = weak_editor.clone();
-                menu.entry("Cut", Some(Box::new(Cut)), move |window, cx| {
-                    editor
-                        .update(cx, |editor, cx| {
-                            let effects = SelectionEffects::no_scroll();
-                            editor.change_selections(effects, window, cx, |selections| {
-                                selections.select_ranges([range.clone()]);
-                            });
-                        })
-                        .log_err();
-                    window.focus(&focus_handle, cx);
-                    window.dispatch_action(Box::new(Cut), cx);
-                })
-                .entry("Copy", Some(Box::new(Copy)), move |_, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                })
+                let place = range.start..range.start;
+                let cut = act_on(range, Box::new(Cut), &weak_editor, &focus_handle);
+                let paste = act_on(place, Box::new(Paste), &weak_editor, &focus_handle);
+                menu.entry("Cut", Some(Box::new(Cut)), cut)
+                    .entry("Copy", Some(Box::new(Copy)), move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    })
+                    .entry("Paste", Some(Box::new(Paste)), paste)
             }
             None => menu
                 .when(can_cut, |menu| menu.action("Cut", Box::new(Cut)))
-                .when(can_copy, |menu| menu.action("Copy", Box::new(Copy))),
+                .when(can_copy, |menu| menu.action("Copy", Box::new(Copy)))
+                .when(can_cut, |menu| menu.action("Paste", Box::new(Paste))),
         };
         let is_of_a_line = matches!(thing, Thing::Line | Thing::Widget(_));
         let has_things = !is_of_a_line || can_cover || can_ask;
-        let menu = menu
-            .when(can_cut, |menu| menu.action("Paste", Box::new(Paste)))
-            .when(!can_copy && !has_things, |menu| {
-                menu.action_disabled_when(true, "Copy", Box::new(Copy))
-            });
+        let menu = menu.when(!can_copy && !has_things, |menu| {
+            menu.action_disabled_when(true, "Copy", Box::new(Copy))
+        });
         let menu = menu.when(can_copy && has_things, |menu| menu.separator());
         let below = match thing {
             Thing::Widget(start) => Some(start),
@@ -205,6 +204,39 @@ fn build_at(
         };
         ways_on.lines(menu)
     }))
+}
+
+/// Whether a cursor stands in `range` or at an end of it, or a selection reaches into it.
+fn has_cursor_in(editor: &Editor, range: &Range<MultiBufferOffset>, cx: &mut App) -> bool {
+    let map = editor.display_snapshot(cx);
+    editor
+        .selections
+        .all::<MultiBufferOffset>(&map)
+        .iter()
+        .any(|selection| selection.start <= range.end && range.start <= selection.end)
+}
+
+/// Does `action` in the note as if `range` were selected in it.
+fn act_on(
+    range: Range<MultiBufferOffset>,
+    action: Box<dyn Action>,
+    editor: &WeakEntity<Editor>,
+    focus_handle: &FocusHandle,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let editor = editor.clone();
+    let focus_handle = focus_handle.clone();
+    move |window, cx| {
+        editor
+            .update(cx, |editor, cx| {
+                let effects = SelectionEffects::no_scroll();
+                editor.change_selections(effects, window, cx, |selections| {
+                    selections.select_ranges([range.clone()]);
+                });
+            })
+            .log_err();
+        window.focus(&focus_handle, cx);
+        window.dispatch_action(action.boxed_clone(), cx);
+    }
 }
 
 /// The last lines of the menu, which are about the note as a whole.

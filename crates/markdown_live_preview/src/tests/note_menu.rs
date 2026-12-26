@@ -303,7 +303,7 @@ async fn test_a_formula_is_cut_and_copied_whole(cx: &mut TestAppContext) {
     right_click_on("mdlp-formula-\na-b\n", &mut cx.cx);
     choose("MENU_ITEM-Copy", &mut cx.cx);
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("$$\na-b\n$$"));
-    cx.assert_editor_state("top\n\nˇ$$\na-b\n$$\n\nend\n");
+    cx.assert_editor_state("ˇtop\n\n$$\na-b\n$$\n\nend\n");
 
     cx.set_state("ˇtop\n\n$$\na-b\n$$\n\nend\n");
     draw(&mut cx.cx);
@@ -311,6 +311,37 @@ async fn test_a_formula_is_cut_and_copied_whole(cx: &mut TestAppContext) {
     choose("MENU_ITEM-Cut", &mut cx.cx);
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("$$\na-b\n$$"));
     cx.assert_editor_state("top\n\nˇ\n\nend\n");
+}
+
+/// Written out it is a lot longer than drawn, and the page would go away from the mouse.
+#[gpui::test]
+async fn test_a_formula_stays_drawn_under_its_menu(cx: &mut TestAppContext) {
+    let rows = (0..12)
+        .map(|row| format!("a_{{{row}}} &= b_{{{row}}}\\\\\n"))
+        .collect::<String>();
+    let formula = format!("$$\n\\begin{{aligned}}\n{rows}\\end{{aligned}}\n$$");
+    let note = format!("ˇtop\n\n{formula}\n\nend\n");
+    let mut cx = open(&note, cx).await;
+    let drawn = cx.debug_bounds("mdlp-math").expect("a formula");
+    let at = drawn.center() + gpui::point(px(7.), px(9.));
+    click(at, MouseButton::Right, &mut cx.cx);
+    assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Paste", "Copy LaTeX"]);
+    assert_eq!(cx.debug_bounds("mdlp-math"), Some(drawn));
+    cx.assert_editor_state(&note);
+    let (x, y) = menu_from(at, "MENU_ITEM-Cut", &mut cx.cx);
+    assert!(
+        (0. ..20.).contains(&x) && (0. ..20.).contains(&y),
+        "{x} {y}"
+    );
+    choose("MENU_ITEM-Copy", &mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some(formula.as_str()));
+    cx.assert_editor_state(&note);
+
+    // What is pasted there does not go to where the cursor was.
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("new\n\n".to_string()));
+    click(at, MouseButton::Right, &mut cx.cx);
+    choose("MENU_ITEM-Paste", &mut cx.cx);
+    cx.assert_editor_state(&format!("top\n\nnew\n\nˇ{formula}\n\nend\n"));
 }
 
 #[gpui::test]
