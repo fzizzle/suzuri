@@ -64,7 +64,7 @@ pub fn init(cx: &mut App) {
 fn note_to_ask(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {
     workspace
         .active_item_as::<Editor>(cx)
-        .filter(|note| is_reading(note.read(cx)) && !exam::is_under_way(note.read(cx)))
+        .filter(|note| is_reading(note.read(cx)) && exam::can_begin(note.read(cx)))
 }
 
 fn ask_for_length(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

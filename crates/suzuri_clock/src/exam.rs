@@ -415,6 +415,7 @@ impl Place {
 struct Following {
     // Keep the live exam until its column has handed it over.
     owner: Entity<Editor>,
+    in_another_window: bool,
     has_ended: Rc<Cell<bool>>,
     _cancel: Subscription,
 }
@@ -471,6 +472,15 @@ pub fn is_under_way(editor: &Editor) -> bool {
             .addon::<Exams>()
             .and_then(|exams| exams.following.as_ref())
             .is_some_and(|following| !following.has_ended.get())
+}
+
+/// A different window can still start an independent exam.
+pub(crate) fn can_begin(editor: &Editor) -> bool {
+    !is_under_way(editor)
+        || editor
+            .addon::<Exams>()
+            .and_then(|exams| exams.following.as_ref())
+            .is_some_and(|following| following.in_another_window)
 }
 
 /// The path of a note on this computer, under which things about it are kept.
@@ -1046,26 +1056,57 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
         }
         return;
     }
-    let here = window.window_handle();
-    let owner = owner_beside(editor, cx, |exam| exam.window == here).and_then(|owner| {
-        let has_ended = exam(owner.read(cx))?.has_ended.clone();
-        Some((owner, has_ended))
-    });
+    if let Some(owner) = current_owner(editor, window, cx) {
+        follow_exam(editor, owner, window, cx);
+    } else if let Some(following) = editor
+        .addon::<Exams>()
+        .and_then(|exams| exams.following.as_ref())
+    {
+        // A tab that moves to another pane is nowhere for a moment. Give
+        // another column of that window the first chance to take the exam.
+        if following.in_another_window {
+            cx.defer_in(window, |_, window, cx| cx.defer_in(window, check_owner));
+        } else {
+            cx.defer_in(window, check_owner);
+        }
+    }
+}
+
+fn current_owner(editor: &Editor, window: &Window, cx: &Context<Editor>) -> Option<Entity<Editor>> {
+    owner_beside(editor, cx, |exam| exam.window == window.window_handle()).or_else(|| {
+        let following = editor.addon::<Exams>()?.following.as_ref()?;
+        owner_beside(editor, cx, |exam| {
+            Rc::ptr_eq(&following.has_ended, &exam.has_ended)
+        })
+    })
+}
+
+fn check_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if exam(editor).is_some() {
+        return;
+    }
+    if let Some(owner) = current_owner(editor, window, cx) {
+        follow_exam(editor, owner, window, cx);
+    } else {
+        take_over(editor, window, cx);
+    }
+}
+
+fn follow_exam(
+    editor: &mut Editor,
+    owner: Entity<Editor>,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) {
+    let Some(exam) = exam(owner.read(cx)) else {
+        return;
+    };
+    let has_ended = exam.has_ended.clone();
+    let there = exam.window;
+    let in_another_window = there != window.window_handle();
     let following = editor
         .addon::<Exams>()
         .and_then(|exams| exams.following.as_ref());
-    let Some((owner, has_ended)) = owner else {
-        if following.is_some() {
-            // A tab that moves to another pane is nowhere for a moment.
-            cx.defer_in(window, |editor, window, cx| {
-                if owner_beside(editor, cx, |exam| exam.window == window.window_handle()).is_none()
-                {
-                    take_over(editor, window, cx);
-                }
-            });
-        }
-        return;
-    };
     if following.is_some_and(|following| {
         following.owner == owner && Rc::ptr_eq(&following.has_ended, &has_ended)
     }) {
@@ -1074,17 +1115,27 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     let weak_owner = owner.downgrade();
     let has_exam_ended = has_ended.clone();
     let cancel = editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
-        if has_exam_ended.get()
-            || !weak_owner
-                .update(cx, |editor, cx| dismiss(editor, window, cx))
+        let cancel = |window: &mut Window, cx: &mut App| {
+            !has_exam_ended.get()
+                && weak_owner
+                    .update(cx, |editor, cx| dismiss(editor, window, cx))
+                    .unwrap_or(false)
+        };
+        let handled = if in_another_window {
+            there
+                .update(cx, |_, window, cx| cancel(window, cx))
                 .unwrap_or(false)
-        {
+        } else {
+            cancel(window, cx)
+        };
+        if !handled {
             cx.propagate();
         }
     });
     if let Some(exams) = editor.addon_mut::<Exams>() {
         exams.following = Some(Following {
             owner,
+            in_another_window,
             has_ended,
             _cancel: cancel,
         });
@@ -1124,6 +1175,7 @@ fn take_over(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
     let Some(mut moving) = moving else { return };
     read(editor, window, cx);
     moving.place_before = Place::take(editor, window, cx);
+    moving.window = window.window_handle();
     moving.press = None;
     moving.is_on_page = true;
     let timing = moving.timing;
@@ -1132,6 +1184,11 @@ fn take_over(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
         exams.exam = Some(moving);
         exams.looked_up = true;
         exams.said = None;
+    }
+    if following.in_another_window {
+        // The two windows do not share a buffer. Check the question's
+        // place in this text before using the ranges from the other one.
+        find_again(editor, false, window, cx);
     }
     start_clock(editor, timing, window, cx);
     show(editor, true, window, cx);
@@ -1147,8 +1204,8 @@ fn resume(
 ) -> bool {
     // A second view follows the live exam. Starting a second clock from the saved place
     // would leave it on that question even after the reader ends the exam.
-    if owner_beside(editor, cx, |exam| exam.id == under_way.id).is_some() {
-        follow_owner(editor, window, cx);
+    if let Some(owner) = owner_beside(editor, cx, |exam| exam.id == under_way.id) {
+        follow_exam(editor, owner, window, cx);
         return true;
     }
     let timing = Timing {

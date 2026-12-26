@@ -3239,3 +3239,42 @@ async fn a_closed_follower_cannot_take_back_the_exam(cx: &mut TestAppContext) {
     tap("escape", cx);
     assert!(page(&reopened, cx).contains("namely"));
 }
+
+#[gpui::test]
+async fn closing_the_exam_window_leaves_the_saved_exam_in_the_other(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    let mut app = cx.cx.clone();
+    let (other, there) = Desk::window(files(&desk, cx), &mut app).await;
+    let second = other.read("note.md", there).await;
+    assert!(!page(&second, there).contains("namely"));
+    drop(first);
+    cx.update(|window, _| window.remove_window());
+    draw(there);
+    let shown = page(&second, there);
+    assert!(
+        shown.contains("Compute") && !shown.contains("namely"),
+        "{shown}"
+    );
+    tap("escape", there);
+    tap("escape", there);
+    assert!(page(&second, there).contains("namely"));
+}
+
+#[gpui::test]
+async fn escape_in_the_other_window_of_a_saved_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    let mut app = cx.cx.clone();
+    let (other, there) = Desk::window(files(&desk, cx), &mut app).await;
+    let second = other.read("note.md", there).await;
+    assert!(!page(&second, there).contains("namely"));
+    tap("escape", there);
+    assert!(!page(&second, there).contains("namely"));
+    tap("escape", there);
+    assert!(!takes_exam(&first, cx));
+    assert!(page(&second, there).contains("namely"));
+}
