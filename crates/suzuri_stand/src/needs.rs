@@ -13,7 +13,10 @@ use std::{
 use serde::Deserialize;
 use suzuri_study::{Place, Row, Shown, Study, entries_of, read};
 
-use crate::steps::{Block, Exercise, PieceKind, Step, blocks, exercises};
+use crate::{
+    results::{Found, results, tells},
+    steps::{Block, Exercise, PieceKind, Step, blocks, exercises},
+};
 
 /// More than this is another page to read.
 const MOST: usize = 3;
@@ -129,7 +132,12 @@ pub fn needs(
             let mut others = rows_before(exercise, step, &study);
             others.extend(from_book(&exercise.steps[step], &beside, &blocks, pictures));
             others.extend(signs_before(exercise, step, &signs));
-            others.extend(given(step, &signs, &study));
+            others.extend(given(
+                step,
+                &signs,
+                &study,
+                &results(&exercise.steps[step].worked),
+            ));
             others.retain(|need| !has_part(need));
             let mut found = taken.into_iter().map(|(need, _)| need).collect::<Vec<_>>();
             found.extend(others);
@@ -537,10 +545,6 @@ fn says_result(shown: &Shown, step: &Step) -> bool {
         .clone()
         .next_back()
         .and_then(|latex| rows_of(latex).into_iter().rfind(|row| !row.is_empty()));
-    let is_boxed = |written: &str| {
-        let mut boxes = BOXES.iter();
-        boxes.any(|(name, _)| written.contains(&format!("\\{name}")))
-    };
     let boxed = formulas
         .flat_map(|latex| rows_of(latex).into_iter().zip(latex.split(r"\\")))
         .filter(|(_, written)| is_boxed(written))
@@ -562,9 +566,14 @@ fn says_result(shown: &Shown, step: &Step) -> bool {
     })
 }
 
+pub(crate) fn is_boxed(written: &str) -> bool {
+    let mut boxes = BOXES.iter();
+    boxes.any(|(name, _)| written.contains(&format!("\\{name}")))
+}
+
 /// The rows of a formula with only the signs that say something, also the empty
 /// ones.
-fn rows_of(latex: &str) -> Vec<String> {
+pub(crate) fn rows_of(latex: &str) -> Vec<String> {
     let rows = unboxed(latex);
     let rows = rows.split(r"\\").map(|row| {
         let mut row = row.to_string();
@@ -635,7 +644,7 @@ fn signs_before(exercise: &Exercise, step: usize, signs: &[Signs]) -> Vec<Need> 
 
 /// The signs with a value that no step has to find, where the step puts numbers in. A step
 /// that works in letters has no use for them.
-fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
+fn given(step: usize, signs: &[Signs], study: &Study, results: &[Found]) -> Option<Need> {
     if !signs[step].puts_numbers {
         return None;
     }
@@ -664,6 +673,7 @@ fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
             })
         })
         .collect::<Vec<_>>();
+    let with_result = lines.iter().any(|line| tells(line, results));
     let caption = match entries.as_slice() {
         [] => return None,
         [only] => study.names.get(*only)?.means.clone(),
@@ -673,7 +683,7 @@ fn given(step: usize, signs: &[Signs], study: &Study) -> Option<Need> {
         key: NeedKey::Given(entries),
         content: NeedContent::Lines(lines),
         caption,
-        with_result: false,
+        with_result,
     })
 }
 

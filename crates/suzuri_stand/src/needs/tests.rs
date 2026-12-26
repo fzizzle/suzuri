@@ -410,3 +410,33 @@ fn test_a_picture_of_the_book_stands_in_for_the_formula() {
         [(caption, NeedContent::Formula(r"\sigma = N / A".into()))]
     );
 }
+
+#[test]
+fn test_a_given_value_that_is_the_result_comes_with_it() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the stiffness.
+
+        ### Step 1: Divide
+
+        $$
+        \begin{aligned}
+        k + 0 &= \frac{12}{4} \\
+        k L &= 3 L \\
+        \Rightarrow\quad k &= 3
+        \end{aligned}
+        $$
+    "};
+    let with_result = |value: &str| {
+        let file = json!({ "list": [format!("k  stiffness  value: ${value}$")] });
+        let exercise = exercises(note).remove(0);
+        let needs = needs(note, &file.to_string(), &exercise, &Default::default());
+        needs[0]
+            .iter()
+            .map(|need| need.with_result)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(with_result("3"), [true]);
+    assert_eq!(with_result("4"), [false]);
+}
