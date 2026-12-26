@@ -3933,7 +3933,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_after,
                                 } => CellPiece::Text {
                                     is_only_signs: cell_text::is_only_signs(&text),
-                                    markdown: cell_markdown(&text, (row, column, index), cx),
+                                    markdown: cell_markdown(
+                                        &callout_title::as_paragraph(&text),
+                                        (row, column, index),
+                                        cx,
+                                    ),
                                     space_before,
                                     space_after,
                                 },

@@ -58,7 +58,6 @@ fn cell_blocks(cx: &mut EditorTestContext) -> Vec<(String, String)> {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a sign in a table cell is drawn as a list, a heading, a quote or a rule"]
 async fn test_a_sign_in_a_cell_is_drawn_as_that_sign(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     let mut wrong = Vec::new();
