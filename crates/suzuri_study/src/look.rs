@@ -1649,7 +1649,7 @@ impl NoteStudy {
     /// Enter has the look stay, or goes to what the line leans on.
     fn keep(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_open = matches!(self.key, Key::Looking) && self.leaving.is_none();
-        if self.ask_the_agent(window, cx) || self.stay_at_visit(cx) {
+        if (window.is_window_active() && self.ask_the_agent(window, cx)) || self.stay_at_visit(cx) {
             return true;
         }
         if self.leaving.is_none() {

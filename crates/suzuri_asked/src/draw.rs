@@ -112,7 +112,8 @@ impl Pen {
                     cx.listener(move |note, event: &gpui::ClickEvent, window, cx| {
                         cx.stop_propagation();
                         let current = note.question.as_ref().and_then(|q| q.texts.answer.as_ref());
-                        if !window.is_window_active()
+                        // A pointer can own the window without a keyboard on Wayland.
+                        if event.is_keyboard()
                             || event.click_count() != 1
                             || event.modifiers().modified()
                             || !current.is_some_and(|current| Rc::ptr_eq(current, &shown))

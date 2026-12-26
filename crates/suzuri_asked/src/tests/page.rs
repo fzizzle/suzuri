@@ -1715,3 +1715,63 @@ $\rho$ density, $h$ depth, $q$ mass per unit area (kg/m²), $v(r,t)$ angular vel
     assert_eq!(claude.count(), 0);
     assert_eq!(desk.text(), source);
 }
+
+#[gpui::test]
+async fn each_picture_in_a_sentence_answers_for_its_own_sign(cx: &mut TestAppContext) {
+    let source =
+        "Read $x = 21$ on the first scale and $y = 34$ on the other. Compare with $z = 55$.\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    for (formula, sign, name) in [
+        ("mdlp-formula-x = 21", "x", "way of the first lever"),
+        ("mdlp-formula-y = 34", "y", "way of the second lever"),
+        ("mdlp-formula-z = 55", "z", "way of the third lever"),
+    ] {
+        let picture = desk.cx.debug_bounds(formula).expect("drawn");
+        let at = point(picture.left() + px(5.), picture.center().y);
+        if desk.chosen().is_none() {
+            desk.click(at);
+        }
+        desk.click(at);
+        assert_eq!(desk.answer(), answered(sign, name), "{formula}");
+    }
+}
+
+#[gpui::test]
+async fn the_top_of_a_fraction_in_a_list_is_not_its_denominator(cx: &mut TestAppContext) {
+    let source = "- Compare the ratios  \n  $x = \\frac{y}{z}$  \n  $z = \\frac{x}{y}$\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    let picture = desk
+        .cx
+        .debug_bounds(r"mdlp-formula-x = \frac{y}{z}")
+        .expect("the first fraction");
+    let at = |x, y| in_formula(picture, x, y);
+    desk.click_sign(at(0.1, 0.5));
+    assert_eq!(desk.answer(), answered("x", "way of the first lever"));
+    desk.click(at(0.8, 0.23));
+    assert_eq!(desk.answer(), answered("{y}", "way of the second lever"));
+    desk.click(at(0.8, 0.77));
+    assert_eq!(desk.answer(), answered("{z}", "way of the third lever"));
+}
+
+#[gpui::test]
+async fn signs_in_a_box_answer_in_the_sentence_and_on_their_own_row(cx: &mut TestAppContext) {
+    let source = "> [!note] Balance\n> 1. Take $x$ and $y$ together.  \n>    $y = 3x$\n>\n> $$z = x + y$$\n\nAfter the box.\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    for (selector, sign, name) in [
+        ("mdlp-formula-x", "x", "way of the first lever"),
+        ("mdlp-formula-y", "y", "way of the second lever"),
+        ("mdlp-formula-y = 3x", "y", "way of the second lever"),
+        ("mdlp-formula-z = x + y", "z", "way of the third lever"),
+    ] {
+        let picture = desk
+            .cx
+            .debug_bounds(selector)
+            .expect("a picture in the box");
+        let at = point(picture.left() + px(4.), picture.center().y);
+        if desk.chosen().is_none() {
+            desk.click(at);
+        }
+        desk.click(at);
+        assert_eq!(desk.answer(), answered(sign, name), "{selector}");
+    }
+}

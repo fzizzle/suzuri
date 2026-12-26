@@ -83,12 +83,10 @@ fn ask(desk: &mut Desk, way: Way) {
             desk.double_click(letter);
         }
         Way::ClickInText => {
-            let note = desk.note.clone();
-            let place = desk.cx.update(|window, cx| {
-                let at = ROWS.find("m a").expect("the formula in the text");
-                crate::page::formula_in_text(&note, &(at..at + 3), window, cx)
-            });
-            let place = place.expect("it is in sight");
+            let place = desk
+                .cx
+                .debug_bounds("mdlp-formula-m a")
+                .expect("it is in sight");
             desk.click_sign(point(place.left() + px(4.), place.center().y));
         }
         Way::Row => {
@@ -447,6 +445,8 @@ async fn only_the_words_of_an_offer_ask(cx: &mut TestAppContext) {
 async fn the_same_offer_on_a_row_can_be_clicked(cx: &mut TestAppContext) {
     let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
     let claude = StandIn::new(&mut desk);
+    desk.cx.deactivate_window();
+    desk.draw();
     ask(&mut desk, Way::Row);
     desk.wait(A_WHILE);
     let offer = desk.cx.debug_bounds("study-ask").expect("the row's offer");
@@ -464,6 +464,7 @@ async fn clicks_offer_chat_before_opening_it_and_keep_only_on_request(cx: &mut T
     ask(&mut desk, Way::Click);
     desk.say_yes();
     claude.reply(says("mass", "How heavy it is."));
+    desk.cx.deactivate_window();
     desk.draw();
     let offer = desk.cx.debug_bounds("asked-chat").expect("the offer");
     desk.click(offer.center());
@@ -517,4 +518,41 @@ async fn the_answer_itself_cannot_give_consent(cx: &mut TestAppContext) {
         .expect("the second file");
     assert_eq!(file, QUIET);
     assert_eq!(desk.text(), ROWS);
+}
+
+#[gpui::test]
+async fn an_offer_can_be_clicked_without_a_keyboard(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(
+        cx,
+        "A force $q$.\n\n> [!note] Measurements\n> Take $x$ and $y$.\n",
+        QUIET,
+    )
+    .await;
+    desk.cx.update(|_, cx| cx.set_reduce_motion(false));
+    desk.cx.deactivate_window();
+    desk.draw();
+    let claude = StandIn::new(&mut desk);
+    let at = desk
+        .cx
+        .debug_bounds("mdlp-formula-q")
+        .expect("the letter")
+        .center();
+    desk.click_sign(at);
+    desk.wait(A_WHILE);
+    assert!(!desk.cx.update(|window, _| window.is_window_active()));
+    desk.keys("enter");
+    let at = desk
+        .cx
+        .debug_bounds("asked-confirm")
+        .expect("the offer")
+        .center();
+    desk.point_at(at);
+    desk.cx
+        .simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    desk.wait(Duration::from_millis(80));
+    assert_eq!(claude.count(), 0);
+    desk.cx
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    desk.draw();
+    assert_eq!(claude.count(), 1);
 }
