@@ -384,7 +384,7 @@ fn a_name_before_the_sign_counts_in_its_place() {
             text: "The displacement $w$ is small.\n\n$$w = 0$$",
             list: &["w  shape of the rope"],
             sign: "w",
-            told: &["shape of the rope", "shape of the rope"],
+            told: &["displacement", "displacement"],
         },
         // A name that comes later is the nearer one.
         Note {

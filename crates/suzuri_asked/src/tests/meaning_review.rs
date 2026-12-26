@@ -322,3 +322,12 @@ fn a_table_of_signs_stops_an_older_definition() {
     let note = read(text, &["h  height of the tank"]);
     assert!(!answer(&note, "h", 2).contains("height"));
 }
+
+#[test]
+fn a_short_name_cannot_introduce_a_different_object() {
+    let note = read(
+        "The mass $m$ changes.\n\n$$P=m g$$",
+        &["m  slope of the graph", "m  gradient of a graph"],
+    );
+    assert!(!answer(&note, "m", 1).contains("graph"));
+}

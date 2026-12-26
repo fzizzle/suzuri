@@ -218,7 +218,9 @@ impl Meanings {
                 // Keep the words here unless the list actually says the same.
                 let is_it = |means: &str| {
                     is_same_meaning(means, &said.words)
-                        || said.is_label && !said.words.contains(' ') && !denies(said, means)
+                        || said.is_label
+                            && !said.words.contains(' ')
+                            && is_about_same(means, &said.words)
                 };
                 let mut fitting = listed.iter().filter(|(_, means)| is_it(means));
                 match (fitting.next(), fitting.next()) {
