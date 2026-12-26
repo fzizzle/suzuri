@@ -207,3 +207,9 @@ fn the_letter_after_a_new_question_does_not_inherit_the_first_answer() {
     let note = read(text, &["k  stiffness of the handle"]);
     assert_eq!(answer(&note, "k", 2), "");
 }
+
+#[test]
+fn the_value_in_an_example_is_not_a_given_outside_it() {
+    let note = read("> [!example] A line\n> $$k = 83$$\n\n$$P=k x$$", &[]);
+    assert_eq!(answer(&note, "k", 1), "");
+}

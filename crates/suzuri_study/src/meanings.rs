@@ -396,7 +396,10 @@ impl Meanings {
         const LONGEST: usize = 160;
         let drawn = self.drawn.iter().filter(|drawn| {
             let said = &drawn.said;
-            said.key == key && said.range.end <= end && self.parts.is_about(said.range.start, at)
+            said.key == key
+                && said.range.end <= end
+                && self.parts.is_about(said.range.start, at)
+                && self.example_at(said.range.start) == self.example_at(at)
         });
         let drawn = drawn.collect::<Vec<_>>();
         let first = drawn.first()?;
