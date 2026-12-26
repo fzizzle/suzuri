@@ -690,8 +690,7 @@ impl Talking {
         };
         let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
         let edge = note.update(cx, |note, cx| crate::gather::sheet_row(note, cx));
-        let sent =
-            crate::gather::above_sheet(suzuri_study::outgoing::for_talk(&snapshot.text()), edge);
+        let sent = crate::gather::for_talk(&snapshot.text(), edge);
         let Some(row) = context.row_of(at.line, &sent) else {
             return;
         };

@@ -60,15 +60,38 @@ pub(crate) fn sheet_row(editor: &Editor, cx: &mut Context<Editor>) -> Option<u32
     edge
 }
 
+// A caption can begin above the sheet and have its first words below
+// it. Do not let shortening a link lift these words onto a visible line.
+fn changes_above_sheet(text: &str, edge: Option<u32>) -> Vec<outgoing::Change> {
+    let mut changes = outgoing::talk_changes(text);
+    if let Some(row) = edge {
+        let start = line_start(text, row);
+        for (range, instead) in &mut changes {
+            if range.start < start && start < range.end {
+                instead.clear();
+            }
+        }
+    }
+    changes
+}
+
+fn line_start(text: &str, row: u32) -> usize {
+    text.split_inclusive('\n')
+        .take(row as usize)
+        .map(str::len)
+        .sum()
+}
+
+pub(crate) fn for_talk(text: &str, edge: Option<u32>) -> String {
+    let changes = changes_above_sheet(text, edge);
+    above_sheet(outgoing::keeping_lines(text, &changes), edge)
+}
+
 /// A covered formula may start partway through a line. Leave the entire
 /// line out, and give the partner a place for the cover instruction.
-pub(crate) fn above_sheet(mut text: String, edge: Option<u32>) -> String {
+fn above_sheet(mut text: String, edge: Option<u32>) -> String {
     if let Some(row) = edge {
-        let start = text
-            .split_inclusive('\n')
-            .take(row as usize)
-            .map(str::len)
-            .sum();
+        let start = line_start(&text, row);
         text.truncate(start);
         text.push_str("[Covered]");
     }
@@ -80,7 +103,7 @@ pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Edi
     let covered_from = sheet_row(editor, cx);
     let kept_from_view = rows_kept_from_view(editor, cx.entity_id(), cx);
     let text = editor.buffer().read(cx).snapshot(cx).text();
-    let changes = outgoing::talk_changes(&text);
+    let changes = changes_above_sheet(&text, covered_from);
     NoteView {
         text: above_sheet(outgoing::keeping_lines(&text, &changes), covered_from),
         situation: Situation {
@@ -166,7 +189,7 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
         let (text, found) = cx
             .background_spawn(async move {
                 let found = scan(&above_sheet(outgoing::for_local_lookup(&text), covered));
-                (above_sheet(outgoing::for_talk(&text), covered), found)
+                (for_talk(&text, covered), found)
             })
             .await;
 
@@ -1268,6 +1291,19 @@ mod tests {
             ),
             "{sent:?}"
         );
+    }
+
+    #[gpui::test]
+    async fn privacy_of_a_caption_crossing_the_sheet(cx: &mut TestAppContext) {
+        let note = "# Beam [\nSecret](Method.md)\n\nEnd.";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        vault.cx.dispatch_action(ToggleSheet);
+        vault.draw();
+        let now = vault.view();
+        assert_eq!(now.situation.covered_from, Some(1));
+        let source = vault.gather().await;
+        assert!(!source.text.contains("Secret"), "{}", source.text);
+        assert!(!now.text.contains("Secret"), "{}", now.text);
     }
 
     #[gpui::test]
