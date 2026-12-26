@@ -1224,8 +1224,27 @@ impl NoteAsked {
         self.number += 1;
         let number = self.number;
         question.number = number;
+        // A closed tab can outlive its place in a pane, for instance in the history.
+        let id = editor.entity_id();
+        let removed = editor.read(cx).workspace().map(|workspace| {
+            cx.subscribe(&workspace, move |note, workspace, event, cx| {
+                if matches!(event, workspace::Event::ItemRemoved { item_id } if *item_id == id)
+                    && workspace.read(cx).pane_for_item_id(id).is_none()
+                {
+                    note.stop_waiting(cx);
+                }
+            })
+        });
+        let here = window.window_handle().window_id();
+        let this = cx.weak_entity();
+        let closed = cx.on_window_closed(move |cx, window| {
+            if here == window {
+                this.update(cx, |note, cx| note.stop_waiting(cx)).ok();
+            }
+        });
         let asking = answerer.ask(asked.clone(), cx);
         question.agent = Some(cx.spawn_in(window, async move |note, cx| {
+            let _until_closed = (removed, closed);
             let reply = asking.await;
             in_window(&note, cx, |note, window, cx| {
                 if let Ok(reply) = &reply {
@@ -1235,6 +1254,11 @@ impl NoteAsked {
             });
         }));
         self.show(Stage::Waiting, ASKING.into(), None, cx);
+    }
+
+    fn stop_waiting(&mut self, cx: &mut Context<Self>) {
+        self.later = None;
+        self.close(cx);
     }
 
     pub(crate) fn agent_replied(

@@ -127,3 +127,127 @@ async fn a_question_that_was_put_off_stays_under_the_sheet(cx: &mut TestAppConte
     desk.wait(Duration::from_secs(1));
     assert!(!desk.is_asking() && !desk.is_shown("asked-answer"));
 }
+
+#[gpui::test]
+async fn close_tab_stops_pending_reply(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    palette(&mut desk);
+    let workspace = desk
+        .note
+        .read_with(desk.cx, |note, _| note.workspace().unwrap());
+    workspace
+        .update_in(desk.cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_active_item(&workspace::CloseActiveItem::default(), window, cx)
+            })
+        })
+        .await
+        .unwrap();
+    desk.draw();
+    assert!(workspace.read_with(desk.cx, |workspace, cx| workspace.active_item(cx).is_none()));
+    assert!(reply.is_canceled());
+}
+
+#[gpui::test]
+async fn closing_the_window_stops_a_hidden_request(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    palette(&mut desk);
+    desk.cx.update(|window, _| window.remove_window());
+    desk.cx.run_until_parked();
+    assert!(reply.is_canceled());
+}
+
+#[gpui::test]
+async fn an_answer_waits_in_the_dark(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    desk.cx.dispatch_action(suzuri_evening::GoodNight);
+    desk.draw();
+    desk.keys("enter");
+    desk.wait(Duration::from_secs(3));
+    reply
+        .send(says("swing", "How fast it swings."))
+        .expect("still wanted");
+    desk.draw();
+    assert!(!desk.is_asking() && !desk.is_shown("asked-answer"));
+    desk.keys("enter");
+    desk.wait(Duration::from_secs(2));
+    assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
+    assert_eq!(claude.count(), 1);
+}
+
+#[gpui::test]
+async fn an_answer_waits_in_its_own_tab(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    let workspace = desk
+        .note
+        .read_with(desk.cx, |note, _| note.workspace().expect("a workspace"));
+    desk.fs
+        .insert_file(
+            Path::new(path!("/notes/Hinge.md")),
+            NOTE.as_bytes().to_vec(),
+        )
+        .await;
+    for name in ["Hinge.md", "Swing.md"] {
+        workspace
+            .update_in(desk.cx, |workspace, window, cx| {
+                workspace.open_abs_path(
+                    Path::new(path!("/notes")).join(name),
+                    OpenOptions::default(),
+                    window,
+                    cx,
+                )
+            })
+            .await
+            .expect("a tab");
+        desk.draw();
+        if name == "Hinge.md" {
+            assert!(!desk.is_shown("asked-answer"));
+        }
+    }
+    reply
+        .send(says("swing", "How fast it swings."))
+        .expect("still wanted");
+    desk.wait(Duration::from_secs(1));
+    assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
+    assert_eq!(claude.count(), 1);
+}
+
+#[gpui::test]
+async fn new_sheet_keeps_a_waiting_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let at = text.text().find("A gate swings").unwrap();
+        markdown_live_preview::lay_sheet(
+            note,
+            text.anchor_before(multi_buffer::MultiBufferOffset(at)),
+            window,
+            cx,
+        );
+    });
+    desk.draw();
+    assert!(reply.send(says("swing", "How fast it swings.")).is_ok());
+    desk.wait(Duration::from_secs(1));
+    assert!(!desk.is_shown("asked-answer"));
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        markdown_live_preview::lift_sheet(note, window, cx);
+    });
+    desk.wait(Duration::from_secs(1));
+    assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
+    assert_eq!(claude.count(), 1);
+}
