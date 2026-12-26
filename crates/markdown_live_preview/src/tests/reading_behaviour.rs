@@ -926,6 +926,33 @@ async fn test_a_selected_formula_looks_selected(cx: &mut TestAppContext) {
     assert!(!is_marked(drawn, &mut vault));
 }
 
+/// A cursor can stand before a block at the start of a note or of a callout.
+#[gpui::test]
+async fn test_a_block_with_the_cursor_alone_does_not_look_selected(cx: &mut TestAppContext) {
+    let table = "| a | b |\n| - | - |\n| 1 | 2 |";
+    let boxed = format!("> [!note] Box\n> {}\n", table.replace('\n', "\n> "));
+    let notes = [
+        "---\ntitle: Beam\n---\n# Beam\n\nend\n".to_string(),
+        format!("# Beam\n\n{boxed}\nend\n"),
+        "# Beam\n\n> [!note] Box\n> $$F = ma$$\n\nend\n".to_string(),
+    ];
+    for note in notes {
+        let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+        for _ in 0..2 {
+            frames(&mut vault);
+            let (paths, scale) = vault
+                .cx
+                .update(|window, _| (window.painted_path_bounds(), window.scale_factor()));
+            let wide = gpui::px(100.).scale(scale);
+            assert!(
+                paths.iter().all(|path| path.size.width < wide),
+                "{note}: {paths:?}"
+            );
+            switch(&mut vault);
+        }
+    }
+}
+
 fn row_in(note: &str, text: &str) -> u32 {
     let before = &note[..note.find(text).expect("in the note")];
     before.matches('\n').count() as u32

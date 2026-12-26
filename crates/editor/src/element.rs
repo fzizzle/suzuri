@@ -1027,8 +1027,23 @@ impl EditorElement {
                         None,
                     );
                     // SUZURI
-                    if !is_empty && editor.shows_selected_blocks() {
-                        layout.go_over_last_block(end, &snapshot.display_snapshot);
+                    if editor.shows_selected_blocks() {
+                        // A cursor alone at a block comes here as a selection of all that the block
+                        // stands for.
+                        let is_cursor = editor
+                            .selections
+                            .disjoint_anchors()
+                            .iter()
+                            .chain(editor.selections.pending_anchor())
+                            .any(|set| {
+                                set.id == selection_id
+                                    && set.start.cmp(&set.end, &snapshot.buffer_snapshot()).is_eq()
+                            });
+                        if is_empty || is_cursor {
+                            layout.range = layout.head..layout.head;
+                        } else {
+                            layout.go_over_last_block(end, &snapshot.display_snapshot);
+                        }
                     }
                     if is_newest {
                         newest_selection_head = Some(layout.head);
