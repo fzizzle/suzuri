@@ -94,6 +94,15 @@ fn might_need_resolve(svg: &str) -> bool {
         || contains_ascii_ignore_case(svg, "style=")
 }
 
+// The renderer reads SVG numbers, not CSS units. Keep the converted
+// drawing even when none of its colours has to change.
+fn needs_transform_units(style: &str) -> bool {
+    style.contains("transform")
+        && ["deg", "rad", "turn", "px"]
+            .iter()
+            .any(|unit| style.contains(unit))
+}
+
 fn needs_resolve(svg: &str, doc: &Document<'_>) -> bool {
     if contains_ascii_ignore_case(svg, "var(")
         || contains_ascii_ignore_case(svg, "@media")
@@ -110,13 +119,13 @@ fn needs_resolve(svg: &str, doc: &Document<'_>) -> bool {
         }
         if is_css_style_element(node) {
             if let Some(text) = node.text() {
-                if text.contains("--") {
+                if text.contains("--") || needs_transform_units(text) {
                     return true;
                 }
             }
         }
         if let Some(style_attr) = node.attribute("style") {
-            if style_attr.contains("--") {
+            if style_attr.contains("--") || needs_transform_units(style_attr) {
                 return true;
             }
         }
@@ -373,6 +382,14 @@ fn walk_element(
                     dropped_existing.insert(orig_name);
                 }
             }
+        }
+    }
+
+    if let Some((value, _, false)) = resolved_props.get_mut("transform") {
+        if let Some(converted) = svg_transform(value) {
+            *value = converted;
+        } else {
+            resolved_props.remove("transform");
         }
     }
 
@@ -838,6 +855,49 @@ fn is_font_longhand(name: &str) -> bool {
 
 fn is_marker_longhand(name: &str) -> bool {
     matches!(name, "marker-start" | "marker-mid" | "marker-end")
+}
+
+/// Convert the whole list or leave the original placement alone. A partial
+/// list can turn a rotation about a point into one about the page corner.
+fn svg_transform(value: &str) -> Option<String> {
+    if value == "none" {
+        return Some("matrix(1 0 0 1 0 0)".to_string());
+    }
+    if value.parse::<svgtypes::Transform>().is_ok() {
+        return Some(value.to_string());
+    }
+    let mut list = Vec::new();
+    let mut rest = value.trim();
+    while !rest.is_empty() {
+        let (function, after) = rest.split_once(')')?;
+        let (name, args) = function.split_once('(')?;
+        let converted = match name {
+            "rotate" | "skewX" | "skewY" => {
+                let angle = args.trim().parse::<svgtypes::Angle>().ok()?;
+                format!("{name}({})", angle.to_degrees())
+            }
+            "translate" => {
+                let mut values = Vec::new();
+                for arg in args.split(',') {
+                    let length = arg.trim().parse::<svgtypes::Length>().ok()?;
+                    if !matches!(
+                        length.unit,
+                        svgtypes::LengthUnit::Px | svgtypes::LengthUnit::None
+                    ) {
+                        return None;
+                    }
+                    values.push(length.number.to_string());
+                }
+                format!("translate({})", values.join(","))
+            }
+            _ => format!("{function})"),
+        };
+        list.push(converted);
+        rest = after.trim_start();
+    }
+    let result = list.join(" ");
+    result.parse::<svgtypes::Transform>().ok()?;
+    Some(result)
 }
 
 fn is_presentation_attr(name: &str) -> bool {
@@ -1334,5 +1394,47 @@ path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"
             cascade_for_fit(without_style, &light_page()),
             Some((without_style.to_string(), false))
         );
+    }
+
+    fn position(attribute: &str) -> usvg::Rect {
+        let input = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80"><rect id="p" x="10" y="20" width="6" height="4" {attribute}/></svg>"#
+        );
+        let svg = resolve(&input, &light_page()).unwrap_or(input);
+        let tree = usvg::Tree::from_str(&svg, &gpui::usvg_options_without_files()).expect("svg");
+        tree.node_by_id("p").expect("visible").abs_bounding_box()
+    }
+
+    #[test]
+    fn css_angles_and_lengths_move_the_drawing_as_svg_numbers_do() {
+        for (style, expected) in [
+            ("rotate(30deg)", "rotate(30)"),
+            ("translate(10px, 5px)", "translate(10,5)"),
+            (
+                "translate(10px, 5px) rotate(30deg)",
+                "translate(10,5) rotate(30)",
+            ),
+            ("rotate(30deg);transform-origin:50% 50%", "rotate(30 50 40)"),
+            (
+                "scale(1,-1);transform-origin:50% 50%",
+                "translate(0 80) scale(1,-1)",
+            ),
+            (
+                "rotate(30deg);transform-origin:20px 10px",
+                "rotate(30 20 10)",
+            ),
+        ] {
+            let desired = position(&format!(r#"transform="{expected}""#));
+            for fill in ["red", "var(--ink,red)"] {
+                let got = position(&format!(r#"style="transform:{style};fill:{fill}""#));
+                assert!(
+                    (got.x() - desired.x()).abs() < 0.001
+                        && (got.y() - desired.y()).abs() < 0.001
+                        && (got.width() - desired.width()).abs() < 0.001
+                        && (got.height() - desired.height()).abs() < 0.001,
+                    "{style}: {got:?} {desired:?}"
+                );
+            }
+        }
     }
 }
