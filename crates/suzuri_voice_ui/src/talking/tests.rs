@@ -828,13 +828,14 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
                 heard: None,
             },
         },
-        Output::StopPartner,
-        Output::Open,
+        // Only a session that has received a question knows the line numbers.
         Output::MoveLine(At {
             note: None,
             line: "5".parse().expect("the label of a line"),
             area: None,
         }),
+        Output::StopPartner,
+        Output::Open,
         Output::Show(Show::Question("Why?".into())),
         Output::Show(Show::Sentence(sentence.clone())),
         Output::Show(Show::Cut(sentence.clone())),
