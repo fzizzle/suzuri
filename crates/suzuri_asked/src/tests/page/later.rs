@@ -251,3 +251,37 @@ async fn new_sheet_keeps_a_waiting_answer(cx: &mut TestAppContext) {
     assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
     assert_eq!(claude.count(), 1);
 }
+
+#[gpui::test]
+async fn removed_line_gets_an_explanation(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    palette(&mut desk);
+    desk.note.update(desk.cx, |note, cx| {
+        note.buffer().update(cx, |buffer, cx| {
+            let end = buffer.len(cx);
+            buffer.edit(
+                [(
+                    multi_buffer::MultiBufferOffset(0)..end,
+                    "# Another exercise\n\nCheck the walls.\n",
+                )],
+                None,
+                cx,
+            );
+        })
+    });
+    desk.draw();
+    assert!(reply.is_canceled());
+    desk.keys("escape");
+    desk.wait(Duration::from_secs(1));
+    assert!(!desk.is_asking() && desk.has_keys());
+    let workspace = desk
+        .note
+        .read_with(desk.cx, |note, _| note.workspace().expect("a workspace"));
+    assert!(workspace.read_with(desk.cx, |workspace, _| {
+        workspace.has_notification(&workspace::notifications::NotificationId::unique::<NoteAsked>())
+    }));
+    assert_eq!(claude.count(), 1);
+}

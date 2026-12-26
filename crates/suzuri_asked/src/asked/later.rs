@@ -74,7 +74,8 @@ impl NoteAsked {
     ) {
         let Some(later) = &self.later else { return };
         let has_room = self.question.is_none() && editor.focus_handle(cx).is_focused(window);
-        if !has_room || !later.question.is_in_sight(page, editor, cx) {
+        if !has_room || (!later.question.is_stale && !later.question.is_in_sight(page, editor, cx))
+        {
             return;
         }
         let note = cx.weak_entity();
@@ -90,6 +91,27 @@ impl NoteAsked {
             .upgrade()
             .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
         if self.question.is_some() || !is_in_note || self.is_kept_from_view(cx) {
+            return;
+        }
+        // When the line itself went away there is nowhere to put a question.
+        if let Some(later) = &self.later
+            && later.question.is_stale
+            && let Some(editor) = self.editor.upgrade()
+            && later
+                .question
+                .line
+                .as_ref()
+                .is_none_or(|line| line.bounds(&editor, cx).is_none())
+            && let Some(workspace) = editor.read(cx).workspace()
+        {
+            use workspace::{Toast, notifications::NotificationId};
+            self.later = None;
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    Toast::new(NotificationId::unique::<Self>(), OLD_NOTE).autohide(),
+                    cx,
+                );
+            });
             return;
         }
         // A sheet can have been laid over its line.
