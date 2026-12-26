@@ -99,13 +99,18 @@ pub(crate) fn paste_at_open_cell(
         .and_then(|addon| addon.active_cell.as_ref())
         .and_then(|active| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
+            active.source.place(&snapshot)?;
             let start = active.cell_range.start.to_offset(&snapshot);
             let (table, structure) = parse_table_at(&snapshot, start)?;
             let table = snapshot.anchor_before(table.start)..snapshot.anchor_after(table.end);
             let place = structure.position_where(|cell| cell.start.to_offset(&snapshot) == start);
             Some((table, place?))
         });
-    place.is_some_and(|(table, first)| write_cells(editor, &table, first, cells, window, cx))
+    // Never fall through to pasting the whole rectangle as plain text in a stale field.
+    if let Some((table, first)) = place {
+        write_cells(editor, &table, first, cells, window, cx);
+    }
+    true
 }
 
 impl TableStructure {

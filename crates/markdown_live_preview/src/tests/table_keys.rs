@@ -1607,3 +1607,14 @@ async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppCon
             .is_none()
     }));
 }
+
+#[gpui::test]
+async fn cell_paste_leaves_a_changed_destination_alone(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    drag_over_cells(&mut vault);
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-1-0");
+    rewrite(&mut vault, "3", "new");
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), NOTE.replace("3", "new"));
+}
