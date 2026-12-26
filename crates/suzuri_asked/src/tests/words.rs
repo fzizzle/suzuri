@@ -485,3 +485,16 @@ fn an_answer_the_plugin_kept_is_read() {
         ]
     );
 }
+
+#[test]
+fn study_keys_keep_a_visible_definition_even_when_the_list_quotes_a_hidden_one() {
+    let source = "Here $J$ is the inertia of the gate.\n\n$$\nJ = 8\n$$\n\nHere $J$ is the inertia of the wheel.";
+    let list = r#"{"study":1,"list":["J  inertia of the wheel"]}"#;
+    let reading = Reading::new(source.into(), Some(list));
+    let (sign, at) = sign(&reading, "J", "$$");
+    let from = source.rfind("Here").expect("the last paragraph");
+    let Some(Reply::Says(answer)) = reading.above_sheet(&sign, at, from) else {
+        panic!("the definition above the sheet is still there");
+    };
+    assert_eq!(answer.words, "is the inertia of the gate");
+}

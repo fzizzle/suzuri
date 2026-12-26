@@ -221,3 +221,37 @@ async fn no_reason_lights_up_during_an_exam(cx: &mut TestAppContext) {
 async fn no_reason_lights_up_while_covers_lie(cx: &mut TestAppContext) {
     no_reason_lights_up_of_what_is_kept(cx, Keeping::Covers).await;
 }
+
+#[gpui::test]
+async fn study_keys_do_not_show_a_reason_or_name_from_under_the_sheet(cx: &mut TestAppContext) {
+    let source = format!("{ROWS}\n\nTake $a$ across.\n\nHere $a$ is the upper allowance.\n");
+    let mut list: serde_json::Value = serde_json::from_str(&study_of_rows()).expect("the list");
+    list["list"] = json!(["a  upper allowance"]);
+    let mut desk = Desk::open(cx, &long(&source), Some(&list.to_string())).await;
+    let editor = desk.editor.clone();
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    desk.up("space");
+    desk.wait(500);
+    editor.update_in(desk.cx, |editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let edge = snapshot.anchor_before(MultiBufferOffset(ROWS.len()));
+        lay_sheet(editor, edge, window, cx);
+    });
+    desk.wait(500);
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), None);
+    assert!(desk.named_at().is_empty());
+    assert!(desk.reason().is_none());
+    let note = desk.note();
+    assert!(note.read_with(desk.cx, |note, _| note.says_under_sheet()));
+    desk.up("space");
+    desk.wait(500);
+    editor.update_in(desk.cx, |editor, window, cx| lift_sheet(editor, window, cx));
+    desk.wait(500);
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+}

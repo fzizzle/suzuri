@@ -1,5 +1,7 @@
 //! What is asked in a note, and what its keys do.
 
+mod sheet;
+
 use std::{
     any::Any,
     cell::Cell,
@@ -222,6 +224,7 @@ pub(crate) enum Stage {
     /// What the sign is in any note.
     General,
     Silent,
+    UnderSheet,
     /// The agent is asked.
     Waiting,
     Agent(AgentAnswer),
@@ -385,6 +388,7 @@ pub(crate) struct NoteAsked {
     /// One that is closed, while it fades.
     pub going: Option<(Question, Task<()>)>,
     pub kept: Vec<KeptLine>,
+    edge: Option<usize>,
     is_reading: bool,
     is_hung: bool,
     asking: Option<Task<()>>,
@@ -447,7 +451,7 @@ pub(crate) fn lasting(time: Duration, cx: &App) -> Duration {
 
 impl NoteAsked {
     fn new(editor: &Entity<Editor>, cx: &mut Context<Self>) -> Self {
-        let subscriptions = vec![cx.subscribe(editor, |note, _, event: &EditorEvent, cx| {
+        let mut subscriptions = vec![cx.subscribe(editor, |note, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
                 if let Some(question) = &mut note.question {
                     question.is_stale = true;
@@ -460,6 +464,7 @@ impl NoteAsked {
                 note.find_kept(cx);
             }
         })];
+        subscriptions.push(cx.observe(editor, |note, editor, cx| note.follow_sheet(&editor, cx)));
         cx.on_release(|note, cx| note.throw_away(cx)).detach();
         Self {
             editor: editor.downgrade(),
@@ -469,6 +474,7 @@ impl NoteAsked {
             question: None,
             going: None,
             kept: Vec::new(),
+            edge: None,
             is_reading: false,
             is_hung: false,
             asking: None,
@@ -493,6 +499,9 @@ impl NoteAsked {
     }
 
     fn set_reading(&mut self, is_reading: bool, cx: &mut Context<Self>) {
+        if is_reading && let Some(editor) = self.editor.upgrade() {
+            self.follow_sheet(&editor, cx);
+        }
         self.is_reading = is_reading;
         if !is_reading {
             self.question = None;
@@ -894,7 +903,7 @@ impl NoteAsked {
                 let answer = answer.clone();
                 self.keep_answer(&answer, window, cx);
             }
-            Stage::Waiting | Stage::Unsure => {}
+            Stage::Waiting | Stage::Unsure | Stage::UnderSheet => {}
         }
     }
 
@@ -921,14 +930,19 @@ impl NoteAsked {
         let at = question.line.as_ref().map_or(0, |line| line.at);
         let can_ask = answerer(editor.read(cx), cx).is_some();
         let offer = if can_ask { ENTER_ASKS } else { "" };
-        let reply = match &sign {
-            Some(sign) => reading.answer(sign, at),
-            None => {
+        let reply = match (&sign, self.edge) {
+            (Some(sign), Some(from)) => reading.above_sheet(sign, at, from),
+            (Some(sign), None) => Some(reading.answer(sign, at)),
+            (None, edge) => {
                 let kept = reading.kept(&signs::key(&question.typed));
-                kept.map_or(Reply::Silent, |entry| Reply::Kept(entry.clone()))
+                let reply = kept.map_or(Reply::Silent, |entry| Reply::Kept(entry.clone()));
+                (!edge.is_some_and(|from| reading.under_sheet(&reply, from))).then_some(reply)
             }
         };
         question.asked = sign;
+        let Some(reply) = reply else {
+            return self.under_sheet(cx);
+        };
         if let Reply::Kept(entry) = &reply {
             self.show_agent(entry.clone().into(), cx);
             return;
@@ -1003,6 +1017,15 @@ impl NoteAsked {
     }
 
     fn show_agent(&mut self, answer: AgentAnswer, cx: &mut Context<Self>) {
+        if let Some(from) = self.edge
+            && let Some(reading) = self
+                .question
+                .as_ref()
+                .and_then(|question| question.reading.as_ref())
+            && suzuri_study::SheetWords::new(&reading.text, from).hides(&answer.text)
+        {
+            return self.under_sheet(cx);
+        }
         let (words, line) = (answer.text.clone(), answer.line(self.has_chat(cx)));
         self.show(Stage::Agent(answer), words, Some(line), cx);
     }
@@ -1464,6 +1487,12 @@ impl NoteAsked {
             let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
             let is_first = before.is_empty() && self.steps.is_empty();
             for kept in footnote::kept(&snapshot.text()) {
+                if self
+                    .edge
+                    .is_some_and(|from| kept.definition >= from || kept.at >= from)
+                {
+                    continue;
+                }
                 let known = before.iter().position(|line| {
                     line.kept.name == kept.name
                         && line.kept.tex == kept.tex

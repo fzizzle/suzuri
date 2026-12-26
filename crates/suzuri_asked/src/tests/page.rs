@@ -1177,7 +1177,6 @@ async fn undo_in_a_question_leaves_the_previous_answer_in_the_note(cx: &mut Test
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a question quotes the answer under the sheet"]
 async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext) {
     let note = indoc! {r"
         # Pebble
@@ -1193,6 +1192,7 @@ async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext
         Here $J$ is the inertia of the silver wheel.
     "};
     let mut desk = Desk::open_with(cx, note, "{}").await;
+    let agent = agent::StandIn::new(&mut desk);
     let formula = desk.formula();
     desk.click(formula.center());
     desk.keys("f7");
@@ -1200,8 +1200,24 @@ async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext
     let covered = editor.update(desk.cx, |editor, cx| covered_from(editor, cx));
     assert!(covered.is_some_and(|from| from.row <= 10));
     desk.keys("? enter");
-    assert_ne!(
+    assert_eq!(desk.stage(), Some(Stage::UnderSheet));
+    desk.wait(Duration::from_secs(2));
+    assert_eq!(agent.count(), 0);
+    desk.keys("escape f7");
+    desk.click(formula.center());
+    desk.keys("? enter");
+    assert_eq!(
         desk.answer(),
         answered("J", "is the inertia of the silver wheel")
     );
+    desk.keys("f7");
+    assert_eq!(desk.stage(), Some(Stage::UnderSheet));
+    desk.keys("f7");
+    assert_eq!(desk.stage(), Some(Stage::Asking));
+    desk.keys("enter");
+    assert_eq!(
+        desk.answer(),
+        answered("J", "is the inertia of the silver wheel")
+    );
+    assert_eq!(agent.count(), 0);
 }
