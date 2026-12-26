@@ -464,6 +464,64 @@ fn wire(
     rounded(&corners, 9. * unit)
 }
 
+/// The pieces of a hairline that are left where it goes across lines of text: it stops before
+/// their letters and goes on after them. `least` is how long a piece has to be.
+pub(crate) fn between_letters(
+    line: &[Point<f32>],
+    letters: &[Bounds<f32>],
+    least: f32,
+) -> Vec<Vec<Point<f32>>> {
+    let mut pieces = vec![Vec::new()];
+    for ends in line.windows(2) {
+        let at = |share: f32| ends[0] + (ends[1] - ends[0]) * share;
+        let hidden = letters.iter().filter_map(|text| inside(ends, text));
+        let mut hidden = hidden.collect::<Vec<_>>();
+        hidden.sort_by(|a, b| a.start.total_cmp(&b.start));
+        // Up to where all is told of this stretch.
+        let mut told = 0.;
+        for hidden in hidden.into_iter().chain([1.0..1.0]) {
+            if hidden.start > told
+                && let Some(piece) = pieces.last_mut()
+            {
+                if piece.is_empty() {
+                    piece.push(at(told));
+                }
+                piece.push(at(hidden.start));
+            }
+            if hidden.end > hidden.start {
+                pieces.push(Vec::new());
+            }
+            told = hidden.end.max(told);
+        }
+    }
+    pieces.retain(|piece| {
+        let long = |ends: &[Point<f32>]| (ends[1].x - ends[0].x).hypot(ends[1].y - ends[0].y);
+        piece.windows(2).map(long).sum::<f32>() >= least
+    });
+    pieces
+}
+
+/// Which share of the way between two points is inside a place.
+fn inside(ends: &[Point<f32>], place: &Bounds<f32>) -> Option<Range<f32>> {
+    let (mut start, mut end) = (0f32, 1f32);
+    for (from, to, low, high) in [
+        (ends[0].x, ends[1].x, place.left(), place.right()),
+        (ends[0].y, ends[1].y, place.top(), place.bottom()),
+    ] {
+        let way = to - from;
+        if way.abs() < 0.001 {
+            if from <= low || from >= high {
+                return None;
+            }
+            continue;
+        }
+        let (first, last) = ((low - from) / way, (high - from) / way);
+        start = start.max(first.min(last));
+        end = end.min(first.max(last));
+    }
+    (start < end).then_some(start..end)
+}
+
 /// How long the paper under the names takes to cover what stands there.
 const COVER: Range<f32> = 0.0..160.;
 /// When the first hairline begins to grow, how much later each next one does, and how long it
@@ -595,6 +653,14 @@ struct LaidSide {
     stays: f32,
 }
 
+/// What the names on both sides of a row do to the rest of the page.
+struct Aside {
+    sides: Vec<LaidSide>,
+    /// What steps aside, and the lines of all that stays.
+    gone: Vec<Bounds<f32>>,
+    stays: Vec<Bounds<f32>>,
+}
+
 /// Signs of the row that are always drawn alike.
 struct Piece {
     sprite: Sprite,
@@ -612,6 +678,8 @@ pub(crate) struct Laid {
     /// lines of the label.
     lines: Vec<Vec<Option<usize>>>,
     sides: Vec<LaidSide>,
+    /// Around the lines of text that stay, where no hairline is drawn.
+    letters: Vec<Bounds<f32>>,
     /// Around the signs of the row.
     row: Bounds<f32>,
     /// Where a thing can be meant with the mouse: its signs, the smallest first, then the whole of
@@ -879,6 +947,8 @@ struct Bench<'a> {
     reasons: &'a [Bounds<f32>],
     /// The reason that stands over the row, if the names over it are to begin beyond that.
     lead: Option<Bounds<f32>>,
+    /// How much further out than they have to the names under the row and those over it begin.
+    further: [f32; 2],
     /// The boxes that the row is in, the outer one first, with their corners.
     holding: &'a [(Bounds<f32>, f32)],
     unit: f32,
@@ -1323,7 +1393,7 @@ impl Bench<'_> {
         is_reason_free: bool,
         lead: &[Bounds<f32>],
         groups: &[Group],
-    ) -> Vec<LaidSide> {
+    ) -> Aside {
         let (mut covers, mut taken) = self.taken_by(sides, Laid::AIR);
         // What goes takes with it what it lies on.
         let mut going = Vec::new();
@@ -1358,11 +1428,12 @@ impl Bench<'_> {
             .chain(lead)
             .copied()
             .collect::<Vec<_>>();
+        let stays = kept.clone();
         kept.push(self.side.row);
         if is_reason_free {
             kept.extend(self.reasons);
         }
-        covers.extend(going.into_iter().map(|piece| self.cover_of(piece, &kept)));
+        covers.extend(going.iter().map(|piece| self.cover_of(*piece, &kept)));
 
         let sides = sides.iter().map(|side| {
             let edge = self.edge(side.is_above);
@@ -1385,7 +1456,11 @@ impl Bench<'_> {
                 side.covers.push(cover);
             }
         }
-        laid
+        Aside {
+            sides: laid,
+            gone: going,
+            stays,
+        }
     }
 
     /// The boxes around the row that reach on for these names: what of the page each comes to lie
@@ -1466,6 +1541,31 @@ impl Bench<'_> {
         )
     }
 
+    /// How much further out the names of a side would have to begin, so that between them and a
+    /// line of text at least `least` is to be seen of each hairline.
+    fn missing(&self, side: &OneSide, stays: &[Bounds<f32>], least: f32) -> f32 {
+        let way = if side.is_above { -1. } else { 1. };
+        let wires = side.labels.iter().flat_map(|(_, label)| &label.wires);
+        let ends = wires.filter_map(|(_, wire)| wire.last());
+        ends.flat_map(|end| {
+            let texts = stays.iter().map(|text| text.dilate(Laid::STOP * self.unit));
+            texts.filter_map(move |text| {
+                let (near, far) = if side.is_above {
+                    (text.bottom(), text.top())
+                } else {
+                    (text.top(), text.bottom())
+                };
+                let is_crossed = text.left() < end.x
+                    && end.x < text.right()
+                    && (end.y - near) * way > 0.
+                    // What is on the other side of the row is not in its way.
+                    && (near - self.row.center().y) * way > 0.;
+                is_crossed.then(|| least - (end.y - far) * way)
+            })
+        })
+        .fold(0., f32::max)
+    }
+
     /// Puts these labels on one side of the row.
     fn lay(&self, labels: &[usize], is_above: bool, window: &mut Window, cx: &mut App) -> OneSide {
         let unit = self.unit;
@@ -1518,7 +1618,11 @@ impl Bench<'_> {
         let ends = slots.iter().zip(&anchors);
         let centers = ends.map(|(slot, &x)| hangs_at(slot, x)).collect::<Vec<_>>();
         let starts = feet.iter().map(|foot| foot.3.clone()).collect::<Vec<_>>();
-        let (lines, end) = wires(&starts, &centers, edge, direction, unit);
+        let (mut lines, end) = wires(&starts, &centers, edge, direction, unit);
+        let end = end + direction * self.further[usize::from(is_above)];
+        for last in lines.iter_mut().filter_map(|line| line.last_mut()) {
+            last.y = end;
+        }
         // Where each line of labels begins, going out from the row.
         let first = end + direction * 5. * unit;
         let second = first + direction * (block.tallest[0] + BETWEEN * unit);
@@ -1614,6 +1718,12 @@ fn lines_of(parts: &Parts, thing: &Thing, labels: &[LaidLabel], unit: f32) -> Ve
 }
 
 impl Laid {
+    /// How far from the letters of a line of text a hairline stops, and how much of it is to be
+    /// seen at least on each side of them.
+    const STOP: f32 = 2.;
+    const SEEN: f32 = 3.;
+    /// How much of it there should be between a line of text and the name.
+    const TO_NAME: [f32; 2] = [7., 4.];
     /// How far the ground of a box goes on past the last name in it.
     const FOOT: f32 = 10.;
     /// What stands nearer than this over or under a name steps aside too. Its letters do
@@ -1721,7 +1831,7 @@ impl Laid {
             .map(|(bounds, _, corner)| (bounds, corner))
             .partition(|(bounds, _)| bounds.contains(&row.center()));
         // The words of a box go with its colour.
-        around.extend(whole.into_iter().map(|(bounds, _)| vec![vec![bounds]]));
+        around.extend(whole.iter().map(|(bounds, _)| vec![vec![*bounds]]));
         let reasons = at_the_row.into_iter().flat_map(|text| &text.0);
         let reasons = reasons.copied().collect::<Vec<_>>();
         // A figure that the names speak of stays.
@@ -1758,6 +1868,7 @@ impl Laid {
             flat: None,
             reasons: &reasons,
             lead: None,
+            further: [0.; 2],
             holding: &holding,
             unit,
             scale,
@@ -1769,6 +1880,7 @@ impl Laid {
         let over = row.top() - above.map_or(seen.top(), |figure| figure.bottom());
         let mut laid_sides = bench.lay_all(under, over, window, cx);
         let mut is_reason_free = bench.is_reason_free(&laid_sides);
+        let mut laid_with = bench;
         let fits = |sides: &[OneSide]| {
             sides.iter().all(|side| {
                 let depth = if side.is_above { over } else { under };
@@ -1782,29 +1894,75 @@ impl Laid {
                 || fits(&closer) && bench.is_wide_enough(&closer);
             if has_room && bench.is_reason_free(&closer) {
                 laid_sides = closer;
+                laid_with = bench;
                 is_reason_free = true;
             }
         }
         // A reason over the row stays too: the names that would lie on it begin beyond it.
-        let is_on_the_lead = |sides: &[OneSide]| {
+        let is_on_the_lead = |sides: &[OneSide], lead: &[Bounds<f32>]| {
             let (_, taken) = bench.taken_by(sides, Laid::CLEAR);
             lead.iter()
                 .any(|line| taken.iter().any(|taken| overlap(taken, line)))
         };
-        if is_on_the_lead(&laid_sides) {
+        if is_on_the_lead(&laid_sides, lead) {
             let beyond = Bench {
                 lead: self::around(lead),
                 ..bench
             };
-            let beyond = beyond.lay_all(under, over, window, cx);
-            if fits(&beyond) && !is_on_the_lead(&beyond) {
-                laid_sides = beyond;
+            let laid = beyond.lay_all(under, over, window, cx);
+            if fits(&laid) && !is_on_the_lead(&laid, lead) {
+                laid_sides = laid;
+                laid_with = beyond;
             } else {
                 around.push(vec![lead.to_vec()]);
                 lead = &[];
             }
         }
-        let sides = bench.covers(&laid_sides, is_reason_free, lead, &around);
+        // A hairline goes on over the colour of a box, and stops only at the lines in it.
+        let aside = |sides: &[OneSide]| {
+            let mut aside = bench.covers(sides, is_reason_free, lead, &around);
+            let is_box = |one: &Bounds<f32>| whole.iter().any(|(bounds, _)| bounds == one);
+            aside.stays.retain(|one| !is_box(one));
+            aside
+        };
+        let mut now = aside(&laid_sides);
+        // Where a line of text that stays hides the end of a hairline, the names begin a little
+        // further out, if nothing else has to go for that.
+        let is_above = |sides: &[OneSide]| {
+            let labels = sides.iter().flat_map(|side| &side.labels);
+            let mut labels = labels
+                .map(|(index, label)| (*index, label.is_above))
+                .collect::<Vec<_>>();
+            labels.sort_unstable();
+            labels
+        };
+        for (is_over, least) in [false, true]
+            .into_iter()
+            .flat_map(|is_over| Self::TO_NAME.map(|least| (is_over, least * unit)))
+        {
+            let side = laid_sides.iter().find(|side| side.is_above == is_over);
+            let missing = side.map_or(0., |side| laid_with.missing(side, &now.stays, least));
+            if missing <= 0. {
+                continue;
+            }
+            let mut with = laid_with;
+            with.further[usize::from(is_over)] += missing.ceil();
+            let further = with.lay_all(under, over, window, cx);
+            if !fits(&further)
+                || is_above(&further) != is_above(&laid_sides)
+                || is_reason_free && !bench.is_reason_free(&further)
+                || is_on_the_lead(&further, lead)
+            {
+                continue;
+            }
+            let then = aside(&further);
+            if then.gone.iter().all(|gone| now.gone.contains(gone)) {
+                (laid_sides, laid_with, now) = (further, with, then);
+            }
+        }
+        let Aside { sides, stays, .. } = now;
+        let letters = stays.iter().map(|text| text.dilate(Self::STOP * unit));
+        let letters = letters.collect();
         let mut laid = vec![None; parts.labels.len()];
         for (index, label) in laid_sides.into_iter().flat_map(|side| side.labels) {
             laid[index] = Some(label);
@@ -1825,6 +1983,7 @@ impl Laid {
             labels,
             lines,
             sides,
+            letters,
             row,
             targets,
             pieces,
@@ -2004,10 +2163,12 @@ impl Laid {
                 (cubic_in_out(ramp(t, start..start + GROWS)), shown)
             };
             if grown > 0. && shown > 0. {
-                strokes.push(Stroke::Line {
-                    points: part_of(wire, grown),
+                let least = Self::SEEN * self.unit;
+                let pieces = between_letters(&part_of(wire, grown), &self.letters, least);
+                strokes.extend(pieces.into_iter().map(|points| Stroke::Line {
+                    points,
                     color: colour.full.opacity(shown),
-                });
+                }));
             }
         }
         strokes
