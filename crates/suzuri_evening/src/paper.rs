@@ -12,8 +12,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_as_drawn,
-    evening_line_bounds, hint_words, note_font, sheet_is_laid, text_column, text_font,
-    tinted_boxes,
+    evening_line_bounds, hint_words, sheet_is_laid, text_column, text_font, tinted_boxes,
 };
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
@@ -56,15 +55,16 @@ impl Hint {
         ]
     }
 
-    fn measure(window: &Window, cx: &App) -> Self {
-        Self::of(Self::words(cx), window, cx)
+    fn measure(note: &Entity<Editor>, window: &Window, cx: &App) -> Self {
+        Self::of(Self::words(cx), note, window, cx)
     }
 
-    pub(super) fn of(words: [String; 2], window: &Window, cx: &App) -> Self {
+    pub(super) fn of(words: [String; 2], note: &Entity<Editor>, window: &Window, cx: &App) -> Self {
+        let font = Self::font(note, cx);
         Self(words.map(|words| {
             let run = TextRun {
                 len: words.len(),
-                font: note_font(cx),
+                font: font.clone(),
                 color: transparent_black(),
                 background_color: None,
                 underline: None,
@@ -75,6 +75,11 @@ impl Hint {
                 .shape_line(words.into(), HINT_SIZE, &[run], None)
                 .width
         }))
+    }
+
+    /// That of the page, which can be another one while it is read.
+    fn font(note: &Entity<Editor>, cx: &App) -> Font {
+        text_font(note, cx).0
     }
 
     /// Whether both are on one row.
@@ -89,21 +94,21 @@ impl Hint {
     }
 
     /// The row of both, as every hint of the evening looks.
-    pub(super) fn row(cx: &App) -> Div {
+    pub(super) fn row(note: &Entity<Editor>, cx: &App) -> Div {
         div()
             .flex()
             .flex_wrap()
             .w_full()
             .gap_x(HINT_BETWEEN)
-            .font(note_font(cx))
+            .font(Self::font(note, cx))
             .text_size(HINT_SIZE)
             .line_height(HINT_ROW)
     }
 
-    fn draw(evening: WeakEntity<super::Evening>, cx: &App) -> AnyElement {
+    fn draw(evening: WeakEntity<super::Evening>, note: &Entity<Editor>, cx: &App) -> AnyElement {
         let [end, back] = Self::words(cx);
         let leaving = evening.clone();
-        Self::row(cx)
+        Self::row(note, cx)
             .child(hint_words("evening-end", end, cx, move |window, cx| {
                 evening
                     .update(cx, |evening, cx| {
@@ -355,8 +360,9 @@ impl Paper {
         };
         if let Some(mut place) = self.place.get()
             && let Some((font, font_size)) = self.face.borrow().clone()
+            && let Some(note) = self.note.upgrade()
         {
-            place.hint = Some(Hint::measure(window, cx));
+            place.hint = Some(Hint::measure(&note, window, cx));
             if let Some(input) = input {
                 let written = input.read(cx).text(cx);
                 let shown = if written.is_empty() {
@@ -388,13 +394,11 @@ impl Paper {
                     )
                     .height;
                 field.prepaint_at(place.field.origin, window, cx);
-                let mut hint = Hint::draw(evening, cx);
+                let mut hint = Hint::draw(evening, &note, cx);
                 place.prepaint_hint(&mut hint, window, cx);
                 frame.hint = Some(hint);
                 // On a page set like a book the words stand in a free place, if there is one.
-                if let Some(note) = self.note.upgrade()
-                    && place.wants_room()
-                {
+                if place.wants_room() {
                     let active = self.active.clone();
                     let is_wanted = move || active.get();
                     let line = self.line.borrow().clone();

@@ -1532,3 +1532,33 @@ async fn the_evening_says_how_to_go_on(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("evening-end").is_none());
     assert_eq!(rows_of(&desk.note, "Compare the two readings.", cx), next);
 }
+
+/// The page is read in another font than it is written in.
+#[gpui::test]
+async fn the_hint_has_the_font_of_the_page(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |content| {
+                let written = content.markdown_preview.get_or_insert_default();
+                written.font_family = Some(settings::FontFamilyName("Written".into()));
+                let page = content.markdown_live_preview.get_or_insert_default();
+                let reading = page.reading.get_or_insert_default();
+                reading.font_family = Some(settings::FontFamilyName("Read".into()));
+            });
+        });
+    });
+    for family in ["Written", "Read"] {
+        cx.update(|_, cx| {
+            let mut row = paper::Hint::row(&desk.note, cx);
+            let of_hint = row.style().text.font_family.clone();
+            assert_eq!(of_hint.as_deref(), Some(family));
+            let (of_page, _) = markdown_live_preview::text_font(&desk.note, cx);
+            assert_eq!(of_page.family.as_ref(), family);
+        });
+        cx.dispatch_action(ToggleReadingMode);
+        draw(cx);
+    }
+}

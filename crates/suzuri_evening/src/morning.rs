@@ -411,10 +411,10 @@ impl Morning {
         self.moves.get() != Moves::Never
     }
 
-    fn draw_hint(&self, opacity: f32, cx: &App) -> AnyElement {
-        let note = self.note.clone();
-        Hint::row(cx)
-            .opacity(opacity)
+    fn draw_hint(&self, note: &Entity<Editor>, opacity: f32, cx: &App) -> AnyElement {
+        let row = Hint::row(note, cx);
+        let note = note.downgrade();
+        row.opacity(opacity)
             .text_color(cx.theme().colors().text_muted)
             .children(self.when.clone())
             .child(hint_words(
@@ -589,7 +589,7 @@ impl PageLayer for Morning {
                     .unwrap_or_default(),
                 way_out(cx),
             ];
-            place.hint = Some(Hint::of(said, window, cx));
+            place.hint = Some(Hint::of(said, note, window, cx));
             place.set_words(|place| {
                 let words = Words::shape(
                     self.words.clone(),
@@ -630,7 +630,7 @@ impl PageLayer for Morning {
         let is_way_out = has_words && self.life.are_words_wanted();
         let end_of_hint = place.end_of_hint().filter(|_| is_way_out);
         self.life.way_out.set(end_of_hint);
-        let hint = has_words.then(|| self.draw_hint(frame.words, cx));
+        let hint = has_words.then(|| self.draw_hint(note, frame.words, cx));
         let morning = note
             .read(cx)
             .addon::<OnPage>()
