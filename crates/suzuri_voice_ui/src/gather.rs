@@ -954,18 +954,18 @@ mod tests {
         assert_eq!(
             text(&opening.message.parts),
             indoc! {"
-                Open note, \"Beam\":
+                Open note:
 
                 4| # Beam
                 8| It bends as in Method, tried in the lab.
                 The figure on line 6:
                 #60x30
-                Linked note \"Method\":
+                Linked note:
                 # Method
 
                 Cut, then sum.
 
-                Linked note \"Lab\":
+                Linked note:
                 Steel.
                 The student has not said anything yet. Just say: ok"}
         );
@@ -1059,5 +1059,22 @@ mod tests {
                 .and_then(|selected| selected.text)
                 .is_none()
         );
+    }
+
+    #[gpui::test]
+    async fn private_voice_file_names_stay_here(cx: &mut TestAppContext) {
+        let note = b"# Beam\n\n[the proof](secret-link.md)\n\n![figure](secret-figure.png)";
+        let mut vault = Vault::open(
+            cx,
+            &[("secret-title.md", note), ("secret-link.md", b"Steel.")],
+            "secret-title.md",
+        )
+        .await;
+        let (_, opening) = TalkContext::open(vault.gather().await, None);
+        for part in opening.message.parts {
+            if let MessagePart::Text(text) = part {
+                assert!(!text.contains("secret"), "{text}");
+            }
+        }
     }
 }
