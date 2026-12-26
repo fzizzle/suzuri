@@ -457,7 +457,7 @@ fn read_exercise(
         }
     };
 
-    let mut steps: Vec<Step> = group
+    let steps: Vec<Step> = group
         .iter()
         .flat_map(|opening| {
             let first = &blocks[opening.block];
@@ -485,17 +485,6 @@ fn read_exercise(
             )
         })
         .collect();
-    // A question may say what is to be shown, and other words above the steps may not.
-    if asked.is_none() && task.is_none() {
-        let found = steps.iter().flat_map(|step| results(&step.worked));
-        let found = found.collect::<Vec<_>>();
-        question.retain(|piece| match &piece.kind {
-            PieceKind::Text(text) => !tells(text, &found),
-            PieceKind::Formula(latex) => !formula_tells(latex, &found),
-            PieceKind::Table(rows) => !table_tells(rows, &found),
-            _ => true,
-        });
-    }
     Exercise {
         question,
         question_figure,
@@ -507,6 +496,7 @@ fn read_exercise(
         steps,
     }
 }
+
 fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
     // A title can be shared by several tasks. An early hint or sentence can also
     // give away what the student is still to find in a later step.
@@ -527,7 +517,19 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
                 .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
         }
         later.extend(own);
+        step.ask = crate::results::question_without_results(&step.ask, later);
     }
+    let is_question = !exercise.told.is_empty();
+    exercise.question.retain_mut(|piece| match &mut piece.kind {
+        PieceKind::Text(text) if is_question => {
+            *text = crate::results::question_without_results(text, later);
+            true
+        }
+        PieceKind::Text(text) => !tells(text, later),
+        PieceKind::Formula(latex) => !formula_tells(latex, later),
+        PieceKind::Table(rows) => !table_tells(rows, later),
+        _ => true,
+    });
 }
 
 /// The last drawing above the steps that is there for them. After the first step of the problem it

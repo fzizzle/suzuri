@@ -414,8 +414,8 @@ fn test_a_step_keeps_what_only_looks_like_its_result() {
         $$
     "};
     let step = exercises(note).remove(0).steps.remove(0);
-    // The question may say what is to be shown.
-    assert_eq!(step.ask, "Show that $v = 3$ m/s.");
+    // The question keeps the sign and unit while its answer waits.
+    assert_eq!(step.ask, "Show that $v = ?$ m/s.");
     assert_eq!(step.title, "Divide by $t = 2$");
     assert_eq!(
         texts(&step.say),

@@ -150,3 +150,26 @@ fn a_warning_about_a_later_question_waits() {
     assert_eq!(all.len(), 2);
     assert!(all[0].steps[0].clue.is_none(), "{:?}", all[0]);
 }
+
+#[test]
+fn the_question_and_its_quiet_line_do_not_show_the_goal() {
+    let note = "## Question\n\nGiven $a = 12$, show that $b = 47$.\n\n### Step 1: Count\n\n$$\nb = 4a-1 = 47\n$$";
+    let ex = &exercises(note)[0];
+    assert!(
+        !ex.steps[0].ask.contains("47")
+            && !format!(
+                "{:?}",
+                ex.question.iter().map(|p| &p.kind).collect::<Vec<_>>()
+            )
+            .contains("47"),
+        "{ex:?}"
+    );
+    assert!(ex.steps[0].ask.contains("12"));
+}
+
+#[test]
+fn a_summary_heading_is_not_the_question() {
+    let note = "# Total $Z=894$\n\n**Step 1: Add.**\n\n$$\nZ = 894\n$$";
+    let all = exercises(note);
+    assert!(!all[0].steps[0].ask.contains("894"), "{all:?}");
+}

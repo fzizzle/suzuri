@@ -221,12 +221,21 @@ pub(crate) fn says(latex: &str, result: &Found) -> bool {
 
 /// The text with only the sign left of a formula that says one of the results.
 pub(crate) fn without_results(markdown: &str, results: &[Found]) -> String {
+    hide_values(markdown, results, "")
+}
+
+/// Leave a space to fill in where the question itself names the goal.
+pub(crate) fn question_without_results(markdown: &str, results: &[Found]) -> String {
+    hide_values(markdown, results, " = ?")
+}
+
+fn hide_values(markdown: &str, results: &[Found], blank: &str) -> String {
     let mut text = markdown.to_string();
     for (range, latex) in inline_formulas(markdown).into_iter().rev() {
         if formula_tells(&latex, results)
             && let Some(statement) = statements(&latex).first()
         {
-            text.replace_range(range, &format!("${}$", statement.sides[0]));
+            text.replace_range(range, &format!("${}{blank}$", statement.sides[0]));
         }
     }
     text
