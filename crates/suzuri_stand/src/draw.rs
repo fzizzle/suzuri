@@ -785,7 +785,12 @@ impl Stand {
             div()
                 .size_full()
                 .occlude()
-                .child(menu.trigger(move |_, _, _| surface))
+                .child(menu.trigger(move |open, _, _| {
+                    // A press beside the menu belongs to it, even over the hint at the foot.
+                    surface.when(open, |page| {
+                        page.child(gpui::deferred(div().absolute().inset_0().occlude()))
+                    })
+                }))
                 .into_any_element(),
         )
     }

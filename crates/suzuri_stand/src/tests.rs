@@ -1711,3 +1711,26 @@ async fn the_mouse_menu_on_the_stand(cx: &mut TestAppContext) {
     assert!(!is_open(cx));
     assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
 }
+
+#[gpui::test]
+async fn closing_the_menu_does_not_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let at = cx.debug_bounds("stand").expect("page").center();
+    right_click(at, cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_some());
+    cx.simulate_click(
+        at - gpui::point(px(100.), px(100.)),
+        gpui::Modifiers::none(),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert_eq!(shown(cx), (vec![1], false, false));
+    right_click(at, cx);
+    click_words("stand-on", cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert_eq!(shown(cx), (vec![1], false, false));
+    click_words("stand-on", cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+}

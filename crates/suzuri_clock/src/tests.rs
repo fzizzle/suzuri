@@ -3627,3 +3627,26 @@ async fn a_double_click_turns_one_page_and_gives_the_note_the_keys(cx: &mut Test
     double(close, cx);
     assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
 }
+
+#[gpui::test]
+async fn closing_the_menu_does_not_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let at = note.read_with(cx, |note, _| note.last_bounds().expect("page").center());
+    right_click(at, cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_some());
+    cx.simulate_click(
+        at - gpui::point(px(100.), px(100.)),
+        gpui::Modifiers::none(),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert!(page(&note, cx).contains("flies"));
+    right_click(at, cx);
+    click_words("exam-on", cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert!(page(&note, cx).contains("flies"));
+    click_words("exam-on", cx);
+    assert!(page(&note, cx).contains("comes"));
+}

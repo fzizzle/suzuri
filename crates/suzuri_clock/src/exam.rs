@@ -1776,7 +1776,12 @@ impl ExamLayer {
         div()
             .size_full()
             .block_mouse_except_scroll()
-            .child(menu.trigger(move |_, _, _| page))
+            .child(menu.trigger(move |open, _, _| {
+                // A press beside the menu belongs to it, even over the hint at the foot.
+                page.when(open, |page| {
+                    page.child(gpui::deferred(div().absolute().inset_0().occlude()))
+                })
+            }))
             .into_any_element()
     }
 }
