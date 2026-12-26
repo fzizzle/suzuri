@@ -19,6 +19,7 @@ pub(crate) struct Differed {
     pub asked: LineMark,
     /// In seconds since the start of 1970, as all times here.
     pub due_at: i64,
+    pub exam_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +77,7 @@ impl Domain for ExamsDb {
             ALTER TABLE suzuri_exam_under_way ADD COLUMN row INTEGER;
         ),
         sql!(ALTER TABLE suzuri_exam_under_way ADD COLUMN shown TEXT;),
+        sql!(ALTER TABLE suzuri_exam_differed ADD COLUMN exam_id BLOB;),
     ];
 
     fn migrations(
@@ -88,7 +90,8 @@ impl Domain for ExamsDb {
         )?()?;
         if first.as_deref() == Some("answers") {
             const STEPS: &[&str] = ExamsDb::MIGRATIONS;
-            const ANSWERS_FIRST: &[&str] = &[STEPS[0], STEPS[2], STEPS[3], STEPS[1], STEPS[4]];
+            const ANSWERS_FIRST: &[&str] =
+                &[STEPS[0], STEPS[2], STEPS[3], STEPS[1], STEPS[4], STEPS[5]];
             Ok(ANSWERS_FIRST)
         } else {
             Ok(Self::MIGRATIONS)
@@ -160,16 +163,19 @@ impl ExamsDb {
         let rows = self.differed_rows(abs_path)?;
         Ok(rows
             .into_iter()
-            .map(|(id, line, before, heading, row, due_at)| Differed {
-                id,
-                asked: LineMark {
-                    line,
-                    before,
-                    heading,
-                    row,
+            .map(
+                |(id, line, before, heading, row, due_at, exam_id)| Differed {
+                    exam_id,
+                    id,
+                    asked: LineMark {
+                        line,
+                        before,
+                        heading,
+                        row,
+                    },
+                    due_at,
                 },
-                due_at,
-            })
+            )
             .collect())
     }
 
@@ -183,8 +189,16 @@ impl ExamsDb {
         compared: HashSet<u32>,
         differed: Vec<LineMark>,
         due_at: i64,
+        exam_id: Option<Uuid>,
     ) -> Result<()> {
         self.write(move |connection| {
+            // The exam may have been replaced or ended while this window was open.
+            let owns_note = connection.select_row_bound::<(String, Option<Uuid>), i64>(
+                "SELECT 1 FROM suzuri_exam_under_way WHERE abs_path = ? AND exam_id IS ?",
+            )?((abs_path.clone(), exam_id))?;
+            if owns_note.is_none() {
+                return Ok(());
+            }
             let kept = connection.select_bound::<String, (i64, String, String, String, u32)>(
                 "SELECT id, line, previous_line, heading, row
                 FROM suzuri_exam_differed
@@ -203,11 +217,12 @@ impl ExamsDb {
                     forget(id)?;
                 }
             }
-            let mut insert = connection.exec_bound::<(String, String, String, String, u32, i64)>(
-                "INSERT INTO suzuri_exam_differed(
-                    abs_path, line, previous_line, heading, row, due_at
-                ) VALUES (?, ?, ?, ?, ?, ?)",
-            )?;
+            let mut insert = connection
+                .exec_bound::<(String, String, String, String, u32, i64, Option<Uuid>)>(
+                    "INSERT INTO suzuri_exam_differed(
+                    abs_path, line, previous_line, heading, row, due_at, exam_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )?;
             for asked in differed {
                 let abs_path = abs_path.clone();
                 insert((
@@ -217,6 +232,7 @@ impl ExamsDb {
                     asked.heading,
                     asked.row,
                     due_at,
+                    exam_id,
                 ))?;
             }
             Ok(())
@@ -255,8 +271,8 @@ impl ExamsDb {
     }
 
     query! {
-        fn differed_rows(abs_path: String) -> Result<Vec<(i64, String, String, String, u32, i64)>> {
-            SELECT id, line, previous_line, heading, row, due_at
+        fn differed_rows(abs_path: String) -> Result<Vec<(i64, String, String, String, u32, i64, Option<Uuid>)>> {
+            SELECT id, line, previous_line, heading, row, due_at, exam_id
             FROM suzuri_exam_differed
             WHERE abs_path = ?
         }

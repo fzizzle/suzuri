@@ -2323,3 +2323,28 @@ async fn a_second_restart_keeps_an_unseen_answer_covered(cx: &mut TestAppContext
         desk.close(note, cx);
     }
 }
+
+#[gpui::test]
+async fn an_older_window_cannot_mark_the_new_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    let note = second.read("note.md", other).await;
+    begin(cx);
+    begin(other);
+    for _ in 0..4 {
+        tap("space", cx);
+        tap("space", other);
+    }
+    assert!(page(&first, cx).contains("second zero"));
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(page(&note, other).contains("second zero"));
+    assert!(!is_drawn(PAPER, other), "only the first exam was marked");
+}

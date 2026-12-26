@@ -929,9 +929,10 @@ fn keep_differed(editor: &Editor, cx: &App) {
         .filter_map(|row| LineMark::at(&text, row))
         .collect();
     let due_at = next_day(seconds(now(cx)));
+    let exam_id = exam.id;
     db::write_and_log(cx, move || async move {
         database
-            .replace_differed(path, text, compared, differed, due_at)
+            .replace_differed(path, text, compared, differed, due_at, exam_id)
             .await
     });
 }
@@ -1067,7 +1068,10 @@ fn resume(
         // What was marked in this exam. What is kept from another is about answers to come.
         reached.differed = kept
             .iter()
-            .filter(|differed| differed.due_at > under_way.started_at)
+            .filter(|differed| {
+                differed.exam_id == under_way.id
+                    && (under_way.id.is_some() || differed.due_at > under_way.started_at)
+            })
             .filter_map(|differed| index_of(&differed.asked))
             .filter(|index| reached.compared.contains(index))
             .collect();
