@@ -703,4 +703,31 @@ mod tests {
             assert_eq!(formula.svg, drawn(long), "{written}");
         }
     }
+
+    #[test]
+    fn a_click_on_a_rewritten_sign_leads_to_its_original() {
+        for (source, token) in [
+            (r"\num{3e2}", "e"),
+            (r"\numrange{1e3}{4e5}", "}{"),
+            (r"\qtyrange{1}{5}{\cubic\metre}", r"\metre"),
+            (r"\SI{3+-1}{m}", "+-"),
+            (r"\si{\square m}", r"\square"),
+            (r"\qtyrange{1}{5}{\cubic\metre}", r"\cubic"),
+            (r"\abs*{\vb*{x}+\num{3e2}}", "x"),
+            (r"\SI{1e-3}{\kilo\gram\per\square\metre}", r"\metre"),
+        ] {
+            let places = crate::sign_places(source, MathStyle::Display).expect("drawn");
+            let place = places
+                .iter()
+                .find(|place| &source[place.source.clone()] == token)
+                .unwrap_or_else(|| panic!("{token} in {source}: {places:?}"));
+            let x = place.left_em + (place.right_em - place.left_em) * 0.25;
+            let y = (place.top_em + place.bottom_em) * 0.5;
+            assert_eq!(
+                crate::source_position(source, MathStyle::Display, x, y),
+                Some(place.source.start),
+                "{source}"
+            );
+        }
+    }
 }

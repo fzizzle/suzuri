@@ -9,7 +9,7 @@
 //! that this one does not depend on, so each is a copy of the token that comes next. It is placed
 //! at the very start of the source, which no sign is taken to be written at (see `sign_places`).
 
-use ratex_parser::macro_expander::MacroDefinition;
+use ratex_parser::macro_expander::{ConsumedArg, MacroDefinition};
 
 /// The parser's words for an environment that it does not have.
 const UNKNOWN_ENVIRONMENT: &str = "No such environment: ";
@@ -128,6 +128,8 @@ fn text(word: &str) -> Option<&'static str> {
 enum Piece {
     Original(usize),
     Word(&'static str),
+    /// The word is drawn in place of these tokens, from first through last.
+    Replacement(&'static str, usize, usize),
 }
 
 /// Reads a `siunitx` number such as `1.5e-3`, `-1.5E+3`, `12 345` or `10 +- 0.5`.
@@ -141,7 +143,7 @@ fn read_number(texts: &[&str]) -> Option<Vec<Piece>> {
         return Some(pieces);
     }
     if texts.get(index) == Some(&"+") && texts.get(index + 1) == Some(&"-") {
-        pieces.push(Piece::Word(r"\pm"));
+        pieces.push(Piece::Replacement(r"\pm", index, index + 1));
         index += 2;
     } else if texts.get(index) == Some(&r"\pm") {
         pieces.push(Piece::Original(index));
@@ -157,7 +159,7 @@ fn read_number(texts: &[&str]) -> Option<Vec<Piece>> {
 fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) -> Option<()> {
     skip_spaces(texts, index);
     if texts.get(*index) == Some(&"+") && texts.get(*index + 1) == Some(&"-") {
-        pieces.push(Piece::Word(r"\pm"));
+        pieces.push(Piece::Replacement(r"\pm", *index, *index + 1));
         *index += 2;
     } else if matches!(texts.get(*index), Some(&"+" | &"-")) {
         pieces.push(Piece::Original(*index));
@@ -189,6 +191,7 @@ fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) 
     }
 
     if matches!(texts.get(*index), Some(&"e" | &"E")) {
+        let power = *index;
         *index += 1;
         let exponent_sign = match texts.get(*index) {
             Some(&"+") => {
@@ -210,11 +213,11 @@ fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) 
             return None;
         }
         if has_digits {
-            pieces.push(Piece::Word(r"\times"));
+            pieces.push(Piece::Replacement(r"\times", power, power));
         }
         pieces.extend([
-            Piece::Word("1"),
-            Piece::Word("0"),
+            Piece::Replacement("1", power, power),
+            Piece::Replacement("0", power, power),
             Piece::Word("^"),
             Piece::Word("{"),
         ]);
@@ -272,7 +275,7 @@ fn read_unit(texts: &[&str]) -> Vec<Piece> {
         pieces.extend([
             Piece::Word("^"),
             Piece::Word("{"),
-            Piece::Word(power),
+            Piece::Replacement(power, index, index),
             Piece::Word("}"),
         ]);
         index = unit_end;
@@ -335,6 +338,44 @@ fn is_digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// Put an argument in reading order. Give a replacement the place of the
+/// original sign so a click on the new ink leads back to it.
+fn rewritten(mut argument: ConsumedArg, unit: bool) -> ConsumedArg {
+    let tokens = &mut argument.tokens;
+    tokens.reverse();
+    let texts = tokens
+        .iter()
+        .map(|token| token.text.as_str())
+        .collect::<Vec<_>>();
+    let pieces = if unit {
+        Some(read_unit(&texts))
+    } else {
+        read_number(&texts)
+    };
+    if let Some(pieces) = pieces {
+        *tokens = pieces
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Original(index) => tokens[index].clone(),
+                Piece::Word(text) => {
+                    let mut word = argument.start.clone();
+                    word.text = text.to_string();
+                    word.loc.start = 0;
+                    word.loc.end = 0;
+                    word
+                }
+                Piece::Replacement(text, first, last) => {
+                    let mut word = tokens[first].clone();
+                    word.text = text.to_string();
+                    word.loc.end = tokens[last].loc.end;
+                    word
+                }
+            })
+            .collect();
+    }
+    argument
+}
+
 /// `\num{…}`, `\si{…}` and `\SI{…}{…}`: a number, a unit in upright letters, or both with a thin
 /// space between them. Options in brackets are left out.
 fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
@@ -344,12 +385,12 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
             expander.consume_arg(Some(&["]"]))?;
         }
         let number = if NUMBER {
-            Some(expander.consume_arg(None)?.tokens)
+            Some(expander.consume_arg(None)?)
         } else {
             None
         };
         let unit = if UNIT {
-            Some(expander.consume_arg(None)?.tokens)
+            Some(expander.consume_arg(None)?)
         } else {
             None
         };
@@ -363,42 +404,17 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
         };
         // In the order of the page, and turned round at the end, as the parser takes them.
         let mut written = Vec::new();
-        if let Some(mut number) = number {
-            number.reverse();
-            let texts = number
-                .iter()
-                .map(|token| token.text.as_str())
-                .collect::<Vec<_>>();
+        if let Some(number) = number {
             written.push(word("{"));
-            match read_number(&texts) {
-                Some(pieces) => {
-                    for piece in pieces {
-                        match piece {
-                            Piece::Original(index) => written.push(number[index].clone()),
-                            Piece::Word(text) => written.push(word(text)),
-                        }
-                    }
-                }
-                None => written.extend(number),
-            }
+            written.extend(rewritten(number, false).tokens);
             written.push(word("}"));
         }
-        if let Some(mut unit) = unit {
+        if let Some(unit) = unit {
             if NUMBER {
                 written.push(word(r"\,"));
             }
-            unit.reverse();
-            let texts = unit
-                .iter()
-                .map(|token| token.text.as_str())
-                .collect::<Vec<_>>();
             written.extend([word(r"\mathrm"), word("{")]);
-            for piece in read_unit(&texts) {
-                match piece {
-                    Piece::Original(index) => written.push(unit[index].clone()),
-                    Piece::Word(text) => written.push(word(text)),
-                }
-            }
+            written.extend(rewritten(unit, true).tokens);
             written.push(word("}"));
         }
         written.reverse();
@@ -414,10 +430,10 @@ fn range<const UNIT: bool>() -> MacroDefinition {
             expander.pop_token();
             expander.consume_arg(Some(&["]"]))?;
         }
-        let mut first = expander.consume_arg(None)?.tokens;
-        let mut second = expander.consume_arg(None)?.tokens;
+        let first = expander.consume_arg(None)?;
+        let second = expander.consume_arg(None)?;
         let unit = if UNIT {
-            Some(expander.consume_arg(None)?.tokens)
+            Some(expander.consume_arg(None)?)
         } else {
             None
         };
@@ -430,50 +446,37 @@ fn range<const UNIT: bool>() -> MacroDefinition {
             word
         };
         let mut written = Vec::new();
-        for (index, number) in [&mut first, &mut second].into_iter().enumerate() {
+        // A click on "to" goes between the two numbers.
+        let mut between = token.clone();
+        between.loc.start = if first.end.text == "}" {
+            first.end.loc.start
+        } else {
+            first.end.loc.end
+        };
+        between.loc.end = if second.start.text == "{" {
+            second.start.loc.end
+        } else {
+            second.start.loc.start
+        };
+        for (index, number) in [first, second].into_iter().enumerate() {
             if index == 1 {
                 written.extend([
                     word(r"\text"),
                     word("{"),
                     word(" "),
-                    word("t"),
-                    word("o"),
+                    between.range(&between, "t"),
+                    between.range(&between, "o"),
                     word(" "),
                     word("}"),
                 ]);
             }
-            number.reverse();
-            let texts = number
-                .iter()
-                .map(|token| token.text.as_str())
-                .collect::<Vec<_>>();
             written.push(word("{"));
-            match read_number(&texts) {
-                Some(pieces) => {
-                    for piece in pieces {
-                        match piece {
-                            Piece::Original(at) => written.push(number[at].clone()),
-                            Piece::Word(text) => written.push(word(text)),
-                        }
-                    }
-                }
-                None => written.extend(number.iter().cloned()),
-            }
+            written.extend(rewritten(number, false).tokens);
             written.push(word("}"));
         }
-        if let Some(mut unit) = unit {
-            unit.reverse();
-            let texts = unit
-                .iter()
-                .map(|token| token.text.as_str())
-                .collect::<Vec<_>>();
+        if let Some(unit) = unit {
             written.extend([word(r"\,"), word(r"\mathrm"), word("{")]);
-            for piece in read_unit(&texts) {
-                match piece {
-                    Piece::Original(at) => written.push(unit[at].clone()),
-                    Piece::Word(text) => written.push(word(text)),
-                }
-            }
+            written.extend(rewritten(unit, true).tokens);
             written.push(word("}"));
         }
         written.reverse();
@@ -488,9 +491,9 @@ fn amount() -> MacroDefinition {
         if expander.future().text != "{" {
             return Ok(Vec::new());
         }
-        let mut first = expander.consume_arg(None)?.tokens;
+        let first = expander.consume_arg(None)?;
         let unit = if expander.future().text == "{" {
-            Some(expander.consume_arg(None)?.tokens)
+            Some(expander.consume_arg(None)?)
         } else {
             None
         };
@@ -504,41 +507,16 @@ fn amount() -> MacroDefinition {
         };
         let mut written = Vec::new();
         match unit {
-            Some(mut unit) => {
-                first.reverse();
-                let first_texts = first
-                    .iter()
-                    .map(|token| token.text.as_str())
-                    .collect::<Vec<_>>();
+            Some(unit) => {
                 written.push(word("{"));
-                match read_number(&first_texts) {
-                    Some(pieces) => {
-                        for piece in pieces {
-                            match piece {
-                                Piece::Original(index) => written.push(first[index].clone()),
-                                Piece::Word(text) => written.push(word(text)),
-                            }
-                        }
-                    }
-                    None => written.extend(first),
-                }
+                written.extend(rewritten(first, false).tokens);
                 written.extend([word("}"), word(r"\,"), word(r"\mathrm"), word("{")]);
-                unit.reverse();
-                let unit_texts = unit
-                    .iter()
-                    .map(|token| token.text.as_str())
-                    .collect::<Vec<_>>();
-                for piece in read_unit(&unit_texts) {
-                    match piece {
-                        Piece::Original(index) => written.push(unit[index].clone()),
-                        Piece::Word(text) => written.push(word(text)),
-                    }
-                }
+                written.extend(rewritten(unit, true).tokens);
                 written.push(word("}"));
             }
             None => {
                 written.extend([word(r"\left"), word(r"\{")]);
-                written.extend(first.into_iter().rev());
+                written.extend(first.tokens.into_iter().rev());
                 written.extend([word(r"\right"), word(r"\}")]);
             }
         }
