@@ -6439,6 +6439,7 @@ impl EditorElement {
                     *color,
                     Pixels::ZERO,
                     line_end_overshoot,
+                    None,
                     layout,
                     window,
                 );
@@ -6458,6 +6459,7 @@ impl EditorElement {
                         player_color.selection,
                         corner_radius,
                         corner_radius * 2.,
+                        layout.selected_block_width, // SUZURI
                         layout,
                         window,
                     );
@@ -6534,6 +6536,7 @@ impl EditorElement {
                     redaction_color.into(),
                     Pixels::ZERO,
                     line_end_overshoot,
+                    None,
                     layout,
                     window,
                 );
@@ -6578,6 +6581,7 @@ impl EditorElement {
                         *color,
                         Pixels::ZERO,
                         line_end_overshoot,
+                        None,
                         layout,
                         window,
                     );
@@ -6589,6 +6593,7 @@ impl EditorElement {
                         *color,
                         Pixels::ZERO,
                         line_end_overshoot,
+                        None,
                         layout,
                         window,
                     );
@@ -7065,6 +7070,8 @@ impl EditorElement {
         color: Hsla,
         corner_radius: Pixels,
         line_end_overshoot: Pixels,
+        // SUZURI: How far a line goes that is selected over its end, where that is not up to its text.
+        whole_line_width: Option<Pixels>,
         layout: &EditorLayout,
         window: &mut Window,
     ) {
@@ -7148,14 +7155,18 @@ impl EditorElement {
                                 // SUZURI: A block does not go to the side with the text.
                                 layout.content_origin.x + width
                             } else {
-                                Pixels::from(
+                                let text_end = Pixels::from(
                                     ScrollPixelOffset::from(
                                         layout.content_origin.x
                                             + line_layout.width
                                             + alignment_offset
                                             + line_end_overshoot,
                                     ) - layout.position_map.scroll_pixel_position.x,
-                                )
+                                );
+                                // SUZURI: One area without holes, also over empty lines.
+                                whole_line_width.map_or(text_end, |width| {
+                                    text_end.max(layout.content_origin.x + width)
+                                })
                             },
                         }
                     })

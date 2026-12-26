@@ -55,6 +55,7 @@ mod reading_slider;
 mod review_writing;
 mod row_start;
 mod sections;
+mod selected_words;
 mod sheet;
 mod slider_page;
 mod spaces;

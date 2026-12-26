@@ -3591,6 +3591,14 @@ impl Window {
         paths.map(|path| path.bounds()).collect()
     }
 
+    /// Returns whether a path of the most recently rendered frame's scene, such as a selection, is
+    /// filled at `place`. The path may not cross itself.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_inside_a_painted_path(&self, place: Point<ScaledPixels>) -> bool {
+        let paths = &self.rendered_frame.scene.paths;
+        paths.iter().any(|path| path.is_filled_at(place))
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
