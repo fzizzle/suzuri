@@ -1183,8 +1183,39 @@ impl Bench<'_> {
                     side.filter(fits)
                 })
             });
-        let main = if other_side.is_some() { main } else { all };
-        let main_side = (!main.is_empty()).then(|| self.lay(&main, is_above, window, cx));
+        let labels = if other_side.is_some() { &main } else { &all };
+        let main_side = (!labels.is_empty()).then(|| self.lay(labels, is_above, window, cx));
+
+        // Two lines of long names can run off the page even on the deeper side. Share the
+        // names that have a straight way out on either side, leaving fractions as they are.
+        let depth = if is_above { over } else { under };
+        if main_side
+            .as_ref()
+            .is_some_and(|side| side.reach + 6. * unit > depth)
+            && other.len() < all.len() / 2
+        {
+            let initial = other.len();
+            let mut across = other;
+            let mut here = Vec::new();
+            for label in main {
+                if across.len() < all.len() / 2
+                    && straight_of(self.side, &parts.labels[label], !is_above, unit).is_some()
+                {
+                    across.push(label);
+                } else {
+                    here.push(label);
+                }
+            }
+            if across.len() > initial {
+                let second = self.lay(&across, !is_above, window, cx);
+                if fits(&second) {
+                    let first = self.lay(&here, is_above, window, cx);
+                    if first.reach + 6. * unit <= depth {
+                        return vec![first, second];
+                    }
+                }
+            }
+        }
         [main_side, other_side].into_iter().flatten().collect()
     }
 

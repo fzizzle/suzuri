@@ -1146,3 +1146,75 @@ async fn a_short_line_above_the_formula_never_drops_the_only_words(cx: &mut Test
     );
     desk.look_away();
 }
+
+#[gpui::test]
+async fn many_names_use_both_sides_when_neither_alone_is_deep_enough(cx: &mut TestAppContext) {
+    let text = "# A board\n\nOne corner.\n\nA second corner.\n\nThe left side.\n\nThe right side.\n\nThe last side.\n\n$$\na+b+c+d+e+f=g+h+i+j+k+l\n$$\n";
+    let list = ('a'..='l')
+        .map(|letter| {
+            format!(
+                "{letter}  distance to the far end of this side  sub: from the corner  value: $4$ m"
+            )
+        })
+        .collect::<Vec<_>>();
+    let names = serde_json::json!({"study":1,"list":list,"rows":[]}).to_string();
+    let mut desk = Desk::open(cx, text, Some(&names)).await;
+    for width in [700., 2200.] {
+        desk.cx.simulate_resize(size(px(width), px(1200.)));
+        desk.wait(300);
+        let formula = desk.formula(0);
+        let foot = formula.bottom() + px(238.);
+        desk.cx.simulate_resize(size(px(width), foot));
+        desk.wait(300);
+        desk.look_at(0);
+        let labels = desk.named_at();
+        assert_eq!(labels.len(), 12);
+        above(&labels, formula);
+        for name in &labels {
+            assert!(
+                name.top() >= px(0.) && name.bottom() <= foot,
+                "{width} {formula:?} {foot:?}: {name:?}"
+            );
+            assert!(name.left() >= px(0.) && name.right() <= px(width));
+        }
+        desk.assert_lines_are_clear(0, "many names");
+        desk.look_away();
+    }
+}
+
+#[gpui::test]
+async fn lines_clear_the_signs_in_a_list_and_a_box(cx: &mut TestAppContext) {
+    let text = r"# Places
+
+Along one edge.
+
+1. The distances at the first corner.
+
+   $$
+   R = \sqrt{q L} + h^2
+   $$
+
+2. Along the other edge.
+
+> [!note] Two sides
+> $$
+> \begin{pmatrix} R & q \\ L & h \end{pmatrix}
+> $$
+> The points at each end of the edge are known.
+
+Done.
+";
+    let mut desk = Desk::open(cx, text, Some(BEAM_NAMES)).await;
+    for width in [700., 2200.] {
+        desk.cx.simulate_resize(size(px(width), px(1000.)));
+        desk.wait(300);
+        for formula in 0..2 {
+            desk.look_at(formula);
+            let labels = desk.named_at();
+            assert_eq!(labels.len(), 4, "{width} {formula}");
+            above(&labels, desk.formula(formula));
+            desk.assert_lines_are_clear(formula, &format!("{width} {formula}"));
+            desk.look_away();
+        }
+    }
+}
