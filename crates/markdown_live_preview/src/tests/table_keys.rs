@@ -1478,7 +1478,7 @@ async fn many_steps_back_and_on_leave_the_page_drawn(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_cell_or_property_does_not_replace_a_change_in_another_view(cx: &mut TestAppContext) {
+async fn a_cell_or_property_starts_again_with_the_words_from_another_view(cx: &mut TestAppContext) {
     let note = format!("---\ntitle: One\n---\n\n{NOTE}");
     for (cell, old) in [(true, "1"), (false, "One")] {
         for cancel in [false, true] {
@@ -1489,11 +1489,13 @@ async fn a_cell_or_property_does_not_replace_a_change_in_another_view(cx: &mut T
                 .dispatch_action(editor::actions::MoveToEndOfLine::default());
             type_text(&mut vault, "AB");
             rewrite(&mut vault, &format!("{old}AB"), "other");
+            draw(&mut vault);
             type_text(&mut vault, "CD");
             if cancel {
                 vault.cx.dispatch_action(editor::actions::Cancel);
             }
-            assert_eq!(finished_note(&mut vault), note.replace(old, "other"));
+            let expected = if cancel { "other" } else { "otherCD" };
+            assert_eq!(finished_note(&mut vault), note.replace(old, expected));
         }
     }
 }
@@ -1614,8 +1616,14 @@ async fn cell_paste_leaves_a_changed_destination_alone(cx: &mut TestAppContext) 
     drag_over_cells(&mut vault);
     act(&mut vault, Copy);
     click(&mut vault, "mdlp-cell-1-0");
-    rewrite(&mut vault, "3", "new");
-    act(&mut vault, Paste);
+    // A paste arriving in the same turn, before the field has heard of the edit.
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let start = MultiBufferOffset(NOTE.find('3').expect("cell"));
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit([(start..start + 1usize, "new")], None, cx);
+        });
+        assert!(copied_cells::paste_at_open_cell(editor, window, cx));
+    });
     assert_eq!(text(&mut vault), NOTE.replace("3", "new"));
 }
 
@@ -1743,4 +1751,26 @@ async fn cell_paste_leaves_a_changed_rectangle_alone(cx: &mut TestAppContext) {
     draw(&mut vault);
     act(&mut vault, Paste);
     assert_eq!(text(&mut vault), NOTE.replace("3", "new"));
+}
+
+#[gpui::test]
+async fn cell_paste_after_refresh_can_be_undone_and_typed_over(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    drag_over_cells(&mut vault);
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-0-0");
+    type_text(&mut vault, "x");
+    rewrite(&mut vault, "1x", "red");
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("red"));
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), NOTE.replace("1", "red"));
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), NOTE);
+    click(&mut vault, "mdlp-cell-1-0");
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), NOTE.replace("1", "red"));
+    assert_eq!(active_text(&mut vault).as_deref(), Some("red"));
+    type_text(&mut vault, "y");
+    assert_eq!(text(&mut vault), NOTE.replace("1", "redy"));
 }
