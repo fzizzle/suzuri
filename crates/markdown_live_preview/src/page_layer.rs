@@ -295,7 +295,7 @@ impl gpui::Global for NoteEditors {}
 
 pub(crate) fn remember_note_editor(editor: WeakEntity<Editor>, cx: &mut App) {
     let editors = &mut cx.default_global::<NoteEditors>().0;
-    editors.retain(|editor| editor.upgrade().is_some());
+    editors.retain(|other| other != &editor && other.upgrade().is_some());
     editors.push(editor);
 }
 

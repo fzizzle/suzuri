@@ -695,3 +695,22 @@ async fn side_by_side_opens_a_covered_copy(cx: &mut TestAppContext) {
         wait(500, cx);
     }
 }
+
+#[gpui::test]
+async fn closing_the_owner_also_frees_search(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Copper", cx).await;
+    let other = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    assert!(!asked(&desk, "walrus", cx).contains(&"Copper".to_string()));
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.pane_for(&note).expect("pane");
+        pane.update(cx, |pane, cx| {
+            pane.close_item_by_id(note.entity_id(), workspace::SaveIntent::Skip, window, cx)
+        })
+        .detach();
+    });
+    wait(900, cx);
+    assert!(shown(&other, cx).contains("walrus"));
+    let found = asked(&desk, "walrus", cx);
+    assert!(found.contains(&"Copper".to_string()), "{found:?}");
+}

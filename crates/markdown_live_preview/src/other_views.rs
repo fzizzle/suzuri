@@ -98,19 +98,27 @@ fn tell_others(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
             && addon.other_views.watching_workspace.is_none()
         {
-            addon.other_views.watching_workspace =
-                Some(
-                    cx.subscribe_in(&workspace, window, |editor, _, event, window, cx| {
-                        let id = match event {
-                            workspace::Event::ItemAdded { item } => item.item_id(),
-                            workspace::Event::ItemRemoved { item_id } => *item_id,
-                            _ => return,
-                        };
-                        if id == cx.entity_id() {
+            addon.other_views.watching_workspace = Some(cx.subscribe_in(
+                &workspace,
+                window,
+                |editor, _, event, window, cx| {
+                    match event {
+                        workspace::Event::ItemAdded { item }
+                            if item.item_id() == cx.entity_id() =>
+                        {
+                            page_layer::remember_note_editor(cx.weak_entity(), cx);
                             tell_others(editor, window, cx);
                         }
-                    }),
-                );
+                        workspace::Event::ItemRemoved { item_id } if *item_id == cx.entity_id() => {
+                            // A closed tab may live on in the history. It no longer
+                            // has a say in which words the line can find.
+                            page_layer::forget_note_editor(&cx.weak_entity(), cx);
+                            forget(&cx.weak_entity(), cx);
+                        }
+                        _ => {}
+                    }
+                },
+            ));
         }
         if workspace.read(cx).pane_for(&cx.entity()).is_none() {
             forget(&this, cx);
