@@ -1756,51 +1756,54 @@ impl ExamLayer {
                 self.action(|editor, _, cx| mark_different(editor, cx)),
             ));
         }
-        if !more && !exam.is_lost && exam.next_closes() {
+        let line = if !more && !exam.is_lost && exam.next_closes() {
             let close = if short {
                 format!("{space} or {escape} closes.")
             } else {
                 format!("{space} or {escape} returns to the note.")
             };
-            return line.child(hint_words("exam-close", close, cx, self.action(go_on)));
-        }
-        if !more && !exam.is_lost {
-            let on = if exam.stage == Stage::Over || exam.line == Some(Line::WasLast) {
-                format!("{space} for answers.")
-            } else if exam.is_held_back && exam.question().is_some_and(|it| !it.answer.is_empty()) {
-                format!("{space} for the answer.")
-            } else if exam.shows_answer() {
-                format!("{space} for the next answer.")
-            } else if exam.line.is_some() {
-                format!("{space} goes on.")
-            } else if short {
-                format!("Click or {space} to go on.")
-            } else {
-                format!("Click or press {space} to go on.")
-            };
-            line = line.child(hint_words("exam-on", on, cx, self.action(go_on)));
-        }
-        let close = if !running {
-            format!("{escape} closes.")
-        } else if exam.line == Some(Line::AsksToEnd) {
-            if short {
-                format!("{escape} again to end.")
-            } else {
-                format!("{escape} again ends the exam.")
-            }
-        } else if short {
-            format!("{escape} ends it.")
+            line.child(hint_words("exam-close", close, cx, self.action(go_on)))
         } else {
-            format!("{escape} ends the exam.")
+            if !more && !exam.is_lost {
+                let on = if exam.stage == Stage::Over || exam.line == Some(Line::WasLast) {
+                    format!("{space} for answers.")
+                } else if exam.is_held_back
+                    && exam.question().is_some_and(|it| !it.answer.is_empty())
+                {
+                    format!("{space} for the answer.")
+                } else if exam.shows_answer() {
+                    format!("{space} for the next answer.")
+                } else if exam.line.is_some() {
+                    format!("{space} goes on.")
+                } else if short {
+                    format!("Click or {space} to go on.")
+                } else {
+                    format!("Click or press {space} to go on.")
+                };
+                line = line.child(hint_words("exam-on", on, cx, self.action(go_on)));
+            }
+            let close = if !running {
+                format!("{escape} closes.")
+            } else if exam.line == Some(Line::AsksToEnd) {
+                if short {
+                    format!("{escape} again to end.")
+                } else {
+                    format!("{escape} again ends the exam.")
+                }
+            } else if short {
+                format!("{escape} ends it.")
+            } else {
+                format!("{escape} ends the exam.")
+            };
+            line.child(hint_words(
+                "exam-close",
+                close,
+                cx,
+                self.action(|editor, window, cx| {
+                    dismiss(editor, window, cx);
+                }),
+            ))
         };
-        let line = line.child(hint_words(
-            "exam-close",
-            close,
-            cx,
-            self.action(|editor, window, cx| {
-                dismiss(editor, window, cx);
-            }),
-        ));
         let is_whole_solution =
             exam.has_answer_on_page() && exam.question().is_some_and(|it| it.is_whole_solution);
         v_flex()
