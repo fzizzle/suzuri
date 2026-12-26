@@ -4,16 +4,19 @@ use editor::{
     Editor, SelectionEffects,
     actions::{
         Backspace, Backtab, Cancel, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine,
-        MoveToEndOfLine, MoveToNextWordEnd, MoveToPreviousWordStart, Newline, SelectLeft,
+        MoveToEndOfLine, MoveToNextWordEnd, MoveToPreviousWordStart, Newline, Paste, SelectLeft,
         SelectRight, SelectToBeginningOfLine, SelectToEndOfLine, SelectToNextWordEnd,
         SelectToPreviousWordStart, Tab,
     },
     display_map::ToDisplayPoint as _,
     movement,
 };
-use gpui::{Action, Context, Subscription, Window};
+use gpui::{Action, Context, EntityInputHandler as _, Subscription, Window};
+use markdown_writing::{NextRow, Offer};
 use math_render::RowKind;
-use multi_buffer::{MultiBufferOffset, MultiBufferRow, ToOffset as _, ToPoint as _};
+use multi_buffer::{
+    MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+};
 use text::{Point, SelectionGoal};
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -73,6 +76,7 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
             go_along_rows(editor, false, window, cx)
         }),
         on::<Newline>(editor, cx, start_next_row),
+        on::<Paste>(editor, cx, paste_over_carried),
         on::<Backspace>(editor, cx, delete_back),
         on::<Delete>(editor, cx, delete_onward),
         on::<Cancel>(editor, cx, |editor, window, cx| {
@@ -458,16 +462,22 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
         return false;
     };
     let is_unwritten = formula.unwritten_row(&snapshot) == Some(formula.open);
-    let Some(row) = formula.rows.get(formula.open) else {
+    let is_behind_break = is_behind_row_break(editor, formula, &snapshot);
+    let from = formula.open - usize::from(is_behind_break);
+    let Some(row) = formula.rows.get(from) else {
         return false;
     };
     // Nothing can be carried on from a row that is empty or does not read.
-    let Some(drawing) = row
-        .certain_drawing()
-        .filter(|_| !is_unwritten && !row.text.trim().is_empty())
+    let Some((drawing, _)) = formula
+        .drawing_of(from)
+        .filter(|(drawing, _)| drawing.is_certain && !is_unwritten && !row.text.trim().is_empty())
     else {
         return true;
     };
+    // Its row break was typed as the last thing in the formula.
+    let is_last_row = is_behind_break
+        && from + 2 == formula.rows.len()
+        && formula.rows[formula.open].text.trim().is_empty();
     let text = row.text.trim_end();
     let relation = drawing.relation().map(|(sign, _)| sign);
     let after = |sign: usize| {
@@ -495,7 +505,7 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
         (_, None, None) => (format!("&= {text}"), "&= ".len()),
     };
 
-    let start = formula.offset_in_note(formula.open, 0, &snapshot);
+    let start = formula.offset_in_note(from, 0, &snapshot);
     let line = snapshot.offset_to_point(MultiBufferOffset(start)).row;
     let prefix = snapshot
         .text_for_range(
@@ -520,6 +530,10 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
             format!("{before}{carried}"),
             before.len(),
         )
+    } else if is_last_row {
+        let before = format!("\n{prefix}");
+        let end = row.cell.end.to_offset(&snapshot).0 + row.line_break.len();
+        (end..end, format!("{before}{carried}"), before.len())
     } else {
         let before = format!("\n{prefix}");
         let end = row.cell.end.to_offset(&snapshot).0 + row.line_break.len();
@@ -529,6 +543,17 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     let inserted_at = replaced.start;
     let replaced = MultiBufferOffset(replaced.start)..MultiBufferOffset(replaced.end);
     let replaced_text = snapshot.text_for_range(replaced.clone()).collect();
+    let environment = match formula.kind {
+        RowKind::Single => "aligned".to_string(),
+        RowKind::Aligned | RowKind::Gathered => {
+            let source: String = snapshot.text_for_range(formula.source.clone()).collect();
+            source
+                .split_once("\\begin{")
+                .and_then(|(_, rest)| rest.split_once('}'))
+                .map(|(name, _)| name.to_string())
+                .unwrap_or_default()
+        }
+    };
 
     // Undo takes the row away in a step of its own, and not what was typed before it along.
     editor.finalize_last_transaction(cx);
@@ -547,11 +572,18 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     editor.suspend_auto_surround();
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let Some(note) = editor.buffer().read(cx).as_singleton() else {
+    let offer = Offer {
+        start: inserted_at,
+        written: inserted,
+        replaced: replaced_text,
+        signs: carried_at..carried_at + written_over,
+        end: carried_at + carried.len(),
+        environment,
+        transaction,
+    };
+    let Some(next_row) = NextRow::new(offer, editor, cx) else {
         return true;
     };
-    let version = note.read(cx).version();
-    let from = inserted_at + carried_at;
     let Some(formula) = editor
         .addon_mut::<LivePreviewAddon>()
         .and_then(|addon| addon.open_row.open_mut())
@@ -560,23 +592,100 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     };
     formula.motion.get_mut().scrolls_to_cursor = true;
     formula.carried = Some(Carried {
-        range: snapshot.anchor_after(MultiBufferOffset(inserted_at))
-            ..snapshot.anchor_before(MultiBufferOffset(inserted_at + inserted.len())),
-        written: inserted,
-        replaced: replaced_text,
-        version,
-        text_start: snapshot.anchor_before(MultiBufferOffset(from)),
+        next_row,
+        text_start: snapshot.anchor_before(MultiBufferOffset(inserted_at + carried_at)),
+        signs: carried[..written_over].to_string(),
         text: carried,
-        transaction,
         scroll,
     });
     true
 }
 
+/// Whether the cursor stands behind the `\\` of the row above, at the end of its line. To a
+/// formula that is in the next row already, and to a person still at the end of this one.
+fn is_behind_row_break(
+    editor: &Editor,
+    formula: &OpenFormula,
+    snapshot: &MultiBufferSnapshot,
+) -> bool {
+    let Some(above) = formula
+        .open
+        .checked_sub(1)
+        .and_then(|above| formula.rows.get(above))
+    else {
+        return false;
+    };
+    let selection = editor.selections.newest_anchor();
+    let cursor = selection.head().to_offset(snapshot);
+    if selection.tail().to_offset(snapshot) != cursor {
+        return false;
+    }
+    let line_break_end = above.cell.end.to_offset(snapshot).0 + above.line_break.len();
+    let point = snapshot.offset_to_point(cursor);
+    let line_end = Point::new(point.row, snapshot.line_len(MultiBufferRow(point.row)));
+    MultiBufferOffset(line_break_end) <= cursor
+        && snapshot
+            .text_for_range(MultiBufferOffset(line_break_end)..cursor)
+            .chain(snapshot.text_for_range(point..line_end))
+            .all(|text| {
+                text.chars()
+                    .all(|character| matches!(character, ' ' | '\t'))
+            })
+}
+
+/// Lets what Enter wrote give way to `typed`, if that has to stand in its place.
+fn write_over_carried(
+    editor: &mut Editor,
+    typed: &str,
+    write: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>),
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(formula) = open(editor) else {
+        return false;
+    };
+    let Some((row, carried)) = formula.rows.get(formula.open).zip(formula.carried.as_ref()) else {
+        return false;
+    };
+    let note_offset = |offset| formula.offset_in_note(formula.open, offset, &snapshot);
+    let (start, end) = (note_offset(0), note_offset(row.text.len()));
+    if !(start..=end).contains(&carried.next_row.own_start(&snapshot)) {
+        return false;
+    }
+    let selected =
+        note_offset(formula.tail.min(formula.head))..note_offset(formula.tail.max(formula.head));
+    let next_row = carried.next_row.clone();
+    next_row.make_way(typed, selected, end, write, editor, window, cx)
+}
+
+fn paste_over_carried(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
+    if open(editor).is_none_or(|formula| formula.carried.is_none()) {
+        return false;
+    }
+    let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        return false;
+    };
+    let write = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+        editor.paste(&Paste, window, cx)
+    };
+    write_over_carried(editor, &text, write, window, cx)
+}
+
 fn first_ampersand(text: &str) -> Option<usize> {
-    text.match_indices('&')
-        .map(|(index, _)| index)
-        .find(|index| !is_escaped(text, *index))
+    let mut depth = 0usize;
+    for (index, sign) in text.char_indices() {
+        if !matches!(sign, '{' | '}' | '&') || is_escaped(text, index) {
+            continue;
+        }
+        match sign {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether an odd number of backslashes is before `index`.
@@ -598,7 +707,10 @@ fn delete_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         editor.backspace(&Backspace, window, cx);
         return true;
     }
-    let is_nearly_empty = matches!(row.text.trim(), "" | "=" | "&=" | "&");
+    // A relation alone can be the reader's work.
+    let is_nearly_empty = row.text.is_empty()
+        || (formula.unwritten_row(&snapshot) == Some(formula.open)
+            && matches!(row.text.trim(), "" | "=" | "&=" | "&"));
     if is_nearly_empty && head == row.text.len() {
         // The row goes with the row break before it.
         let above = formula
@@ -685,8 +797,20 @@ pub(crate) fn type_in_row(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
+    let Some(typed) = text else {
+        return false;
+    };
+    let write = |editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>| {
+        editor.handle_input(typed, window, cx)
+    };
+    if write_over_carried(editor, typed, write, window, cx) {
+        return true;
+    }
+    if editor.marked_text_range(window, cx).is_some() {
+        return false;
+    }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let Some((formula, typed)) = open(editor).zip(text) else {
+    let Some(formula) = open(editor) else {
         return false;
     };
     let Some(row) = formula.rows.get(formula.open) else {

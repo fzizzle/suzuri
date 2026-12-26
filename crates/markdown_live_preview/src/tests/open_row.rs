@@ -684,7 +684,9 @@ async fn test_only_what_enter_wrote_is_taken_back(cx: &mut TestAppContext) {
                 settle(&mut cx);
                 assert!(now(&mut cx).is_none(), "{case}");
                 let expected = match meanwhile {
-                    Nothing | TheSame => before,
+                    Nothing => before,
+                    // Another program replaced the letters, even though they read the same.
+                    TheSame => changed,
                     // It is in the row above, which Enter wrote only for a single formula.
                     AWordInTheFormula if formula == DERIVATION => {
                         before.replacen(behind, &format!("9 {behind}"), 1)
@@ -1208,4 +1210,414 @@ async fn test_a_held_space_does_not_tear_a_formula_apart(cx: &mut TestAppContext
     go_behind("top", 0, &mut cx);
     hold_space(5, &mut cx);
     assert!(text(&mut cx).starts_with("top       \n"));
+}
+
+/// Types `text` key by key, with Enter at the end of every line.
+fn write_lines(text: &str, cx: &mut EditorTestContext) {
+    for character in text.chars() {
+        if character == '\n' {
+            act(Newline, cx);
+        } else {
+            write(&character.to_string(), cx);
+        }
+    }
+}
+
+/// The keys of somebody who knows how a formula is written, from an empty note on.
+#[gpui::test]
+async fn test_a_formula_typed_with_all_its_signs(cx: &mut TestAppContext) {
+    cx.update(markdown_writing::init);
+    let mut cx = open("ˇ", cx).await;
+    for typed in [
+        "$$\n\\begin{aligned}\na &= 1 \\\\\nb &= 2\n\\end{aligned}\n$$\n",
+        "$$\\begin{aligned}\na &= 1 \\\\\nb &= 2 \\\\\nc &= 3\n\\end{aligned}$$\n",
+        "$$\n\\begin{gathered}\na = 1 \\\\\nb = 2\n\\end{gathered}\n$$\n",
+        "$$\n\\begin{cases}\n1 & x = 0 \\\\\n2 & x = 1\n\\end{cases}\n$$\n",
+    ] {
+        cx.set_state("ˇ");
+        settle(&mut cx);
+        write_lines(typed, &mut cx);
+        settle(&mut cx);
+        assert_eq!(text(&mut cx), typed);
+    }
+}
+
+#[gpui::test]
+async fn test_what_enter_wrote_gives_way(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let in_aligned = |rows: &str| format!("\n\\begin{{aligned}}\n{rows}\n\\end{{aligned}}\n");
+    let in_gathered = |rows: &str| format!("\n\\begin{{gathered}}\n{rows}\n\\end{{gathered}}\n");
+    for (before, behind, typed, after) in [
+        // A row of one's own in the place of the one that is offered.
+        ("a &= 1", "1", "\nb &= 2", "a &= 1 \\\\\nb &= 2"),
+        ("a &= 1", "1", "\n&= 2", "a &= 1 \\\\\n&= 2"),
+        ("a &= 1", "1", "\n= 2", "a &= 1 \\\\\n&= 2"),
+        ("a &= 1", "1", "\n\\approx 2", "a &= 1 \\\\\n&\\approx 2"),
+        ("a &\\approx 1", "1", "\n= 2", "a &\\approx 1 \\\\\n&= 2"),
+        // Between two rows, where a row break stands behind it.
+        (
+            "a &= 1 \\\\\nc &= 3",
+            "1",
+            "\nb &= 2",
+            "a &= 1 \\\\\nb &= 2 \\\\\nc &= 3",
+        ),
+        (
+            "a &= 1 \\\\\nc &= 3",
+            "1",
+            "\nb &= 2 \\\\",
+            "a &= 1 \\\\\nb &= 2 \\\\\nc &= 3",
+        ),
+        (
+            "a &= 1 \\\\\nd &= 4",
+            "1",
+            "\nb &= 2 \\\\\nc &= 3",
+            "a &= 1 \\\\\nb &= 2 \\\\\nc &= 3 \\\\\nd &= 4",
+        ),
+        // With the row breaks typed too.
+        (
+            "a &= 1",
+            "1",
+            " \\\\\nb &= 2 \\\\\nc &= 3",
+            "a &= 1 \\\\\nb &= 2 \\\\\nc &= 3",
+        ),
+        // The end takes the place of the one that is there.
+        ("a &= 1", "1", "\n\\end{aligned}", "a &= 1"),
+        ("a &= 1", "1", " \\\\\n\\end{aligned}", "a &= 1 \\\\"),
+        (
+            "a &= 1",
+            "1",
+            "\nb &= 2\n\\end{aligned}",
+            "a &= 1 \\\\\nb &= 2",
+        ),
+    ] {
+        cx.set_state(&note(&in_aligned(before)));
+        settle(&mut cx);
+        go_behind(behind, 0, &mut cx);
+        assert!(now(&mut cx).is_some(), "{before}");
+        write_lines(typed, &mut cx);
+        settle(&mut cx);
+        assert_eq!(
+            text(&mut cx),
+            note(&in_aligned(after)).replace('ˇ', ""),
+            "{before} + {typed}"
+        );
+    }
+    for (before, behind, typed, after) in [
+        ("a = 1", "1", "\n2", "a = 1 \\\\\n= 2"),
+        ("a = 1", "1", "\nP(x = 1)", "a = 1 \\\\\n= P(x = 1)"),
+        ("a = 1", "1", "\nb = 2", "a = 1 \\\\\nb = 2"),
+        ("a = 1", "1", "\n\\end{gathered}", "a = 1"),
+    ] {
+        cx.set_state(&note(&in_gathered(before)));
+        settle(&mut cx);
+        go_behind(behind, 0, &mut cx);
+        write_lines(typed, &mut cx);
+        settle(&mut cx);
+        assert_eq!(
+            text(&mut cx),
+            note(&in_gathered(after)).replace('ˇ', ""),
+            "{before} + {typed}"
+        );
+    }
+
+    // The derivation that Enter made of one formula has an end already.
+    cx.set_state(&note("Q = m c"));
+    settle(&mut cx);
+    go_behind("m c", 0, &mut cx);
+    write_lines("\nR &= 2\n\\end{aligned}", &mut cx);
+    settle(&mut cx);
+    assert_eq!(
+        text(&mut cx),
+        note("\\begin{aligned}\nQ &= m c \\\\\nR &= 2\n\\end{aligned}").replace('ˇ', "")
+    );
+}
+
+#[gpui::test]
+async fn test_pasted_rows_take_the_place_of_what_enter_wrote(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for (pasted, row) in [
+        ("6", "  &= 6"),
+        ("b &= 6", "  b &= 6"),
+        ("&= 6 \\\\\nc &= 7", "  &= 6 \\\\\n  c &= 7"),
+        ("b &= 6 \\\\\nc &= 7", "  b &= 6 \\\\\n  c &= 7"),
+        // Nothing gives way to this one.
+        ("6 \\\\\nc &= 7", "  &= 6 \\\\\n  c &= 7"),
+    ] {
+        for (behind, above) in [("c - 5", "c - 5 \\\\\n"), ("c H", "2 c H \\\\\n")] {
+            cx.set_state(&note(DERIVATION));
+            settle(&mut cx);
+            let before = text(&mut cx);
+            go_behind(behind, 0, &mut cx);
+            act(Newline, &mut cx);
+            let entered = text(&mut cx);
+            assert_ne!(entered, before);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted.to_string()));
+            act(Paste, &mut cx);
+            let is_last = behind == "c - 5";
+            let expected = format!("{above}{row}{}", if is_last { "\n" } else { " \\\\\n" });
+            let written = text(&mut cx);
+            assert!(written.contains(&expected), "{expected}: {written}");
+            act(Undo, &mut cx);
+            // The editor puts a second line under the first in a step of its own, as with all that
+            // is pasted.
+            if pasted.contains('\n') {
+                act(Undo, &mut cx);
+            }
+            assert_eq!(text(&mut cx), entered, "one step");
+            act(Undo, &mut cx);
+            assert_eq!(text(&mut cx), before, "and the one before it");
+        }
+    }
+}
+
+#[gpui::test]
+async fn test_an_emptied_row_goes_away_with_the_cursor(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    let before = text(&mut cx);
+    for behind in ["c - 5", "c H"] {
+        go_behind(behind, 0, &mut cx);
+        act(Newline, &mut cx);
+        act(Backspace, &mut cx);
+        assert_eq!(now(&mut cx).expect("it is open").text.trim_end(), "&=");
+        act(Cancel, &mut cx);
+        settle(&mut cx);
+        assert_eq!(text(&mut cx), before, "{behind}");
+    }
+}
+
+#[gpui::test]
+async fn leaving_a_drawn_row_typed_as_offered_keeps_it(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for formula in ["\n\\begin{aligned}\na &= 1\n\\end{aligned}\n", "a = 1"] {
+        cx.set_state(&note(formula));
+        settle(&mut cx);
+        go_behind("1", 0, &mut cx);
+        assert!(now(&mut cx).is_some());
+        act(Newline, &mut cx);
+        write("1", &mut cx);
+        let written = text(&mut cx);
+        act(Cancel, &mut cx);
+        settle(&mut cx);
+        assert_eq!(text(&mut cx), written);
+    }
+}
+
+#[gpui::test]
+async fn a_drawn_row_keeps_its_label_and_its_text(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for row in [
+        r"\text{a & b} &= 1",
+        r"x &= 1 \tag{I}",
+        r"x &= 1 \label{eq:x}",
+    ] {
+        let formula = format!("\n\\begin{{aligned}}\n{row}\n\\end{{aligned}}\n");
+        cx.set_state(&note(&formula));
+        settle(&mut cx);
+        go_behind(row, 0, &mut cx);
+        let original = text(&mut cx);
+        act(Newline, &mut cx);
+        let offered = text(&mut cx);
+        if offered.contains("\n&") {
+            assert_eq!(offered, original.replace(row, &format!("{row} \\\\\n&= 1")));
+        }
+        act(Undo, &mut cx);
+        assert_eq!(text(&mut cx), original);
+    }
+}
+
+#[gpui::test]
+async fn composed_input_in_a_drawn_row_replaces_the_marked_text(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for (marked, committed) in [("e", "é"), ("´", "é"), ("x", "&= 4")] {
+        cx.set_state(&note(DERIVATION));
+        settle(&mut cx);
+        go_behind("c - 5", 0, &mut cx);
+        act(Newline, &mut cx);
+        let offered = text(&mut cx);
+        cx.update_editor(|editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, marked, None, window, cx)
+        });
+        draw(&mut cx);
+        cx.update_editor(|editor, window, cx| {
+            editor.replace_text_in_range(None, committed, window, cx)
+        });
+        draw(&mut cx);
+        let committed_text = text(&mut cx);
+        let expected = committed.strip_prefix("&= ").unwrap_or(committed);
+        assert!(
+            committed_text.contains(&format!("\n  &= {expected}\n\\end")),
+            "{committed_text}"
+        );
+        assert!(
+            !committed_text.contains(&format!("{marked}{committed}")),
+            "{committed_text}"
+        );
+        act(Undo, &mut cx);
+        assert_eq!(text(&mut cx), offered);
+        act(Redo, &mut cx);
+        assert_eq!(text(&mut cx), committed_text);
+    }
+}
+
+/// Check the bytes at each step, including the first undo after walking away.
+#[gpui::test]
+async fn row_steps_round_trip_at_a_fixed_seed(cx: &mut TestAppContext) {
+    use rand::SeedableRng as _;
+    let mut random = StdRng::seed_from_u64(0x5eed_741);
+    cx.update(markdown_writing::init);
+    let mut cx = open("ˇ", cx).await;
+    for drawn in [false, true] {
+        turn(drawn, &mut cx);
+        for environment in [
+            "aligned", "align", "align*", "split", "gathered", "cases", "matrix", "",
+        ] {
+            let formula = match environment {
+                "" => "a = 1".to_string(),
+                "cases" | "matrix" => {
+                    format!("\n\\begin{{{environment}}}\na & 1\n\\end{{{environment}}}\n")
+                }
+                "gathered" => "\n\\begin{gathered}\na = 1\n\\end{gathered}\n".to_string(),
+                _ => format!("\n\\begin{{{environment}}}\na &= 1\n\\end{{{environment}}}\n"),
+            };
+            let source = note(&formula);
+            cx.set_state(&source);
+            settle(&mut cx);
+            go_behind("1", 0, &mut cx);
+            let original = source.replace('ˇ', "");
+            for _ in 0..6 {
+                match random.random_range(0..4) {
+                    0 => act(MoveRight, &mut cx),
+                    1 => act(MoveLeft, &mut cx),
+                    2 => act(MoveUp, &mut cx),
+                    _ => act(MoveDown, &mut cx),
+                }
+                assert_eq!(text(&mut cx).as_bytes(), original.as_bytes());
+            }
+            go_behind("1", 0, &mut cx);
+            let mut steps = vec![original];
+            act(Newline, &mut cx);
+            let entered = text(&mut cx);
+            if entered != steps[0] {
+                steps.push(entered);
+            }
+            for _ in 0..8 {
+                let letters = ["é", "a", "3", "β", "7", "k"];
+                let letter = letters[random.random_range(0..letters.len())];
+                match random.random_range(0..6) {
+                    0 => act(MoveLeft, &mut cx),
+                    1 => act(MoveRight, &mut cx),
+                    2 => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(letter.into()));
+                        act(Paste, &mut cx);
+                    }
+                    3 if steps.len() > 3 => act(Backspace, &mut cx),
+                    _ => write(letter, &mut cx),
+                }
+                let after = text(&mut cx);
+                if steps.last() != Some(&after) {
+                    steps.push(after);
+                }
+            }
+            cx.update_editor(|editor, _, cx| {
+                let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+                editor
+                    .project()
+                    .unwrap()
+                    .update(cx, |project, cx| project.save_buffer(buffer, cx))
+            })
+            .await
+            .unwrap();
+            go_to(0, &mut cx);
+            settle(&mut cx);
+            assert_eq!(
+                text(&mut cx),
+                *steps.last().unwrap(),
+                "{environment} when leaving"
+            );
+            for expected in steps.iter().rev().skip(1) {
+                act(Undo, &mut cx);
+                assert_eq!(
+                    &text(&mut cx),
+                    expected,
+                    "{environment}, drawn={drawn}, undo, {steps:?}"
+                );
+            }
+            for expected in steps.iter().skip(1) {
+                act(Redo, &mut cx);
+                assert_eq!(
+                    &text(&mut cx),
+                    expected,
+                    "{environment}, drawn={drawn}, redo, {steps:?}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn backspace_after_an_authored_relation_only_removes_one_sign(cx: &mut TestAppContext) {
+    let source = note("\n\\begin{aligned}\nx &= 1 \\\\\n&=\n\\end{aligned}\n");
+    let mut cx = open(&source, cx).await;
+    go_behind("&=", 1, &mut cx);
+    let before = text(&mut cx);
+    assert!(now(&mut cx).is_some());
+    act(Backspace, &mut cx);
+    assert_eq!(text(&mut cx), before.replace("\n&=\n", "\n&\n"));
+    act(Undo, &mut cx);
+    assert_eq!(text(&mut cx), before);
+}
+
+#[gpui::test]
+async fn several_cursors_keep_both_edits_in_a_formula(cx: &mut TestAppContext) {
+    cx.update(markdown_writing::init);
+    let mut cx = open("ˇ", cx).await;
+    for drawn in [true, false] {
+        turn(drawn, &mut cx);
+        let source = "$$\n\\begin{aligned}\nx &= 1ˇ \\\\\ny &= 2ˇ\n\\end{aligned}\n$$";
+        for paste in [true, false] {
+            cx.set_state(source);
+            settle(&mut cx);
+            if paste {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("é".into()));
+                act(Paste, &mut cx);
+            } else {
+                write("é", &mut cx);
+            }
+            assert_eq!(text(&mut cx), source.replace('ˇ', "é"));
+            act(Undo, &mut cx);
+            assert_eq!(text(&mut cx), source.replace('ˇ', ""));
+            act(Redo, &mut cx);
+            assert_eq!(text(&mut cx), source.replace('ˇ', "é"));
+        }
+    }
+}
+
+#[gpui::test]
+async fn closing_a_drawn_row_keeps_what_was_appended_to_the_offer(cx: &mut TestAppContext) {
+    let source = note(DERIVATION);
+    let mut cx = open(&source, cx).await;
+    go_behind("c - 5", 0, &mut cx);
+    act(Newline, &mut cx);
+    let offered = text(&mut cx);
+    act(MoveRight, &mut cx);
+    let mut steps = vec![offered.clone()];
+    let mut appended = String::new();
+    for letter in " + 2".chars() {
+        write(&letter.to_string(), &mut cx);
+        appended.push(letter);
+        let written = offered.replace("c - 5\n", &format!("c - 5{appended}\n"));
+        assert_eq!(text(&mut cx), written);
+        steps.push(written);
+    }
+    act(Cancel, &mut cx);
+    settle(&mut cx);
+    assert_eq!(text(&mut cx), *steps.last().unwrap());
+    for expected in steps.iter().rev().skip(1) {
+        act(Undo, &mut cx);
+        assert_eq!(&text(&mut cx), expected);
+    }
+    for expected in steps.iter().skip(1) {
+        act(Redo, &mut cx);
+        assert_eq!(&text(&mut cx), expected);
+    }
 }

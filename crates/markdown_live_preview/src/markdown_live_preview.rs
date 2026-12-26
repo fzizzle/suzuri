@@ -8207,6 +8207,32 @@ fn apply_table_structural_change(
     });
 }
 
+/// Adds a row or a column, and puts the cursor in its first cell.
+fn add_and_edit(
+    weak_editor: &WeakEntity<Editor>,
+    table_range: &Range<Anchor>,
+    change: TableStructuralChange,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let new_cell = weak_editor
+        .update(cx, |editor, cx| {
+            apply_table_structural_change(editor, table_range, change, cx);
+            let (_, structure) = fresh_table_at(editor, table_range, cx)?;
+            let cell = match change {
+                TableStructuralChange::AddRow => structure.rows.last()?.first(),
+                TableStructuralChange::AddColumn => structure.header.last(),
+                _ => None,
+            };
+            cell.cloned()
+        })
+        .log_err()
+        .flatten();
+    if let Some(cell) = new_cell {
+        start_cell_edit(weak_editor.clone(), cell, None, window, cx);
+    }
+}
+
 /// The editable table widget: rendered grid, click-to-edit cells, and
 /// add-row/add-column affordances.
 #[allow(clippy::too_many_arguments)]
@@ -9871,6 +9897,7 @@ fn render_table_block(
                                     // Add column to the right.
                                     div()
                                         .id("mdlp-add-column")
+                                        .debug_selector(|| "mdlp-add-column".into())
                                         .flex_grow(1.)
                                         .flex()
                                         .items_center()
@@ -9882,18 +9909,17 @@ fn render_table_block(
                                         .hover(|this| this.opacity(1.))
                                         .child("+")
                                         .tooltip(ui::Tooltip::text("Add column to the right"))
-                                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                             cx.stop_propagation();
-                                            add_column_editor
-                                                .update(cx, |editor, cx| {
-                                                    apply_table_structural_change(
-                                                        editor,
-                                                        &add_column_range,
-                                                        TableStructuralChange::AddColumn,
-                                                        cx,
-                                                    );
-                                                })
-                                                .log_err();
+                                            // Else the note takes the keys from the new cell.
+                                            window.prevent_default();
+                                            add_and_edit(
+                                                &add_column_editor,
+                                                &add_column_range,
+                                                TableStructuralChange::AddColumn,
+                                                window,
+                                                cx,
+                                            );
                                         }),
                                 ),
                         )
@@ -9904,6 +9930,7 @@ fn render_table_block(
                     // Add row below.
                     div()
                         .id("mdlp-add-row")
+                        .debug_selector(|| "mdlp-add-row".into())
                         .h(TABLE_STRIP_HEIGHT)
                         .flex()
                         .items_center()
@@ -9915,18 +9942,17 @@ fn render_table_block(
                         .hover(|this| this.opacity(1.))
                         .child("+")
                         .tooltip(ui::Tooltip::text("Add row below"))
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             cx.stop_propagation();
-                            add_row_editor
-                                .update(cx, |editor, cx| {
-                                    apply_table_structural_change(
-                                        editor,
-                                        &add_row_range,
-                                        TableStructuralChange::AddRow,
-                                        cx,
-                                    );
-                                })
-                                .log_err();
+                            // Else the note takes the keys from the new cell.
+                            window.prevent_default();
+                            add_and_edit(
+                                &add_row_editor,
+                                &add_row_range,
+                                TableStructuralChange::AddRow,
+                                window,
+                                cx,
+                            );
                         }),
                 )
             });
