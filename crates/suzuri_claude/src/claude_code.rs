@@ -503,13 +503,16 @@ fn empty_folder(parent: Option<PathBuf>, home: &Path) -> Result<Folder> {
             .and_then(|()| std::fs::read_dir(&path))
             .map(|mut entries| entries.next().is_none());
         match is_empty {
-            Ok(true) => {
+            Ok(true)
+                if !path.is_symlink()
+                    && path.canonicalize().is_ok_and(|real| !holds_name(&real)) =>
+            {
                 return Ok(Folder {
                     path,
                     _temporary: None,
                 });
             }
-            Ok(false) => log::warn!("the folder for Claude Code is not empty"),
+            Ok(_) => log::warn!("the folder for Claude Code cannot be used"),
             Err(error) => log::warn!("no folder for Claude Code: {error}"),
         }
     }
@@ -1933,6 +1936,19 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_working_folder_cannot_be_a_link_into_a_personal_folder() {
+        let temp = tempfile::tempdir().expect("a temporary folder");
+        let home = temp.path().join("somebody");
+        let other = home.join("empty");
+        std::fs::create_dir_all(&other).expect("a folder");
+        let link = temp.path().join("suzuri-voice");
+        std::os::unix::fs::symlink(&other, &link).expect("a link");
+        let folder = empty_folder(Some(temp.path().to_path_buf()), &home).expect("a folder");
+        let real = folder.path.canonicalize().expect("a real folder");
+        assert!(!real.starts_with(home));
+    }
     #[test]
     fn the_folder_is_empty_and_has_no_name() {
         let parent = tempfile::tempdir().expect("a temporary folder");
