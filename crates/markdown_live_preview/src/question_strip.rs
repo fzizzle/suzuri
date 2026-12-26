@@ -6,7 +6,7 @@ use std::{borrow::Cow, ops::RangeInclusive};
 
 use editor::{
     Bias, DisplayPoint, SelectionEffects, TextOverlayContext,
-    display_map::{DisplayRow, DisplaySnapshot},
+    display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
     scroll::Autoscroll,
 };
 use gpui::{ClickEvent, px};
@@ -464,9 +464,8 @@ fn strip_at(
 
     let snapshot = editor.display_snapshot(cx);
     let buffer = snapshot.buffer_snapshot();
-    // A turn leaves room above the first line for the strip and the page
-    // margin. Follow the part occupying the middle of the page. A free
-    // scroll still changes the question when a heading reaches the top.
+    // A turned page already knows its first line. The margin above
+    // it can still map to the end of the previous section.
     let y = snapshot.visual_y_for_row(top_row);
     let page = context.and_then(|context| {
         reading::turned_page(
@@ -476,18 +475,13 @@ fn strip_at(
             f64::from(context.text_bounds.size.height / context.line_height),
         )
     });
-    let first = page.as_ref().map_or(y, |page| page.start);
-    let through = page.map_or(y + ROWS_TO_NEXT, |page| (page.start + page.end) / 2.);
-    let top_row = if first == y {
-        top_row
+    let first = page.as_ref().map_or(y, |(_, page)| page.start);
+    let mut top = if let Some((line, _)) = &page {
+        line.to_point(buffer)
     } else {
-        snapshot.row_for_visual_y(first)
+        let row = DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row());
+        snapshot.display_point_to_point(DisplayPoint::new(row, 0), Bias::Left)
     };
-    let top = DisplayPoint::new(
-        DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row()),
-        0,
-    );
-    let mut top = snapshot.display_point_to_point(top, Bias::Left);
     let addon = editor.addon::<LivePreviewAddon>()?;
     let strip = &addon.question_strip;
     // The display map gives only the first line of a box. The drawn
@@ -516,11 +510,16 @@ fn strip_at(
         |question: &&Question| top.row > clipped(question.source.end, buffer).to_point(buffer).row;
     let offset = top.to_offset(buffer).0;
     let question = question_at(&strip.questions, offset).filter(has_gone)?;
-    // The strip lies over the first row of the page, so the heading of what comes next has reached
-    // the top once it is right under that row. A little below that, the page is about it already.
-    let under_strip = written_under_strip(&snapshot, top_row);
-    let question = match under_strip
-        .max(near_the_top(&snapshot, top_row, through))
+    let next = if let Some((line, page)) = page {
+        after_short_tail(&snapshot, line, page, question.scope_end)
+    } else {
+        written_under_strip(&snapshot, top_row).max(near_the_top(
+            &snapshot,
+            top_row,
+            y + ROWS_TO_NEXT,
+        ))
+    };
+    let question = match next
         // Below the last line the map points at the end of the buffer,
         // outside every question. There is no new work there.
         .filter(|next| *next > offset && *next < buffer.len().0)
@@ -542,6 +541,35 @@ fn strip_at(
         None => question,
     };
     Some(Strip::PinnedQuestion(question.clone()))
+}
+
+/// Keep even a short section that starts here. Only pass over its last
+/// one or two lines when the next heading is in the top third.
+pub(super) fn after_short_tail(
+    snapshot: &DisplaySnapshot,
+    line: Anchor,
+    page: Range<f64>,
+    next: usize,
+) -> Option<usize> {
+    let buffer = snapshot.buffer_snapshot();
+    let heading = clipped(next, buffer);
+    if buffer.chars_at(heading).next() != Some('#')
+        || buffer.chars_at(line.to_offset(buffer)).next() == Some('#')
+    {
+        return None;
+    }
+    let start = line.to_display_point(snapshot).row();
+    let end = heading.to_point(buffer).to_display_point(snapshot).row();
+    let y = snapshot.visual_y_for_row(f64::from(end.0)) + f64::from(snapshot.row_space(end).above);
+    if start >= end || y > page.start + (page.end - page.start) / 3. + ROW_TOLERANCE {
+        return None;
+    }
+    let mut written = (start.0..end.0).filter(|&row| {
+        let point =
+            snapshot.display_point_to_point(DisplayPoint::new(DisplayRow(row), 0), Bias::Left);
+        !buffer.is_line_blank(MultiBufferRow(point.row))
+    });
+    written.nth(2).is_none().then_some(next)
 }
 
 /// Where the first line with something on it starts, from the row under a strip of one row down.

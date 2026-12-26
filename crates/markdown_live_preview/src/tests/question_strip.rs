@@ -1845,3 +1845,99 @@ async fn a_check_after_the_result_does_not_put_every_part_in_the_strip(cx: &mut 
     }
     panic!("did not see the result");
 }
+#[gpui::test]
+async fn the_strip_follows_the_first_work_on_each_page_in_both_directions(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{active, frames, line_of, press, read, switch};
+    let mut note = String::from("# Test\n\n## Problem statement\n\n");
+    let counts = [22, 7, 28, 12, 21, 17];
+    let mut lines = Vec::new();
+    for i in 1..=counts.len() {
+        note += &format!("{i}. Find the load at point {i}.\n");
+    }
+    note += "\n## Solution\n";
+    for (index, count) in counts.into_iter().enumerate() {
+        let part = index + 1;
+        note += &format!("\n### {part}. Point {part}\n\n");
+        for step in 1..=count {
+            let line = format!("Measurement {part}-{step}.");
+            note += &format!("{line}\n");
+            lines.push((part, line));
+        }
+    }
+    let mut vault = read(cx, &[("Test.md", &note)], "Test.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(630.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    let editor = active(&mut vault);
+    let mut seen = Vec::new();
+    let mut shared = 0;
+    for key in ["pagedown", "pageup"] {
+        for _ in 0..15 {
+            let before = super::writing_pages::scrolled(&mut vault);
+            press(&mut vault, key);
+            let after = super::writing_pages::scrolled(&mut vault);
+            if (after - before).abs() < 0.05 || after < 0.05 {
+                break;
+            }
+            let page = vault
+                .cx
+                .read(|cx| crate::page::page_in_sight(&editor, cx))
+                .expect("page");
+            let visible = lines
+                .iter()
+                .filter(|(_, name)| {
+                    let at = line_of(&mut vault, name);
+                    at.start >= f32::from(page.top()) - 1.
+                        && at.end <= f32::from(page.bottom()) + 1.
+                })
+                .map(|(part, _)| *part)
+                .collect::<Vec<_>>();
+            let text = question_on_page(&mut vault);
+            if let Some(&first) = visible.first()
+                && visible.iter().take_while(|&&part| part == first).count() >= 3
+            {
+                if visible.last() != Some(&first) {
+                    shared += 1;
+                }
+                seen.push((key, first, text));
+            }
+        }
+    }
+    for key in ["pagedown", "pageup"] {
+        assert!(seen.iter().any(|&(direction, _, _)| direction == key));
+    }
+    assert!(
+        shared >= 2,
+        "two questions share a page on the way down and back"
+    );
+    for (key, part, text) in &seen {
+        assert_eq!(
+            text.as_deref(),
+            Some(format!("{part}. Find the load at point {part}.").as_str()),
+            "{key} {seen:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn only_a_short_tail_can_give_way_to_a_heading_in_the_top_third(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("## 1. First\nFirst step\nAnother step\nResult\n\n## 2. Next\nˇWork");
+    draw_frame(&mut cx);
+    cx.update_editor(|editor, _, cx| {
+        let next = editor.text(cx).find("## 2.").expect("heading");
+        let map = editor.display_snapshot(cx);
+        let buffer = map.buffer_snapshot();
+        let ahead = |line, height| {
+            let at = buffer.anchor_before(Point::new(line, 0));
+            let y = map.visual_y_for_row(f64::from(at.to_display_point(&map).row().0));
+            crate::question_strip::after_short_tail(&map, at, y..y + height, next)
+        };
+        assert_eq!(ahead(1, 30.), None);
+        assert_eq!(ahead(2, 30.), Some(next));
+        assert_eq!(ahead(2, 6.), None);
+    });
+}
