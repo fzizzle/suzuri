@@ -142,3 +142,88 @@ async fn test_a_note_that_is_not_saved_yet_is_found(cx: &mut TestAppContext) {
     ask(&desk, "loose thought", cx);
     assert_eq!(desk.found(cx), ["new: loose thought"]);
 }
+
+#[gpui::test]
+async fn test_a_look_on_a_chosen_row_lasts_while_enter_is_held(cx: &mut TestAppContext) {
+    use markdown_live_preview::{LayerOwner, has_page_layer};
+
+    let (desk, cx) = Desk::with(cx, suzuri_study::init).await;
+    add(&desk, VESSELS, DERIVATION, cx).await;
+    let note = open_at(&desk, VESSELS, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(500, cx);
+    choose_text(&note, "b &= 2", cx);
+
+    let looking = |cx: &mut VisualTestContext| {
+        note.read_with(cx, |note, _| has_page_layer(note, LayerOwner::Study))
+    };
+    assert!(!looking(cx));
+    ask(&desk, "a look", cx);
+    press("enter", cx);
+    wait(400, cx);
+    assert!(desk.line(cx).is_none());
+    assert!(looking(cx));
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+    });
+    wait(500, cx);
+    assert!(!looking(cx));
+    assert!(chosen_text(&note, cx).is_some_and(|text| text.contains("b &= 2")));
+}
+
+#[gpui::test]
+async fn test_each_word_of_the_help_comes_first_when_typed(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    // A note that has the words, as the one a student begins with does.
+    add(
+        &desk,
+        path!("/course/Start here.md"),
+        "# Start here\n\nHold Space for a look. Then ask what is this.\n",
+        cx,
+    )
+    .await;
+    let kiln = desk.open_note(cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(600, cx);
+    ask(&desk, "?", cx);
+    let line = desk.line(cx).expect("the line is open");
+    let words = line.read_with(cx, |line, _| {
+        let items = line.rows.iter().filter_map(|row| match &row.target {
+            Target::Help(item) => Some(item.clone()),
+            _ => None,
+        });
+        items.collect::<Vec<_>>()
+    });
+    close(cx);
+    assert!(words.len() > 15, "{}", words.len());
+
+    assert!(words.iter().any(|item| item.word == "a look"));
+    for item in words {
+        // These two show a list, which is tried elsewhere.
+        if item.word == "contents" || item.word == "recent" {
+            continue;
+        }
+        ask(&desk, item.word, cx);
+        let line = desk.line(cx).expect("the line is open");
+        let foot = desk.foot(cx);
+        match item.entry {
+            help::Entry::Wish(wish) => line.read_with(cx, |line, _| {
+                let shown = line.wish.as_ref();
+                let shown = shown.unwrap_or_else(|| panic!("{}: no wish, {foot:?}", item.word));
+                assert!(std::ptr::eq(shown.wish, wish), "{}: {foot:?}", item.word);
+                if item.why_not.is_some() {
+                    assert_eq!(shown.nothing, item.why_not, "{}", item.word);
+                }
+            }),
+            help::Entry::Hint(_) => {
+                assert!(foot.contains("chosen row"), "{}: {foot:?}", item.word);
+                press("enter", cx);
+                wait(1000, cx);
+                assert_eq!(active(&desk, cx), kiln, "{}", item.word);
+                assert!(desk.line(cx).is_none());
+                continue;
+            }
+        }
+        close(cx);
+    }
+}

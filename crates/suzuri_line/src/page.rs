@@ -78,6 +78,10 @@ impl OpenPage {
         })
     }
 
+    pub fn has_choice(&self) -> bool {
+        self.chosen.is_some()
+    }
+
     pub fn forget_choice(&mut self) {
         self.chosen = None;
     }

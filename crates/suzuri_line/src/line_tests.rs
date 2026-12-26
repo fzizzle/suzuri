@@ -459,7 +459,11 @@ async fn test_a_wish_is_offered_only_where_it_can_be_granted(cx: &mut TestAppCon
         wait(400, cx);
         let line = desk.line(cx).expect("the line is open");
         assert_eq!(
-            line.read_with(cx, |line, _| line.wish.is_some()),
+            line.read_with(cx, |line, _| {
+                line.wish
+                    .as_ref()
+                    .is_some_and(|shown| shown.nothing.is_none())
+            }),
             is_there,
             "{typed}"
         );

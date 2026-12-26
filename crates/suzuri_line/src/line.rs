@@ -381,7 +381,11 @@ impl TheLine {
         );
         let Some(read) = read else {
             self.take_back(window, cx);
-            self.wish = None;
+            self.wish = help::exact_wish(&typed, cx).map(|wish| ShownWish {
+                wish,
+                rest: String::new(),
+                nothing: help::why_not_wish(wish, note.as_ref(), window, cx),
+            });
             return;
         };
         if let Some(shown) = &mut self.wish
@@ -839,6 +843,19 @@ impl TheLine {
 
     /// Goes where Enter leads, which is not to a new note that waits for Down.
     fn enter(&mut self, index: usize, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
+        // A click has no key to let go of. Only Enter can stand in for holding Space.
+        if let Some(Target::Help(item)) = self.rows.get(index).map(|row| &row.target)
+            && matches!(item.entry, help::Entry::Hint(hint) if hint.action == "study::LookAtRow")
+            && item.why_not.is_none()
+            && let Some(page) = self.page.as_ref().filter(|page| page.has_choice())
+        {
+            let note = page.note.clone();
+            self.end(window, cx);
+            window.defer(cx, move |window, cx| {
+                suzuri_study::hold_row(&note, window, cx);
+            });
+            return;
+        }
         if !(self.new_note_waits && self.is_new_note(index)) {
             self.go(index, opens, window, cx);
         }
@@ -1102,6 +1119,19 @@ impl TheLine {
     }
 
     fn do_item(&mut self, item: help::Item, window: &mut Window, cx: &mut Context<Self>) {
+        if let help::Entry::Hint(hint) = item.entry {
+            if item.why_not.is_none()
+                && hint.action == "asked::AskHere"
+                && self.page.as_ref().is_some_and(|page| page.has_choice())
+                && let Ok(action) = cx.build_action(hint.action, None)
+            {
+                self.end(window, cx);
+                window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+            } else {
+                self.leave(window, cx);
+            }
+            return;
+        }
         if item.why_not.is_some() {
             cx.notify();
             return;
@@ -1918,7 +1948,24 @@ impl TheLine {
             }
             let has_more = self.first + self.fitting < self.rows.len();
             return Some(match item.entry {
-                help::Entry::Hint(_) => words("Close this, click a row, then press the key."),
+                help::Entry::Hint(hint) => {
+                    if hint.action == "study::LookAtRow"
+                        && self.page.as_ref().is_some_and(|page| page.has_choice())
+                    {
+                        return Some(with_keys(
+                            "Hold **Enter** to see how the chosen row came about.",
+                        ));
+                    }
+                    let how = if hint.action == "study::LookAtRow" {
+                        "Hold"
+                    } else {
+                        "Press"
+                    };
+                    match &item.key {
+                        Some(key) => with_keys(&format!("{how} **{key}** on the chosen row.")),
+                        None => words("This works on a chosen row."),
+                    }
+                }
                 help::Entry::Wish(_) if has_more => {
                     with_keys("**Enter** does it. **↓** shows the rest.")
                 }
