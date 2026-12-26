@@ -2,7 +2,7 @@
 //! statement of the problem, the parts around it, and then the nearest others for as
 //! long as there is room.
 //!
-//! Properties, comments, pictures, code, paths and what is covered stay here.
+//! Properties, comments, pictures, blocks of code, paths and what is covered stay here.
 
 use std::{collections::VecDeque, ops::Range};
 
@@ -337,7 +337,8 @@ fn omissions(
             is_open = false;
         }
         if starts_line && let Some(length) = length_of_code(rest) {
-            changes.push((at..at + length, String::new()));
+            // The words before it announce something.
+            changes.push((at..at + length, "[code]\n".into()));
             at += length;
             continue;
         }
@@ -366,7 +367,9 @@ fn omissions(
                     at += run;
                     continue;
                 };
-                (end, String::new())
+                omit_addresses(text, at..at + end, &mut changes);
+                at += end;
+                continue;
             }
             '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
             // A dollar formula broken across lines may have no entry in the
@@ -426,6 +429,18 @@ fn omissions(
     }
     changes.sort_by_key(|(range, _)| range.start);
     changes
+}
+
+/// Of code in a sentence only the paths stay here: `len(xs)` is what the sentence is about.
+fn omit_addresses(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
+    let mut at = range.start;
+    while let Some(ch) = text[at..range.end].chars().next() {
+        let length = length_of_address(&text[at..range.end]).filter(|_| begins_word(text, at));
+        if let Some(length) = length {
+            changes.push((at..at + length, String::new()));
+        }
+        at += length.unwrap_or(ch.len_utf8());
+    }
 }
 
 /// Brackets and backticks mean something else in maths. A percent sign
@@ -661,7 +676,7 @@ fn begins_word(text: &str, at: usize) -> bool {
         return !before.ends_with(char::is_alphanumeric);
     }
     let before = before.trim_end_matches(['*', '_', '~']);
-    !before.ends_with(|c: char| c.is_alphanumeric() || ")]}$`".contains(c))
+    !before.ends_with(|c: char| c.is_alphanumeric() || ")]}$".contains(c))
 }
 
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,

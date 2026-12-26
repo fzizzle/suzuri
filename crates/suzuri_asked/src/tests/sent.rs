@@ -549,3 +549,20 @@ fn a_path_of_code_and_an_address_without_its_scheme_stay_here() {
     let context = asked(line, "x$", &[]).context;
     assert_eq!(context, "See ,  and  for $x$.");
 }
+
+#[test]
+fn code_in_a_sentence_is_sent_without_its_paths() {
+    let line = "The function `len(xs)` counts, `x % 2 == 0` tests, `a[1](x)` calls and \
+                `/srv/secret/a.py`, `cd ~/secret`, `open(\"/srv/secret/b\")` and \
+                `secret/b.py` run, with $x$.";
+    let note = format!("{line}\n\nAs in:\n\n```python\nsecret = 1\n```\n\nThat is all.");
+    let context = asked(&note, "x$", &[]).context;
+    for wanted in [
+        "`len(xs)` counts, `x % 2 == 0` tests, `a[1](x)` calls",
+        // It is said that something is left out here.
+        "As in:\n\n[code]\n\nThat is all.",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    assert!(!context.contains("secret"), "{context}");
+}
