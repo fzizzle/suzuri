@@ -503,13 +503,54 @@ fn render_drawing(
     let fitted = fit(&bytes, &page, renderer);
     let result = renderer
         .render_single_frame(&fitted.svg, 1.0)
-        .map(|image| (image, fitted.ground))
+        .map(|image| {
+            let image = if fitted.ground == Ground::Page && page.is_dark() {
+                keep_edge_ink(&image).map(Arc::new).unwrap_or(image)
+            } else {
+                image
+            };
+            (image, fitted.ground)
+        })
         .map_err(ImageCacheError::from);
 
     RenderOutcome {
         bytes: Some(bytes),
         result,
     }
+}
+
+// The screen filters straight BGRA before blending. Half a light line and
+// half transparent black would halve the ink as well as its coverage.
+// Carry the ink one pixel past its edge, keeping that pixel transparent.
+fn keep_edge_ink(image: &RenderImage) -> Option<RenderImage> {
+    let source = image.as_bytes(0)?;
+    let stride = usize::try_from(i32::from(image.size(0).width)).ok()? * 4;
+    let mut pixels = source.to_vec();
+    for (index, ink) in source.chunks_exact(4).enumerate() {
+        if ink[3] == 0 {
+            continue;
+        }
+        let at = index * 4;
+        let x = at % stride;
+        let mut extend = |next: usize| {
+            if source[next + 3] == 0 {
+                pixels[next..next + 3].copy_from_slice(&ink[..3]);
+            }
+        };
+        if x > 0 {
+            extend(at - 4);
+        }
+        if x + 4 < stride {
+            extend(at + 4);
+        }
+        if at >= stride {
+            extend(at - stride);
+        }
+        if at + stride < source.len() {
+            extend(at + stride);
+        }
+    }
+    image.with_pixels(pixels)
 }
 
 fn read_local_svg(path: &Path, max_bytes: u64) -> Result<Vec<u8>, ImageCacheError> {
@@ -579,6 +620,56 @@ mod tests {
             ink: rgb(0x1b1b2b).into(),
             strength: 1.0,
             is_print: false,
+        }
+    }
+
+    #[test]
+    fn thin_rules_keep_their_ink_when_the_page_is_dark() {
+        let renderer = SvgRenderer::new(Arc::new(assets::Assets));
+        let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40">
+            <path stroke="#898999" fill="none" stroke-width="1" d="M5 10H40 M50 4V36"/>
+            <text x="5" y="28" fill="#898999">12</text>
+        </svg>"##;
+        let sample = |page: PageColors, x: usize, y: usize| {
+            let (image, ground) = render_drawing(
+                Path::new("rule.svg"),
+                Some(Arc::from(&drawing[..])),
+                page,
+                &renderer,
+            )
+            .result
+            .expect("drawing");
+            assert_eq!(ground, Ground::Page);
+            let pixels = image.as_bytes(0).expect("frame");
+            let width = i32::from(image.size(0).width) as usize;
+            assert_eq!(width, 120);
+            // The screen samples halfway between the rows and columns
+            // of the double-size image before blending it over the page.
+            let mut bgra = [0.; 4];
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    let at = 4 * ((2 * y + dy) * width + 2 * x + dx);
+                    for i in 0..4 {
+                        bgra[i] += f32::from(pixels[at + i]) / 4.;
+                    }
+                }
+            }
+            let [b, g, r, a] = bgra;
+            assert!(
+                (a - 127.5).abs() < 1.,
+                "the line still covers half the pixel"
+            );
+            let ink = crate::color::rgb_to_hsla(r as u8, g as u8, b as u8);
+            let seen = crate::color::blend_over(ink, a / 255., page.ground);
+            crate::contrast(seen, page.ground)
+        };
+        for (x, y) in [(25, 9), (50, 20)] {
+            let dark = sample(dark_page(0x1c1d28), x, y);
+            let light = sample(light_page(0xeeeff8), x, y);
+            assert!(
+                dark >= 2. && dark >= 0.85 * light,
+                "dark {dark}, light {light}"
+            );
         }
     }
 
