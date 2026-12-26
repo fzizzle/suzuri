@@ -32,7 +32,7 @@ use crate::{
     draw::{Drawn, StepTexts},
     fit::Fit,
     motion::{Tween, UNSEEN},
-    needs::{NeedKey, needs},
+    needs::{NeedKey, needs_for},
     steps::{Exercise, Figure, exercises},
 };
 
@@ -175,7 +175,7 @@ pub(crate) fn open(
         }
     });
     let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
-    let mut exercises = exercises(&text);
+    let exercises = exercises(&text);
     // Of a note that is being written, the step with the cursor is the one at work.
     let from_writing = !is_reading(note.read(cx));
     let at_cursor = if from_writing {
@@ -198,8 +198,17 @@ pub(crate) fn open(
         }
     }
     markdown_live_preview::prepare_for_study(note, window, cx);
-    let exercise = exercises.swap_remove(index);
-    let stand = cx.new(|cx| Stand::new(note, text, exercise, step, from_writing, window, cx));
+    let stand = cx.new(|cx| {
+        Stand::new(
+            note,
+            text,
+            exercises,
+            (index, step),
+            from_writing,
+            window,
+            cx,
+        )
+    });
     let focus = stand.read(cx).focus.clone();
     note.update(cx, |editor, cx| {
         let layer = Rc::new(StandLayer(stand.clone()));
@@ -306,12 +315,13 @@ impl Stand {
     fn new(
         note: &Entity<Editor>,
         text: String,
-        exercise: Exercise,
-        step: usize,
+        exercises: Vec<Exercise>,
+        (index, step): (usize, usize),
         from_writing: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let exercise = exercises[index].clone();
         let now = cx.background_executor().now();
         let focus = cx.focus_handle();
         let editor_focus = note.focus_handle(cx);
@@ -350,7 +360,7 @@ impl Stand {
             Self::on_page(note, &exercise, step, window, cx)
         };
         let mut tasks = vec![Self::keep_screen_on(cx)];
-        tasks.extend(Self::read_second_file(note, text, cx));
+        tasks.extend(Self::read_second_file(note, text, exercises, index, cx));
         tasks.extend(Self::find_pictures(note, &exercise, cx));
         let entry = Place {
             step,
@@ -453,6 +463,8 @@ impl Stand {
     fn read_second_file(
         note: &Entity<Editor>,
         text: String,
+        exercises: Vec<Exercise>,
+        index: usize,
         cx: &mut Context<Self>,
     ) -> Option<Task<()>> {
         let editor = note.read(cx);
@@ -469,9 +481,13 @@ impl Stand {
                 return;
             };
             let pictures = pictures.await;
+            let needs = cx
+                .background_spawn(async move {
+                    needs_for(&text, &file, &exercises[index], &exercises, &pictures)
+                })
+                .await;
             stand
                 .update(cx, |stand, cx| {
-                    let needs = needs(&text, &file, &stand.exercise, &pictures);
                     for (texts, needs) in stand.texts.iter_mut().zip(needs) {
                         texts.set_needs(needs, |file| picture_source(&note, file, cx));
                     }

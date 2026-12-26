@@ -3,6 +3,8 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+use crate::steps::exercises;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -21,7 +23,7 @@ use crate::{
         tells,
     },
     statements::{Left, signs, starts_with_a_sign},
-    steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises},
+    steps::{Block, Exercise, Piece, PieceKind, Step, blocks},
 };
 
 /// More than this is another page to read. What is left is only named.
@@ -106,20 +108,31 @@ pub fn book_links(file: &str) -> Vec<String> {
 
 /// What each step of the exercise needs. `pictures` are those that the book keeps at a place of
 /// [`book_links`].
+#[cfg(test)]
 pub fn needs(
     note: &str,
     file: &str,
     exercise: &Exercise,
     pictures: &HashMap<String, PathBuf>,
 ) -> Vec<Vec<Need>> {
+    needs_for(note, file, exercise, &exercises(note), pictures)
+}
+
+/// Reuse the steps already found when opening the stand.
+pub(crate) fn needs_for(
+    note: &str,
+    file: &str,
+    exercise: &Exercise,
+    exercises: &[Exercise],
+    pictures: &HashMap<String, PathBuf>,
+) -> Vec<Vec<Need>> {
     let study = read(note, file);
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     let beside = read_beside(file);
     let blocks = blocks(note);
-    let exercises = exercises(note);
     let steps = exercises.iter().flat_map(|exercise| &exercise.steps);
     let all_steps = steps.cloned().collect::<Vec<_>>();
-    let facts = Facts::new(note, &blocks, &exercises, &all_steps);
+    let facts = Facts::new(note, &blocks, exercises, &all_steps);
     let answers = Answers::new(&all_steps, exercise);
     let places = answers.first..answers.first + exercise.steps.len();
     (0..exercise.steps.len())

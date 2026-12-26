@@ -204,19 +204,21 @@ pub(crate) fn tells(markdown: &str, results: &[Found]) -> bool {
 }
 
 pub(crate) fn formula_tells(latex: &str, results: &[Found]) -> bool {
-    results.iter().any(|result| says(latex, result))
-}
-
-/// Whether the formula says this very thing.
-pub(crate) fn says(latex: &str, result: &Found) -> bool {
+    if results.is_empty() {
+        return false;
+    }
+    // Parse the formula just once, however many steps follow it.
     statements(latex).iter().any(|statement| {
-        let Some((left, values)) = statement.sides.split_first() else {
+        let [left, values @ ..] = statement.sides.as_slice() else {
             return false;
         };
-        values
-            .iter()
-            .any(|value| is_same_value(value, &result.value))
-            && Left::new(left).is(&result.left)
+        let left = Left::new(left);
+        results.iter().any(|result| {
+            left.is(&result.left)
+                && values
+                    .iter()
+                    .any(|value| is_same_value(value, &result.value))
+        })
     })
 }
 

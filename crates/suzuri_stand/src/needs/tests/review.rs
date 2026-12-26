@@ -273,3 +273,34 @@ fn a_starting_condition_is_no_general_value() {
         assert!(rows[0].is_empty(), "{condition}: {rows:?}");
     }
 }
+#[test]
+fn a_multiline_formula_keeps_the_given_values_without_a_heading() {
+    let note = "Given $a=31$ m and $b=19$ m.\n\n**Step 1: Add.**\n\n$$\nc = a +\n b\n = 50\n$$";
+    let rows = side(note);
+    assert!(rows[0].contains("31") && rows[0].contains("19"), "{rows:?}");
+}
+
+#[test]
+fn lookup_in_three_thousand_lines() {
+    for count in [1, 20] {
+        let mut note = String::from("## Question\n\n");
+        for i in 0..(3000 - 2 - count * 6) / 2 {
+            note.push_str(&format!("For this row $a_{{{i}}} = {i}$.\n\n"));
+        }
+        for i in 1..=count {
+            note.push_str(&format!(
+                "### Step {i}: Double\n\n$$\nb_{{{i}}} = 2 a_{{{i}}}\n$$\n\n"
+            ));
+        }
+        assert_eq!(note.lines().count(), 3000);
+        let ex = exercises(&note);
+        let now = std::time::Instant::now();
+        let rows = needs_for(&note, "", &ex[0], &ex, &Default::default());
+        eprintln!(
+            "LOOKUP {} lines {count} steps {:?}",
+            note.lines().count(),
+            now.elapsed()
+        );
+        assert_eq!(rows.len(), count);
+    }
+}
