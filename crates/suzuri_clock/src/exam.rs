@@ -1036,6 +1036,16 @@ fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     if exam(editor).is_some() {
         return;
     }
+    // A view in the history can still hear a new exam on this path.
+    if editor
+        .workspace()
+        .is_some_and(|workspace| workspace.read(cx).pane_for(&cx.entity()).is_none())
+    {
+        if let Some(exams) = editor.addon_mut::<Exams>() {
+            exams.following = None;
+        }
+        return;
+    }
     let here = window.window_handle();
     let owner = owner_beside(editor, cx, |exam| exam.window == here).and_then(|owner| {
         let has_ended = exam(owner.read(cx))?.has_ended.clone();

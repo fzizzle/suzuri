@@ -3226,3 +3226,16 @@ async fn a_column_keeps_its_own_exam_when_another_window_has_started_one(cx: &mu
     tap("escape", there);
     assert!(!takes_exam(&separate, there));
 }
+
+#[gpui::test]
+async fn a_closed_follower_cannot_take_back_the_exam(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.close(second.clone(), cx);
+    assert!(takes_exam(&first, cx) && !page(&first, cx).contains("namely"));
+    desk.close(first, cx);
+    let reopened = desk.open("note.md", cx).await;
+    assert!(takes_exam(&reopened, cx) && !takes_exam(&second, cx));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(page(&reopened, cx).contains("namely"));
+}
