@@ -19,7 +19,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     AnExam, SetClock,
-    exam::{FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
+    exam::{ABOVE, FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
     paint::{THREAD, WORDS, even_lines},
     prompt::PROMPT,
     questions::{ExamQuestion, find},
@@ -927,6 +927,89 @@ async fn test_a_click_in_a_callout_leaves_the_keys_to_the_exam(cx: &mut TestAppC
     // The answers have come, with that of the first question inside its callout.
     tap("space", cx);
     assert_ne!(page(&note, cx), shown);
+}
+
+/// The first question of a statement begins with that. The others would look the same on a small
+/// window, so they begin with what they ask.
+#[gpui::test]
+async fn test_a_question_is_seen_that_does_not_fit_below_its_statement(cx: &mut TestAppContext) {
+    let given = (0..14)
+        .map(|index| format!("The bench is long, and given {index} says how long.\n\n"))
+        .collect::<String>();
+    let list = LIST.replace("A ball leaves the ground at an angle.\n\n", &given);
+    let text = list.replace(
+        "| Property | Value |\n| --- | --- |\n| Speed | 12 |\n\n",
+        "",
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let line = |words: &str, cx: &mut VisualTestContext| {
+        let offset = text.find(words).expect("in the note");
+        note.update_in(cx, |note, window, cx| {
+            let map = note.display_snapshot(cx);
+            let place = map
+                .buffer_snapshot()
+                .anchor_after(multi_buffer::MultiBufferOffset(offset));
+            let y = note.window_y_of_text(place, &map, window, cx);
+            y.expect("it is drawn")
+        })
+    };
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..8 {
+            draw(cx);
+        }
+    };
+    for height in [400., 411., 422.] {
+        cx.simulate_resize(size(px(500.), px(height)));
+        begin(cx);
+        settle(cx);
+        let top = note.read_with(cx, |note, _| note.last_bounds().expect("drawn").top());
+        assert!(
+            line("given 0", cx).start >= top,
+            "it begins with the statement"
+        );
+        assert!(is_drawn(MORE, cx) && !is_drawn(ABOVE, cx));
+        for asks in ["Compute how far", "Which angle"] {
+            tap("down", cx);
+            settle(cx);
+            let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
+            let asked = line(asks, cx);
+            assert!(
+                asked.start >= top && asked.end <= foot.top() + px(1.),
+                "{asks} at {asked:?} between {top:?} and {foot:?}"
+            );
+            assert!(is_drawn(ABOVE, cx) && !is_drawn(MORE, cx));
+            assert!(
+                line("given 13", cx).start >= top,
+                "the end of the statement"
+            );
+            for index in 0..14 {
+                let given = line(&format!("given {index} "), cx);
+                assert!(
+                    given.start >= top - px(1.) || given.end <= top + px(1.),
+                    "{given:?} is cut at {top:?}"
+                );
+            }
+            for _ in 0..8 {
+                cx.dispatch_action(editor::actions::MovePageUp::default());
+                wait(Duration::from_secs(1), cx);
+                settle(cx);
+            }
+            assert!(line("given 0", cx).start >= top, "back to the statement");
+        }
+        tap("escape", cx);
+        tap("escape", cx);
+        settle(cx);
+    }
+
+    // Where all of it fits it stays as it is.
+    cx.simulate_resize(size(px(1000.), px(1400.)));
+    begin(cx);
+    tap("down", cx);
+    settle(cx);
+    let first = line("given 0", cx);
+    let top = note.read_with(cx, |note, _| note.last_bounds().expect("drawn").top());
+    assert!(first.start >= top && !is_drawn(ABOVE, cx));
 }
 
 #[gpui::test]
