@@ -364,3 +364,10 @@ fn outgoing_comments_which_cross_markup_stay_here() {
         assert!(!message(&sent).contains("secret"), "{sent:?}");
     }
 }
+
+#[test]
+fn outgoing_attributes_with_angle_brackets_stay_here() {
+    let line = "See <a title=\"a > secret\" href=\"private\">table</a>.";
+    let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}

@@ -545,7 +545,16 @@ fn length_of_tag(rest: &str) -> Option<usize> {
     if !name[end..].starts_with(|c: char| c.is_whitespace() || matches!(c, '>' | '/' | ':')) {
         return None;
     }
-    let length = tag.find('>')? + 1;
+    let mut quote = None;
+    let length = tag.char_indices().find_map(|(at, ch)| {
+        match quote {
+            Some(mark) if mark == ch => quote = None,
+            None if matches!(ch, '"' | '\'') => quote = Some(ch),
+            None if ch == '>' => return Some(at + 1),
+            _ => {}
+        }
+        None
+    })?;
     // "x <y and z> 2" compares.
     let has_words = name[end..length - 1 - (tag.len() - name.len())].contains(char::is_whitespace);
     if has_words && !tag[..length].contains(['=', '/']) {
