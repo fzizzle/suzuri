@@ -520,6 +520,8 @@ pub(crate) struct NoteStudy {
     pub(crate) card_at: Option<Bounds<Pixels>>,
     #[cfg(test)]
     pub(crate) lit_words: Vec<Bounds<Pixels>>,
+    #[cfg(test)]
+    pub(crate) lit_formulas: Vec<Bounds<Pixels>>,
     /// Where the reasons of a struck row were last put.
     #[cfg(test)]
     pub(crate) reasons_at: Vec<Bounds<Pixels>>,
@@ -1159,6 +1161,8 @@ impl NoteStudy {
             card_at: None,
             #[cfg(test)]
             lit_words: Vec::new(),
+            #[cfg(test)]
+            lit_formulas: Vec::new(),
             #[cfg(test)]
             reasons_at: Vec::new(),
             #[cfg(test)]
@@ -1909,6 +1913,7 @@ impl NoteStudy {
             self.reason_at = None;
             self.card_at = None;
             self.lit_words.clear();
+            self.lit_formulas.clear();
             self.reasons_at.clear();
             self.carried_at = None;
         }
@@ -2086,9 +2091,13 @@ impl NoteStudy {
             left: still_dimmed,
         });
 
-        let beside = look.naming.as_ref().map_or_else(Vec::new, |_| {
-            reason::beside(&editor, &layout, to, scale, cx)
-        });
+        let mut beside = reason::beside(&editor, &layout, to, scale, cx);
+        let above_beside = from.filter(|from| from.formula != to.formula);
+        beside.extend(
+            above_beside
+                .into_iter()
+                .flat_map(|from| reason::beside(&editor, &layout, from, scale, cx)),
+        );
 
         let naming_since = look
             .naming
@@ -2122,11 +2131,6 @@ impl NoteStudy {
             .iter()
             .flat_map(|words| words.holes(words_lit, scale))
             .chain(clear)
-            .chain(reason::clear_beside(
-                &beside,
-                on_screen(to.bounds),
-                still_dimmed.max(1. - turned),
-            ))
             .collect::<Vec<_>>();
 
         let mut strokes = paint::dim(
@@ -2139,6 +2143,7 @@ impl NoteStudy {
             scale,
             page_paper,
             &holes,
+            &reason::even(&beside, before, &look.bands),
         );
         if let Some(former) = &look.former {
             let left =
@@ -2207,6 +2212,8 @@ impl NoteStudy {
         let (mut covers, mut named_row, mut named) = (Vec::new(), Vec::new(), Vec::new());
         let mut labels = Vec::new();
         let mut label_places = Vec::new();
+        // A reason that has to go for the names is not lit over them.
+        let mut words_left = 1.;
         if let (Some(naming), Some(since)) = (&mut look.naming, naming_since) {
             let texts = words.values().flat_map(Words::texts).collect::<Vec<_>>();
             let names_for = NamesFor {
@@ -2239,7 +2246,10 @@ impl NoteStudy {
                         },
                         |entry| part_ids.contains_key(&entry),
                     );
-                    let rows = pieces::rows_of(target).map(on_screen).collect::<Vec<_>>();
+                    let edge = text.left() + column.left + column.width;
+                    let rows = pieces::rows_of(target, &boxes, edge);
+                    let rows = rows.map(|(row, number)| (on_screen(row), number.map(on_screen)));
+                    let rows = rows.collect::<Vec<_>>();
                     Laid::new(
                         Setting {
                             side: &side,
@@ -2253,7 +2263,7 @@ impl NoteStudy {
                             seen: on_screen(target.seen),
                             beside: &beside,
                             figure: figure.as_ref().map(|shown| shown.picture),
-                            around: &pieces::on_page(&editor, target.picture, scale, cx),
+                            around: &pieces::on_page(&editor, target.picture, edge, scale, cx),
                             rows: &rows,
                             scale,
                         },
@@ -2283,6 +2293,9 @@ impl NoteStudy {
                         .targets
                         .extend(figure_targets(shown, laid, &part_ids, 4. * scale));
                 }
+                let mut places = in_place.iter().flat_map(InPlace::bounds);
+                let is_hidden = |place: Bounds<Pixels>| laid.left_of(on_screen(place), t, is_still);
+                words_left = places.by_ref().map(is_hidden).fold(1., f32::min);
                 let said = laid.words(t, is_still, light, inks, presence, &words, window, cx);
                 #[cfg(test)]
                 {
@@ -2424,6 +2437,10 @@ impl NoteStudy {
             .iter()
             .flat_map(InPlace::bounds)
             .collect::<Vec<_>>();
+        let words_lit = words_lit.min(words_left);
+        let lit_formulas = in_place.as_ref().map_or_else(Vec::new, |words| {
+            words.formulas(words_lit, column, note_size, inks.ink, cx)
+        });
         let words = in_place.map(|words| words.lit(words_lit, scale, inks.ink));
         #[cfg(test)]
         {
@@ -2431,6 +2448,7 @@ impl NoteStudy {
             self.reason_at = reason.as_ref().map(|(_, bounds)| *bounds);
             let lit = words.iter().flat_map(|lit| &lit.words);
             self.lit_words = lit.map(|(words, _)| words.bounds).collect();
+            self.lit_formulas = lit_formulas.iter().map(|(bounds, _)| *bounds).collect();
             self.named_at.clone_from(&label_places);
         }
 
@@ -2487,6 +2505,11 @@ impl NoteStudy {
             .h(text.size.height)
             .child(painting)
             .children(words.map(|lit| lit.painted().absolute().inset_0()))
+            .children(
+                lit_formulas
+                    .into_iter()
+                    .map(|(bounds, formula)| at(bounds).child(formula)),
+            )
             .children(
                 labels
                     .into_iter()

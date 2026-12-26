@@ -132,6 +132,7 @@ pub fn things_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<(Thing, Bounds<P
             let bounds = page.visible_bounds(&thing)?;
             Some((thing, bounds))
         })
+        .chain(page.rules())
         .collect()
 }
 
@@ -1437,6 +1438,22 @@ impl<'a> Page<'a> {
             .blocks
             .get(&(self.editor_id, applied.block_id))
             .copied()
+    }
+
+    /// The lines across the page that part the text.
+    fn rules(&self) -> impl Iterator<Item = (Thing, Bounds<Pixels>)> {
+        self.drawn_blocks().filter_map(|(applied, place)| {
+            let is_rule = matches!(applied.kind, BlockRenderKind::Rule);
+            let bounds = place.ink.or(place.whole).filter(|_| is_rule)?;
+            let range = applied.range.clone();
+            Some((
+                Thing {
+                    range,
+                    kind: ThingKind::Other,
+                },
+                bounds,
+            ))
+        })
     }
 
     /// The widgets that were drawn, which are few, also in a long note.

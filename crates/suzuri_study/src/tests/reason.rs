@@ -9,6 +9,12 @@ impl Desk<'_> {
         self.cx.read(|cx| note.read(cx).reason_at)
     }
 
+    /// The formulas of a reason that are drawn once more, as bright as its words.
+    pub(super) fn lit_formulas(&mut self) -> Vec<Bounds<Pixels>> {
+        let note = self.note();
+        self.cx.read(|cx| note.read(cx).lit_formulas.clone())
+    }
+
     /// How much of the page is left to be seen at a place of the window.
     pub(super) fn seen_through(&mut self, at: Point<Pixels>) -> f32 {
         let scale = self.cx.update(|window, _| window.scale_factor());
@@ -220,4 +226,63 @@ async fn no_reason_lights_up_during_an_exam(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn no_reason_lights_up_while_covers_lie(cx: &mut TestAppContext) {
     no_reason_lights_up_of_what_is_kept(cx, Keeping::Covers).await;
+}
+
+const SOLVED: &str = r"# Two unknowns
+
+Find $v$ from both rows:
+
+$$
+k u - a k v = P
+$$
+
+**Step 1, solve for $u$.** Take the first row, which has both of them in it, and divide all of it by $k$.
+
+$$
+u = \frac{P}{k} + a v
+$$
+
+**Step 2, bring in the second row.** Put this $u$ into the second row, wherever it stands in it.
+
+$$
+-a k \Big(\frac{P}{k} + a v\Big) + \frac{3 k}{2} v = 0
+$$
+";
+
+const SOLVED_STUDY: &str = r#"{"study": 1, "rows": [
+    {"row": "@1{u} = @2{\\frac{P}{k}} + @3{a v}"},
+    {"row": "-a k \\Big(@2{\\frac{P}{k}} + @3{a v}\\Big) + \\frac{3 k}{2} v = 0", "why": "Put this $u$ into the second row, wherever it stands in it."}
+]}"#;
+
+/// One sentence, one brightness: with its second line, its formula and the sign that ends it.
+#[gpui::test]
+async fn a_sentence_beside_a_row_is_as_bright_all_over(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, SOLVED, Some(SOLVED_STUDY)).await;
+    desk.cx.simulate_resize(size(px(1000.), px(900.)));
+    desk.set_like_a_book(true);
+    desk.wait(300);
+    let sentences = [
+        "Step 1, solve for $u$.** Take the first row, which has both of them in it, and divide all of it by $k$.",
+        "Step 2, bring in the second row.** Put this $u$ into the second row, wherever it stands in it.",
+    ];
+    let rows = sentences.map(|sentence| desk.words(sentence));
+    let formula = desk.formula(2);
+    assert!(rows.iter().all(|rows| rows.len() > 1));
+    assert!(rows[1][0].left() > formula.right());
+    desk.point_at_formula(2);
+    desk.look();
+    desk.wait(1500);
+    assert_eq!(desk.step(), Some(0));
+    for row in rows.iter().flatten() {
+        assert_eq!(desk.seen_of(*row), (1., 1.), "{row:?}");
+    }
+    let end = rows[1].last().map(|row| row.right());
+    assert_eq!(desk.lit().last().map(|words| words.right()), end);
+    let formulas = desk.lit_formulas();
+    let place = desk.words("$u$ into");
+    assert_eq!(formulas.len(), 1);
+    assert_eq!(formulas[0].origin, place[0].origin);
+    desk.up("space");
+    desk.wait(400);
+    assert!(desk.is_clear());
 }

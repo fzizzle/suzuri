@@ -635,6 +635,7 @@ impl NoteStudy {
             scale,
             cx.theme().colors().editor_background,
             &[],
+            &[],
         );
         strokes.append(&mut lit.strokes);
         lit.strokes = strokes;

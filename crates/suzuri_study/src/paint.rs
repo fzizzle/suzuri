@@ -27,6 +27,28 @@ impl Bands {
             .map(|(_, _, dim)| *dim)
             .fold(PAGE_DIM, f32::min)
     }
+
+    /// The one that counts for something that is written over several heights and is dimmed as a
+    /// whole: the least of them.
+    pub(crate) fn over(&self, lines: &[Bounds<f32>]) -> f32 {
+        self.0
+            .iter()
+            .filter(|(top, bottom, _)| {
+                let mut lines = lines.iter();
+                lines.any(|line| line.top() < *bottom && line.bottom() > *top)
+            })
+            .map(|(_, _, dim)| *dim)
+            .fold(PAGE_DIM, f32::min)
+    }
+}
+
+/// A part of the page that is dimmed as a whole, also where the bands around it change.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Even {
+    pub(crate) bounds: Bounds<f32>,
+    /// What it is dimmed by with the bands before and with those after.
+    pub(crate) before: f32,
+    pub(crate) after: f32,
 }
 
 /// A part of the page that stays as it is, such as a figure.
@@ -65,7 +87,8 @@ fn edges(from: f32, to: f32, more: impl Iterator<Item = f32>) -> Vec<f32> {
 }
 
 /// Lays over `area` the paper that is there, on a tinted box the colour of the box, as strongly as
-/// `strength` says for each height. `heights` are where that changes.
+/// `strength` says for each height. `heights` are where that changes. What is `even` has a strength
+/// of its own.
 fn over(
     area: Bounds<f32>,
     heights: impl Iterator<Item = f32>,
@@ -73,6 +96,7 @@ fn over(
     boxes: &[(Bounds<f32>, Hsla)],
     page: Hsla,
     holes: &[Hole],
+    even: &[(Bounds<f32>, f32)],
 ) -> Vec<Stroke> {
     let (left, right) = (area.left().floor(), area.right().ceil());
     let (top, bottom) = (area.top().floor(), area.bottom().ceil());
@@ -81,6 +105,7 @@ fn over(
             .iter()
             .map(|(bounds, _)| *bounds)
             .chain(holes.iter().map(|hole| hole.bounds))
+            .chain(even.iter().map(|(bounds, _)| *bounds))
     };
     let rows = edges(
         top,
@@ -92,9 +117,6 @@ fn over(
     for row in rows.windows(2) {
         let middle = (row[0] + row[1]) / 2.;
         let strength = strength(middle);
-        if strength <= 0. {
-            continue;
-        }
         for column in columns.windows(2) {
             let center = point((column[0] + column[1]) / 2., middle);
             // The inner of two boxes is told after the outer.
@@ -108,7 +130,8 @@ fn over(
                 .filter(|hole| hole.bounds.contains(&center))
                 .map(|hole| hole.left)
                 .fold(1., f32::min);
-            let strength = strength * left;
+            let own = even.iter().find(|(bounds, _)| bounds.contains(&center));
+            let strength = own.map_or(strength, |(_, own)| *own) * left;
             if strength <= 0. {
                 continue;
             }
@@ -134,18 +157,24 @@ pub(crate) fn dim(
     scale: f32,
     page: Hsla,
     holes: &[Hole],
+    even: &[Even],
 ) -> Vec<Stroke> {
     let heights = before
         .0
         .iter()
         .chain(&after.0)
         .flat_map(|(top, bottom, _)| [*top, *bottom]);
-    let strength = |y: f32| (before.at(y) + (after.at(y) - before.at(y)) * turned) * presence;
+    let between = |before: f32, after: f32| (before + (after - before) * turned) * presence;
+    let strength = |y: f32| between(before.at(y), after.at(y));
+    let even = even
+        .iter()
+        .map(|one| (one.bounds, between(one.before, one.after)))
+        .collect::<Vec<_>>();
     let boxes = on_screen(boxes, scale)
         .into_iter()
         .map(|(bounds, color, _)| (bounds, color))
         .collect::<Vec<_>>();
-    over(area, heights, strength, &boxes, page, holes)
+    over(area, heights, strength, &boxes, page, holes, &even)
 }
 
 /// How the tinted boxes around a row make room for what is put below it, or above it.
@@ -160,6 +189,8 @@ pub(crate) struct Growth {
     pub(crate) grown: f32,
     /// The most that a box around another keeps between their ends.
     pub(crate) margin: f32,
+    /// How far out something in the boxes reaches that stays in sight.
+    pub(crate) stays: f32,
 }
 
 /// Where the ends of the boxes that hold a row come to for something that ends at `foot`. `ends` are
@@ -195,6 +226,7 @@ pub(crate) fn cover(
         is_above,
         grown,
         margin,
+        stays,
     } = growth;
     // Downwards is forwards, unless the room is made above.
     let way = if is_above { -1. } else { 1. };
@@ -206,11 +238,6 @@ pub(crate) fn cover(
         }
     };
     let further = |a: f32, b: f32| if (a - b) * way > 0. { a } else { b };
-    // What stands nearer to the row than all of them has to stay in sight.
-    let start = areas
-        .iter()
-        .map(|area| if is_above { area.bottom() } else { area.top() })
-        .reduce(further);
     let reach = areas.iter().map(end).reduce(further);
     let mut boxes = on_screen(boxes, scale);
     // Told from the outer to the inner.
@@ -231,7 +258,7 @@ pub(crate) fn cover(
         let new = (own + (new - own) * grown).round();
         // The corner is painted round over the paper around, so the box stops short of it.
         let short = new - way * (2. * *corner);
-        let short = start.map_or(short, |start| further(short, start));
+        let short = further(short, stays);
         let short = if (short - new) * way > 0. { new } else { short };
         let radius = *corner;
         let corners = if is_above {
@@ -269,7 +296,7 @@ pub(crate) fn cover(
     let mut fills = Vec::new();
     for area in areas {
         let none = std::iter::empty();
-        let more = over(*area, none, |_| strength, &flat, page, hole.as_slice());
+        let more = over(*area, none, |_| strength, &flat, page, hole.as_slice(), &[]);
         fills.extend(more);
     }
     if strength > 0. {
