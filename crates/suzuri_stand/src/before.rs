@@ -470,7 +470,7 @@ impl<'a> Facts<'a> {
             }
             seen.push(left.clone());
             let is_numbers = sides.iter().all(|side| is_number(side));
-            if let Some(row) = self.row_before(step, &left, is_numbers) {
+            if let Some(row) = self.row_before(step, exercise.start, &left, is_numbers) {
                 works_on.push(row);
                 let row = &self.facts[row];
                 if left.place.is_some() {
@@ -513,7 +513,7 @@ impl<'a> Facts<'a> {
             runs.extend(cells(body).iter().map(|latex| signs(latex)));
             for title in cells(head) {
                 let title = Left::new(&title);
-                let row = self.row_before(step, &title, false);
+                let row = self.row_before(step, exercise.start, &title, false);
                 let row = row.or_else(|| Some(self.law(step, &title, &own)?.0));
                 if let Some(row) = row.filter(|row| !works_on.contains(row)) {
                     works_on.push(row);
@@ -610,7 +610,13 @@ impl<'a> Facts<'a> {
     }
 
     /// The last row of an earlier step that is about the same: `w` in `EI w = …` and in `w = …`.
-    fn row_before(&self, step: usize, left: &Left, is_numbers: bool) -> Option<usize> {
+    fn row_before(
+        &self,
+        step: usize,
+        first: usize,
+        left: &Left,
+        is_numbers: bool,
+    ) -> Option<usize> {
         if left.signs.is_empty() {
             return None;
         }
@@ -626,9 +632,7 @@ impl<'a> Facts<'a> {
             matches!(fact.home, Home::Step(_))
                 && matches!(fact.said, Said::Formula(_))
                 && is_about
-                && (self
-                    .parts
-                    .is_same_exercise(fact.range.start, self.steps[step].range.start)
+                && (matches!(fact.home, Home::Step(from) if from >= first)
                     || left.place.is_some() && other.place.is_none())
                 && (other.place.is_none() || other.place.as_ref() == place)
                 && self.is_ready(fact, step)

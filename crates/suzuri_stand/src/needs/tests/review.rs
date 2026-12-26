@@ -363,3 +363,10 @@ fn a_definition_on_the_same_line_can_replace_an_earlier_one() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_new_section_can_use_the_same_letter_for_another_result() {
+    let note = "## Radius\n\n**Step 1: Divide.**\n\n$$\nR=85\n$$\n\n## Resistance\n\n**Step 1: Divide.**\n\n$$\nR=V/I=24\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("85"), "{rows:?}");
+}
