@@ -142,7 +142,7 @@ struct Rest {
 
 #[derive(Default)]
 pub(crate) struct FromElsewhere {
-    source: Option<Rc<dyn Elsewhere>>,
+    pub(super) source: Option<Rc<dyn Elsewhere>>,
     /// What it was made ready for last.
     rested: Option<Rest>,
     resting: Option<Task<()>>,
@@ -595,6 +595,7 @@ impl NoteStudy {
             &boxes,
             scale,
             cx.theme().colors().editor_background,
+            &[],
             &[],
         );
         strokes.append(&mut lit.strokes);

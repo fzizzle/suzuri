@@ -678,6 +678,7 @@ impl NoteStudy {
             scale,
             cx.theme().colors().editor_background,
             &[],
+            &[],
         );
         if let Some(former) = before
             && left_of(former.at) > 0.

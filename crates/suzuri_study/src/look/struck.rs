@@ -971,6 +971,11 @@ impl Struck {
             is_above: laid.is_above,
             grown: covered,
             margin: 16. * laid.unit,
+            stays: if laid.is_above {
+                laid.cover.bottom()
+            } else {
+                laid.cover.top()
+            },
         };
         let mut strokes = paint::cover(&[laid.cover], boxes, scale, page, covered, None, growth);
         strokes.push(Stroke::Fill {
