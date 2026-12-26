@@ -12,10 +12,10 @@ use std::{
 use editor::{Editor, TextOverlayContext};
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Entity, Font, FontStyle, FontWeight, Hsla,
-    ImageSource, Img, InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _,
-    Pixels, Point, Rgba, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Transformation, Window, canvas, div, img, point, prelude::FluentBuilder as _,
-    px, relative, size,
+    ImageSource, Img, InteractiveElement as _, IntoElement as _, MouseButton, ObjectFit,
+    ParentElement as _, Pixels, Point, Rgba, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Transformation, Window, canvas, div, img, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 use markdown_live_preview::{
     AskMeLater, FormulaText, TextColumn, ToggleSheet, bounds_of, cached_display_formula,
@@ -34,7 +34,7 @@ use crate::{
     fit::{Fit, LEAST, Leaf, measure},
     motion::{Tween, UNSEEN, part},
     needs::{Need, NeedContent, NeedKey},
-    stand::{Look, Shows, Stand, UP_FROM, Walk},
+    stand::{Look, Shows, Stand, StepMotion, UP_FROM, Walk},
     steps::{Clue, Piece, PieceKind, Step},
 };
 
@@ -749,9 +749,21 @@ impl Stand {
                 hint.child(hint_words("stand-back", words, cx, go_back.clone()))
             })
             .children(held.map(|held| {
+                let color = cx.theme().colors().text;
                 div()
+                    .id("stand-held")
                     .debug_selector(|| "stand-held".into())
                     .text_color(cx.theme().colors().text_muted)
+                    .hover(move |style| style.text_color(color))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|stand, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            stand.point_at_look(window, cx);
+                        }),
+                    )
                     .child(format!("Hold {} for {held}.", key("space")))
             }))
             .child(hint_words(
@@ -799,6 +811,14 @@ impl Stand {
             .on_key_up(cx.listener(|stand, event, window, cx| {
                 stand.key_up(event, window, cx);
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|stand, _, window, cx| stand.mouse_up(window, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|stand, _, window, cx| stand.mouse_up(window, cx)),
+            )
             .cursor(CursorStyle::Arrow)
             .w_full()
             .h(page.text_bounds.size.height)
@@ -844,9 +864,17 @@ impl Stand {
         let (top, font_size) = (fit.ask_top(), fit.ask_size);
         let quiet =
             part(self.motion.page.at(now), 0.3, 1.) * (1. - 0.58 * self.motion.look.at(now)) * rest;
+        // The question and the count go with the heading below them. The next ones wait, as the
+        // next heading does, until the one before has gone.
+        let is_seen = |step: &StepMotion| step.head.at(now) >= UNSEEN;
+        let heads = &self.motion.steps;
+        let at = match heads.iter().position(is_seen) {
+            Some(before) if !is_seen(&heads[self.at.step]) => before,
+            _ => self.at.step,
+        };
         // As the note counts them.
         let steps = |texts: &[StepTexts]| texts.iter().filter(|step| !step.goes_on).count();
-        let step = steps(&self.texts[..=self.at.step]);
+        let step = steps(&self.texts[..=at]);
         let count = format!("Step {step} of {}", steps(&self.texts));
         let count = div()
             .debug_selector(|| "stand-count".into())
@@ -865,7 +893,7 @@ impl Stand {
             .text_color(pen.quiet)
             .opacity(quiet)
             .child(count);
-        let ask = &self.texts[self.at.step].ask;
+        let ask = &self.texts[at].ask;
         let ask = pen
             .text(ask, font_size, &pen.font, pen.quiet, window, cx)
             .debug_selector(|| "stand-ask".into())
