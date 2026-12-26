@@ -669,8 +669,9 @@ fn after_cut_block(snapshot: &DisplaySnapshot, top_row: f64) -> Option<DisplayRo
     Some(DisplayRow(start.0 + block.height()))
 }
 
-/// Keep even a short section that starts here. Only pass over its last
-/// one or two lines when the next heading is in the top third.
+/// Keep even a short section that starts here, unless nothing is written
+/// between its heading and the next. Only pass over its last one or two
+/// lines when the next heading is in the top third.
 pub(super) fn after_short_tail(
     snapshot: &DisplaySnapshot,
     start: DisplayRow,
@@ -690,7 +691,11 @@ pub(super) fn after_short_tail(
     if start < end {
         let first = snapshot.display_point_to_point(DisplayPoint::new(start, 0), Bias::Left);
         if buffer.chars_at(first).next() == Some('#') {
-            return None;
+            let is_empty = (first.row + 1..heading.to_point(buffer).row).all(|row| {
+                buffer.is_line_blank(MultiBufferRow(row))
+                    || buffer.chars_at(Point::new(row, 0)).next() == Some('#')
+            });
+            return is_empty.then_some(next);
         }
     }
     let mut written = (start.0..end.0).filter(|&row| {
@@ -1453,6 +1458,11 @@ pub fn questions(text: &str) -> Vec<Question> {
             names.retain(|(level, _)| *level < heading.level);
             if heading.level > candidate.section_level {
                 names.extend(part_name(heading.title).map(|name| (heading.level, name)));
+            }
+            // A check or a summary after a part names none. That part was worked on last, and all
+            // of them at once say nothing.
+            if names.is_empty() && !is_question_heading(heading.title) {
+                continue;
             }
             let text = candidate
                 .statement
