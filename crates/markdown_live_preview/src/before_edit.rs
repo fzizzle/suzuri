@@ -77,6 +77,9 @@ pub(crate) fn prepare_edit(
         take_widgets_off(editor, &reach, cx);
         return;
     };
+    if command.as_any().is::<editor::actions::Newline>() {
+        leave_finished_link(editor, window, cx);
+    }
     let reach = Reach::Rows(rows_in_reach_of_selections(editor, cx));
     show_hidden_text(editor, &reach, false, cx);
     let command = command.as_any();
@@ -486,5 +489,37 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
             })
             // The editor was closed by the command.
             .ok();
+    });
+}
+
+/// Enter at the end of a link just typed starts the next line outside it.
+/// Leave hand-written closers and ordinary brackets to the editor.
+fn leave_finished_link(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if editor.selections.count() != 1 {
+        return;
+    }
+    let selection = editor.selections.newest_anchor();
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let at = selection.head().to_offset(&snapshot);
+    let Some(inside) = editor.auto_close_start(at, &snapshot) else {
+        return;
+    };
+    if selection.tail().to_offset(&snapshot) != at || inside.0 < 2 || inside >= at {
+        return;
+    }
+    let row = at.to_point(&snapshot).row;
+    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(&snapshot);
+    let wiki = end == at + 2usize
+        && snapshot.contains_str_at(inside - 2, "[[")
+        && snapshot.contains_str_at(at, "]]")
+        && editor.auto_close_start(at + 1usize, &snapshot) == Some(inside - 1);
+    let link = end == at + 1usize
+        && snapshot.contains_str_at(inside - 2, "](")
+        && snapshot.contains_str_at(at, ")");
+    if !wiki && !link {
+        return;
+    }
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([end..end]);
     });
 }
