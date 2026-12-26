@@ -70,7 +70,9 @@ fn clipboard(vault: &mut Vault) -> String {
 }
 
 fn cell(vault: &mut Vault) -> String {
-    let at = bounds(vault, "mdlp-cell-0-1").center();
+    // Beside the words: a click on a link opens it.
+    let cell = bounds(vault, "mdlp-cell-0-1");
+    let at = gpui::point(cell.right() - px(3.), cell.center().y);
     vault.cx.simulate_click(at, Modifiers::none());
     draw(vault);
     vault.editor.read_with(vault.cx, |editor, cx| {
@@ -199,7 +201,11 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
             selection.start.0..selection.end.0
         });
         // The drag handler takes the raw anchors when the mouse goes down.
-        assert_eq!(cursors(&mut vault), [shown.clone()], "drag {block}");
+        assert_eq!(
+            cursors(&mut vault),
+            std::slice::from_ref(&shown),
+            "drag {block}"
+        );
         key(&mut vault, "copy");
         let copied = clipboard(&mut vault);
         if copied != source[shown.clone()] {
@@ -243,7 +249,7 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
                 assert_eq!(saved(&mut vault).await, source, "undo {action}");
                 assert_eq!(
                     cursors(&mut vault),
-                    [shown.clone()],
+                    std::slice::from_ref(&shown),
                     "undo {action} in {block}"
                 );
             }

@@ -689,6 +689,7 @@
       "space": "stand::GoOn",
       "backspace": "stand::GoBack",
       "up": "stand::GoBack",
+      "left": "stand::GoBack",
       "tab": "stand::CoverAgain",
       "escape": "stand::Close",
       // Not for what lies under it.

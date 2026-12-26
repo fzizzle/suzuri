@@ -5,6 +5,7 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser};
 
 use crate::{
+    before::{number_at, sign_of_cell},
     statements::{Left, Statement, is_a_place, is_number, is_same_value, statements},
     steps::{Piece, PieceKind},
 };
@@ -45,7 +46,7 @@ pub(crate) fn results(worked: &[Piece]) -> Vec<Found> {
                 PieceKind::Text(text) => Some(text),
                 _ => None,
             })
-            .flat_map(|text| inline_formulas(text))
+            .flat_map(|text| equations(text))
             .flat_map(|(_, latex)| statements(&latex))
             .collect();
     }
@@ -84,7 +85,11 @@ pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
     };
     let mut found = Vec::new();
     for row in rows {
+        let mut sign_in_row = None;
         for (title, cell) in head.iter().zip(row) {
+            if let Some(sign) = sign_of_cell(cell) {
+                sign_in_row = Some(sign);
+            }
             let formulas = inline_formulas(cell);
             for (_, latex) in &formulas {
                 for statement in statements(latex) {
@@ -98,12 +103,19 @@ pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
             }
             let value = match formulas.as_slice() {
                 [(_, value)] => value.as_str(),
-                [] => cell.trim(),
+                [] => number_at(cell),
                 _ => continue,
             };
-            if is_number(value)
-                && let [(_, sign)] = inline_formulas(title).as_slice()
-            {
+            if !is_number(value) {
+                continue;
+            }
+            // The sign can stand over the value or to its left.
+            let heading = inline_formulas(title);
+            let sign = match heading.as_slice() {
+                [(_, sign)] => Some(sign),
+                _ => sign_in_row.as_ref(),
+            };
+            if let Some(sign) = sign {
                 found.push(Found {
                     left: Left::new(sign),
                     value: value.to_string(),
@@ -112,6 +124,14 @@ pub(crate) fn table_results(rows: &[Vec<String>]) -> Vec<Found> {
         }
     }
     found
+}
+
+pub(crate) fn table_tells(rows: &[Vec<String>], results: &[Found]) -> bool {
+    table_results(rows).iter().any(|cell| {
+        results
+            .iter()
+            .any(|result| cell.left.is(&result.left) && is_same_value(&cell.value, &result.value))
+    }) || rows.iter().flatten().any(|cell| tells(cell, results))
 }
 
 /// The things that a step says the value of anywhere under its first result, also in words.
@@ -128,6 +148,7 @@ pub(crate) fn finds(worked: &[Piece]) -> Vec<Left> {
             ),
             PieceKind::Table(rows) => {
                 // What the columns are found for, and what the cells say themselves.
+                finds.extend(table_results(rows).into_iter().map(|found| found.left));
                 let head = rows.first().into_iter().flatten();
                 let head = head.flat_map(|cell| inline_formulas(cell));
                 finds.extend(head.map(|(_, latex)| Left::new(&latex)));
@@ -176,37 +197,73 @@ fn lefts(statements: &[Statement]) -> Vec<Left> {
     said.map(|(left, _)| Left::new(left)).collect()
 }
 
+/// A sign may stand alone between dollars, followed by its value in words
+/// or in another formula. Read both parts together when checking answers.
+fn equations(markdown: &str) -> Vec<(Range<usize>, String)> {
+    let mut formulas = inline_formulas(markdown).into_iter().peekable();
+    let mut equations = Vec::new();
+    while let Some((mut range, mut latex)) = formulas.next() {
+        if let Some(after) = markdown[range.end..].trim_start().strip_prefix('=') {
+            let after = after.trim_start();
+            let at = markdown.len() - after.len();
+            if let Some((value, right)) = formulas.next_if(|(next, _)| next.start == at) {
+                range.end = value.end;
+                latex = format!("{latex} = {right}");
+            } else {
+                let number = number_at(after).trim_end_matches([',', '.']);
+                if !number.is_empty() && after.starts_with(number) {
+                    range.end = at + number.len();
+                    latex = format!("{latex} = {number}");
+                }
+            }
+        }
+        equations.push((range, latex));
+    }
+    equations
+}
+
 /// Whether a formula in this text says one of the results.
 pub(crate) fn tells(markdown: &str, results: &[Found]) -> bool {
-    let mut formulas = inline_formulas(markdown).into_iter();
+    let mut formulas = equations(markdown).into_iter();
     formulas.any(|(_, latex)| formula_tells(&latex, results))
 }
 
 pub(crate) fn formula_tells(latex: &str, results: &[Found]) -> bool {
-    results.iter().any(|result| says(latex, result))
-}
-
-/// Whether the formula says this very thing.
-pub(crate) fn says(latex: &str, result: &Found) -> bool {
+    if results.is_empty() {
+        return false;
+    }
+    // Parse the formula just once, however many steps follow it.
     statements(latex).iter().any(|statement| {
-        let Some((left, values)) = statement.sides.split_first() else {
+        let [left, values @ ..] = statement.sides.as_slice() else {
             return false;
         };
-        values
-            .iter()
-            .any(|value| is_same_value(value, &result.value))
-            && Left::new(left).is(&result.left)
+        let left = Left::new(left);
+        results.iter().any(|result| {
+            left.is(&result.left)
+                && values
+                    .iter()
+                    .any(|value| is_same_value(value, &result.value))
+        })
     })
 }
 
 /// The text with only the sign left of a formula that says one of the results.
 pub(crate) fn without_results(markdown: &str, results: &[Found]) -> String {
+    hide_values(markdown, results, "")
+}
+
+/// Leave a space to fill in where the question itself names the goal.
+pub(crate) fn question_without_results(markdown: &str, results: &[Found]) -> String {
+    hide_values(markdown, results, " = ?")
+}
+
+fn hide_values(markdown: &str, results: &[Found], blank: &str) -> String {
     let mut text = markdown.to_string();
-    for (range, latex) in inline_formulas(markdown).into_iter().rev() {
+    for (range, latex) in equations(markdown).into_iter().rev() {
         if formula_tells(&latex, results)
             && let Some(statement) = statements(&latex).first()
         {
-            text.replace_range(range, &format!("${}$", statement.sides[0]));
+            text.replace_range(range, &format!("${}{blank}$", statement.sides[0]));
         }
     }
     text
