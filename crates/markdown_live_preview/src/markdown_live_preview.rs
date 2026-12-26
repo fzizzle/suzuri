@@ -1170,7 +1170,7 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
-    sheet_hint: Option<Subscription>,
+    sheet_hint: Option<sheet::Hint>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
     /// The text that the boundary of the sheet, laid or aside, was last found in.

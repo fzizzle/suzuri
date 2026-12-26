@@ -1054,6 +1054,92 @@ async fn test_tab_chooses_either_end_of_the_visible_rows(cx: &mut TestAppContext
     assert_chosen(&mut vault, Some("u = v"));
 }
 
+/// Rows to choose from the top of the page to its foot.
+fn rows_to_the_foot() -> String {
+    (0..40)
+        .map(|index| format!("In line{index:03} it is $x_{{{index}}}$.\n\n"))
+        .collect()
+}
+
+fn hint(vault: &mut Vault) -> Option<Bounds<Pixels>> {
+    vault.cx.debug_bounds("sheet-hint")
+}
+
+fn page_seen(vault: &mut Vault) -> Bounds<Pixels> {
+    let note = active(vault);
+    vault
+        .cx
+        .read(|cx| crate::page::page_in_sight(&note, cx))
+        .expect("the note is drawn")
+}
+
+#[gpui::test]
+async fn test_the_words_of_the_sheet_are_in_sight_at_the_foot(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &rows_to_the_foot())], "Note.md").await;
+    switch(&mut vault);
+    for height in [600., 500.] {
+        vault.cx.simulate_resize(gpui::size(px(800.), px(height)));
+        frames(&mut vault);
+        press(&mut vault, "shift-tab");
+        for _ in 0..3 {
+            let last = chosen(&mut vault).expect("a row at the foot");
+            press(&mut vault, "f7");
+            let (page, hint) = (page_seen(&mut vault), hint(&mut vault).expect("the words"));
+            let row = row(&mut vault, &last);
+            assert!(
+                hint.top() >= row.bottom() && hint.bottom() <= page.bottom(),
+                "{height}: {hint:?} below {row:?} in {page:?}"
+            );
+            press(&mut vault, "f7 shift-tab up");
+        }
+        press(&mut vault, "escape");
+    }
+}
+
+#[gpui::test]
+async fn test_the_words_of_the_sheet_are_only_for_reading(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, "So $x");
+    press(&mut vault, "f7");
+    assert!(hint(&mut vault).is_some());
+    vault.cx.dispatch_action(crate::reading::ToggleReadingMode);
+    frames(&mut vault);
+    assert!(has_sheet(&mut vault) && hint(&mut vault).is_none());
+}
+
+/// The sheet is there again with the note, and so is the riddle why the page ends.
+#[gpui::test]
+async fn test_the_words_of_the_sheet_come_back_with_the_note(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    let mut vault = open(cx).await;
+    click(&mut vault, "So $x");
+    press(&mut vault, "f7 up");
+    assert!(has_sheet(&mut vault) && hint(&mut vault).is_none());
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_active_item(&workspace::CloseActiveItem::default(), window, cx)
+            })
+        })
+        .await
+        .expect("it closes");
+    let path = vault.folder.join("Note.md");
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, Default::default(), window, cx)
+        })
+        .await
+        .expect("it opens");
+    frames(&mut vault);
+    assert!(has_sheet(&mut vault));
+    let hint_there = hint(&mut vault).expect("the words");
+    assert!(hint_there.bottom() <= page_seen(&mut vault).bottom());
+    press(&mut vault, "up");
+    assert!(hint(&mut vault).is_none());
+}
+
 /// After Esc a row can be asked about again until the page moves, or a sheet lies on it.
 #[gpui::test]
 async fn test_a_row_let_go_is_forgotten_when_the_page_moves(cx: &mut TestAppContext) {
@@ -1128,4 +1214,25 @@ async fn test_down_goes_through_a_formula_with_a_row_chosen(cx: &mut TestAppCont
     press(&mut vault, "down");
     assert_eq!(shown(&mut vault), None);
     assert_covered_from(&mut vault, "So $x");
+}
+
+/// A Mac has a second key for it from another editor, which few would know.
+#[gpui::test]
+async fn test_the_words_of_the_sheet_name_the_plain_key(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    vault.cx.update(|_, cx| {
+        let other = gpui::KeyBinding::new("ctrl-n", zed_actions::editor::MoveDown, Some("Editor"));
+        cx.bind_keys([other]);
+    });
+    frames(&mut vault);
+    let note = active(&mut vault);
+    let words = vault.cx.update(|window, cx| {
+        let down = ui::text_for_keystroke(&Default::default(), "down", cx);
+        let words = crate::page_layer::sheet_words(note.read(cx), window, cx);
+        (words, down)
+    });
+    assert!(
+        words.0.starts_with(&format!("{} shows", words.1)),
+        "{words:?}"
+    );
 }
