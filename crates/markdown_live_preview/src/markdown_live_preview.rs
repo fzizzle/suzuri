@@ -14630,11 +14630,27 @@ impl Extraction<'_> {
                         let mut range = node.range();
                         range.start_byte = Point::new(last + 1, 0).to_offset(self.snapshot).0;
                         range.start_point = tree_sitter::Point::new(last as usize + 1, 0);
+                        // A table in a fenced example can stop the error just
+                        // before the closing fence. The old tree then mistakes
+                        // that fence for the start of another code block.
+                        let following = stack.last().filter(|next| {
+                            next.kind() == "fenced_code_block"
+                                && self.text[range.start_byte..range.end_byte]
+                                    .lines()
+                                    .any(|line| question_strip::fence_marker(line).is_some())
+                        });
+                        if let Some(next) = following {
+                            range.end_byte = next.end_byte();
+                            range.end_point = next.end_position();
+                        }
                         if let Some(tree) = language::with_parser(|parser| {
                             parser.set_language(&node.language()).ok()?;
                             parser.set_included_ranges(&[range]).ok()?;
                             parser.parse(self.text, None)
                         }) {
+                            if following.is_some() {
+                                stack.pop();
+                            }
                             self.walk_block_layer(tree.root_node(), delimiters, in_display);
                             continue;
                         }

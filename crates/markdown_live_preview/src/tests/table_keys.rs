@@ -982,3 +982,50 @@ async fn shift_at_a_table_keeps_the_selection_in_the_note(cx: &mut TestAppContex
         assert_eq!(text(&mut vault), NOTE);
     }
 }
+
+#[gpui::test]
+async fn the_section_after_an_empty_row_keeps_its_positions(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let first = "| a | b |\n| --- | --- |\n| 1 | 2 |\n|   |   |";
+    let last = "| c | d |\n| --- | --- |\n| one<br>two | $z$ |";
+    let mut wrong = Vec::new();
+    for middle in [
+        "## Next",
+        "~~~md\n| example |\n| --- |\n| 1 |\n~~~",
+        "```md\n| example |\n| --- |\n| 1 |\n```",
+        "> words\n> more",
+        "- one\n- two",
+        "> | quote |\n> | --- |\n> | body |",
+        "- | list |\n  | --- |\n  | body |",
+    ] {
+        let source = format!("{first}\n\n{middle}\n\n{last}");
+        super::drawing_faults::show(&source, &mut cx);
+        for prefix in ["", "é\n", "文"] {
+            if !prefix.is_empty() {
+                cx.simulate_input(prefix);
+                cx.executor().run_until_parked();
+            }
+            let tables = cx.update_editor(|editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                extract_markers(editor, cx)
+                    .expect("parsed")
+                    .blocks
+                    .iter()
+                    .filter(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+                    .map(|block| {
+                        snapshot
+                            .text_for_range(block.range.clone())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if tables.first().map(|t| t.trim()) != Some(first)
+                || tables.last().map(|t| t.trim()) != Some(last)
+                || tables.iter().any(|t| t.contains("example"))
+            {
+                wrong.push(format!("{prefix:?} {middle:?} {tables:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
