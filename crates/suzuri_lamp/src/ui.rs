@@ -1,10 +1,10 @@
 //! The line at the foot of the page, and the horizon.
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, Div, Dusk, Entity, FontStyle, Hitbox, HitboxBehavior, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, TextAlign,
-    TextRun, Window, canvas, deferred, div, fill, linear_color_stop, linear_gradient, point,
-    prelude::*, px, size,
+    Action, App, Bounds, Context, CursorStyle, Div, Dusk, Entity, FontStyle, Hitbox,
+    HitboxBehavior, Hsla, IntoElement, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, TextAlign, TextRun, Window, canvas, deferred, div, fill,
+    linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use pdf_viewer::PdfViewer;
 use util::ResultExt as _;
@@ -15,12 +15,17 @@ use crate::{
     color::{DAY_EDGE, NIGHT_EDGE, Side, part_way},
     lamp::{Direction, Lamp},
 };
+use markdown_live_preview::hint_words;
 
-const FOOT: Pixels = px(50.);
+const FOOT: Pixels = px(72.);
 /// Above the foot, where the page goes over into it.
 const FADE: Pixels = px(24.);
 /// From the line to the bottom.
-const LINE: Pixels = px(23.);
+const LINE: Pixels = px(45.);
+/// Of the words under the line, from their top to the bottom.
+const HINT: Pixels = px(28.);
+/// From this width of the page on there is room for all of them.
+const WIDE: Pixels = px(480.);
 const WIDEST: Pixels = px(560.);
 const TEXT_SIZE: Pixels = px(17.);
 const MARK: gpui::Size<Pixels> = size(px(3.), px(15.));
@@ -41,6 +46,9 @@ pub(crate) fn render(
     }
     let (focus, foot) = (state.focus().cloned(), state.foot);
     let has_horizon = state.passage.is_some();
+    // They have the colors of the page, which is of two colors while the horizon crosses it.
+    let is_open = focus.is_some();
+    let has_hint = is_open && !has_horizon;
     root.when(has_horizon, |root| {
         root.child(deferred(horizon(lamp.clone())).with_priority(9))
     })
@@ -52,7 +60,10 @@ pub(crate) fn render(
             .when_some(focus, |this, focus| {
                 keys(this.track_focus(&focus), lamp.clone())
             })
-            .child(foot_canvas(lamp.clone(), place));
+            .child(foot_canvas(lamp.clone(), place, is_open))
+            .when(has_hint, |this| {
+                this.child(hint(lamp.clone(), &place, foot, window, cx))
+            });
         root.child(deferred(foot).with_priority(10))
     })
 }
@@ -79,6 +90,50 @@ fn keys(this: Div, lamp: Entity<Lamp>) -> Div {
     this.on_key_up(move |_, window, cx| {
         lamp.update(cx, |lamp, cx| lamp.release(window, cx));
     })
+}
+
+/// Says how to keep the light and how to leave the lamp, for the mouse too.
+fn hint(
+    lamp: Entity<Lamp>,
+    place: &Place,
+    shown: f32,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let foot = place.foot();
+    let key = |action: &dyn Action, default: &str| {
+        ui::text_for_action(action, window, cx)
+            .unwrap_or_else(|| ui::text_for_keystroke(&Modifiers::default(), default, cx))
+    };
+    let (enter, escape) = (key(&Keep, "enter"), key(&Dismiss, "escape"));
+    let (keep, leave) = if foot.size.width < WIDE {
+        (format!("{enter} keeps it."), format!("{escape} goes back."))
+    } else {
+        (
+            format!("{enter} keeps this light."),
+            format!("{escape} goes back to the one before."),
+        )
+    };
+    let keeping = lamp.clone();
+    div()
+        .absolute()
+        .left(foot.left())
+        .top(foot.bottom() - HINT)
+        .w(foot.size.width)
+        .flex()
+        .justify_center()
+        .gap(px(14.))
+        .font(markdown_live_preview::note_font(cx))
+        .text_size(px(15.))
+        .line_height(px(20.))
+        .whitespace_nowrap()
+        .opacity(shown)
+        .child(hint_words("lamp-keep", keep, cx, move |window, cx| {
+            keeping.update(cx, |lamp, cx| lamp.keep(window, cx));
+        }))
+        .child(hint_words("lamp-leave", leave, cx, move |window, cx| {
+            lamp.update(cx, |lamp, cx| lamp.dismiss(window, cx));
+        }))
 }
 
 /// Holds the page before the horizon comes, and paints it on its side of it afterwards.
@@ -216,9 +271,13 @@ impl Words {
     }
 }
 
-fn foot_canvas(lamp: Entity<Lamp>, place: Place) -> impl IntoElement {
+fn foot_canvas(lamp: Entity<Lamp>, place: Place, is_open: bool) -> impl IntoElement {
     canvas(
         move |_, window, _| {
+            // A click on the page changes nothing while the light is looked for.
+            if is_open {
+                window.insert_hitbox(place.bounds, HitboxBehavior::BlockMouseExceptScroll);
+            }
             // Nothing that the foot covers can be clicked through it.
             let foot = window.insert_hitbox(place.foot(), HitboxBehavior::BlockMouse);
             let mut line = place.rail();
