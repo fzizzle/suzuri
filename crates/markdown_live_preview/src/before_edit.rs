@@ -110,6 +110,67 @@ pub(crate) fn prepare_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
     take_widgets_off(editor, &Reach::Page, cx);
 }
 
+/// A selection can end inside the source of a table even though the
+/// whole table is highlighted. Settle its anchors on mouse-up, before a
+/// drag, an edit or Copy can remove the widget and see a shorter range.
+pub(crate) fn include_drawn_blocks(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if editor.selections.pending_anchor().is_some()
+        || editor.selection_is_from_search()
+        || editor
+            .selections
+            .disjoint_anchors()
+            .iter()
+            .all(|selection| selection.start == selection.end)
+    {
+        return;
+    }
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    if addon.reading.on || addon.applied_blocks.is_empty() {
+        return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let mut selections = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&snapshot)))
+        .collect::<Vec<_>>();
+    let mut changed = false;
+    for block in &addon.applied_blocks {
+        if block.below || !block.kind.stays_drawn_when_selected() {
+            continue;
+        }
+        let start = block.range.start.to_offset(&snapshot);
+        let end = block.range.end.to_offset(&snapshot);
+        for selection in &mut selections {
+            if selection.is_empty() || selection.end <= start || selection.start >= end {
+                continue;
+            }
+            // Two ends inside the same widget are one display point.
+            // A character of its hidden source does not select the widget.
+            if selection.start >= start && selection.end <= end {
+                continue;
+            }
+            if selection.start > start || selection.end < end {
+                selection.start = selection.start.min(start);
+                selection.end = selection.end.max(end);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select(selections)
+        });
+    }
+}
+
 /// Copying works its text out in the same way.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
     vec![

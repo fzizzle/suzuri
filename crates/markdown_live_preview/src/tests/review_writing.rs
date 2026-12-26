@@ -148,7 +148,35 @@ async fn typing_one_letter_keeps_the_other_signs_of_a_cell(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a drawn block and its source disagree on what is selected"]
+async fn dragging_a_selection_moves_all_of_the_table_and_undo_selects_it_again(
+    cx: &mut TestAppContext,
+) {
+    let source = "Above\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nBelow\n";
+    let mut vault = open(cx, source).await;
+    let start = source.find('b').expect("above");
+    let end = source.rfind('|').expect("table") + 1;
+    select(&mut vault, &[start..source.find('-').expect("inside")]);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let selection = *editor.selections.newest_anchor();
+        let target = editor.display_snapshot(cx).max_point();
+        editor.move_selection_on_drop(&selection, target, true, window, cx);
+    });
+    draw(&mut vault);
+    assert_eq!(
+        text(&mut vault),
+        format!(
+            "{}{}{}",
+            &source[..start],
+            &source[end..],
+            &source[start..end]
+        )
+    );
+    key(&mut vault, "undo");
+    assert_eq!(saved(&mut vault).await, source);
+    assert_eq!(cursors(&mut vault), [start..end]);
+}
+
+#[gpui::test]
 async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
     let mut wrong = Vec::new();
@@ -171,6 +199,8 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
                 .newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
             selection.start.0..selection.end.0
         });
+        // The drag handler takes the raw anchors when the mouse goes down.
+        assert_eq!(cursors(&mut vault), [shown.clone()], "drag {block}");
         key(&mut vault, "copy");
         let copied = clipboard(&mut vault);
         if copied != source[shown.clone()] {
@@ -212,6 +242,11 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
             if got != source {
                 key(&mut vault, "undo");
                 assert_eq!(saved(&mut vault).await, source, "undo {action}");
+                assert_eq!(
+                    cursors(&mut vault),
+                    [shown.clone()],
+                    "undo {action} in {block}"
+                );
             }
         }
     }

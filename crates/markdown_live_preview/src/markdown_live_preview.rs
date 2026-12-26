@@ -488,6 +488,15 @@ fn attach_live_preview(
             _ => {}
         }),
     );
+    subscriptions.push(cx.subscribe_in(
+        &cx.entity(),
+        window,
+        |editor, _, event: &EditorEvent, window, cx| {
+            if matches!(event, EditorEvent::SelectionsChanged { local: true, .. }) {
+                before_edit::include_drawn_blocks(editor, window, cx);
+            }
+        },
+    ));
 
     // The editor does not re-emit hunk expansion as an `EditorEvent`, so the
     // recompute that hides the preview while a diff is expanded (see
