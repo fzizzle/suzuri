@@ -522,6 +522,20 @@ pub fn key(sign: &str) -> String {
     tokens.key_of(0..tokens.len())
 }
 
+/// The letter and what stands in the brackets after it, of the key of a function: `M` and `x`.
+pub(super) fn function(key: &str) -> Option<(&str, impl Iterator<Item = &str>)> {
+    let (letter, arguments) = key.strip_suffix(')')?.split_once('(')?;
+    (!letter.is_empty() && !arguments.is_empty()).then(|| (letter, arguments.split(',')))
+}
+
+/// Whether the letter is one along which others change, as `x` and the time.
+pub(super) fn is_variable(key: &str) -> bool {
+    const VARIABLES: &[&str] = &[
+        "x", "y", "z", "t", "r", "s", r"\xi", r"\eta", r"\zeta", r"\theta", r"\varphi", r"\phi",
+    ];
+    VARIABLES.contains(&key)
+}
+
 /// The signs of a row, in the order they are written in. `named` are the signs
 /// that have a name or a sentence of their own, as [`key`] writes them: they are
 /// found also where they are made of several.

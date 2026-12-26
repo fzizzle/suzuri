@@ -6,7 +6,10 @@ pub mod signs;
 mod values;
 mod words;
 
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use crate::{
     parts::Parts,
@@ -34,6 +37,8 @@ pub struct Meanings {
     drawn: Vec<Said>,
     /// Formulas in the text that are one sign, and that are in no list of several.
     alone: Vec<Range<usize>>,
+    /// The keys of all signs in the formulas.
+    keys: HashSet<String>,
     pub parts: Parts,
 }
 
@@ -70,6 +75,10 @@ impl Meanings {
             .flat_map(|paragraph| paragraph.values(text))
             .collect();
         meanings.drawn = words::drawn_values(text, formulas);
+        let signs = formulas
+            .iter()
+            .flat_map(|formula| signs::signs(&text[formula.range.clone()], &[]));
+        meanings.keys = signs.map(|sign| sign.key).collect();
         meanings
     }
 
@@ -114,6 +123,39 @@ impl Meanings {
             .chain(self.said.iter().map(|said| &said.key))
     }
 
+    /// The sign under which the note tells what this one is. `M(x)` is told with `M`, and `v` with
+    /// `v(t)`, where nothing is said of itself.
+    pub fn told_as<'a>(&'a self, key: &'a str) -> &'a str {
+        let is_told = |key: &str| {
+            self.named.contains_key(key) || self.said.iter().any(|said| said.key == key)
+        };
+        if is_told(key) {
+            return key;
+        }
+        if let Some((letter, mut arguments)) = signs::function(key) {
+            // What is made from a whole function is something else.
+            let is_function = |argument: &str| {
+                let starts = [format!("{argument}("), format!("{argument}'")];
+                let dotted =
+                    [r"\dot", r"\ddot"].map(|dot| signs::key(&format!("{dot} {argument}")));
+                self.keys.iter().any(|key| {
+                    dotted.contains(key) || starts.iter().any(|start| key.starts_with(start))
+                })
+            };
+            let is_same = is_told(letter) && !arguments.any(is_function);
+            return if is_same { letter } else { key };
+        }
+        let mut functions = self.keys().map(String::as_str).filter(|other| {
+            signs::function(other).is_some_and(|(letter, mut arguments)| {
+                letter == key && arguments.all(signs::is_variable)
+            })
+        });
+        match functions.next() {
+            Some(function) if functions.all(|other| other == function) => function,
+            _ => key,
+        }
+    }
+
     /// Whether the list has the sign with more than one meaning.
     pub fn has_several_names(&self, key: &str) -> bool {
         self.named.get(key).is_some_and(|named| named.len() > 1)
@@ -121,6 +163,7 @@ impl Meanings {
 
     /// Whether a sentence that ends behind `from` tells what the sign is.
     pub fn is_said_below(&self, key: &str, from: usize) -> bool {
+        let key = self.told_as(key);
         let mut said = self.said.iter();
         said.any(|said| said.key == key && said.range.end > from)
     }
@@ -131,6 +174,7 @@ impl Meanings {
     /// Of several meanings it is the one that was said last before the place, in the parts around
     /// it. Where another one may have come between, nothing is told.
     pub fn at(&self, key: &str, at: usize, end: usize, visible: impl Fn(usize) -> bool) -> Meaning {
+        let key = self.told_as(key);
         let listed = self.named.get(key).into_iter().flatten();
         let listed = listed
             .filter(|(entry, _)| visible(*entry))
@@ -240,14 +284,9 @@ impl Meanings {
     }
 
     /// The value that a sentence for this place gives the sign, if it is only one. Of another part
-    /// of the same exercise only the place is told. `others` are the keys of all signs of the note.
-    pub fn value<'a>(
-        &self,
-        key: &str,
-        at: usize,
-        end: usize,
-        mut others: impl Iterator<Item = &'a str>,
-    ) -> Option<Meaning> {
+    /// of the same exercise only the place is told.
+    pub fn value(&self, key: &str, at: usize, end: usize) -> Option<Meaning> {
+        let mut others = self.keys.iter();
         if self.named.contains_key(key) || others.any(|other| values::is_counted_along(key, other))
         {
             return None;
