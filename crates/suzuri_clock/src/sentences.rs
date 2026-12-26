@@ -274,6 +274,22 @@ const BETWEEN_VALUES: &[&str] = &[
 ];
 /// Headings of columns that do not say what their values are.
 const VALUES: &[&str] = &["value", "values", "valeur", "valeurs"];
+/// With the names of [`GIVENS`], the words of a heading over what is given, as "Data and figure".
+const OF_GIVENS: &[&str] = &[
+    "figure",
+    "figures",
+    "schema",
+    "statement",
+    "enonce",
+    "values",
+    "valeurs",
+    "units",
+    "unites",
+    "constants",
+    "constantes",
+    "numerical",
+    "numeriques",
+];
 const ABBREVIATIONS: &[&str] = &[
     "fig", "figs", "eq", "eqs", "no", "nos", "p", "pp", "ch", "sec", "cf", "vs", "etc", "resp",
     "approx", "e.g", "i.e", "ex", "vol", "ref", "tab", "st", "dr", "mr", "env", "max", "min",
@@ -328,6 +344,18 @@ pub(crate) fn opens_answer(text: &str) -> bool {
         .contains(&fold(word).as_str());
     let after = after.trim_start_matches(['.', '*', '_', ' ', '\u{a0}', '\u{202f}']);
     is_name && (is_marked || after.is_empty() || after.starts_with(':'))
+}
+
+/// Whether a heading stands over what is given for the question above it: "Data", "Given values".
+pub(crate) fn heads_givens(title: &str) -> bool {
+    const FILLERS: &[&str] = &["the", "and", "of", "et", "les", "de", "du"];
+    let words = words(&plain(title));
+    let names =
+        |word: &String| GIVENS.contains(&word.as_str()) || OF_GIVENS.contains(&word.as_str());
+    words.iter().any(names)
+        && words
+            .iter()
+            .all(|word| names(word) || FILLERS.contains(&word.as_str()))
 }
 
 /// Where the sentences of a block are. A line that begins as an answer does starts one too.
@@ -867,6 +895,22 @@ impl<'a> Reader<'a> {
         let Some(block) = blocks.get(index) else {
             return;
         };
+        if block.is_heading {
+            // "State the assumptions" is answered under that heading.
+            let title = words(self.get(&block.range));
+            let is_asked = title.iter().any(|word| self.words.contains(word));
+            let shows = !self.has_answer && !is_asked;
+            self.put(block.range.clone(), shows);
+            self.after_formula = false;
+            self.leads_to_givens = shows;
+            self.list_goes_on = shows;
+            self.leads = if shows {
+                Leads::ToAnything
+            } else {
+                Leads::Nowhere
+            };
+            return;
+        }
         let is_introduced = if block.is_item {
             self.list_goes_on
         } else {

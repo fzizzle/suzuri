@@ -2676,3 +2676,40 @@ fn a_step_of_the_work_is_not_a_new_request() {
         assert!(!shown.contains("namely"), "{shown}");
     }
 }
+
+#[test]
+fn what_stands_under_a_heading_for_data_shows() {
+    for (heading, given, solution) in [
+        ("Data", "- $E = 210$ GPa\n- $L = 2$ m", "### Solution"),
+        (
+            "Data",
+            "| Load | Section |\n| --- | --- |\n| 3 kN | 20 mm² |",
+            "### Working",
+        ),
+        (
+            "Given values",
+            "The bar is 2 m long.\n\nIt weighs nothing.",
+            "### Solution",
+        ),
+        ("Figure", "![[bar.png]]", "### Solution"),
+        ("Données", "$E = 210$ GPa et $L = 2$ m.", "### Correction"),
+        ("Data", "- length: 2 m", ""),
+    ] {
+        let note = format!(
+            "## Exercise 3\n\nFind the elongation of the bar.\n\n### {heading}\n\n{given}\n\n\
+             {solution}\n\nThe sum is namely 7.\n"
+        );
+        let questions = asked(&note);
+        let shown = &questions[0].shown;
+        assert!(
+            shown.contains(given) && !shown.contains("namely"),
+            "{shown}"
+        );
+        assert!(questions[0].answer.contains("namely"));
+    }
+    let note = "## Exercise 3\n\nState the assumptions.\n\n### Assumptions\n\n\
+                It is namely rigid.\n\n### Solution\n\nIt is namely 7.\n";
+    assert!(!asked(note)[0].shown.contains("namely"));
+    let note = "## Exercise 3\n\nFind the elongation.\n\n### Data analysis\n\nIt is namely 7.\n";
+    assert!(!asked(note)[0].shown.contains("namely"));
+}
