@@ -13,7 +13,7 @@ use crate::{
 use editor::TextOverlayContext;
 use gpui::{
     Bounds, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, point,
-    px,
+    px, size,
 };
 
 /// In the first formula, from the top.
@@ -1327,4 +1327,33 @@ async fn the_sheet_from_the_line_can_be_clicked_for_one_more_row(cx: &mut TestAp
     assert!(next.top() >= row(&mut vault, ROWS[1]).bottom() - px(1.));
     click_at(&mut vault, next.center());
     assert_covered_from(&mut vault, ROWS[3]);
+}
+
+/// Not at the left of the page, half of it away.
+#[gpui::test]
+async fn test_the_line_is_beside_the_reason_that_is_clicked(cx: &mut TestAppContext) {
+    let note = "# A shelf\n\n**Step 1.** Take the moment $M$ about the wall.\n\n$$\nM = F L\n$$\n\n\
+        **Step 2.** The outer fibre $c$ is half the height away:\n\n$$\nc = \\frac{h}{2}\n$$\n";
+    let mut vault = read(cx, &[("Note.md", note)], "Note.md").await;
+    vault.cx.simulate_resize(size(px(1200.), px(900.)));
+    switch(&mut vault);
+    super::book::set(&mut vault, true);
+    let reason = row(&mut vault, "Step 2");
+    let formula = row(&mut vault, "c = ");
+    assert!(
+        formula.right() < reason.left() && formula.top() < reason.bottom(),
+        "{formula:?} is beside {reason:?}"
+    );
+    click_at(&mut vault, reason.center());
+    assert_chosen(&mut vault, Some("Step 2"));
+    let lines = lines(&mut vault);
+    let [(line, _)] = lines.as_slice() else {
+        panic!("one line: {lines:?}");
+    };
+    assert!(
+        line.right() < reason.left() && reason.left() - line.right() < px(20.),
+        "{line:?} beside {reason:?}"
+    );
+    assert!(line.left() > formula.right(), "{line:?} on {formula:?}");
+    assert_eq!((line.top(), line.bottom()), (reason.top(), reason.bottom()));
 }

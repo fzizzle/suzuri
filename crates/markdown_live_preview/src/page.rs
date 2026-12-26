@@ -1910,7 +1910,8 @@ impl<'a> Page<'a> {
         if bounds.size.height <= px(0.5) {
             return None;
         }
-        if row.kind == ThingKind::Text {
+        // The reason beside a formula has its line right beside it too, not beyond the formula.
+        if row.kind == ThingKind::Text && !self.is_beside_formula(row) {
             let left = self.column_left(row)?;
             bounds.size.width = (bounds.right() - left).max(px(0.));
             bounds.origin.x = left;
