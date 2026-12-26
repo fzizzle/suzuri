@@ -8129,6 +8129,10 @@ fn continues_table(line: &str) -> bool {
     let Some((mark, _)) = line.split_once([' ', '\t']) else {
         return true;
     };
+    // With no outer bars the delimiter can itself start with a single dash.
+    if mark == "-" && table_alignments(line).is_some() {
+        return true;
+    }
     !(mark.len() <= 6 && mark.bytes().all(|byte| byte == b'#')
         || matches!(mark, "*" | "+" | "-")
         || mark.strip_suffix(['.', ')']).is_some_and(|number| {

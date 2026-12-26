@@ -1887,3 +1887,16 @@ async fn cell_positions_after_empty_rows_and_multibyte_letters(cx: &mut TestAppC
         assert!(vault.cx.debug_bounds("mdlp-formula-λ").is_some(), "{row}");
     }
 }
+
+#[gpui::test]
+async fn cell_paste_with_a_short_delimiter_and_no_outer_bars(cx: &mut TestAppContext) {
+    let source = "top\n\na | b\n- | -\n1 | 2\n3 | 4\n\nend\n";
+    let mut vault = open(cx, source).await;
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "a\tb\nc\td");
+    act(&mut vault, Paste);
+    assert_eq!(
+        text(&mut vault),
+        source.replace("1 | 2\n3 | 4", " a | b \n c | d ")
+    );
+}
