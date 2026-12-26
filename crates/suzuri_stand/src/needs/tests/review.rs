@@ -82,3 +82,28 @@ fn two_names_of_the_same_sign_do_not_pick_the_first_one() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_table_cell_cannot_smuggle_a_later_answer_into_a_given() {
+    let note = "## Question\n\n| Sign | Value |\n| --- | --- |\n| $L$ | 13 mm ($D=733$) |\n\n### Step 1: Measure\n\n$$\nP = 2L\n$$\n\n### Step 2: Count\n\n$$\nD=733\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("733"), "{rows:?}");
+}
+
+#[test]
+fn the_name_of_a_given_cannot_give_away_the_answer() {
+    let note = "## Question\n\nGiven $L=18$ mm, find the diameter.\n\n### Step 1: Divide\n\n$$\nD=L/2=9\n$$";
+    let file = serde_json::json!({"list":["L  length, $D=9$  value: 18 mm"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        !rows[0]
+            .iter()
+            .any(|n| !n.with_result && n.caption.contains("D=9")),
+        "{rows:?}"
+    );
+}

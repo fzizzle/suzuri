@@ -234,10 +234,6 @@ impl<'a> Answers<'a> {
     /// The need as the step may show it: with its result if it says that, and not at all if it
     /// says what is found only later.
     fn keep_back(&self, mut need: Need, step: usize) -> Option<Need> {
-        // The exercise gives it, also where a step comes to it again.
-        if matches!(need.key, NeedKey::Given(_)) {
-            return Some(need);
-        }
         let step = self.first + step;
         need.with_result |= self.results.get(step).is_some_and(|found| need.says(found));
         let later = self.later(step);
