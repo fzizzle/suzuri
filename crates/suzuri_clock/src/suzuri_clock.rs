@@ -8,6 +8,7 @@ mod exam;
 mod paint;
 mod prompt;
 pub mod questions;
+mod sentences;
 mod storage;
 #[cfg(test)]
 mod tests;
