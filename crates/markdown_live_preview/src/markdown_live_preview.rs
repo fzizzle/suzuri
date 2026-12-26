@@ -99,6 +99,7 @@ use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
+pub use sections::without_block_ids;
 pub use sheet::{
     CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
     is_laid as sheet_is_laid, is_text_from_elsewhere, keep_drawn_at_cursor, lay_sheet,

@@ -387,3 +387,63 @@ fn test_a_step_keeps_what_only_looks_like_its_result() {
         ["The way is $s = 6$ and there are $n = 3$ carts:"]
     );
 }
+
+/// Obsidian marks a block with `^id` for the links that lead to it. The page hides that.
+#[test]
+fn test_the_mark_of_a_block_is_not_shown() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the moment. ^ask
+
+        ### Step 1: Load ^load
+
+        The load is even: ^even
+
+        $$
+        m^2 = q
+        $$ ^eq1
+
+        So it is $a ^2$ here,
+        and 6 kN m. ^mmax
+
+        - One support ^one
+        - Another
+
+        | Place | Moment |
+        | --- | --- |
+        | 0 | 6 |
+        ^table
+
+        ```
+        x ^2
+        ```
+    "};
+    let exercise = exercises(note).remove(0);
+    assert_eq!(texts(&exercise.question), ["Find the moment."]);
+    let [step] = &exercise.steps[..] else {
+        panic!("one step");
+    };
+    assert_eq!(step.title, "Load");
+    let pieces = step.say.iter().chain(&step.worked).cloned();
+    let pieces = pieces.collect::<Vec<_>>();
+    assert_eq!(
+        texts(&pieces),
+        [
+            "The load is even:",
+            "m^2 = q",
+            "So it is $a ^2$ here,\nand 6 kN m.",
+            "• One support",
+            "• Another",
+            "table",
+            "code",
+        ]
+    );
+    let code = PieceKind::Code("x ^2".into());
+    assert!(pieces.iter().any(|piece| piece.kind == code));
+    let table = pieces.iter().find_map(|piece| match &piece.kind {
+        PieceKind::Table(rows) => Some(rows.len()),
+        _ => None,
+    });
+    assert_eq!(table, Some(2));
+}
