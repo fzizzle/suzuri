@@ -61,6 +61,16 @@ impl Desk {
         files: Value,
         cx: &'a mut TestAppContext,
     ) -> (Self, &'a mut VisualTestContext) {
+        Self::with_root(system, base, files, path!("/folder"), cx).await
+    }
+
+    async fn with_root<'a>(
+        system: System,
+        base: Option<&str>,
+        files: Value,
+        root: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Self, &'a mut VisualTestContext) {
         let app_state = cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -97,7 +107,7 @@ impl Desk {
             .as_fake()
             .insert_tree(path!("/folder"), files)
             .await;
-        let project = Project::test(app_state.fs.clone(), [path!("/folder").as_ref()], cx).await;
+        let project = Project::test(app_state.fs.clone(), [root.as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
             project.languages().add(Arc::new(Language::new(
@@ -594,6 +604,7 @@ async fn the_open_note_is_renamed_and_deleted_from_the_line(cx: &mut TestAppCont
         assert!(is_there("Rod.md", cx) && is_there("Beams.md", cx));
     }
 }
+
 fn file_command(word: &str, cx: &mut VisualTestContext) {
     key(LINUX.finds, cx);
     cx.simulate_input(word);
@@ -679,6 +690,16 @@ async fn line_file_does_not_trash_the_marked_note_for_an_unsaved_one(cx: &mut Te
     draw(cx);
     file_command("delete", cx);
     assert!(!cx.has_pending_prompt());
+    let note = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).unwrap()
+    });
+    let before = text(&note, cx);
+    file_command("rename", cx);
+    assert!(desk.line(cx));
+    key("ctrl-a", cx);
+    cx.simulate_input("Bridge");
+    draw(cx);
+    assert_eq!(text(&note, cx), before);
     let fs = desk.workspace.read_with(cx, |workspace, cx| {
         workspace.project().read(cx).fs().clone()
     });
@@ -711,6 +732,7 @@ async fn line_file_rename_outside_the_open_folder(cx: &mut TestAppContext) {
     assert!(!fs.is_file(Path::new(path!("/folder/Bridge.md"))).await);
     assert!(fs.is_file(Path::new(path!("/outside/Bar.md"))).await);
 }
+
 #[gpui::test]
 async fn line_file_rename_never_turns_an_absolute_path_into_a_relative_one(
     cx: &mut TestAppContext,
@@ -730,4 +752,102 @@ async fn line_file_rename_never_turns_an_absolute_path_into_a_relative_one(
         fs.load(Path::new(path!("/folder/Kiln.md"))).await.unwrap(),
         NOTE
     );
+}
+
+#[gpui::test]
+async fn line_file_trash_asks_about_the_changed_page(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    file_command("delete", cx);
+    let (question, _) = cx.pending_prompt().expect("a question");
+    assert!(
+        question.contains("Kiln.md") && question.contains("unsaved"),
+        "{question}"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    draw(cx);
+    assert!(text(&note, cx).contains("New words."));
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert!(fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+}
+
+#[gpui::test]
+async fn line_file_trash_does_not_discard_words_written_after_the_question(
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    file_command("delete", cx);
+    assert!(cx.has_pending_prompt());
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    cx.simulate_prompt_answer("Trash");
+    draw(cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert!(fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+    assert!(
+        desk.workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx)
+                == Some(note.clone()))
+    );
+    assert!(text(&note, cx).contains("New words."));
+}
+
+#[gpui::test]
+async fn line_file_opened_by_itself(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with_root(LINUX, None, notes(), path!("/folder/Kiln.md"), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    file_command("delete", cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+    file_command("rename", cx);
+    let refused = desk.line(cx);
+    key("ctrl-a", cx);
+    cx.simulate_input("Oven");
+    if !refused {
+        key("enter", cx);
+    }
+    assert_eq!(text(&note, cx), NOTE);
+    let name = if refused {
+        path!("/folder/Kiln.md")
+    } else {
+        path!("/folder/Oven.md")
+    };
+    assert!(fs.is_file(Path::new(name)).await);
+}
+
+#[gpui::test]
+async fn line_file_trash_does_not_apply_to_a_later_save(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    file_command("delete", cx);
+    assert!(cx.has_pending_prompt());
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    desk.workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+        })
+        .await
+        .unwrap();
+    draw(cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let path = Path::new(path!("/folder/Kiln.md"));
+    assert!(fs.load(path).await.unwrap().contains("New words."));
+    cx.simulate_prompt_answer("Trash");
+    draw(cx);
+    assert!(fs.is_file(path).await);
+    assert!(fs.load(path).await.unwrap().contains("New words."));
 }

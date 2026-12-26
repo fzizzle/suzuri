@@ -3142,12 +3142,20 @@ impl ProjectPanel {
             let project = self.project.read(cx);
 
             let mut dirty_buffers = 0;
+            let mut checked = Vec::new();
             let file_paths = items_to_delete
                 .iter()
                 .filter_map(|selection| {
                     let project_path = project.path_for_entry(selection.entry_id, cx)?;
-                    dirty_buffers +=
-                        project.dirty_buffers(cx).any(|path| path == project_path) as usize;
+                    let buffer = project.get_open_buffer(&project_path, cx);
+                    dirty_buffers += usize::from(
+                        buffer
+                            .as_ref()
+                            .is_some_and(|buffer| buffer.read(cx).is_dirty()),
+                    );
+                    let version =
+                        buffer.map(|buffer| (buffer.entity_id(), buffer.read(cx).version()));
+                    checked.push((selection.entry_id, project_path.clone(), version));
 
                     Some((
                         selection.entry_id,
@@ -3191,6 +3199,26 @@ impl ProjectPanel {
                     return anyhow::Ok(());
                 }
 
+                // The question covers only the files and edits that were there when it opened.
+                if !skip_prompt
+                    && panel.read_with(cx, |panel, cx| {
+                        let project = panel.project.read(cx);
+                        checked.iter().any(|(entry, path, version)| {
+                            project.path_for_entry(*entry, cx).as_ref() != Some(path)
+                                || project.get_open_buffer(path, cx).is_some_and(|buffer| {
+                                    match version {
+                                        Some((id, before)) => {
+                                            *id != buffer.entity_id()
+                                                || *before != buffer.read(cx).version()
+                                        }
+                                        None => buffer.read(cx).is_dirty(),
+                                    }
+                                })
+                        })
+                    })?
+                {
+                    return Ok(());
+                }
                 let mut changes = Vec::new();
                 let total_count = file_paths.len();
                 let mut failed_count = 0;
