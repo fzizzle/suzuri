@@ -415,3 +415,17 @@ fn a_caption_cannot_state_the_proof_target() {
     let rows = side(note);
     assert!(!rows[0].contains("526"), "{rows:?}");
 }
+
+#[test]
+fn a_constant_does_not_take_a_row_from_a_different_exercise() {
+    let note = "## Exercise 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Exercise 2\n\nFind the charge.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("471"), "{rows:?}");
+}
+
+#[test]
+fn an_open_letter_need_not_be_the_unknown_of_another_question() {
+    let note = "## Question 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Question 2\n\nFind the charge $C$.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("471"), "{rows:?}");
+}

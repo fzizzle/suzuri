@@ -689,6 +689,17 @@ impl<'a> Facts<'a> {
         })
     }
 
+    /// A named quantity in a new question may have a different meaning.
+    /// A bare use in a formula can still build on the preceding part.
+    fn names_another(&self, step: usize, sign: &str, fact: &Fact) -> bool {
+        !self
+            .parts
+            .is_same_exercise(fact.range.start, self.steps[step].range.start)
+            && inline_formulas(&self.steps[step].ask)
+                .iter()
+                .any(|(_, latex)| Left::new(latex).is_only(sign))
+    }
+
     /// The last row of an earlier step with a sign in it that has no value until now, as a
     /// constant of integration.
     fn row_that_leaves_open(&self, step: usize, left: &Left) -> Option<usize> {
@@ -701,7 +712,9 @@ impl<'a> Facts<'a> {
             return None;
         }
         rows.find(|(_, fact)| {
-            matches!(fact.said, Said::Formula(_)) && signs(&fact.value).contains(&sign)
+            matches!(fact.said, Said::Formula(_))
+                && signs(&fact.value).contains(&sign)
+                && !self.names_another(step, &sign, fact)
         })
         .map(|(at, _)| at)
     }
@@ -720,6 +733,7 @@ impl<'a> Facts<'a> {
                 matches!(fact.home, Home::Step(_))
                     && matches!(fact.said, Said::Formula(_))
                     && fact.is_matrix_of(sign)
+                    && !self.names_another(step, sign, fact)
                     && self.is_ready(fact, step)
             })
         };
@@ -891,13 +905,7 @@ impl<'a> Facts<'a> {
             .rev()
             .find(|(_, fact)| self.parts.is_same_exercise(fact.range.start, start))
             .or_else(|| ready.last())?;
-        // An explicitly named quantity in a new question may have a different
-        // meaning. A bare use in a formula can still build on the preceding part.
-        if !self.parts.is_same_exercise(nearest.1.range.start, start)
-            && inline_formulas(&self.steps[step].ask)
-                .iter()
-                .any(|(_, latex)| Left::new(latex).is_only(sign))
-        {
+        if self.names_another(step, sign, nearest.1) {
             return None;
         }
         if matches!(nearest.1.home, Home::Step(_)) {
