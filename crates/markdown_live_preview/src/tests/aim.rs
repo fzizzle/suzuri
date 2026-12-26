@@ -923,3 +923,22 @@ async fn closing_a_property_field_keeps_keys_out_of_a_formula(cx: &mut TestAppCo
         assert!(note.contains("Force $F = 6$"), "{leave}: {note}");
     }
 }
+
+#[gpui::test]
+async fn a_cell_menu_does_not_send_keys_to_an_open_formula(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, ABOVE_TABLE).await;
+    open_six(&mut vault);
+    let at = column::bounds(&mut vault, "mdlp-formula-2").center();
+    vault
+        .cx
+        .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    column::draw(&mut vault);
+    let copy = column::bounds(&mut vault, "MENU_ITEM-Copy LaTeX").center();
+    vault.cx.simulate_click(copy, Modifiers::none());
+    column::draw(&mut vault);
+    vault.cx.simulate_input("QQ");
+    assert_eq!(super::beside::finished_note(&mut vault), ABOVE_TABLE);
+}
