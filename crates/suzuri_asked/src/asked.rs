@@ -851,7 +851,7 @@ impl NoteAsked {
         let question = self.question.as_mut();
         let is_repeat =
             question.is_some_and(|question| std::mem::replace(&mut question.is_enter_down, true));
-        if !is_repeat {
+        if !is_repeat && !window.is_key_repeat() {
             self.confirm(window, cx);
         }
     }

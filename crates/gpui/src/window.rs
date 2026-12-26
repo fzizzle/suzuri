@@ -1590,6 +1590,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    repeating_key: bool, // SUZURI: Only during dispatch.
     focus_at_key_press: Option<FocusId>, // SUZURI: See `dispatch_key_event`.
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
@@ -2792,6 +2793,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
             last_input_modality: InputModality::Mouse,
+            repeating_key: false, // SUZURI
             focus_at_key_press: None, // SUZURI
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
@@ -6831,7 +6833,12 @@ impl Window {
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
+            let previous = self.repeating_key;
+            self.repeating_key = any_key_event
+                .downcast_ref::<KeyDownEvent>()
+                .is_some_and(|event| event.is_held);
             self.dispatch_key_event(any_key_event, cx);
+            self.repeating_key = previous;
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
         }
@@ -7115,6 +7122,11 @@ impl Window {
         } else {
             InputPreference::KeyBindings
         }
+    }
+
+    /// Whether the current key event is a repeat of a held key.
+    pub fn is_key_repeat(&self) -> bool {
+        self.repeating_key
     }
 
     // SUZURI: An input method writes text without a key event. A modifier that was held for that

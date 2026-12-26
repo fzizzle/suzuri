@@ -257,3 +257,17 @@ async fn enter_in_the_writing_view_only_writes(cx: &mut TestAppContext) {
     assert_eq!(claude.count(), 0);
     assert_eq!(desk.text().len(), ROWS.len() + 3);
 }
+
+#[gpui::test]
+async fn a_held_key_from_elsewhere_never_confirms_an_offer(cx: &mut TestAppContext) {
+    for way in [Way::Click, Way::Row] {
+        let mut cx = cx.clone();
+        let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+        let claude = StandIn::new(&mut desk);
+        ask(&mut desk, way);
+        desk.wait(A_WHILE);
+        desk.hold_enter(false, true);
+        desk.wait(A_WHILE);
+        assert_eq!(claude.count(), 0, "{way:?}");
+    }
+}

@@ -126,7 +126,10 @@ impl NoteStudy {
         let now = cx.background_executor().now();
         if let Some(nothing) = &mut self.nothing {
             let is_repeat = std::mem::replace(&mut nothing.is_enter_down, true);
-            if is_repeat || now.saturating_duration_since(nothing.since) < BEFORE_YES {
+            if window.is_key_repeat()
+                || is_repeat
+                || now.saturating_duration_since(nothing.since) < BEFORE_YES
+            {
                 nothing.since = now;
                 return true;
             }
