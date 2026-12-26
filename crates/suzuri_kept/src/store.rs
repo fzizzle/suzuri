@@ -27,7 +27,7 @@ const WHEN: &str = "%Y-%m-%d %H.%M.%S%.3f";
 const KEPT_FOR: TimeDelta = TimeDelta::days(90);
 /// In bytes, all notes together.
 const KEPT_AT_MOST: u64 = 200 * 1024 * 1024;
-/// After so long without its page, it is not known any more what a note had.
+/// How long to keep marks about a note that has not been opened.
 const SEEN_FOR: TimeDelta = TimeDelta::days(365);
 /// Has the folders in which a file can be left behind, a line each.
 const FOLDERS: &str = ".folders";
@@ -621,7 +621,13 @@ impl Store {
         let seen = self.folder_of_seen();
         for name in names_in(fs, &seen).await? {
             let path = seen.join(name);
-            if is_of_questions(&path) {
+            // The last file and an unanswered change can each be the only copy.
+            if is_of_questions(&path)
+                || matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("file" | "asked")
+                )
+            {
                 continue;
             }
             let written = fs.metadata(&path).await?.map(|file| file.mtime);

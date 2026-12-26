@@ -1141,3 +1141,25 @@ async fn last_look_typed_words_can_be_negated(cx: &mut TestAppContext) {
     assert_eq!(kept_texts(&fs), [mine]);
     assert_eq!(store.all_untold(fs.as_ref()).await.unwrap().len(), 1);
 }
+
+#[gpui::test]
+async fn last_look_old_text_still_matters_when_the_note_reopens(cx: &mut TestAppContext) {
+    for asked in [false, true] {
+        let fs = disk(cx, OURS).await;
+        let store = Store::new(STORE.into());
+        let note = Path::new(NOTE);
+        if asked {
+            store
+                .ask_about(fs.as_ref(), note, Some(THEIRS), OLD)
+                .await
+                .unwrap();
+        } else {
+            store.take_in(fs.as_ref(), note, THEIRS).await.unwrap();
+        }
+        let later = Local::now() + chrono::TimeDelta::days(400);
+        store.tidy(fs.as_ref(), later).await.unwrap();
+        let found = store.opened(fs.as_ref(), note, OURS, OURS).await.unwrap();
+        assert_eq!(found.len(), 1, "asked = {asked}");
+        assert_eq!(fs.load(&found[0].path).await.unwrap(), THEIRS);
+    }
+}
