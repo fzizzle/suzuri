@@ -471,7 +471,15 @@ fn denies(said: &Said, means: &str) -> bool {
 
 /// Whether two answers say the same, however each leads to it.
 pub fn is_same_meaning(one: &str, other: &str) -> bool {
-    meaning(one) == meaning(other)
+    let formulas = |words: &str| {
+        words
+            .split('$')
+            .skip(1)
+            .step_by(2)
+            .map(signs::key)
+            .collect::<Vec<_>>()
+    };
+    meaning(one) == meaning(other) && formulas(one) == formulas(other)
 }
 
 impl Said {

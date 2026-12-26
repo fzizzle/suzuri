@@ -220,3 +220,12 @@ fn a_future_result_in_a_sentence_is_not_an_earlier_value() {
     let note = read(text, &[]);
     assert_eq!(answer(&note, "P", 0), "");
 }
+
+#[test]
+fn a_quoted_formula_in_a_definition_keeps_the_case_of_its_letters() {
+    let note = read(
+        "Here $T$ is the temperature of $A$.\n\n$$Q=T x$$",
+        &["T  temperature of $a$"],
+    );
+    assert!(!answer(&note, "T", 1).contains("$a$"));
+}
