@@ -3595,6 +3595,7 @@ async fn the_mouse_can_read_more_and_mark_an_answer_at_the_foot(cx: &mut TestApp
 /// The second half of a double click at the last question would bring the answers.
 #[gpui::test]
 async fn a_double_click_turns_one_page_and_gives_the_note_the_keys(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
     let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
     let note = desk.read("note.md", cx).await;
     begin(cx);
