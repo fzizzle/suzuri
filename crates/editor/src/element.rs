@@ -1034,9 +1034,15 @@ impl EditorElement {
                             is_cursor |= set.start.cmp(&set.end, text).is_eq();
                             // So does the end of a selection where a block begins. Of a page only
                             // what is between its ends is copied, and only that is shown.
-                            if !is_cursor && editor.is_page() {
+                            if editor.is_page() {
                                 selection.start = set.start.to_point(text);
                                 selection.end = set.end.to_point(text);
+                                if editor.selections.line_mode() {
+                                    // Copy takes the last line even at column zero.
+                                    is_cursor = false;
+                                    selection.end.column =
+                                        text.line_len(MultiBufferRow(selection.end.row));
+                                }
                             }
                         }
                     }

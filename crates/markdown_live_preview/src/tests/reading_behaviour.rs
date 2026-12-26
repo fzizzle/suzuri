@@ -1908,3 +1908,36 @@ async fn test_a_cursor_in_code_still_copies_its_line(cx: &mut TestAppContext) {
     assert!(!active(&mut vault).read_with(vault.cx, |e, _| e.is_page() || is_reading(e)));
     assert_eq!(copied(&mut vault).as_deref(), Some("    x * x\n"));
 }
+
+#[gpui::test]
+async fn test_line_mode_copies_the_painted_line(cx: &mut TestAppContext) {
+    let source = "top\n\nFirst **bold** line.\n\n$$\nF = ma\n$$\n\nlast\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.selections.set_line_mode(true);
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([Point::new(2, 0)..Point::new(2, 11)]);
+        });
+    });
+    frames(&mut vault);
+    assert_eq!(
+        copied(&mut vault).as_deref(),
+        Some("First **bold** line.\n")
+    );
+}
+
+#[gpui::test]
+async fn test_line_mode_paints_and_copies_a_single_line(cx: &mut TestAppContext) {
+    let source = "top\n\nFirst line.\n\nlast\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    put_cursor(&mut vault, 2);
+    active(&mut vault).update(vault.cx, |note, cx| {
+        note.selections.set_line_mode(true);
+        cx.notify();
+    });
+    frames(&mut vault);
+    assert!(!super::book::painted_areas(&mut vault).is_empty());
+    assert_eq!(copied(&mut vault).as_deref(), Some("First line.\n"));
+}

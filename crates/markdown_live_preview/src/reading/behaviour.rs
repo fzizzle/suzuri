@@ -121,6 +121,10 @@ pub(crate) fn register(
 
     // With nothing selected the editor would copy the line of the cursor.
     subscriptions.push(on_page_if::<keys::Copy>(editor, cx, |editor, _, cx| {
+        // In line mode the editor copies the complete lines, marks and all.
+        if editor.selections.line_mode() {
+            return false;
+        }
         if has_selection(editor) {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let (text, is_mended) = copied::selected_source(editor, &snapshot);
