@@ -632,3 +632,55 @@ async fn notes_safe_failed_save_as_over_an_open_note(cx: &mut TestAppContext) {
     assert!(file(&program.fs).await.contains(PAGE));
     assert!(program.is_in_a_kept_version(MINE, cx).await);
 }
+
+/// The other tab of that name is typed in while the disk is slow. Either nothing is saved yet, or
+/// the tab stays and does not write over the new note.
+#[gpui::test]
+async fn typing_in_a_note_that_another_is_saved_over_loses_nothing(cx: &mut TestAppContext) {
+    let mut outcomes = Vec::new();
+    for step in 0..20 {
+        let program = Program::new(cx).await;
+        let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+        let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+        write(&note, "First.", MINE, &mut window);
+        let untitled = workspace
+            .update_in(&mut window, |workspace, window, cx| {
+                Editor::new_in_workspace(workspace, window, cx)
+            })
+            .await
+            .unwrap();
+        window.run_until_parked();
+        untitled.update_in(&mut window, |editor, window, cx| {
+            editor.insert(PAGE, window, cx)
+        });
+        program.fs.set_flushing_takes(Duration::from_millis(800));
+        let save = workspace.update_in(&mut window, |workspace, window, cx| {
+            workspace.save_active_item(SaveIntent::Save, window, cx)
+        });
+        window.run_until_parked();
+        window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+        wait(Duration::from_millis(400), &window);
+        for _ in 0..step {
+            wait(Duration::from_millis(800), &window);
+        }
+        if file(&program.fs).await != NOTE {
+            assert_eq!(outcomes.first(), Some(&false));
+            assert_eq!(outcomes.last(), Some(&true));
+            return;
+        }
+        write(&note, MINE, OTHER, &mut window);
+        for _ in 0..20 {
+            wait(Duration::from_millis(800), &window);
+        }
+        let is_saved = save.await.is_ok();
+        assert_eq!(is_saved, file(&program.fs).await.contains(PAGE));
+        assert!(is_on_a_page(OTHER, cx), "at step {step}");
+        assert!(is_on_a_page(PAGE, cx), "at step {step}");
+        let has_conflict = note.read_with(&window, |note, cx| note.has_conflict(cx));
+        assert_eq!(has_conflict, is_saved, "at step {step}");
+        outcomes.push(is_saved);
+        window.update(|window, _| window.remove_window());
+        window.run_until_parked();
+    }
+    panic!("more steps are needed");
+}

@@ -1,5 +1,5 @@
 use super::*;
-use crate::left_behind::clean;
+use crate::{left_behind::clean, store::hash};
 use encoding_rs::UTF_8;
 use fs::{FakeFs, Fs};
 use futures::FutureExt as _;
@@ -470,6 +470,111 @@ async fn half_a_text_that_was_written_over_is_found(cx: &mut TestAppContext) {
     let untold = store.all_untold(fs.as_ref()).await.unwrap();
     assert_eq!(untold[0].note, Path::new(NOTE));
     assert_eq!(untold[0].why(), Some(Why::LeftBehind));
+}
+
+/// The program ends in the middle of writing in place, or the disk is gone for a moment.
+#[gpui::test]
+async fn half_a_text_is_found_or_taken_back(cx: &mut TestAppContext) {
+    for has_ended in [false, true] {
+        let fs = disk(cx, OLD).await;
+        fs.set_cannot_change_places(true);
+        fs.set_stops_halfway();
+        let executor = cx.executor();
+        let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+        if has_ended {
+            while text_of(&fs, NOTE.as_ref()) == OLD {
+                assert!(futures::poll!(saving.as_mut()).is_pending());
+            }
+            drop(saving);
+            assert_ne!(text_of(&fs, NOTE.as_ref()), OURS);
+        } else {
+            assert!(saving.await.is_err());
+            assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+        }
+        assert_eq!(files_beside(&fs), 0);
+        let store = Store::new(STORE.into());
+        clean(fs.as_ref(), &store, |_| false).await.unwrap();
+        let expected: &[&str] = if has_ended { &[OLD] } else { &[] };
+        assert_eq!(kept_texts(&fs), expected);
+    }
+}
+
+/// The disk is full by the time another version is to be kept. That one stays in the file then, and
+/// the page has its own.
+#[gpui::test]
+async fn what_cannot_be_kept_stays_in_the_file(cx: &mut TestAppContext) {
+    for cannot_change_places in [false, true] {
+        let mut failed = 0;
+        let mut is_over = false;
+        for steps in 0..STEPS {
+            let fs = disk(cx, THEIRS).await;
+            fs.set_cannot_change_places(cannot_change_places);
+            let executor = cx.executor();
+            let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+            for _ in 0..steps {
+                is_over |= futures::poll!(saving.as_mut()).is_ready();
+                if is_over {
+                    break;
+                }
+            }
+            if is_over {
+                break;
+            }
+            fs.set_full(true);
+            if saving.await.is_err() {
+                failed += 1;
+                assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS, "after {steps} steps");
+            } else {
+                assert_eq!(kept_texts(&fs), [THEIRS], "after {steps} steps");
+            }
+            assert_eq!(files_beside(&fs), 0, "after {steps} steps");
+        }
+        assert!(failed > 0 && is_over, "{failed} failed");
+    }
+}
+
+/// The text that a page took to be in the file, when its note is gone from the folder.
+#[gpui::test]
+async fn the_last_text_of_a_note_is_never_removed(cx: &mut TestAppContext) {
+    for is_there in [true, false] {
+        let fs = disk(cx, OURS).await;
+        let label = format!("{}-{}", hash(b"note.md"), hash(OLD.as_bytes()));
+        let beside = fs::path_beside(NOTE.as_ref(), &label);
+        fs.insert_file(&beside, OLD.into()).await;
+        if !is_there {
+            fs.remove_file(NOTE.as_ref(), Default::default())
+                .await
+                .unwrap();
+        }
+        let store = Store::new(STORE.into());
+        store
+            .note_folder(fs.as_ref(), "/notes".as_ref())
+            .await
+            .unwrap();
+        clean(fs.as_ref(), &store, |_| false).await.unwrap();
+        assert!(!fs.is_file(&beside).await);
+        let expected: &[&str] = if is_there { &[] } else { &[OLD] };
+        assert_eq!(kept_texts(&fs), expected);
+    }
+}
+
+/// Of a number that is part of another one, nothing is kept yet.
+#[gpui::test]
+async fn a_version_counts_for_its_whole_paragraphs(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    for (text, count) in [("Turns = 10", 1), ("Turns = 1", 2), ("Turns = 1", 2)] {
+        let missing = [text.to_string()];
+        let keep = store.keep(
+            fs.as_ref(),
+            NOTE.as_ref(),
+            text.as_bytes(),
+            Some(&missing),
+            Why::GaveWay,
+        );
+        keep.await.unwrap();
+        assert_eq!(kept_texts(&fs).len(), count);
+    }
 }
 
 /// Files of other programs, and one that is being used.

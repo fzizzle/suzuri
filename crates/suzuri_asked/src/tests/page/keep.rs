@@ -9,7 +9,7 @@ use super::{
 use crate::{
     agent::{About, AgentQuestion, AgentReply},
     asked::AGENT_AFTER,
-    keep::{Entry, entries, with_entry},
+    keep::{Entry, entries, replace, with_entry},
     remembered::{PER_NOTE, recall, remember},
 };
 
@@ -483,4 +483,51 @@ async fn a_second_file_that_was_made_can_be_taken_back(cx: &mut TestAppContext) 
     desk.undo();
     assert_eq!(desk.second_file().await, None);
     assert_eq!(desk.fs.load(&saved).await.expect("it stays"), "Of another");
+}
+
+/// Another program writes the file at every moment there is. Its text is never written over.
+#[gpui::test]
+async fn a_change_at_any_moment_is_not_written_over(cx: &mut TestAppContext) {
+    const OTHER: &str = "Of another program";
+    let path = Path::new(path!("/notes/Swing.study"));
+    for cannot_change_places in [false, true] {
+        for (from, to) in [
+            (None, Some("One")),
+            (Some("One"), Some("Two")),
+            (Some("One"), None),
+        ] {
+            let mut is_over = false;
+            for steps in 0..100 {
+                let fake = FakeFs::new(cx.executor());
+                fake.create_dir(path!("/notes").as_ref()).await.unwrap();
+                fake.set_cannot_change_places(cannot_change_places);
+                if let Some(from) = from {
+                    fake.insert_file(path, from.into()).await;
+                }
+                let file_system: Arc<dyn fs::Fs> = fake.clone();
+                let mut writing = Box::pin(replace(&file_system, path, from, to));
+                for _ in 0..steps {
+                    is_over |= futures::poll!(writing.as_mut()).is_ready();
+                    if is_over {
+                        break;
+                    }
+                }
+                if is_over {
+                    break;
+                }
+                // As a sync does it, which lays a new file in its place.
+                fake.insert_file(path, OTHER.into()).await;
+                let written = writing.await;
+                let mut texts = Vec::new();
+                for path in fake.files() {
+                    texts.push(fake.load(&path).await.unwrap());
+                }
+                assert!(
+                    texts.iter().any(|text| text == OTHER),
+                    "{from:?} to {to:?}, after {steps} steps: {written:?}, {texts:?}"
+                );
+            }
+            assert!(is_over, "more steps are needed");
+        }
+    }
 }

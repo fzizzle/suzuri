@@ -1702,6 +1702,7 @@ struct FakeFsState {
     cannot_change_places: bool, // SUZURI
     is_full: bool,              // SUZURI
     flushing_takes: Duration,   // SUZURI
+    stops_halfway: bool,        // SUZURI
 }
 
 #[cfg(feature = "test-support")]
@@ -2213,6 +2214,7 @@ impl FakeFs {
             cannot_change_places: false,    // SUZURI
             is_full: false,                 // SUZURI
             flushing_takes: Duration::ZERO, // SUZURI
+            stops_halfway: false,           // SUZURI
         }));
         let native_watcher = fs_watcher::OsWatcher::with_backend(
             fs_watcher::OsWatcherKind::Native,
@@ -2375,6 +2377,12 @@ impl FakeFs {
     /// As on a disk that is busy with something else.
     pub fn set_flushing_takes(&self, flushing_takes: Duration) {
         self.state.lock().flushing_takes = flushing_takes;
+    }
+
+    /// The next file that is written over gets a part of its new text, and then the disk is gone for
+    /// a moment.
+    pub fn set_stops_halfway(&self) {
+        self.state.lock().stops_halfway = true;
     }
 
     fn write_unless_full(&self, path: &Path, content: &[u8]) -> io::Result<()> {
@@ -3791,6 +3799,14 @@ impl Fs for FakeFs {
         let path = normalize_path(path);
         if self.read_file_sync(&path).map_err(not_found)? != old {
             return Ok(None);
+        }
+        if std::mem::take(&mut self.state.lock().stops_halfway) {
+            let mut part = old.to_vec();
+            let length = old.len().min(content.len()) * 3 / 4;
+            part[..length].copy_from_slice(&content[..length]);
+            self.write_unless_full(&path, &part)?;
+            smol::future::yield_now().await;
+            return Err(io::Error::other("the disk is gone"));
         }
         self.write_unless_full(&path, content)?;
         self.mtime_of(&path).map(Some)

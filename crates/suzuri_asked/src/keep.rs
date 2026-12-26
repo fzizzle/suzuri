@@ -444,7 +444,8 @@ fn is_written(
     });
 }
 
-enum Problem {
+#[derive(Debug)]
+pub(crate) enum Problem {
     /// The file is not what was read.
     Changed,
     Aside,
@@ -459,7 +460,7 @@ impl<E: Into<anyhow::Error>> From<E> for Problem {
 }
 
 /// Writes a file that has `from` in it, in one go where the disk can do that. `None` is no file.
-async fn replace(
+pub(crate) async fn replace(
     file_system: &Arc<dyn Fs>,
     path: &Path,
     from: Option<&str>,
