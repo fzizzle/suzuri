@@ -19,7 +19,8 @@ use text::Point;
 use ui::prelude::*;
 
 use crate::{
-    LivePreviewFoldTag, MarkerSet, at_editor_font_size, reading::page::Look, rows_intersect,
+    InlineKind, LivePreviewFoldTag, MarkerSet, at_editor_font_size, reading::page::Look,
+    still_page::RevealSignature,
 };
 
 /// Distinct from what [`marker_content_key`](crate::marker_content_key) gives.
@@ -62,8 +63,8 @@ pub(crate) fn conceal(
 /// the item's first line of text begins after its hanging mark placeholder.
 pub(crate) fn conceal_continuations(
     markers: &MarkerSet,
+    reveal: &RevealSignature,
     joined_rows: &HashMap<u32, u32>,
-    selection_rows: &[Range<u32>],
     snapshot: &MultiBufferSnapshot,
     cx: &App,
     concealments: &mut Vec<Concealment>,
@@ -83,12 +84,26 @@ pub(crate) fn conceal_continuations(
         .iter()
         .map(|item| item.whole().start.to_point(snapshot).row)
         .collect();
-    let block_rows: Vec<Range<u32>> = markers
+    // Widgets have their own place, and in code the spaces mean something.
+    let other_rows: HashSet<u32> = markers
         .blocks
         .iter()
-        .map(|block| {
-            block.range.start.to_point(snapshot).row..block.range.end.to_point(snapshot).row
+        .map(|block| &block.range)
+        .chain(&markers.indented_code)
+        .flat_map(|range| range.start.to_point(snapshot).row..=range.end.to_point(snapshot).row)
+        .collect();
+    // A mark is written out where the cursor touches it, and then the words begin further on.
+    let written_marks: HashSet<u32> = markers
+        .inline
+        .iter()
+        .enumerate()
+        .filter(|(index, marker)| {
+            matches!(
+                marker.kind,
+                InlineKind::Bullet | InlineKind::Checkbox { .. }
+            ) && reveal.reveals_inline(*index)
         })
+        .map(|(_, marker)| marker.range.start.to_point(snapshot).row)
         .collect();
 
     // Innermost list item (later in `markers.list_items`) wins for each continuation row.
@@ -101,7 +116,7 @@ pub(crate) fn conceal_continuations(
         }
         let Some(columns) = item_hang_columns(
             item.whole().start.to_offset(snapshot)..item.words_start().to_offset(snapshot),
-            rows_intersect(selection_rows, start_row, start_row),
+            written_marks.contains(&start_row),
             font_size,
             space,
             snapshot,
@@ -117,10 +132,8 @@ pub(crate) fn conceal_continuations(
     }
 
     for (row, columns) in row_columns {
-        if joined_targets.contains(&row)
-            || rows_intersect(&block_rows, row, row)
-            || rows_intersect(selection_rows, row, row)
-        {
+        // Not where the cursor is either: the line would jump aside when it comes and goes.
+        if joined_targets.contains(&row) || other_rows.contains(&row) {
             continue;
         }
         let line_len = snapshot.line_len(MultiBufferRow(row));

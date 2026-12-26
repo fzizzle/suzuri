@@ -4,7 +4,7 @@ use super::reading_page::{assert_near, place_of};
 use super::*;
 use crate::reading::ToggleReadingMode;
 use editor::display_map::DisplayRow;
-use gpui::{Pixels, Point};
+use gpui::{EntityInputHandler as _, Pixels, Point};
 
 /// A note with the cursor on its first line, wrapped as a note is.
 async fn written(note: &str, cx: &mut TestAppContext) -> EditorTestContext {
@@ -470,4 +470,65 @@ fn test_line_after_br_in_numbered_item_aligns_in_writing_view() {
         assert_under("First", "Inline", &mut cx);
         assert_under("Second", "next", &mut cx);
     });
+}
+
+/// Where `text` was last drawn from the left.
+fn drawn_left(text: &str, cx: &mut EditorTestContext) -> f32 {
+    cx.update_editor(|editor, window, cx| {
+        let offset = editor.text(cx).find(text).expect("in the note");
+        let bounds = *editor.last_bounds().expect("the editor is drawn");
+        let place = editor
+            .bounds_for_range(offset..offset + 1, bounds, window, cx)
+            .expect("the text is on the screen");
+        f32::from(place.left())
+    })
+}
+
+/// Each line begins with a formula, whose place is that of the drawing itself.
+#[gpui::test]
+async fn test_the_cursor_does_not_move_the_lines_of_an_item(cx: &mut TestAppContext) {
+    let note = "top\n\n10. $a$ ten<br>\n   $b$ short<br>\n     $c$ long\n\n\
+        - [ ] $d$ task<br>\n  $e$ under\n\n\
+        1. $f$ outer\n   - $g$ inner<br>\n    $h$ below\n\n   $i$ after\n\nend";
+    let mut cx = written(note, cx).await;
+    let pairs = [("a", "b"), ("a", "c"), ("d", "e"), ("g", "h"), ("f", "i")];
+    let mut wrong = Vec::new();
+    // The last place makes sure that a line the cursor has left is right as well.
+    for cursor in [
+        "top", "en<br>", "hort", "ong", "ask", "nder", "nner", "elow", "fter", "end",
+    ] {
+        move_to(cursor, &mut cx);
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let mut left = |formula: &str| {
+            let selector = format!("mdlp-formula-{formula}").leak();
+            let bounds = cx.cx.debug_bounds(selector).expect("the formula is drawn");
+            f32::from(bounds.left())
+        };
+        for (words, line) in pairs {
+            let (words_left, line_left) = (left(words), left(line));
+            if (words_left - line_left).abs() >= 1. {
+                wrong.push(format!(
+                    "cursor at {cursor}: {line} at {line_left}, {words} at {words_left}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[gpui::test]
+async fn test_code_in_a_list_keeps_its_indentation_in_writing(cx: &mut TestAppContext) {
+    let note = "top\n\n- item\n\n      for x in y:\n          show(x)\n\nend";
+    let mut cx = written(note, cx).await;
+    for cursor in ["top", "show"] {
+        move_to(cursor, &mut cx);
+        let (outer, inner) = (drawn_left("for", &mut cx), drawn_left("show", &mut cx));
+        assert!(
+            inner > outer + 20.,
+            "cursor at {cursor}: show at {inner}, for at {outer}"
+        );
+    }
 }

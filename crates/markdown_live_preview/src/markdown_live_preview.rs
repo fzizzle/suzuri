@@ -1716,6 +1716,8 @@ struct MarkerSet {
     ordered_markers: Vec<Range<Anchor>>,
     /// In the order of the note, each before the items in it.
     list_items: Vec<reading::page::ListItem>,
+    /// Code that is one by the spaces before it, without a fence.
+    indented_code: Vec<Range<Anchor>>,
     /// Pandoc-style citation keys (`@key` including the `@`), styled as
     /// reference chips once the surrounding brackets are concealed.
     citations: Vec<Range<Anchor>>,
@@ -3269,8 +3271,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     if page_plan.is_none() {
         list_hang::conceal_continuations(
             &markers,
+            &reveal,
             &joined_rows,
-            &selection_rows,
             &snapshot,
             cx,
             &mut concealments,
@@ -13039,6 +13041,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definition_ranges: Vec::new(),
         ordered_markers: Vec::new(),
         list_items: Vec::new(),
+        indented_code: Vec::new(),
         citations: Vec::new(),
         citation_groups: Vec::new(),
         bare_citations: Vec::new(),
@@ -13108,6 +13111,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definition_ranges,
         ordered_markers,
         list_items,
+        indented_code,
         citations,
         citation_groups,
         bare_citations,
@@ -13175,6 +13179,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         definition_ranges,
         ordered_markers,
         list_items,
+        indented_code,
         citations,
         citation_groups,
         bare_citations,
@@ -13223,6 +13228,7 @@ struct Extraction<'a> {
     definition_ranges: Vec<Range<Anchor>>,
     ordered_markers: Vec<Range<Anchor>>,
     list_items: Vec<reading::page::ListItem>,
+    indented_code: Vec<Range<Anchor>>,
     citations: Vec<Range<Anchor>>,
     citation_groups: Vec<Range<Anchor>>,
     bare_citations: Vec<Range<Anchor>>,
@@ -13807,7 +13813,13 @@ impl Extraction<'_> {
                         );
                     }
                 }
-                "indented_code_block" => self.literal_regions.push(node.byte_range()),
+                "indented_code_block" => {
+                    self.literal_regions.push(node.byte_range());
+                    let code = self.text.get(node.byte_range()).unwrap_or_default();
+                    let end = node.start_byte() + code.trim_end().len();
+                    self.indented_code
+                        .push(self.anchor_range(node.start_byte()..end));
+                }
                 "fenced_code_block" => {
                     self.literal_regions.push(node.byte_range());
                     let (start_row, end_row) = self.node_rows(node);
