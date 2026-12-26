@@ -1278,3 +1278,29 @@ async fn a_line_that_is_left_fades_behind_the_next_ones(cx: &mut TestAppContext)
     }
     desk.look_away();
 }
+
+/// Where a sign stands more than once, the line that fades is the one that was there.
+#[gpui::test]
+async fn a_line_fades_from_the_place_where_it_was(cx: &mut TestAppContext) {
+    let text = "$$\nx z = z x + y\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","z  height","y  what is left","@left  first area","@right  second area"],
+        "rows":[{"row":"@left{x z} = @right{z x} + y"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    desk.press("tab");
+    desk.press("tab");
+    desk.wait(600);
+    let left = desk.hairlines();
+    desk.press("tab");
+    desk.wait(40);
+    let turning = desk.hairlines();
+    desk.wait(600);
+    let next = desk.hairlines();
+    assert!(
+        next.len() == 1 && next[0].0 != left[0].0,
+        "only the line of y"
+    );
+    let known = |line: &Vec<Point<f32>>| left.iter().chain(&next).any(|(other, _)| other == line);
+    assert!(turning.len() > 1 && turning.iter().all(|(line, _)| known(line)));
+    desk.look_away();
+}

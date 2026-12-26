@@ -1903,13 +1903,16 @@ impl Laid {
     pub(crate) fn wires(&self, t: f32, is_still: bool, light: Light, inks: Inks) -> Vec<Stroke> {
         let mut strokes = Vec::new();
         let colours = self.colours(inks.paper);
-        let meant = light.lit.and_then(|lit| self.parts.things.get(lit));
+        // What is meant, then what was before: that fades with the lines that it had.
+        let things = light.lit.map(|lit| [Some(lit), light.before]);
+        let things = things.into_iter().flatten().flatten();
+        let things = things.filter(|thing| *thing < self.lines.len());
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
-            let of_thing = light
-                .lit
-                .filter(|_| meant.is_some_and(|thing| thing.labels.contains(&index)));
-            let wire = match of_thing {
+            let wire = match things
+                .clone()
+                .find(|thing| self.parts.things[*thing].labels.contains(&index))
+            {
                 Some(thing) => self.lines[thing][index].and_then(|line| label.wires.get(line)),
                 None => label.wires.first(),
             };
