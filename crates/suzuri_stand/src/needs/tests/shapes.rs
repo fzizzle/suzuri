@@ -563,3 +563,61 @@ fn a_bare_number_comes_from_the_step_before() {
     assert_ne!(note, STRIP);
     assert_eq!(beside(&note)[5], Vec::<String>::new());
 }
+
+/// A step that goes on works on what it has just found.
+#[test]
+fn a_part_of_a_step_has_the_part_before_it() {
+    let note = indoc! {r"
+        # A warm plate
+
+        Find how warm it is inside.
+
+        ### Step 1: The balance
+
+        All of it is
+
+        $$
+        c\,\frac{\partial T}{\partial t} = k\,\frac{\partial^2 T}{\partial x^2}
+        $$
+
+        Nothing changes in time. What stays is
+
+        $$
+        \frac{d^2T}{dx^2} = 0
+        $$
+
+        Integrating twice, with both sides held:
+
+        $$
+        T = H\,\frac{x}{e}
+        $$
+
+        ### Step 2: The bolts
+
+        One of them has
+
+        $$
+        S = b^2
+        $$
+
+        And there are
+
+        $$
+        N = 4
+        $$
+    "};
+    let shown = beside(note);
+    assert_eq!(
+        shown[1..],
+        [
+            vec![
+                r"from Step 1: c\,\frac{\partial T}{\partial t} = k\,\frac{\partial^2 T}{\partial x^2}"
+                    .to_string()
+            ],
+            vec![r"from Step 1: \frac{d^2T}{dx^2} = 0".to_string()],
+            vec![],
+            // The number of bolts does not come from their size.
+            vec![],
+        ]
+    );
+}

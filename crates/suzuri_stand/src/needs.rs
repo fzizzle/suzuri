@@ -193,6 +193,10 @@ pub(crate) fn needs_for(
                 contents.push(need.content.clone());
                 is_new
             });
+            if needs.is_empty() {
+                let before = part_before(exercise, step);
+                needs.extend(before.and_then(|need| answers.keep_back(need, step)));
+            }
             let left = needs.split_off(needs.len().min(MOST));
             needs.sort_by(|a, b| a.key.cmp(&b.key));
             needs.extend(also(&left, &names));
@@ -732,6 +736,31 @@ pub(crate) fn rows_of(latex: &str) -> Vec<String> {
         row.trim_end_matches(['.', ',']).to_string()
     });
     rows.collect()
+}
+
+/// The formula that a step has come to, for the part that goes on from there. One without a sign
+/// in common is about something else.
+fn part_before(exercise: &Exercise, step: usize) -> Option<Need> {
+    let this = exercise.steps.get(step).filter(|step| step.goes_on)?;
+    let before = step.checked_sub(1)?;
+    let worked = &exercise.steps[before].worked;
+    // A derivative, written with a prime, is about the same as what it is of.
+    let signs_of = |piece: &Piece| {
+        let PieceKind::Formula(latex) = &piece.kind else {
+            return Vec::new();
+        };
+        let signs = signs(latex).into_iter();
+        signs
+            .filter_map(|sign| Some(sign.split('\'').next()?.to_string()))
+            .collect()
+    };
+    let piece = worked
+        .iter()
+        .rposition(|piece| matches!(piece.kind, PieceKind::Formula(_)))?;
+    let there = signs_of(&worked[piece]);
+    let mut here = this.worked.iter().flat_map(signs_of);
+    here.any(|sign| there.contains(&sign))
+        .then(|| found_in(exercise, before, piece))?
 }
 
 /// Lines of earlier steps that a row of this one comes from.
