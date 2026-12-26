@@ -347,7 +347,13 @@ fn a_sign_stands_once_in_the_list() {
         r#"{"sign": "u_2", "row": "k u_2 = F", "says": "New.", "by": "agent", "on": "2026-12-25"}"#,
     );
     assert_eq!(file, expected);
-    for broken in ["[]", "{", "{\"asked\": 3}", ""] {
+    for broken in [
+        "[]",
+        "{",
+        "{\"asked\": 3}",
+        "",
+        r#"{"notes":[{"x":1,"\u0078":2}]}"#,
+    ] {
         assert_eq!(with_entry(Some(broken), &entry("k", "x")), None, "{broken}");
     }
 }
@@ -362,4 +368,58 @@ fn a_kept_answer_has_its_day() {
     ] {
         assert_eq!(suzuri_study::kept_on(day, today), line);
     }
+}
+
+#[gpui::test]
+async fn notes_safe_retry_undo_after_a_full_disk(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let with_footnote = desk.file().await;
+    assert_ne!(with_footnote, NOTE);
+    desk.have_answered(&claude);
+    desk.keys("enter escape");
+    let kept = desk.second_file().await;
+    assert_ne!(kept.as_deref(), Some(NAMES));
+
+    desk.fs.set_full(true);
+    desk.undo();
+    assert_eq!(desk.second_file().await, kept);
+    assert_eq!(desk.file().await, with_footnote);
+    desk.fs.set_full(false);
+    desk.undo();
+    assert_eq!(
+        (desk.file().await, desk.second_file().await),
+        (with_footnote, Some(NAMES.into()))
+    );
+}
+
+#[gpui::test]
+async fn notes_safe_a_change_while_keeping_an_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.have_answered(&claude);
+    desk.fs.set_flushing_takes(Duration::from_secs(2));
+    desk.keys("enter");
+    desk.fs.set_cannot_change_places(true);
+    let other = r#"{"study":1,"list":["c  drag"]}"#;
+    desk.fs
+        .insert_file(second_file(), other.as_bytes().to_vec())
+        .await;
+    desk.wait(Duration::from_secs(3));
+    assert_eq!(desk.second_file().await.as_deref(), Some(other));
+    assert!(desk.is_shown("asked-notice"));
+}
+
+#[gpui::test]
+async fn notes_safe_two_lists_in_the_second_file(cx: &mut TestAppContext) {
+    let before = r#"{"study":1,"list":["b  arm of the push"],"list":["P  push of the hand"]}"#;
+    let mut desk = Desk::open_with(cx, NOTE, before).await;
+    let claude = StandIn::new(&mut desk);
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert_eq!(desk.second_file().await.as_deref(), Some(before));
+    assert!(desk.is_shown("asked-notice"));
 }

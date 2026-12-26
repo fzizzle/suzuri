@@ -1486,10 +1486,9 @@ fn can_be_joined(buffer: &Buffer, cx: &App) -> bool {
 
 /// By the name of the file: the path in the project of a note that was opened by itself is empty.
 fn is_markdown(buffer: &Buffer, cx: &App) -> bool {
-    let name = buffer.file().map(|file| Path::new(file.file_name(cx)));
-    name.and_then(Path::extension).is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
-    })
+    buffer
+        .file()
+        .is_some_and(|file| suzuri_kept::is_markdown(Path::new(file.file_name(cx))))
 }
 
 fn toast_id(key: EntityId) -> NotificationId {

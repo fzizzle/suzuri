@@ -177,6 +177,11 @@ impl LastSaved {
     }
 }
 
+/// Identifies the saved text a draft was based on, independently of the file time.
+pub fn base_digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
 pub(crate) fn hash(bytes: &[u8]) -> String {
     let hash = Sha256::digest(bytes);
     hash.iter()
@@ -288,8 +293,10 @@ impl Store {
             let there = fs.load_bytes(&kept.path).await?;
             let has_it = there == text
                 || missing.is_some_and(|missing| {
-                    let there = String::from_utf8_lossy(&there);
-                    missing.iter().all(|paragraph| there.contains(paragraph))
+                    std::str::from_utf8(&there).is_ok_and(|there| {
+                        let blocks = join::blocks(there);
+                        missing.iter().all(|paragraph| blocks.contains(paragraph))
+                    })
                 });
             if has_it {
                 if is_told {
@@ -634,7 +641,8 @@ impl Store {
         Ok(notes)
     }
 
-    /// Puts what a file has aside while the file is being written over, which can be interrupted.
+    /// Simulates an interrupted save from an earlier version.
+    #[cfg(test)]
     pub(crate) async fn put_aside(&self, fs: &dyn Fs, note: &Path, text: &[u8]) -> Result<PathBuf> {
         let _change = self.changes.lock().await;
         let folder = self.make_folder(fs, note).await?;

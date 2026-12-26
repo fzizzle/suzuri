@@ -18,7 +18,7 @@ pub use left_behind::clean_up;
 pub use own::{Own, has_to_be_told};
 pub use questions::{Asking, Question, Questions};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
-pub use store::{Kept, Store, Why};
+pub use store::{Kept, Store, Why, base_digest};
 pub use unread::Unread;
 
 use anyhow::{Error, Result};
@@ -259,8 +259,16 @@ pub fn note_of_second_file(path: &Path) -> Option<PathBuf> {
 
 /// A note, or the file with the names of its formulas.
 pub fn is_note(path: &Path) -> bool {
+    is_markdown(path)
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("study"))
+}
+
+/// Study files need the same protection, but cannot be joined as Markdown paragraphs.
+pub fn is_markdown(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
-        ["md", "markdown", "study"]
+        ["md", "markdown", "qmd"]
             .iter()
             .any(|note| extension.eq_ignore_ascii_case(note))
     })

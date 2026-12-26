@@ -44,15 +44,21 @@ async fn clean_folder(
             continue;
         };
         let path = folder.join(name);
-        if hash(&fs.load_bytes(&path).await?) == expected {
+        let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
+        if note.is_some() && hash(&fs.load_bytes(&path).await?) == expected {
             // The text that a new one took the place of, as it was meant.
             remove(fs, &path).await?;
             continue;
         }
-        let note = names.iter().find(|name| hash(name.as_bytes()) == of_note);
         // Of a note that is gone too, it can be all there is.
         let note = note.map_or_else(|| folder.join("a note.md"), |note| folder.join(note));
-        look_at(fs, store, &path, &note).await?;
+        if expected == "backup" {
+            let bytes = fs.load_bytes(&path).await?;
+            store.keep(fs, &note, &bytes, None, Why::LeftBehind).await?;
+            remove(fs, &path).await?;
+        } else {
+            look_at(fs, store, &path, &note).await?;
+        }
     }
     Ok(())
 }

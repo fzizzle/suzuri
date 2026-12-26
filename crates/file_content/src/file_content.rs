@@ -108,6 +108,25 @@ pub async fn detect_encoding(reader: &mut (dyn Read + Send)) -> io::Result<&'sta
     }
 }
 
+/// Legacy encoders can substitute character references, or map two distinct
+/// letters to the same bytes. Only save what can be read back unchanged.
+pub fn encode_for_save(
+    text: String,
+    encoding: &'static Encoding,
+    has_bom: bool,
+) -> Result<Vec<u8>> {
+    if encoding == UTF_8 || encoding == UTF_16LE || encoding == UTF_16BE {
+        return Ok(encode_text(text, encoding, has_bom));
+    }
+    let (encoded, _, errors) = encoding.encode(&text);
+    let (decoded, invalid) = encoding.decode_without_bom_handling(&encoded);
+    anyhow::ensure!(
+        !errors && !invalid && decoded == text,
+        "Save as UTF-8 to keep all the characters in this file."
+    );
+    Ok(encoded.into_owned())
+}
+
 /// Inverse of [`decode_text`]: encodes UTF-8 text into `encoding`, prepending a BOM when asked.
 pub fn encode_text(text: String, encoding: &'static Encoding, has_bom: bool) -> Vec<u8> {
     if encoding == UTF_8 && !has_bom {

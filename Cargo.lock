@@ -24175,6 +24175,7 @@ dependencies = [
  "smallvec",
  "sqlez",
  "strum 0.28.0",
+ "suzuri_kept",
  "suzuri_notes",
  "task",
  "telemetry",

@@ -748,9 +748,7 @@ impl Editor {
             .as_singleton()
             .and_then(|buffer| buffer.read(cx).language())
             .is_some_and(|language| language.name().as_ref() == "Markdown")
-            || std::path::Path::new(&path).extension().is_some_and(|ext| {
-                ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-            });
+            || suzuri_kept::is_markdown(std::path::Path::new(&path));
         if !is_markdown {
             return;
         }

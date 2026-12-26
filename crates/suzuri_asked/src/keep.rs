@@ -12,10 +12,10 @@ use std::{
 
 use anyhow::Result;
 use chrono::Local;
-use fs::{Fs, RenameOptions};
+use fs::Fs;
 use gpui::{AppContext as _, AsyncWindowContext, Context, WeakEntity, Window};
 use language::TransactionId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 use serde_json::{Map, Value, json, ser::Formatter};
 use suzuri_study::{kept_on, one_line};
 use util::ResultExt as _;
@@ -78,11 +78,72 @@ fn read(file: &str) -> Option<Map<String, Value>> {
     serde_json::from_str(file).ok()
 }
 
+/// Reading into a Value directly would discard earlier occurrences of
+/// repeated keys, even inside lists belonging to another tool.
+struct Checked(Value);
+
+impl<'de> Deserialize<'de> for Checked {
+    fn deserialize<D: de::Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl<'de> de::Visitor<'de> for Check {
+            type Value = Checked;
+
+            fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+                out.write_str("JSON without repeated keys")
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(self, mut entries: M) -> Result<Checked, M::Error> {
+                let mut map = Map::new();
+                while let Some((key, Checked(value))) = entries.next_entry::<String, Checked>()? {
+                    if map.insert(key, value).is_some() {
+                        return Err(de::Error::custom("a key occurs twice"));
+                    }
+                }
+                Ok(Checked(Value::Object(map)))
+            }
+
+            fn visit_seq<S: de::SeqAccess<'de>>(self, mut entries: S) -> Result<Checked, S::Error> {
+                let mut list = Vec::new();
+                while let Some(Checked(value)) = entries.next_element()? {
+                    list.push(value);
+                }
+                Ok(Checked(Value::Array(list)))
+            }
+
+            fn visit_unit<E>(self) -> Result<Checked, E> {
+                Ok(Checked(Value::Null))
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+        }
+        source.deserialize_any(Check)
+    }
+}
+
 /// The second file with an entry more, in place of one about the same. `None` for a file that
 /// is not one.
 pub(crate) fn with_entry(file: Option<&str>, entry: &Entry) -> Option<String> {
     let mut parts = match file {
-        Some(file) => read(file)?,
+        Some(file) => {
+            let file = file.strip_prefix('\u{feff}').unwrap_or(file);
+            let Checked(Value::Object(parts)) = serde_json::from_str(file).ok()? else {
+                return None;
+            };
+            parts
+        }
         None => Map::from_iter([("study".to_string(), json!(1))]),
     };
     let list = parts.entry(LIST).or_insert_with(|| json!([]));
@@ -165,12 +226,20 @@ impl Formatter for Spaced {
 }
 
 /// A second file as it was and as it was made.
+#[derive(Clone)]
 pub(crate) struct FileStep {
     path: PathBuf,
     before: Option<String>,
     after: Option<String>,
     /// What the note itself could take back then, so that both are taken back in their order.
     over: Option<TransactionId>,
+}
+
+#[derive(Clone, Copy)]
+enum FileAction {
+    Keep,
+    Undo,
+    Redo,
 }
 
 impl AgentAnswer {
@@ -227,8 +296,7 @@ impl NoteAsked {
             after: Some(after),
             over: self.top_of_undo(cx),
         };
-        self.undone_files.clear();
-        self.write_file(step, false, window, cx);
+        self.write_file(step, FileAction::Keep, window, cx);
     }
 
     fn top_of_undo(&self, cx: &Context<Self>) -> Option<TransactionId> {
@@ -244,18 +312,18 @@ impl NoteAsked {
         cx: &mut Context<Self>,
     ) -> bool {
         let top = self.top_of_undo(cx);
-        let steps = if again {
-            &mut self.undone_files
+        let (steps, action) = if again {
+            (&self.undone_files, FileAction::Redo)
         } else {
-            &mut self.kept_files
+            (&self.kept_files, FileAction::Undo)
         };
-        if steps.last().is_none_or(|step| step.over != top) {
+        let Some(step) = steps.last().filter(|step| step.over == top) else {
             return false;
-        }
-        if self.writing.is_none()
-            && let Some(step) = steps.pop()
-        {
-            self.write_file(step, !again, window, cx);
+        };
+        // Leave it on the stack until the disk accepts the change. Otherwise
+        // trying again would undo the previous step in the note itself.
+        if self.writing.is_none() {
+            self.write_file(step.clone(), action, window, cx);
         }
         true
     }
@@ -264,7 +332,7 @@ impl NoteAsked {
     fn write_file(
         &mut self,
         step: FileStep,
-        is_back: bool,
+        action: FileAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -282,7 +350,7 @@ impl NoteAsked {
             return self.say(FILE_CANNOT, cx);
         };
         self.writing = Some(cx.spawn_in(window, async move |note, cx| {
-            let (from, to) = if is_back {
+            let (from, to) = if matches!(action, FileAction::Undo) {
                 (&step.after, &step.before)
             } else {
                 (&step.before, &step.after)
@@ -291,6 +359,7 @@ impl NoteAsked {
             if let Err(problem) = written {
                 let words = match problem {
                     Problem::Changed => FILE_CHANGED,
+                    Problem::Aside => "Another version was left beside the note. Check both files.",
                     Problem::Unreadable => UNREADABLE,
                     Problem::Cannot(error) => {
                         log::error!("the second file was not written: {error:#}");
@@ -311,7 +380,7 @@ impl NoteAsked {
             let reading = cx
                 .background_spawn(async move { Reading::new(text, file.as_deref()) })
                 .await;
-            is_written(&note, step, is_back, reading, cx);
+            is_written(&note, step, action, reading, cx);
         }));
     }
 }
@@ -319,16 +388,25 @@ impl NoteAsked {
 fn is_written(
     note: &WeakEntity<NoteAsked>,
     step: FileStep,
-    is_back: bool,
+    action: FileAction,
     reading: Reading,
     cx: &mut AsyncWindowContext,
 ) {
     in_window(note, cx, |note, _, cx| {
         note.writing = None;
-        if is_back {
-            note.undone_files.push(step);
-        } else {
-            note.kept_files.push(step);
+        match action {
+            FileAction::Keep => {
+                note.undone_files.clear();
+                note.kept_files.push(step);
+            }
+            FileAction::Undo => {
+                note.kept_files.pop();
+                note.undone_files.push(step);
+            }
+            FileAction::Redo => {
+                note.undone_files.pop();
+                note.kept_files.push(step);
+            }
         }
         let has_chat = note.has_chat(cx);
         let Some(question) = &mut note.question else {
@@ -363,6 +441,7 @@ fn is_written(
 enum Problem {
     /// The file is not what was read.
     Changed,
+    Aside,
     Unreadable,
     Cannot(anyhow::Error),
 }
@@ -390,11 +469,11 @@ async fn replace(
         }
         let beside = fs::path_beside(path, LIST);
         let to = to.unwrap_or_default().as_bytes();
-        file_system.write_beside(&beside, None, to).await?;
-        // Nobody else can have made one meanwhile.
-        let made = file_system
-            .rename(&beside, path, RenameOptions::default())
-            .await;
+        file_system
+            .write_beside(&beside, None, to)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("cannot make a second file"))?;
+        let made = file_system.move_aside(&beside, path, None).await;
         if made.is_err() {
             remove(file_system, &beside).await;
         }
@@ -407,35 +486,52 @@ async fn replace(
         return Err(Problem::Cannot(anyhow::anyhow!("it is read-only")));
     }
     let Some(to) = to else {
-        // It was made here, and nobody has changed it.
-        return Ok(file_system.remove_file(path, Default::default()).await?);
+        // Undo of a creation. Check what actually left the name, and
+        // never put it back over a third writer.
+        let aside = path.with_added_extension("saved");
+        file_system.move_aside(path, &aside, None).await?;
+        if file_system
+            .load(&aside)
+            .await
+            .is_ok_and(|text| text == from)
+        {
+            return Ok(file_system.remove_file(&aside, Default::default()).await?);
+        }
+        file_system
+            .move_aside(&aside, path, None)
+            .await
+            .map_err(|_| Problem::Aside)?;
+        return Err(Problem::Changed);
     };
     // A link stays one.
     let path = &file_system.canonicalize(path).await?;
     let beside = fs::path_beside(path, LIST);
-    let new = file_system
+    file_system
         .write_beside(&beside, Some(path), to.as_bytes())
-        .await?;
-    if new.is_some() {
-        if file_system.change_places(&beside, path).await.is_ok() {
-            // What was in the file until this moment.
-            let old = file_system.load(&beside).await;
-            let is_as_read = old.is_ok_and(|old| old == from);
-            if !is_as_read {
-                file_system.change_places(&beside, path).await?;
-            }
-            remove(file_system, &beside).await;
-            return if is_as_read {
-                Ok(())
-            } else {
-                Err(Problem::Changed)
-            };
-        }
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("cannot safely replace the second file"))?;
+    if let Err(error) = file_system.change_places(&beside, path).await {
+        // Writing in place after a failed exchange would lose changes
+        // made while the new file was being flushed.
         remove(file_system, &beside).await;
+        return Err(error.into());
     }
-    // Not every disk can do that.
-    file_system.overwrite(path, to.as_bytes()).await?;
-    Ok(())
+    if file_system.load(&beside).await.is_ok_and(|old| old == from) {
+        remove(file_system, &beside).await;
+        return Ok(());
+    }
+    // Even the rollback can displace a third version.
+    if file_system.change_places(&beside, path).await.is_ok()
+        && file_system.load(&beside).await.is_ok_and(|old| old == to)
+    {
+        remove(file_system, &beside).await;
+        return Err(Problem::Changed);
+    }
+    file_system
+        .move_aside(&beside, &path.with_added_extension("saved"), None)
+        .await
+        .log_err();
+    Err(Problem::Aside)
 }
 
 async fn remove(file_system: &Arc<dyn Fs>, beside: &Path) {
