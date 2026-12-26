@@ -1553,3 +1553,16 @@ async fn row_steps_round_trip_at_a_fixed_seed(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn backspace_after_an_authored_relation_only_removes_one_sign(cx: &mut TestAppContext) {
+    let source = note("\n\\begin{aligned}\nx &= 1 \\\\\n&=\n\\end{aligned}\n");
+    let mut cx = open(&source, cx).await;
+    go_behind("&=", 1, &mut cx);
+    let before = text(&mut cx);
+    assert!(now(&mut cx).is_some());
+    act(Backspace, &mut cx);
+    assert_eq!(text(&mut cx), before.replace("\n&=\n", "\n&\n"));
+    act(Undo, &mut cx);
+    assert_eq!(text(&mut cx), before);
+}

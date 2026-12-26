@@ -707,7 +707,10 @@ fn delete_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
         editor.backspace(&Backspace, window, cx);
         return true;
     }
-    let is_nearly_empty = matches!(row.text.trim(), "" | "=" | "&=" | "&");
+    // A relation alone can be the reader's work.
+    let is_nearly_empty = row.text.is_empty()
+        || (formula.unwritten_row(&snapshot) == Some(formula.open)
+            && matches!(row.text.trim(), "" | "=" | "&=" | "&"));
     if is_nearly_empty && head == row.text.len() {
         // The row goes with the row break before it.
         let above = formula
