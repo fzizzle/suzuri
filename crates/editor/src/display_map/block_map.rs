@@ -477,7 +477,7 @@ impl Block {
         }
     }
 
-    fn is_replacement(&self) -> bool {
+    pub(crate) fn is_replacement(&self) -> bool {
         match self {
             Block::Custom(block) => matches!(block.placement, BlockPlacement::Replace(_)),
             Block::FoldedBuffer { .. } => true,

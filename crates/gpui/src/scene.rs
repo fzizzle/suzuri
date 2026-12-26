@@ -1305,6 +1305,11 @@ impl PaintedPath {
         self.tiles.tiles().len()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn bounds(&self) -> Bounds<ScaledPixels> {
+        self.bounds
+    }
+
     pub fn append_to(
         &self,
         paints: &mut Vec<PathPaint>,

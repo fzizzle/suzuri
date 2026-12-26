@@ -981,6 +981,12 @@ pub trait Addon: 'static {
         false
     }
 
+    // SUZURI: Whether the blocks stand for the text, as a drawn formula does, so that they have
+    // to look selected with it. See `Editor::shows_selected_blocks`.
+    fn shows_selected_blocks(&self) -> bool {
+        false
+    }
+
     // SUZURI: Whether the keys are for something this addon has over the text, so that no
     // command may change the text under it. It looks as before and can be saved.
     fn holds_text(&self) -> bool {

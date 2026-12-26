@@ -1674,6 +1674,10 @@ impl Addon for LivePreviewAddon {
         self.reading.on
     }
 
+    fn shows_selected_blocks(&self) -> bool {
+        self.markers.is_some()
+    }
+
     fn first_text_on_screen(&self) -> Option<editor::FirstTextOnScreen> {
         self.markers
             .is_some()

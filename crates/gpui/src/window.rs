@@ -3583,6 +3583,14 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns the bounds of the paths in the most recently rendered frame's scene, such as those
+    /// of a selection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_path_bounds(&self) -> Vec<Bounds<ScaledPixels>> {
+        let paths = self.rendered_frame.scene.paths.iter();
+        paths.map(|path| path.bounds()).collect()
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {

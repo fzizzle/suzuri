@@ -31,6 +31,13 @@ impl Editor {
         self.addons.values().any(|addon| addon.is_page())
     }
 
+    /// Whether a selection is drawn over all of a block that is in it, and not only at its left edge.
+    pub(crate) fn shows_selected_blocks(&self) -> bool {
+        self.addons
+            .values()
+            .any(|addon| addon.shows_selected_blocks())
+    }
+
     /// Whether an addon keeps every command away from the text for now.
     pub(crate) fn holds_text(&self) -> bool {
         self.addons.values().any(|addon| addon.holds_text())
