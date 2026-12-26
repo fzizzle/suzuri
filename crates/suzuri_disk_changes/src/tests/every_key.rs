@@ -427,3 +427,20 @@ async fn keys_stay_in(enter: fn(&mut Desk), cx: &mut TestAppContext) {
 async fn keys_stay_in_a_cell(cx: &mut TestAppContext) {
     keys_stay_in(|desk| desk.click("mdlp-cell-0-0"), cx).await;
 }
+
+fn property(desk: &mut Desk) {
+    let page = desk.page();
+    for down in (8..100).step_by(8) {
+        let at = gpui::point(page.left() + px(200.), page.top() + px(down as f32));
+        desk.cx.simulate_click(at, Default::default());
+        if desk.look().field.is_some() {
+            return;
+        }
+    }
+    panic!("no property");
+}
+
+#[gpui::test]
+async fn keys_stay_in_a_property(cx: &mut TestAppContext) {
+    keys_stay_in(property, cx).await;
+}

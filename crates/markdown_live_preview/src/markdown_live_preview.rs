@@ -12748,15 +12748,27 @@ fn install_property_editor(
             },
         ));
         let weak = weak_editor.clone();
-        subscriptions.push(
-            editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
-                weak.update(cx, |editor, cx| {
-                    commit_active_property(editor, cx);
-                    refocus_main_editor(editor, window, cx);
-                })
-                .log_err();
+        let leave = move |window: &mut Window, cx: &mut App| {
+            weak.update(cx, |editor, cx| {
+                commit_active_property(editor, cx);
+                refocus_main_editor(editor, window, cx);
+            })
+            .log_err();
+        };
+        let leave_back = leave.clone();
+        subscriptions.extend([
+            editor.register_action(move |_: &editor::actions::Tab, window, cx| leave(window, cx)),
+            editor.register_action(move |_: &editor::actions::Backtab, window, cx| {
+                leave_back(window, cx)
             }),
-        );
+            // A field of one line hands these on, and they would change the note at a cursor that
+            // nobody sees.
+            editor.register_action(|_: &editor::actions::Indent, _, _| {}),
+            editor.register_action(|_: &editor::actions::Outdent, _, _| {}),
+            editor.register_action(|_: &editor::actions::AutoIndent, _, _| {}),
+            editor.register_action(|_: &editor::actions::MoveLineUp, _, _| {}),
+            editor.register_action(|_: &editor::actions::MoveLineDown, _, _| {}),
+        ]);
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
