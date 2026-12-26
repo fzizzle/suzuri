@@ -252,6 +252,10 @@ fn marks_in_quantity(
     if !has_quantity {
         return None;
     }
+    // A name cannot take half a command, even when all its letters have places.
+    for (part, _) in parts {
+        literal_text::parse(&source[part.clone()]).ok()?;
+    }
     let drawn = crate::sign_places::draw_signs(source, style)?;
     if !drawn.is_all_known || !is_same_drawing(plain, &drawn.list, 0.) {
         return None;
@@ -1020,6 +1024,8 @@ pub(crate) mod tests {
             ("a+b", &[1..1]),
             ("é+b", &[1..2]),
             // Half a fraction is no piece.
+            (r"\frac{a}{b} + \num{3e5}", &[0..8]),
+            (r"\num{3e5}", &[0..6]),
             (r"\frac{a}{b}", &[0..8]),
             (r"\frac{a}{", &[]),
         ];
