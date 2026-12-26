@@ -2,7 +2,9 @@
 
 use super::heights::course;
 use super::note_files::Vault;
-use super::reading_behaviour::{active, cursor_row, frames, press, put_cursor, read, switch};
+use super::reading_behaviour::{
+    active, cursor_row, frame, frames, press, put_cursor, read, switch,
+};
 use super::*;
 use editor::display_map::DisplayRow;
 use gpui::{Bounds, Pixels, px};
@@ -343,4 +345,20 @@ async fn test_a_drawing_that_fits_is_read_whole(cx: &mut TestAppContext) {
         "{missed:?} beside {highest}, page {:?}",
         page(&mut vault)
     );
+}
+
+/// The page is not taken back to where the key led while it settles there.
+#[gpui::test]
+async fn test_the_wheel_wins_over_the_key(cx: &mut TestAppContext) {
+    let note = course(2, true);
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    vault.cx.simulate_keystrokes("pagedown");
+    frame(&mut vault);
+    let turned = scrolled(&mut vault);
+    assert!(turned > 5.);
+    let wheel = gpui::ScrollDelta::Lines(gpui::point(0., -3.));
+    super::edge::scroll(&mut vault, wheel, gpui::TouchPhase::Moved);
+    frames(&mut vault);
+    let moved = scrolled(&mut vault);
+    assert!(moved > turned + 1., "{turned}, then {moved}");
 }

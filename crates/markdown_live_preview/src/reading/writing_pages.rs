@@ -119,9 +119,14 @@ fn turn_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -
     let Some(seen) = look(editor, window, cx) else {
         return false;
     };
-    let rows = rows_to_turn(editor, seen.height, window, cx);
+    let mut rows = rows_to_turn(editor, Some(seen.top), seen.height, window, cx);
+    let is_unseen = |row: &Row| row.bottom > seen.foot() + NEAR;
+    if !rows.iter().any(is_unseen) {
+        // Below many empty lines there can be more.
+        rows = rows_to_turn(editor, None, seen.height, window, cx);
+    }
     let map = editor.display_snapshot(cx);
-    let Some(next) = rows.iter().find(|row| row.bottom > seen.foot() + NEAR) else {
+    let Some(next) = rows.iter().find(|row| is_unseen(row)) else {
         // All of it has been seen.
         let end = map.max_point().to_point(&map);
         editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
@@ -180,8 +185,12 @@ fn turn_back(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
     }
 
     // The page ends with what was cut at its top now, or not seen.
-    let rows = rows_to_turn(editor, seen.height, window, cx);
-    let whole = rows.partition_point(|row| row.top < seen.top + seen.covered - NEAR);
+    let above = |rows: &[Row]| rows.partition_point(|row| row.top < seen.top + seen.covered - NEAR);
+    let mut rows = rows_to_turn(editor, Some(seen.top), seen.height, window, cx);
+    if above(&rows) == 0 {
+        rows = rows_to_turn(editor, None, seen.height, window, cx);
+    }
+    let whole = above(&rows);
     let last = whole.checked_sub(1).and_then(|last| rows.get(last));
     let first = last.and_then(|last| {
         rows[..whole]
