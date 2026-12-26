@@ -602,6 +602,9 @@ struct Piece {
 pub(crate) struct Laid {
     pub(crate) parts: Parts,
     labels: Vec<LaidLabel>,
+    /// For each thing the hairline of each label while that thing is meant, as an index into the
+    /// lines of the label.
+    lines: Vec<Vec<Option<usize>>>,
     sides: Vec<LaidSide>,
     /// Around the signs of the row.
     row: Bounds<f32>,
@@ -1551,6 +1554,37 @@ impl Bench<'_> {
     }
 }
 
+/// The hairline of each label while a thing is meant: to the place that is meant, where the sign
+/// stands more than once. Only the first lines were laid out together, and another term can
+/// reverse two signs. Then the names keep their colours, but a line that would cross another one
+/// is left out.
+fn lines_of(parts: &Parts, thing: &Thing, labels: &[LaidLabel], unit: f32) -> Vec<Option<usize>> {
+    let mut lines = vec![None; labels.len()];
+    let mut lit: Vec<&Vec<Point<f32>>> = Vec::new();
+    let mut has_other_line = false;
+    for &index in &thing.labels {
+        let Some(label) = labels.get(index) else {
+            continue;
+        };
+        let places = &parts.labels[index].places;
+        let is_meant = |place: usize| places[place].iter().all(|sign| thing.signs.contains(sign));
+        let mut wires = label.wires.iter().enumerate();
+        let Some((line, (_, wire))) = wires.find(|(_, (place, _))| is_meant(*place)) else {
+            continue;
+        };
+        let is_other_line = line > 0;
+        let is_crossed =
+            |other: &&Vec<Point<f32>>| !ways::are_apart(wire, other, ways::APART * unit);
+        if (is_other_line || has_other_line) && lit.iter().any(is_crossed) {
+            continue;
+        }
+        has_other_line |= is_other_line;
+        lit.push(wire);
+        lines[index] = Some(line);
+    }
+    lines
+}
+
 impl Laid {
     /// How far the ground of a box goes on past the last name in it.
     const FOOT: f32 = 10.;
@@ -1698,6 +1732,10 @@ impl Laid {
             laid[index] = Some(label);
         }
         let labels = laid.into_iter().flatten().collect::<Vec<_>>();
+        let things = parts.things.iter();
+        let lines = things
+            .map(|thing| lines_of(&parts, thing, &labels, unit))
+            .collect();
         let targets = targets(side, &parts, &labels, 4. * unit);
         let pieces = pieces(side, &parts);
         let entries = parts.labels.iter().map(|label| label.entry);
@@ -1707,6 +1745,7 @@ impl Laid {
         Self {
             parts,
             labels,
+            lines,
             sides,
             row,
             targets,
@@ -1865,21 +1904,16 @@ impl Laid {
         let mut strokes = Vec::new();
         let colours = self.colours(inks.paper);
         let meant = light.lit.and_then(|lit| self.parts.things.get(lit));
-        // The lines of what is meant that are drawn, and whether one goes to another place than the
-        // first. A line that is left may be crossed while it fades.
-        let mut lit = Vec::new();
-        let mut has_other_line = false;
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
-            // To the place that is meant, where the sign stands more than once.
-            let places = &self.parts.labels[index].places;
-            let wire = match meant.filter(|thing| thing.labels.contains(&index)) {
-                Some(thing) => label.wires.iter().find(|(place, _)| {
-                    places[*place].iter().all(|sign| thing.signs.contains(sign))
-                }),
+            let of_thing = light
+                .lit
+                .filter(|_| meant.is_some_and(|thing| thing.labels.contains(&index)));
+            let wire = match of_thing {
+                Some(thing) => self.lines[thing][index].and_then(|line| label.wires.get(line)),
                 None => label.wires.first(),
             };
-            let (Some((place, wire)), Some(colour)) = (wire, colours.get(index)) else {
+            let (Some((_, wire)), Some(colour)) = (wire, colours.get(index)) else {
                 continue;
             };
             let start = WIRE + EACH * index.min(6) as f32;
@@ -1889,19 +1923,6 @@ impl Laid {
                 (cubic_in_out(ramp(t, start..start + GROWS)), shown)
             };
             if grown > 0. && shown > 0. {
-                // Only the first lines were laid out together. Another term can reverse two
-                // signs. Keep their colours but leave out a line that would cross the other.
-                if meant.is_none_or(|thing| thing.labels.contains(&index)) {
-                    let other = label.wires.first().is_some_and(|(first, _)| first != place);
-                    let is_crossed = |line: &&Vec<Point<f32>>| {
-                        !ways::are_apart(wire, line, ways::APART * self.unit)
-                    };
-                    if (other || has_other_line) && lit.iter().any(is_crossed) {
-                        continue;
-                    }
-                    has_other_line |= other;
-                    lit.push(wire);
-                }
                 strokes.push(Stroke::Line {
                     points: part_of(wire, grown),
                     color: colour.full.opacity(shown),
