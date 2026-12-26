@@ -159,6 +159,8 @@ struct Marker {
     indent_len: usize,
     /// The number of an item in an ordered list.
     number: Option<u64>,
+    /// Includes leading zeroes, which are part of the written marker.
+    digits: usize,
     /// `-`, `*` and `+`, or the sign behind a number.
     sign: char,
     /// The spaces after it.
@@ -193,6 +195,7 @@ impl Marker {
             indent,
             indent_len,
             number,
+            digits,
             sign,
             // Behind more than four spaces is code in the item, and an empty item has one.
             space: if text.is_empty() || space > 4 {
@@ -204,7 +207,7 @@ impl Marker {
     }
 
     fn sign_len(&self) -> usize {
-        self.number.map_or(0, |number| number.to_string().len()) + 1
+        self.digits + 1
     }
 
     /// Where the text of the item begins, and what stands under it at the least.
@@ -447,7 +450,13 @@ impl List {
         let Some(old) = marker.number.filter(|old| *old != number) else {
             return;
         };
-        let (old_len, new) = (old.to_string().len(), number.to_string());
+        let old_len = marker.digits;
+        let new = if old_len > old.to_string().len() {
+            format!("{number:0old_len$}")
+        } else {
+            number.to_string()
+        };
+        marker.digits = new.len();
         let shift = new.len() as isize - old_len as isize;
         marker.number = Some(number);
         let written = marker.indent_len..marker.indent_len + old_len;
@@ -597,5 +606,22 @@ mod tests {
             cx.executor().run_until_parked();
             cx.assert_editor_state(after);
         }
+    }
+
+    fn moved(source: &str, find: &str, deeper: bool) -> String {
+        let start = source.find(find).unwrap();
+        let mut result = source.to_string();
+        if let Some(super::Moved::Items(change)) = super::move_items(source, start..start, deeper) {
+            result.replace_range(change.range, &change.text);
+        }
+        result
+    }
+
+    #[test]
+    fn padded_numbers_keep_their_width_and_value() {
+        let note = "003. a\n004. b\n     - sub\n005. c";
+        let inside = moved(note, "b", true);
+        assert_eq!(inside, "003. a\n     001. b\n          - sub\n004. c");
+        assert_eq!(moved(&inside, "b", false), note);
     }
 }
