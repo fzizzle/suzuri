@@ -13127,11 +13127,7 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
                 return;
             }
             // The value may now be a list. Check the key independently of its type.
-            let row = span.start.to_point(&snapshot).row;
-            let name: String = snapshot
-                .text_for_range(Point::new(row, 0).to_offset(&snapshot)..span.start)
-                .collect();
-            if name.strip_suffix([':', '=']).map(str::trim) != Some(key.as_str()) {
+            if !field_source::has_key(&snapshot, span.start, key) {
                 return;
             }
             if text == active.source.original.trim() {

@@ -2,8 +2,8 @@
 //! note before the next key, which might close the tab without a focus change.
 
 use crate::{
-    LivePreviewAddon, PropertyEditTarget, cell_bars, fill_field, parse_table_at,
-    resolve_property_value_span,
+    ActivePropertyEdit, ActiveTableCell, LivePreviewAddon, PropertyEditTarget, cell_bars,
+    fill_field, parse_table_at, resolve_property_value_span,
 };
 use editor::Editor;
 use gpui::{App, Context, Entity, Window};
@@ -11,6 +11,7 @@ use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
 use std::ops::Range;
+use text::Point;
 
 pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
     !editor.read_only(cx)
@@ -113,69 +114,109 @@ pub(super) fn refresh(editor: &mut Editor, window: &mut Window, cx: &mut Context
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    if let Some(cell) = &mut addon.active_cell {
-        let snapshot = buffer.read(cx).snapshot(cx);
-        if cell.source.place(&snapshot).is_some() {
+    let removed = if let Some(cell) = &mut addon.active_cell {
+        if refresh_cell(cell, &buffer.read(cx).snapshot(cx), window, cx).is_some() {
             return;
         }
-        let start = cell.cell_range.start.to_offset(&snapshot);
-        let end = cell.cell_range.end.to_offset(&snapshot);
-        // Both edges must still belong to one cell. A removed row can
-        // leave its anchors pointing at the next row.
-        let Some(range) = parse_table_at(&snapshot, start).and_then(|(_, table)| {
-            table.cells_in_order().into_iter().find(|range| {
-                *range != (Anchor::Min..Anchor::Min)
-                    && range.start.to_offset(&snapshot) == start
-                    && range.end.to_offset(&snapshot) == end
-            })
-        }) else {
-            return;
-        };
-        cell.cell_range = range;
-        cell.source = FieldSource::new(&snapshot, start..end);
-        let raw = cell.source.text.trim();
-        refill(&cell.editor, &raw.replace(r"\|", "|"), window, cx);
-        cell.bars = cell_bars::OriginalBars::new(raw, cell.editor.read(cx), cx);
-        cx.notify();
+        addon.active_cell.take().map(|cell| cell.editor)
     } else if let Some(property) = &mut addon.active_property {
-        let snapshot = buffer.read(cx).snapshot(cx);
-        if property.source.place(&snapshot).is_some() {
+        if refresh_property(property, &buffer.read(cx).snapshot(cx), window, cx).is_some() {
             return;
         }
-        let source = &property.source;
-        let (span, words) = match &property.target {
-            PropertyEditTarget::Value { key } => {
-                let Some((span, raw)) =
-                    resolve_property_value_span(&snapshot, &property.frontmatter_range, key)
-                else {
-                    return;
-                };
-                (
-                    MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                    raw.trim().to_owned(),
-                )
-            }
-            PropertyEditTarget::NewKey => {
-                let end = property.frontmatter_range.end.to_point(&snapshot).row;
-                let end = text::Point::new(end, 0).to_offset(&snapshot);
-                if source.text.is_empty() {
-                    // Nothing has been inserted yet. Stay just above the closing line.
-                    property.source = FieldSource::new(&snapshot, end..end);
-                    return;
-                }
-                let start = source.span.start.to_offset(&snapshot);
-                if start > end {
-                    return;
-                }
-                let line: String = snapshot.text_for_range(start..end).collect();
-                let Some(key) = new_key(&line) else { return };
-                (start..end, key.to_owned())
-            }
-        };
-        property.source = FieldSource::new(&snapshot, span);
-        refill(&property.editor, &words, window, cx);
-        cx.notify();
+        addon.active_property.take().map(|property| property.editor)
+    } else {
+        return;
+    };
+
+    // The field's cursor has gone. A motion or a click must bring the
+    // note's cursor back before it can take a key that changes the note.
+    addon.cursor_left_behind = true;
+    editor.forget_focused_descendant();
+    if removed.is_some_and(|field| field.read(cx).is_focused(window)) {
+        crate::refocus_main_editor(editor, window, cx);
     }
+    cx.notify();
+}
+
+fn refresh_cell(
+    cell: &mut ActiveTableCell,
+    snapshot: &MultiBufferSnapshot,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<()> {
+    if cell.source.place(snapshot).is_some() {
+        return Some(());
+    }
+    let start = cell.cell_range.start.to_offset(snapshot);
+    let end = cell.cell_range.end.to_offset(snapshot);
+    // Both edges must still belong to one cell. A removed row can
+    // leave its anchors pointing at the next row.
+    let (_, table) = parse_table_at(snapshot, start)?;
+    cell.cell_range = table.cells_in_order().into_iter().find(|range| {
+        *range != (Anchor::Min..Anchor::Min)
+            && range.start.to_offset(snapshot) == start
+            && range.end.to_offset(snapshot) == end
+    })?;
+    cell.source = FieldSource::new(snapshot, start..end);
+    let raw = cell.source.text.trim();
+    refill(&cell.editor, &raw.replace(r"\|", "|"), window, cx);
+    cell.bars = cell_bars::OriginalBars::new(raw, cell.editor.read(cx), cx);
+    cx.notify();
+    Some(())
+}
+
+pub(super) fn has_key(snapshot: &MultiBufferSnapshot, start: MultiBufferOffset, key: &str) -> bool {
+    let row = start.to_point(snapshot).row;
+    let name: String = snapshot
+        .text_for_range(Point::new(row, 0).to_offset(snapshot)..start)
+        .collect();
+    name.strip_suffix([':', '=']).map(str::trim) == Some(key)
+}
+
+fn refresh_property(
+    property: &mut ActivePropertyEdit,
+    snapshot: &MultiBufferSnapshot,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<()> {
+    let range = &property.frontmatter_range;
+    if !range.start.is_valid(snapshot) || !range.end.is_valid(snapshot) {
+        return None;
+    }
+    let source = &property.source;
+    if let Some(span) = source.place(snapshot) {
+        return match &property.target {
+            PropertyEditTarget::Value { key } => has_key(snapshot, span.start, key).then_some(()),
+            PropertyEditTarget::NewKey => Some(()),
+        };
+    }
+    let (span, words) = match &property.target {
+        PropertyEditTarget::Value { key } => {
+            let (span, raw) = resolve_property_value_span(snapshot, range, key)?;
+            (
+                MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
+                raw.trim().to_owned(),
+            )
+        }
+        PropertyEditTarget::NewKey => {
+            let end = Point::new(range.end.to_point(snapshot).row, 0).to_offset(snapshot);
+            if source.text.is_empty() {
+                // Nothing has been inserted yet. Stay just above the closing line.
+                property.source = FieldSource::new(snapshot, end..end);
+                return Some(());
+            }
+            let start = source.span.start.to_offset(snapshot);
+            if start >= end {
+                return None;
+            }
+            let line: String = snapshot.text_for_range(start..end).collect();
+            (start..end, new_key(&line)?.to_owned())
+        }
+    };
+    property.source = FieldSource::new(snapshot, span);
+    refill(&property.editor, &words, window, cx);
+    cx.notify();
+    Some(())
 }
 
 fn refill(field: &Entity<Editor>, words: &str, window: &mut Window, cx: &mut Context<Editor>) {
