@@ -714,3 +714,157 @@ async fn closing_the_owner_also_frees_search(cx: &mut TestAppContext) {
     let found = asked(&desk, "walrus", cx);
     assert!(found.contains(&"Copper".to_string()), "{found:?}");
 }
+
+#[gpui::test]
+async fn an_open_deleted_note_keeps_its_text_beside_the_list(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    let vessels = open_at(&desk, VESSELS, cx).await;
+    let kiln = desk.open_note(cx).await;
+    wait(600, cx);
+    assert_eq!(ask(&desk, "recent", cx), ["Vessels"]);
+    desk.file_system
+        .remove_file(Path::new(VESSELS), RemoveOptions::default())
+        .await
+        .expect("gone");
+    cx.simulate_keystrokes("secondary-enter");
+    wait(1200, cx);
+    let there = active(&desk, cx);
+    assert!(there == kiln || there.read_with(cx, |note, cx| note.text(cx)) == THREE_HEADINGS);
+    assert_eq!(
+        vessels.read_with(cx, |note, cx| note.text(cx)),
+        THREE_HEADINGS
+    );
+    assert!(!desk.file_system.is_file(Path::new(VESSELS)).await);
+}
+
+#[gpui::test]
+async fn a_preview_split_follows_an_exam_through_edits_and_a_rename(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Before", cx).await;
+    let opened = desk.workspace.update_in(cx, |workspace, window, cx| {
+        let place = workspace
+            .project()
+            .read(cx)
+            .project_path_for_absolute_path(Path::new(&path), cx)
+            .expect("worktree");
+        workspace.split_path_preview(place, true, Some(SplitDirection::Right), window, cx)
+    });
+    let second = opened
+        .await
+        .expect("preview")
+        .downcast::<Editor>()
+        .expect("second");
+    wait(500, cx);
+    let other = second.downgrade();
+    assert!(!shown(&other, cx).contains("walrus"));
+    let buffer = note.read_with(cx, |note, cx| {
+        note.buffer().read(cx).as_singleton().expect("workbook")
+    });
+    buffer.update(cx, |text, cx| {
+        text.edit([(0usize..0usize, "Notes.\n\n")], None, cx)
+    });
+    wait(400, cx);
+    assert!(!shown(&other, cx).contains("walrus"));
+    buffer.update(cx, |text, cx| text.undo(cx));
+    wait(400, cx);
+    assert!(!shown(&other, cx).contains("walrus"));
+    let after = Path::new(path!("/course/After.md"));
+    desk.file_system
+        .rename(Path::new(&path), after, fs::RenameOptions::default())
+        .await
+        .expect("renamed");
+    wait(1200, cx);
+    assert_eq!(
+        cx.update(|_, cx| path_of(&note, cx)).as_deref(),
+        Some(after)
+    );
+    assert!(!shown(&other, cx).contains("walrus"));
+    let changed = WORKBOOK
+        .replace("## Tortoise ends", "## Question 2")
+        .replace("walrus", "otter");
+    desk.file_system
+        .save(after, &changed.into(), Default::default())
+        .await
+        .expect("saved");
+    wait(1500, cx);
+    assert!(second.read_with(cx, |note, cx| note.text(cx).contains("otter")));
+    assert!(!shown(&other, cx).contains("otter"));
+    focus_view(&note, cx);
+    press("escape", cx);
+    press("escape", cx);
+    wait(500, cx);
+    assert!(shown(&other, cx).contains("otter"));
+}
+
+#[gpui::test]
+async fn a_different_case_does_not_uncover_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with_files(path!("/course"), false, cx, |cx| {
+        suzuri_clock::init(cx);
+        suzuri_lines::init(cx);
+    })
+    .await;
+    let original = path!("/course/Copper.md");
+    add(&desk, original, WORKBOOK, cx).await;
+    let alias = path!("/course/Copy.md");
+    desk.file_system
+        .insert_symlink(alias, PathBuf::from(path!("/course/copper.md")))
+        .await;
+    wait(1500, cx);
+    let before = asked(&desk, "walrus", cx);
+    assert!(before.contains(&"Copy".to_string()), "{before:?}");
+    let note = open_at(&desk, original, cx).await;
+    if !note.read_with(cx, |note, _| is_reading(note)) {
+        cx.dispatch_action(ToggleReadingMode);
+        wait(600, cx);
+    }
+    cx.dispatch_action(AnExam);
+    wait(600, cx);
+    press("enter", cx);
+    wait(1500, cx);
+    assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    let search = asked(&desk, "walrus", cx);
+    let other = open_at(&desk, alias, cx).await;
+    let there = shown(&other.downgrade(), cx);
+    assert!(
+        there.contains("How warm")
+            && !there.contains("walrus")
+            && !search.contains(&"Copy".to_string()),
+        "{there} {search:?}"
+    );
+}
+
+#[gpui::test]
+async fn source_already_open_follows_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let path = path!("/course/Source.md");
+    add(&desk, path, WORKBOOK, cx).await;
+    let note = open_at(&desk, path, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    wait(400, cx);
+    let other = second_view(&desk, &note, path, Way::SplitKey, cx).await;
+    cx.dispatch_action(markdown_live_preview::ToggleLivePreview);
+    wait(500, cx);
+    assert!(
+        !other
+            .update(cx, |note, cx| is_live_preview_enabled(note, cx))
+            .expect("source")
+    );
+    focus_view(&note, cx);
+    cx.dispatch_action(AnExam);
+    wait(600, cx);
+    press("enter", cx);
+    wait(700, cx);
+    assert!(note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    let there = shown(&other, cx);
+    assert!(!there.contains("walrus"), "{there}");
+    press("escape", cx);
+    press("escape", cx);
+    wait(600, cx);
+    assert!(shown(&other, cx).contains("walrus"));
+    assert!(
+        !other
+            .update(cx, |note, cx| is_live_preview_enabled(note, cx))
+            .expect("source")
+    );
+}
