@@ -415,7 +415,7 @@ fn test_a_picture_of_the_book_stands_in_for_the_formula() {
 }
 
 #[test]
-fn test_a_given_value_that_is_the_result_comes_with_it() {
+fn test_a_value_that_the_step_finds_is_not_given() {
     let note = indoc! {r"
         ## Question
 
@@ -440,8 +440,9 @@ fn test_a_given_value_that_is_the_result_comes_with_it() {
             .map(|need| need.with_result)
             .collect::<Vec<_>>()
     };
-    assert_eq!(with_result("3"), [true]);
-    assert_eq!(with_result("4"), [false]);
+    // What the step finds is not given, also where the file has another number for it.
+    assert_eq!(with_result("3"), Vec::<bool>::new());
+    assert_eq!(with_result("4"), Vec::<bool>::new());
 }
 
 /// A step goes on from a row further up, and puts in what stands in words between.
@@ -624,4 +625,96 @@ fn test_a_step_after_a_table_has_what_it_uses_of_it() {
     assert!(!need.with_result);
     assert_eq!(needs[0], []);
     assert_eq!(needs[2], []);
+}
+
+/// Two questions about one plate. The second file has the values of all that is found.
+const PLATE: &str = indoc! {r"
+    # A heated plate
+
+    ## Problem statement
+
+    A plate of thickness $e = 0.20$ m passes the heat $p = 50$ W/m².
+
+    1. Find the temperature $T(x)$.
+    2. Find the temperature in the middle.
+
+    ## 1. The temperature
+
+    **Step 1, integrate twice.** It gives two constants:
+
+    $$
+    \lambda T(x) = 12.5\,x^2 + B_1 x + B_2
+    $$
+
+    The left side is cold, so $B_2 = 0$ and $B_1 = p e / 2$.
+
+    **Step 2, insert the constants.** Then divide:
+
+    $$
+    T(x) = \frac{p}{2 \lambda} (x^2 / 2 + e x)
+    $$
+
+    ## 2. The middle
+
+    **Step 1, put in the middle.** It is half the thickness from either side:
+
+    $$
+    T(e/2) = \frac{5 p e^2}{16 \lambda}
+    $$
+"};
+
+#[test]
+fn test_what_a_step_finds_does_not_stand_there_before() {
+    let file = json!({
+        "list": [
+            "p  heat  value: 50 W/m²",
+            "B_1  first constant  value: 5.0 W/m",
+            "B_2  second constant  value: 0",
+        ],
+        "beside": [
+            { "at": "The left side is cold", "formula": r"T(e/2) = \dfrac{5\,p\,e^{2}}{16 \lambda}" },
+            { "at": "**Step 1, integrate twice.**", "formula": r"p = -\lambda T'" },
+        ],
+    });
+    let exercises = exercises(PLATE);
+    let shown = |exercise: usize| {
+        let needs = needs(
+            PLATE,
+            &file.to_string(),
+            &exercises[exercise],
+            &Default::default(),
+        );
+        needs
+            .iter()
+            .map(|needs| format!("{needs:?}"))
+            .collect::<Vec<_>>()
+    };
+    let first = shown(0);
+    for early in ["B_1", "B_2", "16"] {
+        assert!(!first[0].contains(early), "{early}: {}", first[0]);
+    }
+    assert!(first[0].contains(r"\\lambda T'"), "{}", first[0]);
+    assert!(!first[1].contains("16"), "{}", first[1]);
+}
+
+#[test]
+fn test_all_that_a_row_finds_is_a_result() {
+    let note = indoc! {r"
+        ## Question
+
+        Find how the pipe runs.
+
+        ### Step 1: Balance
+
+        So that $v = 3$ m/s and $q = 6$, and with $h = 2$ m:
+
+        $$
+        v = 3\ \text{m/s}, \qquad q = 2 v = 6 \qquad (h > 0)
+        $$
+    "};
+    let step = &exercises(note)[0].steps[0];
+    assert_eq!(step.say, []);
+    let note = note.replace("So that $v = 3$ m/s and $q = 6$, and with", "With");
+    let step = &exercises(&note)[0].steps[0];
+    assert_eq!(step.say.len(), 1);
 }
