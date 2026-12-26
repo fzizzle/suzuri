@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod answers;
+mod exercises;
 
 /// Every answer in these notes says "namely", and nothing else does.
 const HEADINGS: &str = "\

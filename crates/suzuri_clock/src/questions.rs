@@ -1090,7 +1090,8 @@ impl Note<'_> {
                 .filter(|(_, _, name)| name.is_of(asked, whole.as_ref()))
                 .filter_map(|(index, _, _)| section(*index))
                 .collect();
-            (!sections.is_empty()).then_some(sections)
+            // A section that expressly answers another question cannot stand in for this one.
+            (is_said || !sections.is_empty()).then_some(sections)
         };
         names.iter().map(told).collect()
     }
