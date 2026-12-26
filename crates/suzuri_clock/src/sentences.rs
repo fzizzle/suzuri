@@ -1137,7 +1137,6 @@ impl<'a> Reader<'a> {
             BlockKind::Table => {
                 self.below == Below::Marked
                     || self.leads_to_givens
-                    || asks_for(&["table", "tableau"])
                     || !self.table_answers(self.get(&block.range))
             }
             BlockKind::Text => true,
