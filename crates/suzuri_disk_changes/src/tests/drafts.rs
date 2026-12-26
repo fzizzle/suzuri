@@ -66,7 +66,7 @@ async fn a_draft_of_the_version_before_asks_nothing(cx: &mut TestAppContext) {
     .await;
     let mine = NOTE.replace("First.", "Mine.");
     comes_back_undisturbed(&mine, &fs, &workspace, &editor, &cx).await;
-    assert_eq!(kept_lines(&cx), []);
+    assert!(is_kept(fs.as_ref(), NOTE, &cx).await);
 }
 
 /// This version left a draft. The older one saved it, left another one in the same row, and did not
@@ -118,7 +118,7 @@ async fn a_draft_asks_nothing_when_its_file_only_got_another_time(cx: &mut TestA
     assert_eq!(kept_lines(&cx), []);
 }
 
-/// Nothing says so, as with an older version nobody can know it. But it can be found.
+/// The clock cannot distinguish an old draft from an edit made elsewhere.
 #[gpui::test]
 async fn what_came_with_the_same_time_is_kept_beside_an_older_draft(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
@@ -143,6 +143,7 @@ async fn what_came_with_the_same_time_is_kept_beside_an_older_draft(cx: &mut Tes
         texts.push(fs.load(&kept.path).await.unwrap());
     }
     assert!(texts.contains(&in_winter()), "{texts:?}");
+    assert!(is_kept(fs.as_ref(), WINTER, &cx).await);
 }
 
 /// The times say nothing about it at the second start either.

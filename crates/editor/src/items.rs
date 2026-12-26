@@ -2597,23 +2597,15 @@ async fn restore_draft(
         if disk_mtime.is_some() && has_base == Some(true) {
             // It can have been written again as it was.
             mtime = disk_mtime;
-        } else if disk_mtime.is_some() && (has_base == Some(false) || mtime != disk_mtime) {
-            disputed = true;
+        } else if disk_mtime.is_some() {
+            // A sync can preserve the time. Without a verified base keep the whole file
+            // and say so, even when the clock gives no reason to interrupt the draft.
+            disputed = has_base == Some(false) || mtime != disk_mtime;
             let (store, fs) = store.context("The other version could not be kept.")?;
             let kept = store
                 .keep(fs.as_ref(), path, disk.as_bytes(), None, why)
                 .await?;
             cx.update(|_, cx| suzuri_kept::KeptVersions::tell(kept, cx))?;
-        } else if disk_mtime.is_some()
-            && let Some((store, fs)) = store
-        {
-            // The draft is from an older version of the program, for which the time was enough. That
-            // is no reason to ask about every one, so what the file has is only put where it can be
-            // found.
-            let kept = store.keep_before(fs.as_ref(), path, &disk, &contents, why);
-            if let Some(kept) = kept.await.log_err().flatten() {
-                store.mark_told(fs.as_ref(), &kept).await.log_err();
-            }
         }
         // On error the caller keeps the draft separately, including when
         // another tab was edited while the copy was being written.
