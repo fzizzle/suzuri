@@ -3950,7 +3950,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 } => CellPiece::Text {
                                     is_only_signs: cell_text::is_only_signs(&text),
                                     markdown: cell_markdown(
-                                        &callout_title::as_paragraph(&text),
+                                        &cell_text::as_cell_text(&text),
                                         (row, column, index),
                                         cx,
                                     ),

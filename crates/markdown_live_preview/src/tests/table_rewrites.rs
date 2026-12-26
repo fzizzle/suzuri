@@ -229,6 +229,53 @@ async fn a_table_in_the_line_of_a_list_mark_keeps_the_mark(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn a_tag_alone_in_a_cell_is_not_shown_as_words(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for cell in [
+        "<br>",
+        "<img src=\"a.png\">",
+        "<!-- later -->",
+        "<div>x</div>",
+        "1<br><br>$a$",
+    ] {
+        show(
+            &format!("| x | y |\n| --- | --- |\n| x | {cell} |"),
+            &mut cx,
+        );
+        let shown = cell_blocks(&mut cx);
+        assert!(
+            shown.iter().all(|(source, _)| !source.contains('\\')),
+            "{cell}: {shown:?}"
+        );
+    }
+    for (cell, block) in [
+        ("[n](https://example.com)", "Link"),
+        ("**bold** word", "Strong"),
+        ("`code`", "Code"),
+        ("![p](p.png)", "Image"),
+        ("![[p.png]]", ""),
+        ("[[Note|words]]", "Link"),
+        ("~~old~~", "Strikethrough"),
+    ] {
+        show(
+            &format!(
+                "| x | y |\n| --- | --- |\n| x | {} |",
+                cell.replace('|', "\\|")
+            ),
+            &mut cx,
+        );
+        let drawn = cx.update_editor(|editor, _, cx| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
+            let (_, cells) = addon.table_cells.first().expect("a table");
+            let piece = cells[&(Some(0), 1, 0)].read(cx);
+            assert!(!piece.source().starts_with('\\'), "{}", piece.source());
+            format!("{:?}", piece.parsed_markdown().events)
+        });
+        assert!(drawn.contains(block), "{cell}: {drawn}");
+    }
+}
+
+#[gpui::test]
 async fn emptying_the_first_cell_leaves_the_next_in_its_column(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state("ˇTop\n\na | b\n--- | ---\n1 | 2\n3 | 4\n");
