@@ -1547,3 +1547,13 @@ async fn a_formula_that_comes_into_sight_is_lit_too(cx: &mut TestAppContext) {
     let (rows, _) = lit_on_page(&mut desk);
     assert_eq!(rows[0], 1);
 }
+
+#[gpui::test]
+async fn a_value_beside_the_row_is_an_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, SPRINGS, "{}").await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? c enter");
+    assert_eq!(desk.answer(), answered("c", r"is $1/\sqrt{3}$"));
+    assert!(desk.is_shown("asked-from"));
+}

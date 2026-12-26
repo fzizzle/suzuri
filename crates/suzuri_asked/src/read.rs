@@ -17,6 +17,7 @@ use suzuri_study::{
 use crate::{
     keep::{self, Entry},
     signs::{self, SignKind, Written},
+    values,
 };
 
 /// Stands for a formula in the flat text of a paragraph.
@@ -40,6 +41,8 @@ pub(crate) struct Reading {
     /// Where a sign may get another meaning in words that are not plain enough
     /// to be quoted.
     hinted: Vec<Said>,
+    /// Where a sign gets its value.
+    values: Vec<Said>,
     parts: Parts,
 }
 
@@ -158,6 +161,10 @@ impl Reading {
             .iter()
             .flat_map(|paragraph| paragraph.hinted(&text))
             .collect();
+        let values = paragraphs
+            .iter()
+            .flat_map(|paragraph| paragraph.values(&text))
+            .collect();
         let known = named
             .keys()
             .chain(said.iter().map(|said| &said.key))
@@ -192,6 +199,7 @@ impl Reading {
             paragraphs,
             said,
             hinted,
+            values,
             parts,
         }
     }
@@ -227,12 +235,13 @@ impl Reading {
     /// What can be said of a sign that is asked about at a place in the note.
     pub fn answer(&self, sign: &Sign, at: usize) -> Reply {
         let reply = self.says(sign, at, self.text.len());
-        if !matches!(reply, Reply::Says(_))
-            && let Some(entry) = self.kept(&sign.key, at)
-        {
+        if matches!(reply, Reply::Says(_)) {
+            return reply;
+        }
+        if let Some(entry) = self.kept(&sign.key, at) {
             return Reply::Kept(entry.clone());
         }
-        match reply {
+        match self.value(sign, at, self.text.len()).unwrap_or(reply) {
             Reply::Silent if sign.kind == SignKind::Derivative => {
                 signs::in_general(&sign.tex).map_or(Reply::Silent, Reply::General)
             }
@@ -285,7 +294,10 @@ impl Reading {
 
     /// A disagreement further down must not hide an answer the reader can still see.
     pub fn above_sheet(&self, sign: &Sign, at: usize, from: usize) -> Option<Reply> {
-        let reply = self.says(sign, at, from);
+        let mut reply = self.says(sign, at, from);
+        if !matches!(reply, Reply::Says(_)) && self.kept(&sign.key, at).is_none() {
+            reply = self.value(sign, at, from).unwrap_or(reply);
+        }
         if matches!(reply, Reply::Says(_) | Reply::Elsewhere(_)) {
             return Some(reply);
         }
@@ -442,6 +454,41 @@ impl Reading {
             }
             _ => Reply::Silent,
         }
+    }
+
+    /// The value that a sentence for this place gives the sign, if it is only one. Of another part
+    /// of the same exercise only the place is told.
+    fn value(&self, sign: &Sign, at: usize, end: usize) -> Option<Reply> {
+        let is_counted_along = |other: &Sign| values::is_counted_along(&sign.key, &other.key);
+        let mut signs = self.rows.iter().flat_map(|row| &row.signs);
+        if sign.entry.is_some() || self.named.contains_key(&sign.key) || signs.any(is_counted_along)
+        {
+            return None;
+        }
+        let of_sign = self
+            .values
+            .iter()
+            .filter(|value| value.key == sign.key && value.range.end <= end)
+            .filter(|value| self.parts.is_same_exercise(value.range.start, at))
+            .map(|value| (self.parts.nearness(value.range.start, at), value))
+            .collect::<Vec<_>>();
+        let nearest = of_sign.iter().map(|(nearness, _)| *nearness).max()?;
+        let mut near = of_sign
+            .iter()
+            .filter(|(nearness, _)| *nearness == nearest)
+            .map(|(_, value)| *value);
+        let first = near.next()?;
+        if !near.all(|value| value.words == first.words) {
+            return None;
+        }
+        Some(match nearest {
+            Some(_) => Reply::Says(Answer {
+                tex: sign.tex.clone(),
+                words: first.words.clone(),
+                place: Some(first.range.clone()),
+            }),
+            None => Reply::Elsewhere(first.range.clone()),
+        })
     }
 
     /// Whether the note seems to use the sign for something else as well, where it
@@ -1017,6 +1064,43 @@ impl Paragraph {
             }
         }
         said
+    }
+
+    /// The formulas that give a sign its value.
+    fn values(&self, text: &str) -> Vec<Said> {
+        let mut found = Vec::new();
+        for sentence in self.sentences() {
+            let flat = &self.flat[sentence.clone()];
+            if flat.contains('?') || !is_statement(flat) {
+                continue;
+            }
+            let mut index = self.flat[..sentence.start].matches(FORMULA).count();
+            let mut last = 0;
+            let mut is_place = false;
+            for (at, formula) in flat.match_indices(FORMULA) {
+                let end = at + formula.len();
+                let after = &flat[end..];
+                is_place = values::is_a_place(&flat[..at], after)
+                    || is_place && values::goes_on(&flat[last..at]);
+                last = end;
+                let written = &text[self.formulas[index].clone()];
+                index += 1;
+                if is_place {
+                    continue;
+                }
+                for given in values::given(written) {
+                    let unit = values::unit(given.value, after);
+                    let end = unit.map_or(end, |unit| end + unit.end);
+                    let unit = &flat[at + formula.len()..end];
+                    found.push(Said {
+                        key: given.key,
+                        range: self.in_note(sentence.start + at..sentence.start + end),
+                        words: format!("is ${}${unit}", one_line(given.value)),
+                    });
+                }
+            }
+        }
+        found
     }
 
     /// Every place that might say what a sign is, however it is worded.
