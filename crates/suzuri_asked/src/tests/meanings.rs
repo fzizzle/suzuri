@@ -485,12 +485,8 @@ fn a_value_is_told_with_its_name() {
         // No word is made up.
         ("All of them have $n = 5$.", "n", "is $5$"),
         ("The half length $c = 5$ m.", "c", "is $5$ m"),
-        // One is enough where there are two numbers.
-        (
-            "The mass $m = 4$ kg. The mass $m = 5$ kg.",
-            "m",
-            "mass, $5$ kg",
-        ),
+        // The name is sure where there are two numbers, and the number is not.
+        ("The mass $m = 4$ kg. The mass $m = 5$ kg.", "m", "mass"),
     ] {
         let text = format!("{text}\n\n$$q = {sign} z$$\n");
         let told = told_of(&read(&text, &[]), sign);
@@ -524,4 +520,42 @@ fn a_list_that_quotes_the_note_means_the_same() {
     assert_eq!(told_of(&reading, "I"), [quoted; 2]);
     let marks = reading.study.formulas.iter().flat_map(|it| &it.rows);
     assert_eq!(marks.flat_map(|row| &row.marks).count(), 2, "with Space");
+}
+
+#[test]
+fn a_number_from_before_does_not_go_with_a_new_meaning() {
+    for (text, sign, means) in [
+        // The number is that of the spring.
+        (
+            "Here $k = 3$ N/m.\n\nFrom now on $k$ is the conductivity.",
+            "k",
+            "",
+        ),
+        (
+            "The stiffness $k = 3$ N/m.\n\n## Heat\n\nThe conductivity $k$ is low.",
+            "k",
+            "conductivity",
+        ),
+        (
+            "$k$ is the stiffness.\n\n$$k = 3$$\n\nLet $k$ be the conductivity.",
+            "k",
+            "",
+        ),
+        // Two names in one breath.
+        (
+            "A disc of radius $R$ presses with the reaction $R$ on the wall.",
+            "R",
+            "",
+        ),
+        // The same name, so the number stays.
+        (
+            "The mass $m = 4$ kg.\n\n## Step 1\n\nThe mass $m$ falls.",
+            "m",
+            "mass, $4$ kg",
+        ),
+    ] {
+        let text = format!("{text}\n\nIt goes on.\n\n$$q = {sign} z$$\n");
+        let told = told_of(&read(&text, &[]), sign);
+        assert_eq!(told.last().map(String::as_str), Some(means), "{text}");
+    }
 }
