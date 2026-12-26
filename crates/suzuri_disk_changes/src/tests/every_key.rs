@@ -444,3 +444,20 @@ fn property(desk: &mut Desk) {
 async fn keys_stay_in_a_property(cx: &mut TestAppContext) {
     keys_stay_in(property, cx).await;
 }
+
+#[gpui::test]
+async fn shift_tab_goes_back_through_a_table(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut desk = open(FIELDS, cx).await;
+    desk.click("mdlp-cell-0-0");
+    let text = |desk: &mut Desk| desk.look().field.map(|(text, _)| text);
+    let mut seen = vec![text(&mut desk)];
+    for key in ["tab", "shift-tab", "shift-tab", "shift-tab", "shift-tab"] {
+        desk.one_key(key);
+        seen.push(text(&mut desk));
+    }
+    let seen = seen.iter().map(Option::as_deref).collect::<Vec<_>>();
+    let cells = [Some("1"), Some("2"), Some("1"), Some("b"), Some("a"), None];
+    assert_eq!(seen, cells);
+    assert_eq!(desk.look().text, FIELDS);
+}
