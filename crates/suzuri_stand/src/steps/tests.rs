@@ -456,11 +456,14 @@ fn test_the_mark_of_a_block_is_not_shown() {
     "};
     let exercise = exercises(note).remove(0);
     assert_eq!(texts(&exercise.question), ["Find the moment."]);
-    let [step] = &exercise.steps[..] else {
-        panic!("one step");
+    // The formula and the table have separate tasks under the same title.
+    let [first, second] = &exercise.steps[..] else {
+        panic!("two tasks");
     };
-    assert_eq!(step.title, "Load");
-    let pieces = step.say.iter().chain(&step.worked).cloned();
+    assert_eq!(first.title, "Load");
+    assert_eq!(second.title, first.title);
+    assert!(second.goes_on);
+    let pieces = exercise.steps.iter().flat_map(|step| step.say.iter().chain(&step.worked)).cloned();
     let pieces = pieces.collect::<Vec<_>>();
     assert_eq!(
         texts(&pieces),
