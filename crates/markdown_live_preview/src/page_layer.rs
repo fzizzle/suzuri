@@ -174,6 +174,7 @@ pub fn set_page_layer(
 pub fn is_partly_off_page(editor: &Editor) -> bool {
     editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
         !addon.hidden_by_layer.is_empty()
+            || addon.other_views.keep_something_off()
             || addon
                 .page_layer
                 .lowest_first()
@@ -198,6 +199,15 @@ pub(crate) fn ends_the_page(editor: &Editor) -> bool {
 /// Which parts of the note are kept from the reader now, off the page or under what a layer
 /// draws. See [`is_partly_off_page`].
 pub fn ranges_kept_from_view(editor: &Editor) -> Vec<Range<Anchor>> {
+    let mut ranges = ranges_kept_by_layers(editor);
+    if let Some(addon) = editor.addon::<LivePreviewAddon>() {
+        ranges.extend_from_slice(addon.other_views.hidden());
+    }
+    ranges
+}
+
+/// The same without what is off this page because it is covered in another view.
+pub(crate) fn ranges_kept_by_layers(editor: &Editor) -> Vec<Range<Anchor>> {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return Vec::new();
     };
@@ -327,7 +337,12 @@ pub fn hide_on_page(
         return;
     };
     addon.hidden_by_layer = ranges;
-    let markers = addon.markers.clone();
+    off_page_changed(editor, window, cx);
+}
+
+/// Draws the page anew once something else of it is off the page.
+pub(crate) fn off_page_changed(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    let markers = sheet::markers(editor);
     reading::forget_screens(editor);
     sheet::put_sheet_aside(editor, window, cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
@@ -345,9 +360,13 @@ impl OffPage {
     pub(crate) fn new(editor: &Editor, snapshot: &MultiBufferSnapshot) -> Self {
         let mut ranges: Vec<Range<usize>> = editor
             .addon::<LivePreviewAddon>()
-            .map(|addon| addon.hidden_by_layer.as_slice())
-            .unwrap_or_default()
-            .iter()
+            .into_iter()
+            .flat_map(|addon| {
+                addon
+                    .hidden_by_layer
+                    .iter()
+                    .chain(addon.other_views.hidden())
+            })
             .map(|range| range.start.to_offset(snapshot).0..range.end.to_offset(snapshot).0)
             .filter(|range| !range.is_empty())
             .collect();

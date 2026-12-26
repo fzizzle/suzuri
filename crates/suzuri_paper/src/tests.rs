@@ -547,6 +547,12 @@ async fn test_steps_in_a_callout_are_taken_off_the_page(cx: &mut TestAppContext)
     assert_eq!(desk.page(cx), before);
 }
 
+/// What is covered in it would be covered in the next window with the same note as well.
+fn close_window(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 async fn test_a_cover_lies_over_all_of_the_working(cx: &mut TestAppContext) {
     // Its second step is a formula of two rows, and its last lines are a formula too.
@@ -579,6 +585,7 @@ async fn test_a_cover_lies_over_all_of_the_working(cx: &mut TestAppContext) {
                 next - cover.bottom()
             );
         }
+        close_window(cx);
     }
 }
 
@@ -656,6 +663,7 @@ async fn test_a_covered_step_keeps_its_room_whatever_it_ends_with(cx: &mut TestA
                     }
                 }
             }
+            close_window(cx);
         }
     }
     assert_eq!(wrong, Vec::<String>::new());

@@ -1,0 +1,453 @@
+//! Every way to a second view of a note that is covered.
+
+use gpui::WeakEntity;
+use workspace::{
+    DraggedTab, MoveItemToPaneInDirection, SplitDirection,
+    pane::{SplitLeft, SplitRight},
+};
+
+use super::*;
+
+/// What keeps a part of the workbook from the reader.
+#[derive(Clone, Copy, Debug)]
+enum Cover {
+    Sheet,
+    Paper,
+    Exam,
+}
+
+impl Cover {
+    /// Words that are covered, and words that are not.
+    fn words(self) -> (&'static [&'static str], &'static str) {
+        match self {
+            Cover::Sheet => (&["pelican", "walrus", "narwhal"], "How warm"),
+            Cover::Paper => (&["pelican"], "walrus"),
+            Cover::Exam => (&["pelican", "walrus", "narwhal"], "How warm"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    SplitKey,
+    OtherSplitKey,
+    DraggedTab,
+    CloneInDirection,
+    OpenedBeside,
+    MadeForItsText,
+    OtherWindow,
+}
+
+const WAYS: [Way; 7] = [
+    Way::SplitKey,
+    Way::OtherSplitKey,
+    Way::DraggedTab,
+    Way::CloneInDirection,
+    Way::OpenedBeside,
+    Way::MadeForItsText,
+    Way::OtherWindow,
+];
+
+/// With the crates that cover a note, which keep what they know of it or do not.
+async fn covering_desk(is_kept: bool, cx: &mut TestAppContext) -> (Desk, &mut VisualTestContext) {
+    Desk::with(cx, |cx| {
+        if is_kept {
+            cx.set_global(db::AppDatabase::test_new());
+        }
+        suzuri_clock::init(cx);
+        suzuri_paper::init(cx);
+        suzuri_lines::init(cx);
+    })
+    .await
+}
+
+/// A workbook of its own for each try, so that nothing is left of the one before.
+async fn covered(
+    desk: &Desk,
+    cover: Cover,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> (Entity<Editor>, String) {
+    let path = format!("{}/{name}.md", path!("/course"));
+    let text = WORKBOOK.replace("## Tortoise ends", "## Question 2");
+    add(desk, &path, &text, cx).await;
+    let note = open_at(desk, &path, cx).await;
+    if !note.read_with(cx, |note, _| is_reading(note)) {
+        cx.dispatch_action(ToggleReadingMode);
+        wait(600, cx);
+    }
+    match cover {
+        Cover::Sheet => lay_sheet_at(&note, "It is $2", cx),
+        Cover::Paper => cx.dispatch_action(suzuri_paper::CoverThisStep),
+        Cover::Exam => {
+            cx.dispatch_action(AnExam);
+            wait(600, cx);
+            press("enter", cx);
+        }
+    }
+    wait(1500, cx);
+    (note, path)
+}
+
+fn views(path: &str, cx: &mut VisualTestContext) -> Vec<WeakEntity<Editor>> {
+    cx.update(|_, cx| {
+        let notes = note_editors(cx).into_iter();
+        notes
+            .filter(|note| path_of(note, cx).as_deref() == Some(Path::new(path)))
+            .map(|note| note.downgrade())
+            .collect()
+    })
+}
+
+fn shown(note: &WeakEntity<Editor>, cx: &mut VisualTestContext) -> String {
+    cx.update(|_, cx| {
+        note.update(cx, |note, cx| note.display_text(cx))
+            .expect("it is open")
+    })
+}
+
+async fn go(
+    way: Way,
+    desk: &Desk,
+    note: &Entity<Editor>,
+    path: &str,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<MultiWorkspace>> {
+    match way {
+        Way::SplitKey => cx.dispatch_action(SplitRight::default()),
+        Way::OtherSplitKey => cx.dispatch_action(SplitLeft::default()),
+        Way::CloneInDirection => {
+            cx.dispatch_action(SplitRight {
+                mode: workspace::pane::SplitMode::EmptyPane,
+            });
+            desk.workspace.update_in(cx, |workspace, window, cx| {
+                let pane = workspace.pane_for(note).expect("its pane");
+                window.focus(&pane.focus_handle(cx), cx);
+            });
+            wait(300, cx);
+            cx.dispatch_action(MoveItemToPaneInDirection {
+                direction: SplitDirection::Right,
+                focus: true,
+                clone: true,
+            });
+        }
+        Way::DraggedTab => {
+            let (from, to) = desk.workspace.update_in(cx, |workspace, window, cx| {
+                let from = workspace.pane_for(note).expect("its pane");
+                let to = workspace.split_pane(from.clone(), SplitDirection::Right, window, cx);
+                (from, to)
+            });
+            // The key that copies the tab.
+            cx.simulate_modifiers_change(Modifiers {
+                control: cfg!(not(target_os = "macos")),
+                alt: cfg!(target_os = "macos"),
+                ..Modifiers::default()
+            });
+            let tab = DraggedTab {
+                pane: from,
+                item: Box::new(note.clone()),
+                ix: 0,
+                detail: 0,
+                is_active: true,
+            };
+            to.update_in(cx, |pane, window, cx| {
+                pane.handle_tab_drop(&tab, 0, true, window, cx)
+            });
+            cx.run_until_parked();
+            cx.simulate_modifiers_change(Modifiers::default());
+        }
+        Way::OpenedBeside => {
+            let opened = desk.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.split_abs_path(PathBuf::from(path), false, window, cx)
+            });
+            opened.await.expect("it opens");
+        }
+        Way::MadeForItsText => {
+            desk.workspace.update_in(cx, |workspace, window, cx| {
+                let project = workspace.project().clone();
+                let text = note.read(cx).buffer().read(cx).as_singleton();
+                let text = text.expect("one text");
+                let copy = cx.new(|cx| Editor::for_buffer(text, Some(project), window, cx));
+                workspace.split_item(SplitDirection::Right, Box::new(copy), window, cx);
+            });
+        }
+        Way::OtherWindow => {
+            let project = Project::test(desk.file_system.clone(), [path.as_ref()], cx).await;
+            project.read_with(cx, |project, _| add_languages(project));
+            let (root, cx) =
+                cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+            cx.simulate_resize(size(px(1200.), px(700.)));
+            let workspace = root.read_with(cx, |root, _| root.workspace().clone());
+            let opened = workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_abs_path(PathBuf::from(path), OpenOptions::default(), window, cx)
+            });
+            opened.await.expect("it opens");
+            wait(1500, cx);
+            return Some(root);
+        }
+    }
+    cx.run_until_parked();
+    None
+}
+
+async fn faults_of(cover: Cover, is_kept: bool, cx: &mut TestAppContext) -> Vec<String> {
+    let mut faults = Vec::new();
+    let (desk, cx) = covering_desk(is_kept, cx).await;
+    let (covered_words, open_words) = cover.words();
+    for way in WAYS {
+        let (note, path) = covered(&desk, cover, &format!("{cover:?}{way:?}"), cx).await;
+        let before = views(&path, cx);
+        assert_eq!(before.len(), 1, "{way:?}");
+        let _window = go(way, &desk, &note, &path, cx).await;
+        for moment in ["at once", "later"] {
+            let new = views(&path, cx);
+            let new = new.iter().filter(|view| !before.contains(view));
+            let new = new.collect::<Vec<_>>();
+            assert_eq!(new.len(), 1, "{way:?}");
+            for view in new {
+                let shown = shown(view, cx);
+                for word in covered_words {
+                    if shown.contains(word) {
+                        faults.push(format!("{way:?} {moment} shows {word}"));
+                    }
+                }
+                if !shown.contains(open_words) {
+                    faults.push(format!("{way:?} {moment} does not show {open_words}"));
+                }
+            }
+            wait(2000, cx);
+        }
+        cx.dispatch_action(workspace::JoinAll);
+        cx.dispatch_action(workspace::CloseAllItemsAndPanes::default());
+        wait(800, cx);
+    }
+    faults
+}
+
+#[gpui::test]
+async fn test_no_way_shows_what_a_sheet_covers(cx: &mut TestAppContext) {
+    let faults = faults_of(Cover::Sheet, true, cx).await;
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+#[gpui::test]
+async fn test_no_way_shows_what_paper_covers(cx: &mut TestAppContext) {
+    let faults = faults_of(Cover::Paper, true, cx).await;
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+#[gpui::test]
+async fn test_no_way_shows_what_an_exam_keeps_off(cx: &mut TestAppContext) {
+    let faults = faults_of(Cover::Exam, true, cx).await;
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// Without what is kept of an exam a new view does not know that there is one.
+#[gpui::test]
+async fn test_no_way_shows_what_an_exam_that_is_not_kept_keeps_off(cx: &mut TestAppContext) {
+    let faults = faults_of(Cover::Exam, false, cx).await;
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+/// The new view of a covered note.
+async fn second_view(
+    desk: &Desk,
+    note: &Entity<Editor>,
+    path: &str,
+    way: Way,
+    cx: &mut VisualTestContext,
+) -> WeakEntity<Editor> {
+    go(way, desk, note, path, cx).await;
+    wait(1000, cx);
+    let new = views(path, cx);
+    let new = new.into_iter().find(|view| *view != note.downgrade());
+    new.expect("a new view")
+}
+
+#[gpui::test]
+async fn test_a_second_view_goes_with_paper(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    for way in [Way::SplitKey, Way::OtherWindow] {
+        // Uncovered by the reader.
+        let (note, path) = covered(&desk, Cover::Paper, &format!("One{way:?}"), cx).await;
+        let second = second_view(&desk, &note, &path, way, cx).await;
+        assert!(!shown(&second, cx).contains("pelican"), "{way:?}");
+        assert!(
+            second
+                .update(cx, |second, _| is_reading(second))
+                .expect("it is open")
+        );
+        desk.workspace.update_in(cx, |_, window, cx| {
+            window.focus(&note.focus_handle(cx), cx);
+        });
+        wait(300, cx);
+        for _ in 0..3 {
+            press("space", cx);
+            wait(600, cx);
+        }
+        assert!(!note.read_with(cx, |note, _| is_partly_off_page(note)));
+        assert!(shown(&second, cx).contains("pelican"), "{way:?}");
+        let is_covered = second.update(cx, |second, _| is_partly_off_page(second));
+        assert!(!is_covered.expect("it is open"), "{way:?}");
+
+        // Closed while it is covered.
+        let (note, path) = covered(&desk, Cover::Paper, &format!("Two{way:?}"), cx).await;
+        let second = second_view(&desk, &note, &path, way, cx).await;
+        assert!(!shown(&second, cx).contains("pelican"), "{way:?}");
+        desk.workspace.update_in(cx, |workspace, window, cx| {
+            let pane = workspace.pane_for(&note).expect("its pane");
+            let closed = pane.update(cx, |pane, cx| {
+                pane.close_item_by_id(note.entity_id(), workspace::SaveIntent::Skip, window, cx)
+            });
+            closed.detach();
+        });
+        wait(1000, cx);
+        assert!(shown(&second, cx).contains("pelican"), "{way:?}");
+    }
+}
+
+#[gpui::test]
+async fn test_a_second_view_goes_with_an_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "One", cx).await;
+    let second = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    let focus = |cx: &mut VisualTestContext| {
+        desk.workspace.update_in(cx, |_, window, cx| {
+            window.focus(&note.focus_handle(cx), cx);
+        });
+        wait(300, cx);
+    };
+    focus(cx);
+    press("down", cx);
+    wait(600, cx);
+    assert!(shown(&note.downgrade(), cx).contains("Is the left one cold"));
+    let there = shown(&second, cx);
+    assert!(
+        there.contains("Is the left one cold") && !there.contains("How warm"),
+        "{there}"
+    );
+    press("escape", cx);
+    press("escape", cx);
+    wait(1000, cx);
+    assert!(!note.read_with(cx, |note, _| suzuri_clock::is_under_way(note)));
+    let there = shown(&second, cx);
+    assert!(
+        there.contains("How warm") && there.contains("walrus"),
+        "{there}"
+    );
+}
+
+/// It has a sheet of its own, which goes when the reader lifts it there, or piece by piece.
+#[gpui::test]
+async fn test_a_second_view_has_its_own_sheet(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    let (note, path) = covered(&desk, Cover::Sheet, "One", cx).await;
+    let second = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.pane_for(&note).expect("its pane");
+        let closed = pane.update(cx, |pane, cx| {
+            pane.close_item_by_id(note.entity_id(), workspace::SaveIntent::Skip, window, cx)
+        });
+        closed.detach();
+    });
+    drop(note);
+    wait(1000, cx);
+    assert!(!shown(&second, cx).contains("pelican"));
+    second
+        .update_in(cx, |second, window, cx| {
+            markdown_live_preview::uncover_next(second, window, cx)
+        })
+        .expect("it is open");
+    wait(600, cx);
+    let there = shown(&second, cx);
+    assert!(
+        there.contains("pelican") && !there.contains("walrus"),
+        "{there}"
+    );
+    second
+        .update_in(cx, |second, window, cx| uncover_below(second, window, cx))
+        .expect("it is open");
+    wait(600, cx);
+    assert!(shown(&second, cx).contains("walrus"));
+}
+
+/// Only the first row of its formula shows, and that is so in the new view as well.
+#[gpui::test]
+async fn test_a_second_view_shows_as_many_rows(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    let path = path!("/course/Rows.md");
+    let text = "# Rows\n\nIt follows.\n\n$$\n\\begin{aligned}\nq &= 14x \\\\\n&= 28 \\\\\n&= 91\n\
+        \\end{aligned}\n$$\n\nThe pelican.\n";
+    add(&desk, path, text, cx).await;
+    let note = open_at(&desk, path, cx).await;
+    lay_sheet_at(&note, "q &=", cx);
+    wait(1000, cx);
+    let covered = |note: &Entity<Editor>, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            note.update(cx, |note, cx| {
+                let from = covered_from(note, cx).expect("there is a sheet");
+                let formula = covered_formula(note, cx);
+                let row = formula
+                    .unwrap_or_else(|| panic!("a formula, {from:?} {text}"))
+                    .row;
+                (from, row)
+            })
+        })
+    };
+    let before = covered(&note, cx);
+    assert_eq!(before.1, Some(1));
+    for way in [Way::SplitKey, Way::OtherWindow] {
+        let known = views(path, cx);
+        go(way, &desk, &note, path, cx).await;
+        wait(1500, cx);
+        let new = views(path, cx);
+        let new = new.iter().find(|view| !known.contains(view));
+        let new = new.and_then(|view| view.upgrade()).expect("a new view");
+        assert_eq!(covered(&new, cx), before, "{way:?}");
+        assert!(!shown(&new.downgrade(), cx).contains("pelican"));
+    }
+}
+
+/// Another window reads the file, which is not yet what this one shows.
+#[gpui::test]
+async fn test_a_second_view_of_an_older_text_shows_nothing_covered(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    for cover in [Cover::Sheet, Cover::Paper] {
+        let path = format!("{}/Older{cover:?}.md", path!("/course"));
+        add(&desk, &path, WORKBOOK, cx).await;
+        let note = open_at(&desk, &path, cx).await;
+        note.update(cx, |note, cx| {
+            note.edit(
+                [(MultiBufferOffset(0)..MultiBufferOffset(0), "New.\n\n")],
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        if !note.read_with(cx, |note, _| is_reading(note)) {
+            cx.dispatch_action(ToggleReadingMode);
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        match cover {
+            Cover::Sheet => note.update_in(cx, |note, window, cx| {
+                let snapshot = note.buffer().read(cx).snapshot(cx);
+                let below = snapshot.text().find("It is $2").expect("the words");
+                let below = snapshot.anchor_before(MultiBufferOffset(below));
+                lay_sheet(note, below, window, cx);
+            }),
+            _ => cx.dispatch_action(suzuri_paper::CoverThisStep),
+        }
+        assert!(cx.update(|_, cx| {
+            is_partly_off_page(note.read(cx)) || under_sheet(&note, cx).is_some()
+        }));
+        let saved = desk.file_system.load(Path::new(&path)).await;
+        assert_eq!(saved.expect("it is there"), WORKBOOK);
+        let known = views(&path, cx);
+        go(Way::OtherWindow, &desk, &note, &path, cx).await;
+        let new = views(&path, cx);
+        let new = new.iter().find(|view| !known.contains(view));
+        let there = shown(new.expect("a new view"), cx);
+        assert!(!there.contains("pelican"), "{cover:?}: {there}");
+        assert!(there.contains("A copper rod"), "{cover:?}: {there}");
+    }
+}

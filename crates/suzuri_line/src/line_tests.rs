@@ -43,6 +43,18 @@ const SETTINGS: &str = r#"{
     }
 }"#;
 
+fn add_languages(project: &Project) {
+    project.languages().add(language::markdown_lang());
+    project.languages().add(Arc::new(Language::new(
+        LanguageConfig {
+            name: "Markdown-Inline".into(),
+            hidden: true,
+            ..LanguageConfig::default()
+        },
+        Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+    )));
+}
+
 struct Desk {
     workspace: Entity<Workspace>,
     file_system: Arc<FakeFs>,
@@ -109,17 +121,7 @@ impl Desk {
                 .await;
         }
         let project = Project::test(file_system.clone(), [opened.as_ref()], cx).await;
-        project.read_with(cx, |project, _| {
-            project.languages().add(language::markdown_lang());
-            project.languages().add(Arc::new(Language::new(
-                LanguageConfig {
-                    name: "Markdown-Inline".into(),
-                    hidden: true,
-                    ..LanguageConfig::default()
-                },
-                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
-            )));
-        });
+        project.read_with(cx, |project, _| add_languages(project));
         let (root, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = root.read_with(cx, |root, _| root.workspace().clone());
