@@ -684,6 +684,7 @@ pub(crate) fn draw(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let mut over_page = Vec::new();
+    over_page.extend(crate::ask_again::kept(editor.read(cx), cx));
     over_page.extend(sheet_hint(editor.read(cx), page, window, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
     let mut feet = Vec::new();
