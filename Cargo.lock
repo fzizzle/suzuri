@@ -18980,6 +18980,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "suzuri_line",
  "tempfile",
  "theme",
  "theme_settings",

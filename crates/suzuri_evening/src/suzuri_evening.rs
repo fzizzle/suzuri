@@ -17,9 +17,9 @@ use command_palette_hooks::CommandPaletteFilter;
 use editor::{Editor, EditorEvent, NoteWork, Spot};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
-    Focusable, FontStyle, InteractiveElement as _, KeyUpEvent, MouseDownEvent, ParentElement as _,
-    Render, SharedString, Styled as _, Subscription, TextStyleRefinement, WeakEntity, Window,
-    actions, canvas, div,
+    Focusable, FontStyle, Global, InteractiveElement as _, KeyUpEvent, MouseDownEvent,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, TextStyleRefinement,
+    WeakEntity, Window, actions, canvas, div,
 };
 use markdown_live_preview::{
     LayerOwner, Thing, dismiss_page_layer, evening_line, set_page_layer, text_font,
@@ -99,12 +99,23 @@ struct Confirmation {
     left: NoteWork,
 }
 
+/// What was being written when something else took the place of the question, for when the
+/// evening is asked for again in the same note.
+struct LeftOpen {
+    note: WeakEntity<Editor>,
+    words: String,
+}
+
+impl Global for LeftOpen {}
+
 struct Evening {
     note: WeakEntity<Editor>,
     paper: Rc<Paper>,
     input: Entity<Editor>,
     focus: FocusHandle,
     phase: Phase,
+    /// Left with Escape, which gives up what was written.
+    is_given_up: bool,
     before: Option<Confirmation>,
     words: SharedString,
     wake_key: Option<String>,
@@ -120,6 +131,10 @@ impl Evening {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let left_open = cx
+            .try_global::<LeftOpen>()
+            .is_some_and(|left| left.note == note.downgrade())
+            .then(|| cx.remove_global::<LeftOpen>().words);
         let input = cx.new(|cx| {
             let mut input = Editor::auto_height(1, 3, window, cx);
             input.set_soft_wrap();
@@ -127,6 +142,9 @@ impl Evening {
             input.set_offset_content(false, cx);
             input.set_show_vertical_scrollbar(false, cx);
             input.set_placeholder_text(QUESTION, window, cx);
+            if let Some(words) = left_open {
+                input.insert(&words, window, cx);
+            }
             input
         });
         let original_scroll = note.update(cx, |note, cx| note.scroll_position(cx));
@@ -187,6 +205,7 @@ impl Evening {
             input,
             focus: cx.focus_handle(),
             phase: Phase::Asking,
+            is_given_up: false,
             before: None,
             words: SharedString::default(),
             wake_key: None,
@@ -199,7 +218,10 @@ impl Evening {
         self.settle(cx);
         match self.phase {
             Phase::Asking => match key.key.as_str() {
-                "escape" => cx.emit(DismissEvent),
+                "escape" => {
+                    self.is_given_up = true;
+                    cx.emit(DismissEvent);
+                }
                 "enter" => self.confirm(window, cx),
                 _ if !self.input.focus_handle(cx).is_focused(window) => {
                     if let Some(text) = &key.key_char {
@@ -361,6 +383,13 @@ impl ModalView for Evening {
         let Some(note) = self.note.upgrade() else {
             return DismissDecision::Dismiss(true);
         };
+        let words = self.input.read(cx).text(cx);
+        if matches!(self.phase, Phase::Asking) && !self.is_given_up && !words.trim().is_empty() {
+            cx.set_global(LeftOpen {
+                note: self.note.clone(),
+                words,
+            });
+        }
         note.update(cx, |note, cx| {
             if matches!(self.phase, Phase::Dawn) && !self.words.is_empty() {
                 self.paper.leave_words(self.words.clone(), window, cx);
@@ -417,7 +446,10 @@ impl Render for Evening {
         let this = cx.weak_entity();
         div()
             .track_focus(&self.focus)
-            .key_context("StudyDraft")
+            .key_context(match self.phase {
+                Phase::Asking => "StudyDraft EveningQuestion",
+                _ => "StudyDraft",
+            })
             .on_key_up(cx.listener(|evening, event: &KeyUpEvent, _, cx| {
                 if evening.wake_key.as_deref() == Some(event.keystroke.key.as_str()) {
                     evening.wake_key = None;
