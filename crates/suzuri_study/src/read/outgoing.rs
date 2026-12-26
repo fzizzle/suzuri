@@ -135,14 +135,17 @@ fn omissions(
         .map(|range| (range.clone(), String::new()))
         .collect::<Vec<_>>();
     let mut formulas = formulas.peekable();
-    // Four spaces can also belong to a nested list or to a formula.
-    // Ask the Markdown reader only where indentation could start code.
-    let mut indented = (text.contains("    ") || text.contains('\t'))
+    // Four spaces can also belong to a nested list or to a formula, and a list or a quote ends the
+    // code in it. Ask the Markdown reader only where there could be code.
+    let mut code = ["    ", "\t", "`", "~~~"]
+        .iter()
+        .any(|mark| text.contains(mark))
         .then(|| Parser::new_ext(text, Options::ENABLE_MATH).into_offset_iter())
         .into_iter()
         .flatten()
         .filter_map(|(event, range)| match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => Some(range),
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => Some((range, true)),
+            Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => Some((range, false)),
             _ => None,
         })
         .peekable();
@@ -152,8 +155,12 @@ fn omissions(
         at = end;
     }
     while let Some(character) = text[at..].chars().next() {
-        while indented.next_if(|range| range.end <= at).is_some() {}
-        if let Some(range) = indented.next_if(|range| range.start <= at) {
+        // What a comment or a formula hides begins no code after it.
+        while code
+            .next_if(|(range, is_indented)| range.end <= at || range.start < at && !is_indented)
+            .is_some()
+        {}
+        if let Some((range, _)) = code.next_if(|(range, _)| range.start <= at) {
             changes.push((at..range.end, String::new()));
             at = range.end;
             continue;
@@ -169,11 +176,6 @@ fn omissions(
         }
         let rest = &text[at..];
         let starts_line = at == 0 || text.as_bytes()[at - 1] == b'\n';
-        if starts_line && let Some(length) = length_of_code(rest) {
-            changes.push((at..at + length, String::new()));
-            at += length;
-            continue;
-        }
         if starts_line && let Some(length) = length_of_reference(rest) {
             if links == Links::Keep {
                 at += length;
@@ -358,32 +360,6 @@ fn end_of_properties(text: &str) -> Option<usize> {
         }
     }
     None
-}
-
-/// A block of code that begins with this line, up to the line that closes it.
-fn length_of_code(rest: &str) -> Option<usize> {
-    let written = |line: &str| line.trim_start_matches([' ', '\t', '>']).to_string();
-    let mut lines = rest.split_inclusive('\n');
-    let first = lines.next()?;
-    let opened = written(first);
-    let mark = opened
-        .chars()
-        .next()
-        .filter(|mark| matches!(mark, '`' | '~'))?;
-    let run = opened.len() - opened.trim_start_matches(mark).len();
-    if run < 3 {
-        return None;
-    }
-    let mut length = first.len();
-    for line in lines {
-        length += line.len();
-        let line = written(line);
-        let after = line.trim_start_matches(mark);
-        if line.len() - after.len() >= run && after.trim().is_empty() {
-            break;
-        }
-    }
-    Some(length)
 }
 
 /// Up to the next blank line.
@@ -660,6 +636,30 @@ Is 1 < 2 and 3 > 2, a ~ b, f[a], 7 % 3 and *so* on?
             "\"/srv/secret/a\"",
         ] {
             assert!(!for_talk(line).contains("secret"), "{line}");
+        }
+    }
+
+    #[test]
+    fn code_ends_where_it_ends() {
+        let inside = "```a``` is code.\n\nThe beam bends. %%secret%%\n\nIt stops.";
+        let in_a_list = "1. ```python\n   a = 1\n\n   b = 2\n   ```\n2. The beam bends. %%secret%%";
+        // The quote, the list or the comment ends it, and no mark closes it.
+        let in_a_quote = "> ```\n> a = 1\n\nThe beam bends. %%secret%%";
+        let begun_in_a_list = "- ```\n  a = 1\n\nThe beam bends. %%secret%%";
+        let lone_marks = "- The ` key %%secret%%\n- and ` again. The beam bends.";
+        let in_a_comment = "%%\n```\n%%\n\nThe beam bends. %%secret%%";
+        for note in [
+            inside,
+            in_a_list,
+            in_a_quote,
+            begun_in_a_list,
+            lone_marks,
+            in_a_comment,
+        ] {
+            for sent in [for_talk(note), asked(note)] {
+                assert!(sent.contains("The beam bends."), "{note}\n=>\n{sent}");
+                assert!(!sent.contains("secret"), "{note}\n=>\n{sent}");
+            }
         }
     }
 
