@@ -208,11 +208,7 @@ fn omissions(
             '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
             // A dollar formula broken across lines may have no entry in the
             // study index. Still keep its line comment here.
-            '%' if text[..at]
-                .rsplit('\n')
-                .next()
-                .is_some_and(|line| line.matches('$').count() % 2 == 1) =>
-            {
+            '%' if is_in_formula(text, at) => {
                 (rest.find('\n').unwrap_or(rest.len()), String::new())
             }
             '<' if rest.starts_with("<!--") => (length_to(rest, 4, "-->"), String::new()),
@@ -306,6 +302,40 @@ fn omit_tex(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
             at += ch.len_utf8();
         }
     }
+}
+
+/// Whether a dollar of this line begins a formula that a later line closes. A price does not.
+fn is_in_formula(text: &str, at: usize) -> bool {
+    let start = text[..at].rfind('\n').map_or(0, |end| end + 1);
+    let Some(last) = dollars(&text[start..at])
+        .last()
+        .filter(|(count, _)| count % 2 == 1)
+    else {
+        return false;
+    };
+    let inside = &text[start + last.1 + 1..at];
+    let after_number = inside.trim_start_matches(|c: char| c.is_ascii_digit() || ".,".contains(c));
+    let is_price = after_number.len() < inside.len()
+        && !after_number.starts_with(|c: char| c.is_alphabetic() || "\\^_+-*/=({".contains(c));
+    if is_price || inside.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let rest = paragraph(&text[at..]);
+    let below = rest.find('\n').map_or("", |end| &rest[end..]);
+    dollars(below).any(|(_, dollar)| !below[dollar + 1..].starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The dollars that are not escaped, counted from one.
+fn dollars(text: &str) -> impl Iterator<Item = (usize, usize)> {
+    let mut is_escaped = false;
+    text.char_indices()
+        .filter(move |(_, c)| {
+            let is_dollar = *c == '$' && !is_escaped;
+            is_escaped = *c == '\\' && !is_escaped;
+            is_dollar
+        })
+        .enumerate()
+        .map(|(count, (at, _))| (count + 1, at))
 }
 
 /// Up to the end of what closes it. What nothing closes goes to the end of the note.
@@ -596,6 +626,21 @@ Is 1 < 2 and 3 > 2, a ~ b, f[a], 7 % 3 and *so* on?
 ";
         assert_eq!(for_talk(note), note);
         assert_eq!(asked(note), note.trim_end());
+    }
+
+    #[test]
+    fn a_price_before_a_percentage_is_no_formula() {
+        for line in [
+            "It costs $5, which is 20% less than before.",
+            r"It costs \$5, which is 20% less than before.",
+            "| Steel | $5 | 20% | grey |",
+            "- Steel is $5, 20% less\n- Wood is $7, 10% more",
+            "It costs $5.50, 20% less.\nThe force $F$ is the same.",
+            r"The \$ sign, 20% of all. The force $F$ too.",
+        ] {
+            assert_eq!(for_talk(line), line);
+            assert_eq!(asked(line), line);
+        }
     }
 
     #[test]
