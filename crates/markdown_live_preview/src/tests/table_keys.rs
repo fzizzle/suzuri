@@ -598,3 +598,31 @@ async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAp
     rewrite(&mut vault, "and more |\n", "and more |\n| 5 | 6 |\n");
     assert_drawn_again(&mut vault, &drawn, 1, 0, "a row");
 }
+
+/// Whoever adds a row wants to write in it.
+#[gpui::test]
+async fn test_a_new_row_or_column_has_the_cursor(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-add-row");
+    type_text(&mut vault, "5");
+    vault.cx.dispatch_action(editor::actions::Tab);
+    draw(&mut vault);
+    type_text(&mut vault, "6");
+    assert_eq!(
+        finished_note(&mut vault),
+        NOTE.replace("| 3 | 4 |\n", "| 3 | 4 |\n| 5 | 6 |\n")
+            .replace("| - | - |", "| --- | --- |")
+    );
+
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-add-column");
+    type_text(&mut vault, "c");
+    assert_eq!(
+        finished_note(&mut vault),
+        NOTE.replace("| a | b |", "| a | b | c |")
+            .replace("| - | - |", "| --- | --- | --- |")
+            .replace("| 1 | 2 |", "| 1 | 2 |   |")
+            .replace("| 3 | 4 |", "| 3 | 4 |   |")
+    );
+}
