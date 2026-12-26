@@ -621,21 +621,26 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "shows a fault: 1.5e-3 is drawn as a sum with the letter e"]
     fn the_power_of_ten_of_a_number_is_drawn() {
         let formulas = [
             (r"\num{1.5e-3}", r"1.5\times 10^{-3}"),
+            (r"\num{-1.5E+3}", r"-1.5\times 10^{3}"),
+            (r"\num{1e6}", r"1\times 10^{6}"),
             (r"\num{3e8}", r"3\times 10^{8}"),
+            (r"\num{12 345}", r"12345"),
             (r"\num{10 +- 0.5}", r"10\pm 0.5"),
+            (r"\num{10 \pm 0.5}", r"10\pm 0.5"),
+            (r"\num{a + b}", r"{a + b}"),
+            (r"\num{1.5e}", r"{1.5e}"),
         ];
         assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
     }
 
     #[test]
-    #[ignore = "shows a fault: the power of ten of a quantity is drawn as the letter e"]
     fn the_power_of_ten_of_a_quantity_is_drawn() {
         let formulas = [
             (r"\SI{3e8}{m/s}", r"\SI{3\times 10^{8}}{m/s}"),
+            (r"\qty{3e8}{m/s}", r"\qty{3\times 10^{8}}{m/s}"),
             (r"\qty{1.5e-3}{kg}", r"\qty{1.5\times 10^{-3}}{kg}"),
             (r"\SI{10 +- 0.5}{mm}", r"\SI{10\pm 0.5}{mm}"),
         ];

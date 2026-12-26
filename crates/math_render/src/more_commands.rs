@@ -121,6 +121,129 @@ fn text(word: &str) -> Option<&'static str> {
     })
 }
 
+/// A piece of a rewritten `siunitx` number: either a token taken from the
+/// original argument (keeping its source place) or a synthesized token.
+enum NumberPiece {
+    Original(usize),
+    Word(&'static str),
+}
+
+/// Reads a `siunitx` number such as `1.5e-3`, `-1.5E+3`, `12 345` or `10 +- 0.5`.
+/// Returns `None` if anything else is in it, so the caller leaves it as written.
+fn read_number(texts: &[&str]) -> Option<Vec<NumberPiece>> {
+    let mut index = 0;
+    let mut pieces = Vec::new();
+    read_number_part(texts, &mut index, &mut pieces)?;
+    skip_spaces(texts, &mut index);
+    if index == texts.len() {
+        return Some(pieces);
+    }
+    if texts.get(index) == Some(&"+") && texts.get(index + 1) == Some(&"-") {
+        pieces.push(NumberPiece::Word(r"\pm"));
+        index += 2;
+    } else if texts.get(index) == Some(&r"\pm") {
+        pieces.push(NumberPiece::Original(index));
+        index += 1;
+    } else {
+        return None;
+    }
+    read_number_part(texts, &mut index, &mut pieces)?;
+    skip_spaces(texts, &mut index);
+    (index == texts.len()).then_some(pieces)
+}
+
+fn read_number_part(
+    texts: &[&str],
+    index: &mut usize,
+    pieces: &mut Vec<NumberPiece>,
+) -> Option<()> {
+    skip_spaces(texts, index);
+    if texts.get(*index) == Some(&"+") && texts.get(*index + 1) == Some(&"-") {
+        pieces.push(NumberPiece::Word(r"\pm"));
+        *index += 2;
+    } else if matches!(texts.get(*index), Some(&"+" | &"-")) {
+        pieces.push(NumberPiece::Original(*index));
+        *index += 1;
+    }
+
+    let mut has_digits = false;
+    let mut has_decimal = false;
+    while let Some(&text) = texts.get(*index) {
+        if is_digits(text) {
+            pieces.push(NumberPiece::Original(*index));
+            has_digits = true;
+            *index += 1;
+        } else if matches!(text, "." | ",") {
+            if has_decimal {
+                return None;
+            }
+            pieces.push(NumberPiece::Original(*index));
+            has_decimal = true;
+            *index += 1;
+        } else if text == " " {
+            *index += 1;
+        } else {
+            break;
+        }
+    }
+    if has_decimal && !has_digits {
+        return None;
+    }
+
+    if matches!(texts.get(*index), Some(&"e" | &"E")) {
+        *index += 1;
+        let exponent_sign = match texts.get(*index) {
+            Some(&"+") => {
+                *index += 1;
+                None
+            }
+            Some(&"-") => {
+                let sign = *index;
+                *index += 1;
+                Some(sign)
+            }
+            _ => None,
+        };
+        let exponent_start = *index;
+        while texts.get(*index).is_some_and(|text| is_digits(text)) {
+            *index += 1;
+        }
+        if *index == exponent_start {
+            return None;
+        }
+        if has_digits {
+            pieces.push(NumberPiece::Word(r"\times"));
+        }
+        pieces.extend([
+            NumberPiece::Word("1"),
+            NumberPiece::Word("0"),
+            NumberPiece::Word("^"),
+            NumberPiece::Word("{"),
+        ]);
+        if let Some(sign) = exponent_sign {
+            pieces.push(NumberPiece::Original(sign));
+        }
+        for digit in exponent_start..*index {
+            pieces.push(NumberPiece::Original(digit));
+        }
+        pieces.push(NumberPiece::Word("}"));
+    } else if !has_digits {
+        return None;
+    }
+
+    Some(())
+}
+
+fn skip_spaces(texts: &[&str], index: &mut usize) {
+    while texts.get(*index) == Some(&" ") {
+        *index += 1;
+    }
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// `\num{…}`, `\si{…}` and `\SI{…}{…}`: a number, a unit in upright letters, or both with a thin
 /// space between them. Options in brackets are left out.
 fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
@@ -149,9 +272,24 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
         };
         // In the order of the page, and turned round at the end, as the parser takes them.
         let mut written = Vec::new();
-        if let Some(number) = number {
+        if let Some(mut number) = number {
+            number.reverse();
+            let texts = number
+                .iter()
+                .map(|token| token.text.as_str())
+                .collect::<Vec<_>>();
             written.push(word("{"));
-            written.extend(number.into_iter().rev());
+            match read_number(&texts) {
+                Some(pieces) => {
+                    for piece in pieces {
+                        match piece {
+                            NumberPiece::Original(index) => written.push(number[index].clone()),
+                            NumberPiece::Word(text) => written.push(word(text)),
+                        }
+                    }
+                }
+                None => written.extend(number),
+            }
             written.push(word("}"));
         }
         if let Some(unit) = unit {
@@ -174,7 +312,7 @@ fn amount() -> MacroDefinition {
         if expander.future().text != "{" {
             return Ok(Vec::new());
         }
-        let first = expander.consume_arg(None)?.tokens;
+        let mut first = expander.consume_arg(None)?.tokens;
         let unit = if expander.future().text == "{" {
             Some(expander.consume_arg(None)?.tokens)
         } else {
@@ -191,8 +329,23 @@ fn amount() -> MacroDefinition {
         let mut written = Vec::new();
         match unit {
             Some(unit) => {
+                first.reverse();
+                let texts = first
+                    .iter()
+                    .map(|token| token.text.as_str())
+                    .collect::<Vec<_>>();
                 written.push(word("{"));
-                written.extend(first.into_iter().rev());
+                match read_number(&texts) {
+                    Some(pieces) => {
+                        for piece in pieces {
+                            match piece {
+                                NumberPiece::Original(index) => written.push(first[index].clone()),
+                                NumberPiece::Word(text) => written.push(word(text)),
+                            }
+                        }
+                    }
+                    None => written.extend(first),
+                }
                 written.extend([word("}"), word(r"\,"), word(r"\mathrm"), word("{")]);
                 written.extend(unit.into_iter().rev());
                 written.push(word("}"));
