@@ -675,3 +675,23 @@ async fn an_alias_does_not_uncover_the_note(cx: &mut TestAppContext) {
         "{there} {search:?}"
     );
 }
+
+#[gpui::test]
+async fn side_by_side_opens_a_covered_copy(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    for cover in [Cover::Sheet, Cover::Paper, Cover::Exam] {
+        let (note, path) = covered(&desk, cover, &format!("Beside{cover:?}"), cx).await;
+        ask(&desk, "side by side", cx);
+        press("enter", cx);
+        wait(1500, cx);
+        let other = active(&desk, cx);
+        assert_ne!(other, note, "{cover:?}");
+        assert_eq!(views(&path, cx).len(), 2);
+        assert!(!shown(&other.downgrade(), cx).contains("pelican"));
+        if matches!(cover, Cover::Sheet) {
+            assert!(cx.debug_bounds("sheet-hint").is_some());
+        }
+        cx.dispatch_action(workspace::JoinAll);
+        wait(500, cx);
+    }
+}

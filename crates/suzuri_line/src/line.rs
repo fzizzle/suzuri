@@ -464,7 +464,7 @@ impl TheLine {
         self.wish = Some(ShownWish {
             wish: read.wish,
             rest: read.rest,
-            nothing: wishes::hindrance(read.wish.deed, note.as_ref(), window, cx),
+            nothing: wishes::hindrance(read.wish.deed, window, cx),
         });
         if wishes::is_quick(read.wish.deed) {
             self.grant(window, cx);

@@ -855,21 +855,11 @@ pub fn action(deed: Deed, cx: &App) -> Option<Box<dyn Action>> {
     cx.build_action(name, None).ok()
 }
 
-/// Why a command that is known here would do nothing now, or would show what is covered.
-pub fn hindrance(
-    deed: Deed,
-    note: Option<&Entity<Editor>>,
-    window: &Window,
-    cx: &mut App,
-) -> Option<&'static str> {
+/// Why a command that is known here would do nothing now.
+pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static str> {
     let Deed::Command(name) = deed else {
         return None;
     };
-    if name == "pane::SplitRight" {
-        // The second view of the note would have no cover.
-        let is_covered = note.is_some_and(|note| crate::line::here_covered(note, cx).is_some());
-        return is_covered.then_some("A part of this note is covered.");
-    }
     let workspace = Workspace::for_window(window, cx)?;
     let workspace = workspace.read(cx);
     let pane = workspace.active_pane().read(cx);
