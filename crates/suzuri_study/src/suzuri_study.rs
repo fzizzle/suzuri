@@ -26,8 +26,8 @@ pub use look::{
     unknown::on_ask_row,
 };
 pub use read::{
-    Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, kept_on,
-    one_line, read, shortened, which_of,
+    Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, SheetWords, Shown, Step, Study,
+    kept_on, one_line, read, shortened, which_of,
 };
 
 actions!(
@@ -41,6 +41,16 @@ actions!(
         KeepLook,
     ]
 );
+
+pub const UNDER_SHEET: &str = "The note says it further down, under the sheet.";
+
+pub fn sheet_edge(editor: &gpui::Entity<editor::Editor>, cx: &mut App) -> Option<usize> {
+    use multi_buffer::ToOffset as _;
+    editor.update(cx, |editor, cx| {
+        let point = markdown_live_preview::covered_from(editor, cx)?;
+        Some(point.to_offset(&editor.buffer().read(cx).snapshot(cx)).0)
+    })
+}
 
 /// Call it after live preview and the command list are set up.
 pub fn init(cx: &mut App) {

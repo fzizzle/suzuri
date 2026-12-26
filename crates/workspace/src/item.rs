@@ -48,7 +48,9 @@ fn is_note(item: &dyn ItemHandle, cx: &App) -> bool {
     let alone = path.path.is_empty().then(|| item.suggested_filename(cx));
     let name = alone.as_deref().unwrap_or(path.path.as_unix_str());
     Path::new(name).extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("study")
+        ["md", "qmd", "markdown", "study"]
+            .iter()
+            .any(|note| extension.eq_ignore_ascii_case(note))
     })
 }
 

@@ -3,7 +3,7 @@
 //! height on the page decide.
 
 use markdown_live_preview::{
-    MeantBy, RowMeant, Thing, ThingKind, book_step, bounds_of, choose_row, chosen_row, row_meant,
+    MeantBy, RowMeant, Thing, ThingKind, book_step, bounds_of, choose_row, chosen_row,
     thing_containing,
 };
 
@@ -75,7 +75,7 @@ fn is_noted(study: &Study, row: &Thing, bytes: &Range<usize>) -> bool {
 impl NoteStudy {
     pub(super) fn row_meant(&self, window: &Window, cx: &App) -> Option<RowMeant> {
         let editor = self.editor.upgrade()?;
-        let meant = row_meant(&editor, window, cx)?;
+        let meant = row_for_study(&editor, window, cx)?;
         let formula = self.formula_of_words(&meant, &editor, window, cx);
         Some(match formula {
             Some(row) => RowMeant { row, ..meant },
@@ -174,6 +174,14 @@ impl NoteStudy {
         let bytes = bytes_of(&row, &editor, cx);
         let study = self.study.as_ref();
         let Some(study) = study.filter(|study| is_noted(study, &row, &bytes)) else {
+            if self.edge.is_some()
+                && self
+                    .whole
+                    .as_ref()
+                    .is_some_and(|whole| is_noted(whole, &row, &bytes))
+            {
+                return Some((row, Silence::Covered));
+            }
             return Some((row, Silence::Unknown));
         };
         let page = Page::new(study, &editor, cx);

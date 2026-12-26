@@ -45,13 +45,14 @@ impl Desk {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             menu::init();
             editor::init(cx);
+            file_finder::init(cx);
             markdown_live_preview::init(cx);
             init(cx);
         });
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
             path!("/notes"),
-            json!({ "Intervals.md": source, "Other.txt": "Plain text" }),
+            json!({ "Intervals.md": source, "Other.txt": "Plain text", "Intervals.qmd": source }),
         )
         .await;
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
@@ -918,6 +919,146 @@ async fn morning_words_have_room_of_their_own(cx: &mut TestAppContext) {
     frames(cx);
     assert!(!has_room(&note, cx));
     assert_eq!(rows_of(&note, NEXT, cx), was);
+}
+
+const KEYMAPS: [&str; 3] = [
+    "keymaps/default-linux.json",
+    "keymaps/default-windows.json",
+    "keymaps/default-macos.json",
+];
+
+fn use_keys(path: &str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        let keys = settings::KeymapFile::load_asset_allow_partial_failure(path, cx)
+            .expect("the shipped keymap");
+        cx.clear_key_bindings();
+        cx.bind_keys(keys);
+    });
+    draw(cx);
+}
+
+fn workspace_keys(path: &str) -> [&'static str; 6] {
+    if path.contains("macos") {
+        ["cmd-e", "cmd-n", "cmd-w", "ctrl-tab", "f9", "cmd-p"]
+    } else {
+        ["ctrl-e", "ctrl-n", "ctrl-w", "ctrl-tab", "f9", "ctrl-p"]
+    }
+}
+
+#[gpui::test]
+async fn study_keys_leave_the_evening_draft_in_place(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.at(4, cx);
+    for path in KEYMAPS {
+        use_keys(path, cx);
+        cx.dispatch_action(GoodNight);
+        draw(cx);
+        cx.simulate_keystrokes("a b");
+        let evening = desk.evening(cx).expect("the words are open");
+        for key in workspace_keys(path) {
+            cx.simulate_keystrokes(key);
+            draw(cx);
+            assert_eq!(desk.evening(cx), Some(evening.clone()), "{path} {key}");
+            assert!(
+                cx.update(|window, cx| {
+                    let input = &evening.read(cx).input;
+                    input.focus_handle(cx).is_focused(window) && input.read(cx).text(cx) == "ab"
+                }),
+                "{path} {key}"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+async fn study_keys_leave_the_reminder_draft_in_place(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    for path in KEYMAPS {
+        use_keys(path, cx);
+        desk.at(4, cx);
+        cx.simulate_keystrokes("shift-f7");
+        draw(cx);
+        assert!(
+            cx.debug_bounds("mdlp-question-box").is_some(),
+            "open the box with {path}"
+        );
+        cx.simulate_keystrokes("a b");
+        draw(cx);
+        let focus = cx.update(|window, cx| {
+            assert!(
+                window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("StudyDraft")),
+                "{:?}",
+                window.context_stack()
+            );
+            window.focused(cx).expect("the question has the keys")
+        });
+        for key in workspace_keys(path) {
+            cx.simulate_keystrokes(key);
+            draw(cx);
+            assert!(
+                cx.debug_bounds("mdlp-question-box").is_some()
+                    && cx.update(|window, _| focus.is_focused(window)),
+                "{path} {key}"
+            );
+        }
+        cx.dispatch_action(editor::actions::SelectAll);
+        cx.dispatch_action(editor::actions::Copy);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("ab"),
+            "{path}"
+        );
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+async fn study_keys_work_in_quarto_notes(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open(path!("/notes/Intervals.qmd"), cx).await;
+    draw(cx);
+    let covered = |cx: &mut VisualTestContext| {
+        note.update(cx, |editor, cx| {
+            markdown_live_preview::covered_from(editor, cx).is_some()
+        })
+    };
+    for path in KEYMAPS {
+        use_keys(path, cx);
+        let read = if path.contains("macos") {
+            "cmd-e"
+        } else {
+            "ctrl-e"
+        };
+        cx.simulate_keystrokes(read);
+        draw(cx);
+        assert!(
+            note.read_with(cx, |editor, _| markdown_live_preview::reading::is_reading(
+                editor
+            )),
+            "{path}"
+        );
+        cx.simulate_keystrokes("f7");
+        draw(cx);
+        assert!(covered(cx), "{path}");
+        cx.simulate_keystrokes("f7");
+        draw(cx);
+        assert!(!covered(cx), "{path}");
+        cx.simulate_keystrokes("shift-f7");
+        draw(cx);
+        assert!(cx.debug_bounds("mdlp-question-box").is_some(), "{path}");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.simulate_keystrokes(read);
+        draw(cx);
+    }
 }
 
 #[gpui::test]

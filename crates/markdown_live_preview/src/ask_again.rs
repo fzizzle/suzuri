@@ -952,6 +952,7 @@ impl Render for QuestionBox {
         self.place.here().child(
             div()
                 .debug_selector(|| "mdlp-question-box".into())
+                .key_context("StudyDraft")
                 .occlude()
                 .on_action(cx.listener(Self::confirm))
                 .on_action(cx.listener(Self::cancel))

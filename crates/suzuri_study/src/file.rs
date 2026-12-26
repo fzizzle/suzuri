@@ -24,8 +24,10 @@ pub(crate) fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
     let extension = path.extension()?.to_str()?;
-    (extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown"))
-        .then(|| path.with_extension("study"))
+    (extension.eq_ignore_ascii_case("md")
+        || extension.eq_ignore_ascii_case("qmd")
+        || extension.eq_ignore_ascii_case("markdown"))
+    .then(|| path.with_extension("study"))
 }
 
 /// Tells the note when the project sees its second file come, change or go.

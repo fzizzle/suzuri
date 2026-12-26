@@ -723,24 +723,31 @@ fn a_kept_sign_takes_none_from_the_list() {
 }
 
 #[test]
-#[ignore = "shows a fault: the M of a derivative is given the name of M"]
 fn the_sign_of_a_derivative_is_not_the_sign() {
-    let file = file(&["M  bending moment"], &[]);
+    let names = file(&["M  bending moment"], &[]);
     let wrong = [
         r"$$\frac{d^2 M}{dx^2} = q$$",
         r"$$\frac{d^{2} M}{dx^2} = q$$",
         r"$$\text{d}M = V$$",
         r"$$\mathrm{d}^2 M = q$$",
         r"$$\partial^2 M = q$$",
+        r"$$\partial^{n+1} M = q$$",
+        r"$$\text{d}^{2} M = q$$",
+        r"$$\text {d} M = q$$",
     ]
     .into_iter()
-    .filter(|note| !marks(note, &read(note, &file).formulas[0].rows[0]).is_empty())
+    .filter(|note| !marks(note, &read(note, &names).formulas[0].rows[0]).is_empty())
     .collect::<Vec<_>>();
     assert_eq!(wrong, Vec::<&str>::new());
+
+    let note = r"$$x^2 M + \text{and} M + M + d^{2} M / dx^2 = q$$";
+    let study = read(note, &names);
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), ["M=M"; 3]);
+    let study = read(note, &file(&["d^2 M  second change"], &[]));
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), [r"d^2 M=d^{2} M"]);
 }
 
 #[test]
-#[ignore = "shows a fault: the T of a transpose is given the name of the temperature"]
 fn the_mark_of_a_transpose_has_no_name() {
     let note = r"$$K^{T} u = K^T v$$";
     let study = read(note, &file(&["T  temperature"], &[]));
@@ -748,6 +755,95 @@ fn the_mark_of_a_transpose_has_no_name() {
         marks(note, &study.formulas[0].rows[0]),
         Vec::<String>::new()
     );
+
+    let note = r"$$K^{T} + T + e^{T + 1}$$";
+    let row = entry(r"K^@turn{T} + T + e^{T + 1}", "");
+    let study = read(
+        note,
+        &file(&["T  temperature", "@turn  transpose"], &[&row]),
+    );
+    assert_eq!(
+        marks(note, &study.formulas[0].rows[0]),
+        ["turn=T", "T=T", "T=T"]
+    );
+}
+
+#[test]
+fn the_notes_names_win_where_temperature_and_a_transpose_share_a_page() {
+    let note = r"$$T = 20$$
+
+$$K^{T} u = v$$
+
+$$A^{T} y = x$$
+
+$$d^2 M = q$$";
+    let turn = entry("A^@turn{T} y = x", "");
+    let change = entry("d^2 @bend{M} = q", "");
+    let names = file(
+        &[
+            "T  temperature",
+            "M  moment",
+            "@turn  transpose",
+            "@bend  moment in the derivative",
+        ],
+        &[&turn, &change],
+    );
+    let study = read(note, &names);
+    let entries = study
+        .formulas
+        .iter()
+        .map(|formula| formula.names.as_slice())
+        .collect::<Vec<_>>();
+    assert_eq!(entries, [&[0][..], &[], &[2], &[3]]);
+}
+
+/// A power behind a letter is mostly only a power: of a diameter, of a deflection, or of e.
+#[test]
+fn the_signs_of_an_ordinary_formula_keep_their_names() {
+    let names = file(&["L  length", "T  time", "d  diameter"], &[]);
+    let without = file(&["L  length", "T  time"], &[]);
+    let missing = [
+        (r"$$V = \frac{\pi d^2 L}{4}$$", "L"),
+        (r"$$V = \frac{\pi d^{2} L}{4}$$", "L"),
+        (r"$$V = \frac{d^2 L}{4}$$", "L"),
+        (r"$$m = \rho d^2 L$$", "L"),
+        (r"$$n = d^2 L / d$$", "L"),
+        (r"$$n = \frac{d^2 L}{d_0}$$", "L"),
+        (r"$$U = \frac{\delta^2 L}{2}$$", "L"),
+        (r"$$U = \Delta^2 L$$", "L"),
+        (r"$$\nabla^2 T = 0$$", "T"),
+        (r"$$N = e^{T}$$", "T"),
+        (r"$$N = 2^{T}$$", "T"),
+        (r"$$N = 1.05^{T}$$", "T"),
+        (r"$$N = (1 + r)^{T}$$", "T"),
+        (r"$$N = \left(1 + r\right)^{T}$$", "T"),
+    ]
+    .into_iter()
+    .flat_map(|(note, sign)| [(note, sign, &names), (note, sign, &without)])
+    .filter(|(note, sign, names)| {
+        let marks = marks(note, &read(note, names).formulas[0].rows[0]);
+        !marks.contains(&format!("{sign}={sign}"))
+    })
+    .map(|(note, ..)| note)
+    .collect::<Vec<_>>();
+    assert_eq!(missing, Vec::<&str>::new());
+
+    // The change of a length is another quantity, and a transpose is none.
+    let wrong = [
+        r"$$\frac{d^2 L}{dx^2} = q$$",
+        r"$$\frac{d^2 L}{d x^2} = q$$",
+        r"$$\frac{d^2 L}{d\xi^2} = q$$",
+        r"$$\frac{E d^2 L}{dx^2} = q$$",
+        r"$$d^2 L/dx^2 = q$$",
+        r"$$K^{T} + K_{1}^{T} + (A B)^{T} + \mathbf{K}^{T} + [K_{12}]^{T}$$",
+    ]
+    .into_iter()
+    .filter(|note| {
+        let marks = marks(note, &read(note, &without).formulas[0].rows[0]);
+        !marks.is_empty()
+    })
+    .collect::<Vec<_>>();
+    assert_eq!(wrong, Vec::<&str>::new());
 }
 
 #[test]

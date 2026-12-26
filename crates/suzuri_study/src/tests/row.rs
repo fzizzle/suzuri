@@ -255,3 +255,89 @@ async fn the_words_of_a_step_mean_its_formula(cx: &mut TestAppContext) {
         desk.wait(300);
     }
 }
+
+/// The words that are covered must say what the sign is. That they have a word in common with the
+/// list is nothing: the row is there, and its names are what one needs to work with the sheet.
+#[gpui::test]
+async fn a_row_over_the_sheet_keeps_its_names(cx: &mut TestAppContext) {
+    let source = "The first line.\n\n$$\nF = m a\n$$\n\nNow stop it.\n\nA massive wheel turns, \
+                  and the push grows with $t$. The mass of a gate is not asked.\n\n\
+                  Here $a$ is how fast it speeds up.\n";
+    let list = r#"{"study": 1, "list": ["F  push", "m  mass", "a  how fast it speeds up"]}"#;
+    let mut desk = Desk::open(cx, &long(source), Some(list)).await;
+    desk.point_at_formula(0);
+    desk.look();
+    assert_eq!(desk.names().map(|(.., things)| things), Some(3));
+    desk.up("space");
+    desk.wait(500);
+    let editor = desk.editor.clone();
+    let from = source.find("Now stop").expect("the text") + "Now stop it.".len();
+    editor.update_in(desk.cx, |editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        lay_sheet(
+            editor,
+            snapshot.anchor_before(MultiBufferOffset(from)),
+            window,
+            cx,
+        );
+    });
+    desk.wait(500);
+    desk.point_at_formula(0);
+    desk.look();
+    assert_eq!(
+        desk.names().map(|(.., things)| things),
+        Some(2),
+        "only what a is stands under the sheet"
+    );
+}
+
+/// The words of a step can be over the sheet while its formula, beside them, is under it.
+#[gpui::test]
+async fn the_words_of_a_step_say_nothing_of_a_covered_formula(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, names::CUT, Some(names::CUT_NAMES)).await;
+    desk.cx.simulate_resize(size(px(1000.), px(900.)));
+    desk.set_like_a_book(true);
+    desk.wait(300);
+    let words = desk.words("Take moments about")[0];
+    desk.click(words.center().x, words.center().y);
+    desk.wait(500);
+    desk.cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    desk.wait(1000);
+    let editor = desk.editor.clone();
+    let covered = editor.update(desk.cx, |editor, cx| {
+        let point = markdown_live_preview::covered_from(editor, cx)?;
+        let text = editor.buffer().read(cx).snapshot(cx).text();
+        let row = text.lines().nth(point.row as usize)?;
+        Some(row.to_string())
+    });
+    assert!(
+        covered
+            .as_deref()
+            .is_some_and(|row| row == "$$" || row.starts_with("M =")),
+        "{covered:?}"
+    );
+    let words = desk.words("Take moments about")[0];
+    desk.click(words.center().x, words.center().y);
+    desk.wait(500);
+    desk.look();
+    assert_eq!(desk.names(), None);
+}
+
+/// The pointer and a choice over a book's explanation lead to the same formula.
+#[gpui::test]
+async fn pointing_to_the_words_of_a_step_shows_its_names(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, names::CUT, Some(names::CUT_NAMES)).await;
+    desk.cx.simulate_resize(size(px(1000.), px(900.)));
+    desk.set_like_a_book(true);
+    desk.wait(300);
+    desk.look_at(1);
+    let formula = desk.names().expect("the second formula has names").0;
+    desk.look_away();
+    let at = desk.words("Take moments about")[0].center();
+    desk.cx.simulate_mouse_move(at, None, Modifiers::none());
+    desk.draw();
+    desk.look();
+    assert_eq!(desk.names().map(|(at, ..)| at), Some(formula));
+    desk.look_away();
+    desk.assert_chosen(None);
+}

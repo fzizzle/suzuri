@@ -79,12 +79,12 @@ impl ZedPromptRenderer {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active_action_id = self.actions.len().saturating_sub(1);
+        self.active_action_id = 0;
         cx.notify();
     }
 
     fn select_last(&mut self, _: &menu::SelectLast, _window: &mut Window, cx: &mut Context<Self>) {
-        self.active_action_id = 0;
+        self.active_action_id = self.actions.len().saturating_sub(1);
         cx.notify();
     }
 
@@ -210,5 +210,76 @@ impl EventEmitter<PromptResponse> for ZedPromptRenderer {}
 impl Focusable for ZedPromptRenderer {
     fn focus_handle(&self, _: &crate::App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, UpdateGlobal as _};
+
+    use super::*;
+
+    #[gpui::test]
+    fn the_keys_follow_the_order_of_the_choices(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            SettingsStore::update_global(cx, |_, _| {});
+            cx.set_prompt_builder(zed_prompt_renderer);
+        });
+        let cx = cx.add_empty_window();
+        let choices: [&[&str]; 4] = [
+            &["OK"],
+            &["Restart", "Cancel"],
+            &["Save", "Don't Save", "Cancel"],
+            &["Save", "Keep Mine", "Keep Theirs", "Cancel"],
+        ];
+        for system in ["linux", "windows", "macos"] {
+            cx.update(|_, cx| {
+                let path = format!("keymaps/default-{system}.json");
+                let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                    .expect("the shipped keys");
+                cx.clear_key_bindings();
+                cx.bind_keys(keys);
+            });
+            for choices in choices {
+                let last = choices.len() - 1;
+                for (keys, expected) in [
+                    ("enter", 0),
+                    ("home enter", 0),
+                    ("end enter", last),
+                    ("end home enter", 0),
+                    ("pagedown enter", last),
+                    ("pagedown pageup enter", 0),
+                    ("down enter", 1 % choices.len()),
+                    ("up enter", last),
+                    ("end down enter", 0),
+                    ("end up enter", last.saturating_sub(1)),
+                ] {
+                    let answer = ask(choices, keys, cx);
+                    assert_eq!(answer, Some(expected), "{system} {choices:?} {keys}");
+                }
+                if last > 0 {
+                    assert_eq!(ask(choices, "escape", cx), Some(last), "{system}");
+                }
+            }
+        }
+    }
+
+    fn ask(choices: &[&str], keys: &str, cx: &mut gpui::VisualTestContext) -> Option<usize> {
+        let mut answer = cx.update(|window, cx| {
+            window.prompt(PromptLevel::Warning, "Save changes?", None, choices, cx)
+        });
+        cx.run_until_parked();
+        for key in keys.split(' ') {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.simulate_keystrokes(key);
+        }
+        cx.run_until_parked();
+        answer.try_recv().ok().flatten()
     }
 }
