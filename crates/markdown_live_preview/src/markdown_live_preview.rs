@@ -585,8 +585,14 @@ fn attach_live_preview(
         ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::Backtab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::DeleteLine>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::DeleteToPreviousWordStart>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::DeleteToNextWordEnd>(editor, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToBeginningOfLine>(editor, false, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToEndOfLine>(editor, true, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToPreviousWordStart>(editor, false, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToNextWordEnd>(editor, true, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToPreviousSubwordStart>(
+            editor, false, cx,
+        ),
+        deleting::guard_deletion::<editor::actions::DeleteToNextSubwordEnd>(editor, true, cx),
     ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and
@@ -637,6 +643,7 @@ fn attach_live_preview(
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
+                    && !deleting::protects_block(&weak_editor, false, cx)
                     && !delete_adjacent_citation(&weak_editor, false, cx)
                     && !delete_adjacent_to_block(&weak_editor, false, cx)
             {
@@ -651,6 +658,7 @@ fn attach_live_preview(
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
+                    && !deleting::protects_block(&weak_editor, true, cx)
                     && !delete_adjacent_citation(&weak_editor, true, cx)
                     && !delete_adjacent_to_block(&weak_editor, true, cx)
             {
@@ -16488,6 +16496,7 @@ mod callout_title;
 mod cell_text;
 mod column;
 mod comments;
+mod deleting;
 mod diagram_tab;
 mod display_lines;
 mod equation_numbers;

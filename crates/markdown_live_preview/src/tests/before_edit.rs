@@ -114,6 +114,50 @@ fn assert_same_as_in_the_source(
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+enum At {
+    Before,
+    Inside,
+    After,
+}
+
+/// Every command still edits source, except a deletion into hidden text.
+fn check_edge(
+    note: &str,
+    at: At,
+    commands: Vec<Box<dyn gpui::Action>>,
+    cx: &mut EditorTestContext,
+) {
+    set_note(note, false, cx);
+    let unchanged = cx.buffer_text();
+    for command in commands {
+        let action = command.as_any();
+        let backward = action.is::<Backspace>()
+            || action.is::<DeleteToBeginningOfLine>()
+            || action.is::<DeleteToPreviousWordStart>()
+            || action.is::<DeleteToPreviousSubwordStart>();
+        let forward = action.is::<Delete>()
+            || action.is::<DeleteToEndOfLine>()
+            || action.is::<DeleteToNextWordEnd>()
+            || action.is::<DeleteToNextSubwordEnd>();
+        let protects = match at {
+            At::Before => forward,
+            At::Inside => backward || forward,
+            At::After => backward,
+        };
+        let expected = if protects {
+            (unchanged.clone(), Some("clip".into()))
+        } else {
+            run(note, command.as_ref(), false, cx)
+        };
+        assert_eq!(
+            run(note, command.as_ref(), true, cx),
+            expected,
+            "{} in {note:?}",
+            command.name()
+        );
+    }
+}
+
 /// To the editor a hidden line is on the row of the line beside it.
 #[gpui::test]
 async fn test_editing_beside_a_hidden_comment_leaves_it_alone(cx: &mut TestAppContext) {
@@ -159,14 +203,20 @@ async fn test_editing_above_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
             "aa\n«one\nˇ»> [!note] t\n> more\n\nafter\n",
             "aa\n\n«one\n\nˇ»| a | b |\n| - | - |\n| 1 | 2 |\n\nafter\n",
             "aa\n\n«one\n\nˇ»![a](a.png)\n\nafter\n",
-            "aa\noneˇ\n> [!note] t\n> more\n\nafter\n",
-            "aa\noneˇ\n```\nlet a = 1;\n```\n\nafter\n",
-            "aa\noneˇ\n$$\nx\n$$\n\nafter\n",
         ],
         // A line moves past all of a widget.
         Some(&MoveLineDown),
         &mut cx,
     );
+    for note in [
+        "aa\noneˇ\n> [!note] t\n> more\n\nafter\n",
+        "aa\noneˇ\n```\nlet a = 1;\n```\n\nafter\n",
+        "aa\noneˇ\n$$\nx\n$$\n\nafter\n",
+    ] {
+        let mut edits = commands();
+        edits.retain(|command| !command.as_any().is::<MoveLineDown>());
+        check_edge(note, At::Before, edits, &mut cx);
+    }
 }
 
 /// What is shown for a command is hidden again after it, and typing beside a
@@ -253,10 +303,16 @@ async fn test_deleting_below_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
                 format!("{above}\nˇ\nafter «6ˇ»\n"),
             ]
         })
-        .chain(["<!-- a\nb -->\nˇ## Head «6ˇ»\n".into()])
         .collect::<Vec<_>>();
     let mut commands = commands_that_delete_backwards();
     assert_same_as_in_the_source(&notes, commands, None, &mut cx);
+
+    check_edge(
+        "<!-- a\nb -->\nˇ## Head «6ˇ»\n",
+        At::After,
+        commands_that_delete_backwards(),
+        &mut cx,
+    );
 
     // And the second time the cursor has only the line break before it.
     commands = commands_that_delete_backwards();
@@ -268,7 +324,7 @@ async fn test_deleting_below_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
             cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
             cx.executor().run_until_parked();
         }
-        assert_eq!(cx.buffer_text(), "$$\nx\n$$ after", "{}", command.name());
+        assert_eq!(cx.buffer_text(), "$$\nx\n$$\n after", "{}", command.name());
     }
 }
 
@@ -303,12 +359,20 @@ async fn test_editing_the_last_line_leaves_the_widget_above_it(cx: &mut TestAppC
         })
         .chain([
             "aa\n```\ncode\n```\nlaˇst".into(),
-            "aa\n$$\nx\n$$\nˇafter".into(),
             "> quote\n- laˇst".into(),
         ])
         .collect::<Vec<_>>();
     let mut commands = commands_that_delete_backwards();
     commands.push(Box::new(DeleteLine));
+    check_edge(
+        "aa\n$$\nx\n$$\nˇafter",
+        At::After,
+        commands
+            .iter()
+            .map(|command| command.boxed_clone())
+            .collect(),
+        &mut cx,
+    );
     assert_same_as_in_the_source(&notes, commands, None, &mut cx);
 }
 
@@ -316,10 +380,6 @@ async fn test_editing_the_last_line_leaves_the_widget_above_it(cx: &mut TestAppC
 #[gpui::test]
 async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
     let mut cx = context_with_formatting(cx).await;
-    let mut notes = Vec::new();
-    // What is typed or pasted there gets a line of its own, or it would break the widget. See
-    // `test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own`.
-    let mut notes_without_text = Vec::new();
     for widget in [
         "| a | b |\n| - | - |\n| 1 | 2 |",
         "![a](a.png)",
@@ -331,23 +391,43 @@ async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
         } else {
             above.as_str()
         };
-        let ends = if widget.starts_with("![") {
-            &mut notes
-        } else {
-            &mut notes_without_text
-        };
-        ends.push(format!("{above}ˇ{widget}\n\nbb\n"));
-        ends.push(format!("{above}{widget}ˇ\n\nbb\n"));
-        ends.push(format!("{above}{widget}ˇ"));
-        let middle = widget.len() / 2;
-        let (start, end) = widget.split_at(middle);
-        notes.push(format!("{above}{start}ˇ{end}\n\nbb\n"));
+        let (start, end) = widget.split_at(widget.len() / 2);
+        check_edge(
+            &format!("{above}{start}ˇ{end}\n\nbb\n"),
+            At::Inside,
+            commands_beside_a_widget(),
+            &mut cx,
+        );
+        for (note, at) in [
+            (format!("{above}ˇ{widget}\n\nbb\n"), At::Before),
+            (format!("{above}{widget}ˇ\n\nbb\n"), At::After),
+            (format!("{above}{widget}ˇ"), At::After),
+        ] {
+            let mut commands = commands_beside_a_widget();
+            // What is typed or pasted at either end gets a line of its own.
+            if !widget.starts_with("![") {
+                commands.retain(|command| {
+                    !command.as_any().is::<HandleInput>() && !command.as_any().is::<Paste>()
+                });
+            }
+            if widget.starts_with("---") && !note.ends_with('\n') {
+                // Without a final line break the parser leaves these lines as text.
+                set_note(&note, true, &mut cx);
+                cx.update_editor(|editor, _, _| {
+                    let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+                    assert!(
+                        !addon
+                            .applied_blocks
+                            .iter()
+                            .any(|block| matches!(block.kind, BlockRenderKind::Frontmatter))
+                    );
+                });
+                assert_same_as_in_the_source(&[note], commands, None, &mut cx);
+            } else {
+                check_edge(&note, at, commands, &mut cx);
+            }
+        }
     }
-    assert_same_as_in_the_source(&notes, commands_beside_a_widget(), None, &mut cx);
-    let mut commands = commands_beside_a_widget();
-    commands
-        .retain(|command| !command.as_any().is::<HandleInput>() && !command.as_any().is::<Paste>());
-    assert_same_as_in_the_source(&notes_without_text, commands, None, &mut cx);
 }
 
 #[gpui::test]

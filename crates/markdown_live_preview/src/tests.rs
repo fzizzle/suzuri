@@ -23,6 +23,7 @@ mod cell_words;
 mod chosen_row;
 mod column;
 mod comments;
+mod deleting;
 mod display_lines;
 mod drawing_faults;
 mod drawings;
