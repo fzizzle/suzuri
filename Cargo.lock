@@ -18962,6 +18962,7 @@ dependencies = [
  "command_palette_hooks",
  "db",
  "editor",
+ "file_finder",
  "fs",
  "gpui",
  "gpui_platform",
@@ -19111,6 +19112,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assets",
+ "command_palette_hooks",
  "editor",
  "fs",
  "gpui",
@@ -19125,6 +19127,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "suzuri_asked",
  "text",
  "theme",
  "theme_settings",
@@ -21357,6 +21360,7 @@ name = "ui_prompt"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "gpui_platform",
  "markdown",
  "menu",
  "settings",

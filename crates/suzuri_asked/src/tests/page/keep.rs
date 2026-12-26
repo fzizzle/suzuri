@@ -279,10 +279,13 @@ async fn a_second_file_is_made_and_a_broken_one_left_alone(cx: &mut TestAppConte
         made.starts_with("{\"study\": 1,\n\"asked\": [\n {\"sign\": "),
         "{made}"
     );
-    // With the answer still open.
+    // The question has no edits of its own. Only the page can undo the save.
+    desk.undo();
+    assert_eq!(desk.second_file().await, Some(made));
+    assert_eq!(desk.is_kept(), (false, true));
+    desk.keys("escape");
     desk.undo();
     assert_eq!(desk.second_file().await, None);
-    assert_eq!(desk.is_kept(), (false, false));
     let files = desk.fs.files();
     assert!(
         files.iter().all(|path| !path.ends_with(".suzuri.tmp")),

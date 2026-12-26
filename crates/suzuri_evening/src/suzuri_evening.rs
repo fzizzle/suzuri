@@ -417,6 +417,7 @@ impl Render for Evening {
         let this = cx.weak_entity();
         div()
             .track_focus(&self.focus)
+            .key_context("StudyDraft")
             .on_key_up(cx.listener(|evening, event: &KeyUpEvent, _, cx| {
                 if evening.wake_key.as_deref() == Some(event.keystroke.key.as_str()) {
                     evening.wake_key = None;

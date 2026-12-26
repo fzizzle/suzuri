@@ -1809,7 +1809,12 @@ impl TheLine {
             });
         div()
             .debug_selector(|| QUESTION.into())
-            .key_context("TheLine")
+            // The same key closes an empty line. Once there are words, keep them until Escape.
+            .key_context(if self.input.read(cx).is_empty(cx) {
+                "TheLine"
+            } else {
+                "TheLine StudyDraft"
+            })
             .relative()
             .occlude()
             .w(column.width)

@@ -582,6 +582,19 @@ async fn a_note_is_written_while_typing_goes_on(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_quarto_note_is_written_while_typing_goes_on(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let path = path!("/notes/report.qmd");
+    fs.insert_file(path, NOTE.into()).await;
+    let (_workspace, _editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "report.qmd", cx).await;
+    let cx = &mut cx;
+    type_without_a_pause(11, cx);
+    let written = fs.load(path.as_ref()).await.unwrap();
+    assert!(written.contains("xxxxxxxxx"), "{written:?}");
+}
+
+#[gpui::test]
 async fn another_file_waits_for_a_pause_as_before(cx: &mut TestAppContext) {
     let fs = notes(cx, NOTE).await;
     let (_workspace, _editor, mut cx) =

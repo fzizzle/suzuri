@@ -2367,3 +2367,34 @@ async fn putting_the_clock_back_cannot_restart_a_finished_exam(cx: &mut TestAppC
     tap("space", cx);
     assert!(page(&note, cx).contains("namely"));
 }
+
+#[gpui::test]
+async fn study_keys_keep_the_proposed_time(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    desk.read("note.md", cx).await;
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    cx.simulate_keystrokes("4 5");
+    draw(cx);
+    for system in ["linux", "windows", "macos"] {
+        cx.update(|_, cx| {
+            let path = format!("keymaps/default-{system}.json");
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                .expect("the shipped keys");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        let keys = if system == "macos" {
+            "cmd-e cmd-n cmd-w ctrl-tab f9 cmd-p"
+        } else {
+            "ctrl-e ctrl-n ctrl-w ctrl-tab f9 ctrl-p"
+        };
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+        let text = desk.workspace.read_with(cx, |workspace, cx| {
+            let prompt = workspace.active_modal::<crate::prompt::Prompt>(cx)?;
+            Some(prompt.read(cx).input().read(cx).text(cx))
+        });
+        assert_eq!(text.as_deref(), Some("45"), "{system}");
+    }
+}

@@ -36,7 +36,7 @@ pub(crate) fn question(
             None => About::Row,
         },
         row: row(reading, &changes, at),
-        context: context(reading, &changes, at),
+        context: context(reading, &changes, at, covered),
     }
 }
 
@@ -49,7 +49,10 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
     if let Some(row) = reading.row_at(at)
         && reading.study.formulas[row.formula].display
     {
-        return format!("$${}$$", one_line(&text[row.range.clone()]));
+        return format!(
+            "$${}$$",
+            one_line(&written(text, changes, row.range.clone()))
+        );
     }
     let line = line_around(text, at);
     let around = if line.len() <= MOST_ROW {
@@ -63,7 +66,7 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
     one_line(&written(text, changes, around))
 }
 
-fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
+fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<usize>]) -> String {
     let text = &reading.text;
     let sections = reading.sections();
     let own = sections.partition_point(|section| section.start <= at);
@@ -80,7 +83,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
     if !headings.is_empty() {
         top += &format!("Under: {}\n\n", cut(&headings, MOST_HEADINGS));
     }
-    let names = reading.names_list();
+    let names = reading.names_list(covered);
     if !names.is_empty() {
         top += &format!("Names:\n{}\n\n", cut(&names, MOST_NAMES));
     }
