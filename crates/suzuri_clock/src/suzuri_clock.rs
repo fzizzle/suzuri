@@ -110,6 +110,11 @@ fn ask_for_length(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         return;
     }
     markdown_live_preview::prepare_for_study(&note, window, cx);
+    // The line would lie across what a stand shows, and the stand would show the answers. The keys
+    // are for the note then, and do not go back to the stand when the line closes.
+    if dismiss_page_layer(&note, LayerOwner::Stand, window, cx) {
+        window.focus(&note.focus_handle(cx), cx);
+    }
     let proposal = time::proposed_length(questions.len());
     workspace.toggle_modal(window, cx, |window, cx| {
         let asked = note.clone();
@@ -122,11 +127,6 @@ fn ask_for_length(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
             let questions = questions::find(&asked.read(cx).text(cx));
             if questions.is_empty() {
                 return;
-            }
-            // A stand over the note would show the answers, so it goes first. The keys are for
-            // the note then, and do not go back to the stand when the line closes.
-            if dismiss_page_layer(&asked, LayerOwner::Stand, window, cx) {
-                window.focus(&asked.focus_handle(cx), cx);
             }
             asked.update(cx, |note, cx| {
                 exam::begin(note, questions, timing, window, cx);
