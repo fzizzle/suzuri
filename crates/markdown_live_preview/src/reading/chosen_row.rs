@@ -476,9 +476,9 @@ fn press(editor: &Entity<Editor>, event: &MouseDownEvent, window: &mut Window, c
         && event.button == MouseButton::Left
         && !event.modifiers.modified()
         && !page_layer::any_takes_click(editor.read(cx), at, cx);
-    // While something that is open keeps the line where it is, a click chooses no row. It can
-    // still be one on the row that is chosen.
-    let is_ours = is_click && has_mouse(editor, at, cx);
+    // An answer may still hold the row here and close on this very press.
+    // Check again on release, after every layer has heard the press.
+    let is_ours = is_click && page_layer::row_line(editor.read(cx), cx) != RowLine::Hidden;
     editor.update(cx, |editor, cx| {
         set_pointer(editor, is_on_page.then_some(at), cx);
         let row = is_click.then(|| row_at(editor, at, cx)).flatten();
@@ -508,6 +508,9 @@ fn release(
     let Some(press) = state(editor).and_then(|state| state.press.take()) else {
         return;
     };
+    if page_layer::row_line(editor, cx) != RowLine::Free {
+        return;
+    }
     let slipped = position - press.at;
     if slipped.x.abs().max(slipped.y.abs()) > SLIP {
         let_go_of_row(editor, cx);

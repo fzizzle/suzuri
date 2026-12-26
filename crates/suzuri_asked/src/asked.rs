@@ -23,8 +23,8 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaOnPage, FormulaText, LayerElements, LayerOwner, LitFormula, LitPart, PageLayer, RowLine,
-    TextPart, Thing, bounds_of, choose_row, chosen_row, covered_from, dismiss_page_layer,
-    formulas_on_page, has_page_layer, layer_takes_click, light_formulas, ranges_kept_from_view,
+    TextPart, Thing, bounds_of, choose_row, covered_from, dismiss_page_layer, formulas_on_page,
+    has_page_layer, layer_takes_click, light_formulas, ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -300,8 +300,8 @@ enum Pressed {
 /// The button that is down on the page.
 struct Press {
     at: Point<Pixels>,
-    /// On the chosen row while a question holds that.
-    is_on_held_row: bool,
+    /// With an answer already open, one click can ask on any row.
+    was_open: bool,
     /// What the question was about.
     asked: Option<Sign>,
 }
@@ -1852,7 +1852,7 @@ impl NoteAsked {
 
     // --- The click ---
 
-    fn press(&mut self, event: &MouseDownEvent, window: &Window, cx: &App) {
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.press = None;
         let Some(editor) = self.editor.upgrade() else {
             return;
@@ -1870,16 +1870,24 @@ impl NoteAsked {
         {
             return;
         }
-        let is_on_held_row = self.question.is_some()
-            && chosen_row(note)
-                .and_then(|row| bounds_of(&editor, row, cx))
-                .is_some_and(|row| row.contains(&at));
-        let question = self.question.as_ref().filter(|_| is_on_held_row);
+        let was_open = self.question.is_some();
+        let asked = self
+            .question
+            .as_ref()
+            .and_then(|question| question.asked.clone());
         self.press = Some(Press {
             at,
-            is_on_held_row,
-            asked: question.and_then(|question| question.asked.clone()),
+            was_open,
+            asked,
         });
+        // A click can bring the window forward without a blur. Free the row
+        // now, before the page acts on the same click.
+        if was_open {
+            self.close(cx);
+            if self.focus.is_focused(window) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        }
     }
 
     /// A click on a sign of the chosen row asks what it is. The first click on a row chooses it,
@@ -1898,7 +1906,7 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        if !press.is_on_held_row && !was_pressed_when_chosen(editor.read(cx)) {
+        if !press.was_open && !was_pressed_when_chosen(editor.read(cx)) {
             return;
         }
         let position = event.position;
@@ -1908,8 +1916,14 @@ impl NoteAsked {
         if !is_on_formula && !is_on_dollars(&editor, position, cx) {
             return;
         }
+        // The second half of a double click is not a request to close.
+        let asked = if event.click_count == 1 {
+            press.asked
+        } else {
+            None
+        };
         self.read_note(window, cx, move |note, reading, window, cx| {
-            note.clicked(reading, position, press.asked, window, cx);
+            note.clicked(reading, position, asked, window, cx);
         });
     }
 
@@ -1972,8 +1986,14 @@ impl NoteAsked {
                 if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
                     // Once more on a letter of a derivative means the whole of that.
                     let is_again = asked.is_some_and(|asked| asked.range == sign.range);
-                    let whole = is_again.then(|| reading.derivative_around(&sign)).flatten();
-                    let sign = whole.unwrap_or(sign);
+                    let sign = if is_again {
+                        let Some(whole) = reading.derivative_around(&sign) else {
+                            return;
+                        };
+                        whole
+                    } else {
+                        sign
+                    };
                     note.ask_for(reading, sign, position, window, cx);
                 }
             });

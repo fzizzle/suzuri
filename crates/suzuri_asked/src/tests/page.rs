@@ -1578,3 +1578,46 @@ async fn staying_at_a_sign_brings_its_answer(cx: &mut TestAppContext) {
     desk.keys("enter");
     assert_ne!(desk.text(), before);
 }
+
+#[gpui::test]
+async fn the_answer_lets_the_next_click_choose_another_row(cx: &mut TestAppContext) {
+    let source = "$$x = y$$\n\nTake another step with $x$.\n\n$$z = x$$\n";
+    let mut desk = Desk::open_with(cx, source, LEVER_NAMES).await;
+    let note = desk.note.clone();
+    let places = desk.cx.update(|_, cx| formulas_on_page(&note, cx));
+    let first = places[0].picture;
+    let second = places[1].picture;
+    let x = point(first.left() + px(4.), first.center().y);
+    let z = point(second.left() + px(4.), second.center().y);
+    desk.click_sign(x);
+    assert_eq!(desk.answer(), answered("x", "way of the first lever"));
+    desk.click(z);
+    assert_eq!(desk.answer(), answered("z", "way of the third lever"));
+    assert_eq!(desk.chosen().as_deref(), Some("z = x"));
+    desk.click(z);
+    assert!(!desk.is_asking() && desk.has_keys());
+    desk.click(z);
+    assert!(desk.is_asking());
+    let words = desk.words("Take another step with $x$.");
+    desk.click(words.center());
+    assert!(!desk.is_asking() && desk.has_keys());
+    assert_eq!(desk.chosen().as_deref(), Some("Take another step with $x$."));
+    assert_eq!(desk.text(), source);
+}
+
+#[gpui::test]
+async fn the_answer_does_not_need_a_change_of_focus_to_close(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.deactivate_window();
+    desk.draw();
+    let formula = desk.formula();
+    let sign = point(formula.left() + px(4.), formula.center().y);
+    desk.click_sign(sign);
+    assert!(desk.is_asking());
+    desk.click(point(formula.right() - px(4.), formula.center().y));
+    assert_eq!(desk.answer(), answered("b", "arm of the push"));
+    let answer = desk.cx.debug_bounds("asked-answer").expect("an answer");
+    desk.click(answer.center());
+    assert!(!desk.is_asking());
+    assert_eq!(desk.text(), NOTE);
+}
