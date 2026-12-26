@@ -600,17 +600,27 @@ fn link(rest: &str) -> Option<(usize, String)> {
 
 /// The end of the brackets around the address of a link, which can have brackets in it.
 fn end_of_address(address: &str) -> Option<usize> {
-    if let Some(inside) = address.strip_prefix('<') {
-        let end = 1 + inside.find('>')?;
-        return Some(end + address[end..].find(')')? + 1);
-    }
     let mut depth = 0;
-    for (at, character) in address.char_indices() {
-        match character {
-            '(' => depth += 1,
-            ')' if depth == 0 => return Some(at + 1),
-            ')' => depth -= 1,
-            _ => {}
+    let mut escaped = false;
+    let mut until = None;
+    for (at, ch) in address.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if let Some(mark) = until {
+            if ch == mark {
+                until = None;
+            }
+        } else {
+            match ch {
+                '<' if at == 0 => until = Some('>'),
+                '"' | '\'' if address[..at].ends_with(char::is_whitespace) => until = Some(ch),
+                '(' => depth += 1,
+                ')' if depth == 0 => return Some(at + 1),
+                ')' => depth -= 1,
+                _ => {}
+            }
         }
     }
     None

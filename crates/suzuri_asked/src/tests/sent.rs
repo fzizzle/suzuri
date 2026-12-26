@@ -371,3 +371,14 @@ fn outgoing_attributes_with_angle_brackets_stay_here() {
     let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
+
+#[test]
+fn outgoing_link_targets_with_brackets_stay_here() {
+    for line in [
+        "A [figure](path\\)secret).",
+        "A [figure](<a b> \"secret)secret\").",
+    ] {
+        let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
+        assert!(!message(&sent).contains("secret"), "{sent:?}");
+    }
+}
