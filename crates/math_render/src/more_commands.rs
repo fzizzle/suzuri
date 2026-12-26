@@ -121,16 +121,16 @@ fn text(word: &str) -> Option<&'static str> {
     })
 }
 
-/// A piece of a rewritten `siunitx` number: either a token taken from the
+/// A piece of a rewritten `siunitx` argument: either a token taken from the
 /// original argument (keeping its source place) or a synthesized token.
-enum NumberPiece {
+enum Piece {
     Original(usize),
     Word(&'static str),
 }
 
 /// Reads a `siunitx` number such as `1.5e-3`, `-1.5E+3`, `12 345` or `10 +- 0.5`.
 /// Returns `None` if anything else is in it, so the caller leaves it as written.
-fn read_number(texts: &[&str]) -> Option<Vec<NumberPiece>> {
+fn read_number(texts: &[&str]) -> Option<Vec<Piece>> {
     let mut index = 0;
     let mut pieces = Vec::new();
     read_number_part(texts, &mut index, &mut pieces)?;
@@ -139,10 +139,10 @@ fn read_number(texts: &[&str]) -> Option<Vec<NumberPiece>> {
         return Some(pieces);
     }
     if texts.get(index) == Some(&"+") && texts.get(index + 1) == Some(&"-") {
-        pieces.push(NumberPiece::Word(r"\pm"));
+        pieces.push(Piece::Word(r"\pm"));
         index += 2;
     } else if texts.get(index) == Some(&r"\pm") {
-        pieces.push(NumberPiece::Original(index));
+        pieces.push(Piece::Original(index));
         index += 1;
     } else {
         return None;
@@ -152,17 +152,13 @@ fn read_number(texts: &[&str]) -> Option<Vec<NumberPiece>> {
     (index == texts.len()).then_some(pieces)
 }
 
-fn read_number_part(
-    texts: &[&str],
-    index: &mut usize,
-    pieces: &mut Vec<NumberPiece>,
-) -> Option<()> {
+fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) -> Option<()> {
     skip_spaces(texts, index);
     if texts.get(*index) == Some(&"+") && texts.get(*index + 1) == Some(&"-") {
-        pieces.push(NumberPiece::Word(r"\pm"));
+        pieces.push(Piece::Word(r"\pm"));
         *index += 2;
     } else if matches!(texts.get(*index), Some(&"+" | &"-")) {
-        pieces.push(NumberPiece::Original(*index));
+        pieces.push(Piece::Original(*index));
         *index += 1;
     }
 
@@ -170,14 +166,14 @@ fn read_number_part(
     let mut has_decimal = false;
     while let Some(&text) = texts.get(*index) {
         if is_digits(text) {
-            pieces.push(NumberPiece::Original(*index));
+            pieces.push(Piece::Original(*index));
             has_digits = true;
             *index += 1;
         } else if matches!(text, "." | ",") {
             if has_decimal {
                 return None;
             }
-            pieces.push(NumberPiece::Original(*index));
+            pieces.push(Piece::Original(*index));
             has_decimal = true;
             *index += 1;
         } else if text == " " {
@@ -212,26 +208,119 @@ fn read_number_part(
             return None;
         }
         if has_digits {
-            pieces.push(NumberPiece::Word(r"\times"));
+            pieces.push(Piece::Word(r"\times"));
         }
         pieces.extend([
-            NumberPiece::Word("1"),
-            NumberPiece::Word("0"),
-            NumberPiece::Word("^"),
-            NumberPiece::Word("{"),
+            Piece::Word("1"),
+            Piece::Word("0"),
+            Piece::Word("^"),
+            Piece::Word("{"),
         ]);
         if let Some(sign) = exponent_sign {
-            pieces.push(NumberPiece::Original(sign));
+            pieces.push(Piece::Original(sign));
         }
         for digit in exponent_start..*index {
-            pieces.push(NumberPiece::Original(digit));
+            pieces.push(Piece::Original(digit));
         }
-        pieces.push(NumberPiece::Word("}"));
+        pieces.push(Piece::Word("}"));
     } else if !has_digits {
         return None;
     }
 
     Some(())
+}
+
+/// Rewrites prefix `\square` and `\cubic` inside a unit argument to `^{2}` and
+/// `^{3}` after the next unit, keeping any SI prefix macro with its unit.
+fn read_unit(texts: &[&str]) -> Vec<Piece> {
+    let mut pieces = Vec::with_capacity(texts.len());
+    let mut index = 0;
+    while index < texts.len() {
+        let power = match texts[index] {
+            r"\square" => "2",
+            r"\cubic" => "3",
+            _ => {
+                pieces.push(Piece::Original(index));
+                index += 1;
+                continue;
+            }
+        };
+        let mut next = index + 1;
+        skip_spaces(texts, &mut next);
+        let prefix = texts
+            .get(next)
+            .is_some_and(|text| is_unit_prefix(text))
+            .then(|| {
+                let at = next;
+                next += 1;
+                skip_spaces(texts, &mut next);
+                at
+            });
+        let Some(unit_end) = unit_atom_end(texts, next) else {
+            pieces.push(Piece::Original(index));
+            index += 1;
+            continue;
+        };
+        if let Some(prefix) = prefix {
+            pieces.push(Piece::Original(prefix));
+        }
+        for token in next..unit_end {
+            pieces.push(Piece::Original(token));
+        }
+        pieces.extend([
+            Piece::Word("^"),
+            Piece::Word("{"),
+            Piece::Word(power),
+            Piece::Word("}"),
+        ]);
+        index = unit_end;
+    }
+    pieces
+}
+
+fn is_unit_prefix(text: &str) -> bool {
+    matches!(
+        text,
+        r"\milli" | r"\centi" | r"\kilo" | r"\mega" | r"\giga" | r"\micro"
+    )
+}
+
+/// End index (exclusive) of one unit after `\square` or `\cubic`.
+fn unit_atom_end(texts: &[&str], start: usize) -> Option<usize> {
+    let &first = texts.get(start)?;
+    if first == "{" {
+        let mut depth = 0usize;
+        for (offset, &text) in texts[start..].iter().enumerate() {
+            if text == "{" {
+                depth += 1;
+            } else if text == "}" {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + offset + 1);
+                }
+            }
+        }
+        return None;
+    }
+    if first.starts_with('\\') {
+        if matches!(
+            first,
+            r"\per" | r"\square" | r"\cubic" | r"\squared" | r"\cubed"
+        ) {
+            return None;
+        }
+        return Some(start + 1);
+    }
+    if !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        let mut end = start + 1;
+        while texts.get(end).is_some_and(|text| {
+            !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphabetic())
+        }) {
+            end += 1;
+        }
+        return Some(end);
+    }
+    None
 }
 
 fn skip_spaces(texts: &[&str], index: &mut usize) {
@@ -283,8 +372,8 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
                 Some(pieces) => {
                     for piece in pieces {
                         match piece {
-                            NumberPiece::Original(index) => written.push(number[index].clone()),
-                            NumberPiece::Word(text) => written.push(word(text)),
+                            Piece::Original(index) => written.push(number[index].clone()),
+                            Piece::Word(text) => written.push(word(text)),
                         }
                     }
                 }
@@ -292,12 +381,22 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
             }
             written.push(word("}"));
         }
-        if let Some(unit) = unit {
+        if let Some(mut unit) = unit {
             if NUMBER {
                 written.push(word(r"\,"));
             }
+            unit.reverse();
+            let texts = unit
+                .iter()
+                .map(|token| token.text.as_str())
+                .collect::<Vec<_>>();
             written.extend([word(r"\mathrm"), word("{")]);
-            written.extend(unit.into_iter().rev());
+            for piece in read_unit(&texts) {
+                match piece {
+                    Piece::Original(index) => written.push(unit[index].clone()),
+                    Piece::Word(text) => written.push(word(text)),
+                }
+            }
             written.push(word("}"));
         }
         written.reverse();
@@ -328,26 +427,36 @@ fn amount() -> MacroDefinition {
         };
         let mut written = Vec::new();
         match unit {
-            Some(unit) => {
+            Some(mut unit) => {
                 first.reverse();
-                let texts = first
+                let first_texts = first
                     .iter()
                     .map(|token| token.text.as_str())
                     .collect::<Vec<_>>();
                 written.push(word("{"));
-                match read_number(&texts) {
+                match read_number(&first_texts) {
                     Some(pieces) => {
                         for piece in pieces {
                             match piece {
-                                NumberPiece::Original(index) => written.push(first[index].clone()),
-                                NumberPiece::Word(text) => written.push(word(text)),
+                                Piece::Original(index) => written.push(first[index].clone()),
+                                Piece::Word(text) => written.push(word(text)),
                             }
                         }
                     }
                     None => written.extend(first),
                 }
                 written.extend([word("}"), word(r"\,"), word(r"\mathrm"), word("{")]);
-                written.extend(unit.into_iter().rev());
+                unit.reverse();
+                let unit_texts = unit
+                    .iter()
+                    .map(|token| token.text.as_str())
+                    .collect::<Vec<_>>();
+                for piece in read_unit(&unit_texts) {
+                    match piece {
+                        Piece::Original(index) => written.push(unit[index].clone()),
+                        Piece::Word(text) => written.push(word(text)),
+                    }
+                }
                 written.push(word("}"));
             }
             None => {

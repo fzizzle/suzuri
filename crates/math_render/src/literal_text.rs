@@ -667,13 +667,23 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "shows a fault: square metres are drawn as a box before the m"]
     fn a_square_unit_is_a_power() {
         let formulas = [
             (r"\si{\square\metre}", r"\si{\metre\squared}"),
             (r"\si{\cubic\metre}", r"\si{\metre\cubed}"),
+            (r"\si{\square\centi\metre}", r"\si{\centi\metre\squared}"),
+            (r"\SI{4}{\square\metre}", r"\SI{4}{\metre\squared}"),
+            (r"\qty{2}{\cubic\metre}", r"\qty{2}{\metre\cubed}"),
+            (r"\si{kg.m^2}", r"\mathrm{kg.m^2}"),
+            (r"\si{\metre\squared}", r"\mathrm{\mathrm{m}^{2}}"),
+            (
+                r"\square + \si{\square\metre}",
+                r"\square + \si{\metre\squared}",
+            ),
         ];
         assert_eq!(drawn_otherwise(&formulas), Vec::<String>::new());
+        // Outside a unit, `\square` stays the box symbol of the engine.
+        assert_eq!(drawn(r"\square"), drawn(r"\Box"));
     }
 
     #[test]
