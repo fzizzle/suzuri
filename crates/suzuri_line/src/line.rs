@@ -39,7 +39,7 @@ use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
     course::{Asked, Course, Said},
-    files::TypedPlace,
+    files::{Named, TypedPlace},
     glide::Glide,
     help,
     note::{Note, Part, parts},
@@ -514,7 +514,12 @@ impl TheLine {
                 self.waiting = None;
                 self.said = None;
                 self.help_missing = None;
-                let rows = items.into_iter().map(help_row).collect();
+                let mut rows = if help::is_question(&typed) {
+                    Vec::new()
+                } else {
+                    self.files_called(&typed, cx)
+                };
+                rows.extend(items.into_iter().map(help_row));
                 self.set_rows(rows, cx);
                 return;
             }
@@ -695,16 +700,21 @@ impl TheLine {
         let chosen = chosen
             .filter(|_| self.chosen > 0)
             .and_then(|chosen| rows.iter().position(|row| row.key == *chosen));
-        // The help begins at the first thing that can be done now.
+        // The help begins at the first thing that can be done now, and a list at its own first row.
         let typed = self.text(cx);
         let typed = help::asked(&typed).unwrap_or_default();
+        let is_list = self.list.is_some()
+            || rows
+                .last()
+                .is_some_and(|row| matches!(row.target, Target::Help(_)));
         let first_choice = || {
             rows.iter()
-                .position(|row| match &row.target {
+                .position(|row| match (&row.target, &row.key) {
                     // A word typed whole is meant, and says itself why it cannot be done.
-                    Target::Help(item) => {
+                    (Target::Help(item), _) => {
                         item.why_not.is_none() || typed.eq_ignore_ascii_case(item.word)
                     }
+                    (_, RowKey::File(_)) => !is_list,
                     _ => true,
                 })
                 .unwrap_or(0)
@@ -797,24 +807,36 @@ impl TheLine {
         };
         let text = page.note.read(cx).buffer().read(cx).snapshot(cx).text();
         let covered = self.kept_here.as_deref().unwrap_or_default();
-        let rows = crate::note::headings(&text)
-            .into_iter()
-            .filter_map(|heading| {
-                let range = heading.range;
-                if covered
-                    .iter()
-                    .any(|kept| kept.start < range.end && range.start < kept.end)
-                {
-                    return None;
-                }
-                Some(crate::row::heading_row(
-                    range.start,
-                    text.get(heading.title)?,
-                    text.get(range)?,
-                ))
-            })
-            .collect();
+        let mut rows = self.files_called(&self.text(cx), cx);
+        let headings = crate::note::headings(&text);
+        rows.extend(headings.into_iter().filter_map(|heading| {
+            let range = heading.range;
+            if covered
+                .iter()
+                .any(|kept| kept.start < range.end && range.start < kept.end)
+            {
+                return None;
+            }
+            Some(crate::row::heading_row(
+                range.start,
+                text.get(heading.title)?,
+                text.get(range)?,
+            ))
+        }));
         self.set_rows(rows, cx);
+    }
+
+    /// The notes that are called as a list of the line is. They stand over it, one Up away.
+    fn files_called(&self, typed: &str, cx: &App) -> Vec<Row> {
+        let known = self.reader.read(cx).known();
+        let named = Named::new(typed);
+        let found = known.files.find(&named, true, &known.recent);
+        found
+            .iter()
+            .filter(|found| found.is_note && Some(&found.path) != self.here.as_ref())
+            .map(|found| crate::row::file_row(found, &named))
+            .filter(|row| is_called(row, typed))
+            .collect()
     }
 
     /// With nothing asked, the way back is there.
@@ -827,7 +849,11 @@ impl TheLine {
         let reader = self.reader.read(cx);
         let files = reader.files();
         let recent = self.list == Some(List::Recent);
-        let rows = reader
+        let mut rows = Vec::new();
+        if recent {
+            rows = self.files_called(&self.text(cx), cx);
+        }
+        let visited = reader
             .visited()
             .iter()
             .filter(|visited| Some(&visited.path) != self.here.as_ref())
@@ -836,8 +862,8 @@ impl TheLine {
                 let file = files.get(&visited.path)?;
                 (!recent || file.is_note).then(|| visited_row(visited, &file.name, now))
             })
-            .take(if recent { usize::MAX } else { LAST_PLACES })
-            .collect();
+            .take(if recent { usize::MAX } else { LAST_PLACES });
+        rows.extend(visited);
         self.said = None;
         self.set_rows(rows, cx);
     }

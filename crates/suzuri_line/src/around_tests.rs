@@ -142,6 +142,25 @@ async fn test_a_wish_waits_for_a_word_of_an_unsaved_note(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn test_a_note_named_like_a_list_is_found(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let mut faults = Vec::new();
+    for name in [
+        "Contents", "Recent", "Keys", "Help", "A look", "Chat", "Close",
+    ] {
+        let path = format!("{}/{name}.md", path!("/course"));
+        add(&desk, &path, "# One\n\nText.\n", cx).await;
+        desk.open_note(cx).await;
+        let found = ask(&desk, name, cx);
+        if !found.contains(&name.to_string()) {
+            faults.push(format!("{name}: {found:?} {}", desk.foot(cx)));
+        }
+        close(cx);
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+#[gpui::test]
 async fn test_an_unsaved_note_is_found_in_this_column(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.open_note(cx).await;
