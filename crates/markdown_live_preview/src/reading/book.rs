@@ -23,10 +23,9 @@
 //!   French.
 //!
 //! The formula has to have a sign such as `=` that is certain to be found in the drawing. A formula
-//! that the note has in a box, `\boxed`, or that has a row in one, is a result. It joins the
+//! without a number that the note has in a box, `\boxed`, or that has a row in one, is a result. It joins the
 //! derivation right above it without a reason of its own, and is drawn larger instead of in its
-//! box. A box around only a part of a row says which part is the result: there the frame stays, and
-//! the formula is like any other.
+//! box. Numbered results and boxes around just part of a row keep their frames.
 //!
 //! How a step is set
 //!
@@ -744,7 +743,7 @@ impl Book {
             .filter_map(|marker| match &marker.kind {
                 BlockRenderKind::Math { source } if !marker.held => {
                     let source = SharedString::from(source.clone());
-                    let plain = math_render::without_box(&source).map(|plain| plain.source);
+                    let plain = math_render::unnumbered_result(&source).map(|plain| plain.source);
                     let boxed = plain.is_some().then(|| source.clone());
                     Some((plain.unwrap_or(source), boxed))
                 }
@@ -789,7 +788,7 @@ impl Book {
                 .then(|| book.set(derivation, cuts, snapshot, cx))
                 .flatten();
             let set = set.unwrap_or_default();
-            // A result loses its box wherever it stands.
+            // An unnumbered result loses its box wherever it stands.
             for candidate in derivation.iter().filter(|candidate| candidate.is_result) {
                 if !set
                     .iter()
@@ -823,7 +822,7 @@ impl Book {
         };
         let plain = candidate
             .is_result
-            .then(|| math_render::without_box(source).map(Arc::new))
+            .then(|| math_render::unnumbered_result(source).map(Arc::new))
             .flatten();
         let source = plain.as_ref().map_or_else(
             || SharedString::from(source.clone()),
@@ -860,7 +859,7 @@ impl Book {
             later_lines: Vec::new(),
             quiet_from: None,
             form: Form::Middle,
-            drawn: math_render::without_box(source).map(Arc::new),
+            drawn: math_render::unnumbered_result(source).map(Arc::new),
             scale,
         })
     }
@@ -1227,7 +1226,7 @@ fn candidates<'a>(
         if off_page.overlaps(&range) {
             continue;
         }
-        let is_result = math_render::without_box(source).is_some();
+        let is_result = math_render::unnumbered_result(source).is_some();
         let is_blank = |row: &u32| snapshot.is_line_blank(MultiBufferRow(*row));
         let text_end = (from..start.row).rev().find(|row| !is_blank(row));
         let (reason, first_row) = match text_end {
