@@ -1820,7 +1820,7 @@ async fn test_a_drag_into_a_half_covered_formula(cx: &mut TestAppContext) {
         }
         let copy = copied(&mut vault).expect("a copy");
         assert!(
-            copy.contains("Before") && !copy.contains("secret") && !copy.contains("After"),
+            copy.contains("a &= b") && !copy.contains("secret") && !copy.contains("After"),
             "held {held}: {copy:?}"
         );
         assert_eq!(
@@ -1940,4 +1940,43 @@ async fn test_line_mode_paints_and_copies_a_single_line(cx: &mut TestAppContext)
     frames(&mut vault);
     assert!(!super::book::painted_areas(&mut vault).is_empty());
     assert_eq!(copied(&mut vault).as_deref(), Some("First line.\n"));
+}
+
+#[gpui::test]
+async fn test_a_drag_still_held_over_a_formula(cx: &mut TestAppContext) {
+    let formula = "$$\nF = ma\n$$";
+    let source = format!("top\n\nfirst\n\n{formula}\n\nlast\n");
+    let mut vault = read(cx, &[("Note.md", &source)], "Note.md").await;
+    switch(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    let x = left(&mut vault);
+    for (from, expected) in [
+        (
+            gpui::point(gpui::px(x + 1.), gpui::px(y_of(&mut vault, "first") + 8.)),
+            format!("first\n\n{formula}"),
+        ),
+        (
+            gpui::point(gpui::px(x + 200.), gpui::px(y_of(&mut vault, "last") + 8.)),
+            format!("{formula}\n\nlast"),
+        ),
+    ] {
+        vault
+            .cx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        vault
+            .cx
+            .simulate_mouse_move(drawn.center(), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        assert!(
+            active(&mut vault).read_with(vault.cx, |e, _| e.selections.pending_anchor().is_some())
+        );
+        assert!(is_marked(drawn, &mut vault), "{expected}");
+        let copy = copied(&mut vault);
+        assert_eq!(copy.as_deref().map(str::trim), Some(expected.as_str()));
+        vault
+            .cx
+            .simulate_mouse_up(drawn.center(), MouseButton::Left, Modifiers::none());
+        frames(&mut vault);
+        assert_eq!(copied(&mut vault), copy);
+    }
 }
