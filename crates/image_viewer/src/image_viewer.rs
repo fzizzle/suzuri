@@ -553,6 +553,7 @@ impl Element for ImageContentElement {
 }
 
 pub enum ImageViewEvent {
+    CloseDiagram,
     TitleChanged,
 }
 
@@ -563,6 +564,7 @@ impl Item for ImageView {
 
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(workspace::item::ItemEvent)) {
         match event {
+            ImageViewEvent::CloseDiagram => f(workspace::item::ItemEvent::CloseItem),
             ImageViewEvent::TitleChanged => {
                 f(workspace::item::ItemEvent::UpdateTab);
                 f(workspace::item::ItemEvent::UpdateBreadcrumbs);
@@ -802,6 +804,10 @@ impl Focusable for ImageView {
 
 impl Render for ImageView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only diagrams opened from a note have a page to go back to.
+        let diagram = self.image_item.read(cx).abs_path(cx).is_some_and(|path| {
+            path.parent() == Some(paths::temp_dir().join("diagrams").as_path())
+        });
         div()
             .track_focus(&self.focus_handle(cx))
             .key_context("ImageViewer")
@@ -834,6 +840,32 @@ impl Render for ImageView {
                     .child(ImageContentElement::new(cx.entity()));
 
                 container
+            })
+            .when(diagram, |view| {
+                view.on_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape"
+                        && event.keystroke.modifiers == gpui::Modifiers::none()
+                    {
+                        cx.stop_propagation();
+                        cx.emit(ImageViewEvent::CloseDiagram);
+                    }
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .top_2()
+                        .left_2()
+                        .debug_selector(|| "diagram-back".into())
+                        .child(
+                            Button::new("diagram-back", "Back")
+                                .style(ButtonStyle::Filled)
+                                .on_click(
+                                    cx.listener(|_, _, _, cx| {
+                                        cx.emit(ImageViewEvent::CloseDiagram)
+                                    }),
+                                ),
+                        ),
+                )
             })
     }
 }
@@ -1143,14 +1175,21 @@ mod tests {
     }
 
     async fn open_test_image(cx: &mut TestAppContext) -> (Entity<Project>, Entity<ImageItem>) {
+        open_image_in(Path::new("/root"), cx).await
+    }
+
+    async fn open_image_in(
+        folder: &Path,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Project>, Entity<ImageItem>) {
         let fs = FakeFs::new(cx.executor());
-        fs.create_dir(Path::new("/root"))
+        fs.create_dir(folder)
             .await
             .expect("test root should be created");
-        fs.insert_file("/root/image.ppm", test_image(0).bytes.clone())
+        fs.insert_file(folder.join("image.ppm"), test_image(0).bytes.clone())
             .await;
 
-        let project = Project::test(fs, [Path::new("/root")], cx).await;
+        let project = Project::test(fs, [folder], cx).await;
         let worktree_id = cx.update(|cx| {
             project
                 .read(cx)
@@ -1174,6 +1213,37 @@ mod tests {
             .expect("test image should open");
 
         (project, image_item)
+    }
+
+    #[gpui::test]
+    async fn the_enlarged_diagram_has_a_way_back(cx: &mut TestAppContext) {
+        init_test(cx);
+        let (project, image) = open_image_in(&paths::temp_dir().join("diagrams"), cx).await;
+        let closed = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (view, cx) =
+            cx.add_window_view(|window, cx| ImageView::new(image, project, window, cx));
+        let _subscription = cx.update(|window, cx| {
+            window.focus(&view.read(cx).focus_handle(cx), cx);
+            let count = closed.clone();
+            cx.subscribe(&view, move |_, event: &ImageViewEvent, _| {
+                ImageView::to_item_events(event, &mut |event| {
+                    if matches!(event, workspace::item::ItemEvent::CloseItem) {
+                        count.set(count.get() + 1);
+                    }
+                });
+            })
+        });
+        cx.run_until_parked();
+        draw_window(cx);
+        let back = cx.debug_bounds("diagram-back").expect("visible way back");
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(closed.get(), 0);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(closed.get(), 1);
+        cx.simulate_click(back.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(closed.get(), 2);
     }
 
     fn draw_window(cx: &mut VisualTestContext) {

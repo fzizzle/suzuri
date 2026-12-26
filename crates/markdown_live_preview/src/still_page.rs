@@ -132,6 +132,20 @@ pub(crate) fn reveal_signature(
                 BlockRenderKind::Heading { .. } => {
                     !editor.selection_is_from_search() && touched(&block.range)
                 }
+                BlockRenderKind::Image { .. } => {
+                    // A picture can be complete before the name has been typed out.
+                    // At either edge the picture can stay on the page.
+                    let start = block.range.start.to_offset(snapshot).0;
+                    let end = block.range.end.to_offset(snapshot).0;
+                    offsets.iter().any(|cursor| {
+                        cursor.is_empty() && start < cursor.start && cursor.start < end
+                    }) || editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.source_revealed.as_ref())
+                        .is_some_and(|source| {
+                            on_selected_row(source) && on_selected_row(&block.range)
+                        })
+                }
                 _ => on_selected_row(&block.range),
             })
             .map(|(index, _)| index)

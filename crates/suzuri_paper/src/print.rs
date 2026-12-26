@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context as _;
 use editor::Editor;
 use gpui::{App, AppContext as _, Context, Entity, Global, TaskExt as _, Window};
-use markdown_export::{Page, PageText, page_needs, typeset_page};
+use markdown_export::{Page, PageText, not_fetched, offer, page_needs, typeset_page};
 use markdown_live_preview::{LineMark, reading::is_reading};
 use typeset_preview::Downloader;
 use util::ResultExt as _;
@@ -68,7 +68,7 @@ pub(crate) fn print(
     if let Some(what) = page_needs() {
         let workspace_handle = cx.weak_entity();
         let wanted = std::rc::Rc::new(std::cell::Cell::new(Some(wanted)));
-        let message = format!("Making a sheet needs {what}. Install it now?");
+        let message = offer("Making a sheet", what);
         workspace.show_toast(
             Toast::new(NotificationId::unique::<SheetToast>(), message).on_click(
                 "Install",
@@ -172,9 +172,11 @@ fn make(wanted: Wanted, window: &mut Window, cx: &mut Context<Workspace>) {
     cx.spawn(async move |workspace, cx| {
         if let Err(error) = task.await {
             log::warn!("making a sheet failed: {error:#}");
-            workspace.update(cx, |workspace, cx| {
-                say(workspace, &format!("There is no sheet. {error:#}"), cx);
-            })?;
+            let message = match page_needs() {
+                Some(programs) => not_fetched(programs),
+                None => format!("There is no sheet. {error:#}"),
+            };
+            workspace.update(cx, |workspace, cx| say(workspace, &message, cx))?;
         }
         anyhow::Ok(())
     })

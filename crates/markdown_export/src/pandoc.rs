@@ -144,6 +144,32 @@ pub fn pending_download(format: Format, pdf_engine: &str) -> Option<&'static str
     }
 }
 
+/// The programs that `pending_download` names, for somebody who has never heard of them.
+fn in_words(programs: &str) -> &'static str {
+    match programs {
+        "Typst" => "Typst, a small free program that sets pages",
+        "Pandoc" => "Pandoc, a free program that turns notes into other documents",
+        _ => "Pandoc and Typst, two free programs that turn notes into pages",
+    }
+}
+
+/// Asks whether to fetch the `programs` that `what` cannot do without.
+pub fn offer(what: &str, programs: &str) -> String {
+    let them = if programs.contains(" and ") {
+        "them"
+    } else {
+        "it"
+    };
+    let programs = in_words(programs);
+    format!("{what} needs {programs}. Install {them} now?")
+}
+
+/// What is said when the `programs` did not come. Nearly always there is no network.
+pub fn not_fetched(programs: &str) -> String {
+    let programs = in_words(programs);
+    format!("{programs}, could not be fetched. Is this computer online?")
+}
+
 fn pandoc_on_path() -> Option<PathBuf> {
     which::which("pandoc").ok()
 }
@@ -686,6 +712,24 @@ fn number_after(text: &str, prefix: &str) -> Option<usize> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn a_missing_program_is_told_in_words() {
+        assert_eq!(
+            offer("Making a sheet", "Typst"),
+            "Making a sheet needs Typst, a small free program that sets pages. Install it now?"
+        );
+        assert_eq!(
+            offer("Exporting to PDF", "Pandoc and Typst"),
+            "Exporting to PDF needs Pandoc and Typst, two free programs that turn notes into \
+             pages. Install them now?"
+        );
+        assert_eq!(
+            not_fetched("Typst"),
+            "Typst, a small free program that sets pages, could not be fetched. Is this computer \
+             online?"
+        );
+    }
 
     fn test_svg_renderer() -> SvgRenderer {
         SvgRenderer::new(Arc::new(assets::Assets))

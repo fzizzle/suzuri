@@ -589,3 +589,18 @@ async fn test_back_goes_past_a_deleted_note(cx: &mut TestAppContext) {
     go_back(cx);
     assert_eq!(active(&desk, cx), kiln);
 }
+
+gpui::actions!(auto_sync, [SyncNow]);
+
+/// The command is there only when it has been turned on for the folder.
+#[gpui::test]
+async fn test_sync_says_why_it_is_not_here(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    ask(&desk, "sync", cx);
+    let foot = desk.foot(cx);
+    assert!(
+        foot.starts_with("Sync is not turned on for this folder."),
+        "{foot}"
+    );
+}

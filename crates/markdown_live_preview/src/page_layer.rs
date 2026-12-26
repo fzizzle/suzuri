@@ -102,6 +102,12 @@ pub trait PageLayer: 'static {
         false
     }
 
+    /// Whether it only lies on the page, as something written there, and nobody is in the middle
+    /// of it. Escape is then first for all other layers.
+    fn rests_on_page(&self) -> bool {
+        false
+    }
+
     /// The parts of the note that it covers now, besides what it keeps off the page with
     /// [`hide_on_page`]. See [`ranges_kept_from_view`].
     fn covered_ranges(&self, _editor: &Editor) -> Vec<Range<Anchor>> {
@@ -761,9 +767,12 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
         // One press puts away one thing, so the topmost layer that has
         // something is the only one to hear of it.
         let is_done = is_done_before_layer.ok().flatten().unwrap_or_else(|| {
-            layers
-                .lowest_first()
-                .rev()
+            let in_order = |rests: bool| {
+                let layers = layers.lowest_first().rev();
+                layers.filter(move |layer| layer.rests_on_page() == rests)
+            };
+            in_order(false)
+                .chain(in_order(true))
                 .any(|layer| layer.dismiss(window, cx))
         });
         if !is_done {

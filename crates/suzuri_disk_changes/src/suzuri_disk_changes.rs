@@ -119,6 +119,12 @@ fn watch_notes(cx: &mut App) {
 struct WhileClosing(WeakEntity<Keeper>);
 
 impl KeepsBoth for WhileClosing {
+    fn deleted_elsewhere(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|keeper| keeper.read(cx).deleted_elsewhere(item, cx))
+    }
+
     fn can_keep_both(&self, item: &dyn ItemHandle, cx: &App) -> bool {
         note_buffer(item, cx).is_some_and(|buffer| can_be_joined(buffer.read(cx), cx))
     }

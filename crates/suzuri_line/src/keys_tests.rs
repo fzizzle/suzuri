@@ -61,6 +61,16 @@ impl Desk {
         files: Value,
         cx: &'a mut TestAppContext,
     ) -> (Self, &'a mut VisualTestContext) {
+        Self::with_root(system, base, files, path!("/folder"), cx).await
+    }
+
+    async fn with_root<'a>(
+        system: System,
+        base: Option<&str>,
+        files: Value,
+        root: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Self, &'a mut VisualTestContext) {
         let app_state = cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -97,7 +107,7 @@ impl Desk {
             .as_fake()
             .insert_tree(path!("/folder"), files)
             .await;
-        let project = Project::test(app_state.fs.clone(), [path!("/folder").as_ref()], cx).await;
+        let project = Project::test(app_state.fs.clone(), [root.as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
             project.languages().add(Arc::new(Language::new(
@@ -150,6 +160,13 @@ impl Desk {
             let list = workspace.panel::<ProjectPanel>(cx).expect("the list");
             assert!(list.focus_handle(cx).contains_focused(window, cx));
         });
+    }
+
+    fn go_to_the_file_list_again(&self, cx: &mut VisualTestContext) {
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<ProjectPanel>(window, cx);
+        });
+        draw(cx);
     }
 
     fn line(&self, cx: &mut VisualTestContext) -> bool {
@@ -538,4 +555,373 @@ async fn study_keys_keep_a_query_until_it_is_dismissed(cx: &mut TestAppContext) 
         key("escape", cx);
         assert!(!desk.line(cx));
     }
+}
+
+/// They are done to the note that is open, whatever is chosen in the list of files.
+#[gpui::test]
+async fn the_open_note_is_renamed_and_deleted_from_the_line(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    desk.go_to_the_file_list_again(cx);
+    key("end", cx);
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.active_pane().clone();
+        window.focus(&pane.focus_handle(cx), cx);
+    });
+    draw(cx);
+    let is_there = |name: &str, cx: &mut VisualTestContext| {
+        desk.workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            let folder = project.worktrees(cx).next().expect("the folder").read(cx);
+            let name = util::rel_path::rel_path(name);
+            folder.entry_for_path(name).is_some()
+        })
+    };
+    let ask = |word: &str, cx: &mut VisualTestContext| {
+        key(LINUX.finds, cx);
+        cx.simulate_input(word);
+        draw(cx);
+        key("enter", cx);
+        assert!(!desk.line(cx), "{word}");
+    };
+
+    ask("rename", cx);
+    cx.simulate_input("Oven");
+    key("enter", cx);
+    assert!(is_there("Oven.md", cx) && !is_there("Kiln.md", cx));
+    assert!(is_there("Rod.md", cx) && is_there("Beams.md", cx));
+
+    desk.open("Oven.md", cx).await;
+    for (answer, is_kept) in [("Cancel", true), ("Trash", false)] {
+        ask("delete", cx);
+        let (question, _) = cx.pending_prompt().expect("it is asked first");
+        assert!(question.contains("Oven.md"), "{question}");
+        assert!(is_there("Oven.md", cx));
+        cx.simulate_prompt_answer(answer);
+        draw(cx);
+        assert_eq!(is_there("Oven.md", cx), is_kept, "{answer}");
+        assert!(is_there("Rod.md", cx) && is_there("Beams.md", cx));
+    }
+}
+
+fn file_command(word: &str, cx: &mut VisualTestContext) {
+    key(LINUX.finds, cx);
+    cx.simulate_input(word);
+    draw(cx);
+    key("enter", cx);
+}
+
+fn rename_to(name: &str, cx: &mut VisualTestContext) {
+    file_command("rename", cx);
+    key("ctrl-a", cx);
+    cx.simulate_input(name);
+    key("enter", cx);
+}
+
+#[gpui::test]
+async fn line_file_rename_with_edit_and_case_change(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("kiln", cx);
+    assert!(text(&note, cx).contains("New words."));
+    assert!(fs.is_file(Path::new(path!("/folder/kiln.md"))).await);
+    assert!(!fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+}
+
+#[gpui::test]
+async fn line_file_rename_cannot_replace_the_other_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("Rod", cx);
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Kiln.md"))).await.unwrap(),
+        NOTE
+    );
+    assert_eq!(text(&note, cx), NOTE);
+}
+
+#[gpui::test]
+async fn line_file_rename_with_parent_components(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("../Rod.md", cx);
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Kiln.md"))).await.unwrap(),
+        NOTE
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+}
+
+#[gpui::test]
+async fn line_file_does_not_trash_the_marked_note_for_an_unsaved_one(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Rod.md", cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        Editor::new_file(workspace, &workspace::NewFile, window, cx)
+    });
+    draw(cx);
+    cx.simulate_input("New words.");
+    draw(cx);
+    file_command("delete", cx);
+    assert!(!cx.has_pending_prompt());
+    let note = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_item_as::<Editor>(cx).unwrap()
+    });
+    let before = text(&note, cx);
+    file_command("rename", cx);
+    assert!(desk.line(cx));
+    key("ctrl-a", cx);
+    cx.simulate_input("Bridge");
+    draw(cx);
+    assert_eq!(text(&note, cx), before);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+}
+
+#[gpui::test]
+async fn line_file_rename_outside_the_open_folder(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    fs.as_fake()
+        .insert_tree(path!("/outside"), json!({"Bar.md": NOTE}))
+        .await;
+    let note = desk.open(path!("/outside/Bar.md"), cx).await;
+    file_command("rename", cx);
+    assert!(
+        desk.line(cx),
+        "keep the explanation and the keys in the line"
+    );
+    key("ctrl-a", cx);
+    cx.simulate_input("Bridge");
+    draw(cx);
+    assert_eq!(text(&note, cx), NOTE);
+    assert!(!fs.is_file(Path::new(path!("/folder/Bridge.md"))).await);
+    assert!(fs.is_file(Path::new(path!("/outside/Bar.md"))).await);
+}
+
+#[gpui::test]
+async fn line_file_rename_never_turns_an_absolute_path_into_a_relative_one(
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("/elsewhere/Oven.md", cx);
+    assert!(
+        !fs.is_file(Path::new(path!("/folder/elsewhere/Oven.md")))
+            .await
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Kiln.md"))).await.unwrap(),
+        NOTE
+    );
+}
+
+#[gpui::test]
+async fn line_file_trash_asks_about_the_changed_page(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    file_command("delete", cx);
+    let (question, _) = cx.pending_prompt().expect("a question");
+    assert!(
+        question.contains("Kiln.md") && question.contains("unsaved"),
+        "{question}"
+    );
+    cx.simulate_prompt_answer("Cancel");
+    draw(cx);
+    assert!(text(&note, cx).contains("New words."));
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert!(fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+}
+
+#[gpui::test]
+async fn line_file_trash_does_not_discard_words_written_after_the_question(
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    file_command("delete", cx);
+    assert!(cx.has_pending_prompt());
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    cx.simulate_prompt_answer("Trash");
+    draw(cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert!(fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+    assert!(
+        desk.workspace
+            .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx)
+                == Some(note.clone()))
+    );
+    assert!(text(&note, cx).contains("New words."));
+}
+
+#[gpui::test]
+async fn line_file_opened_by_itself(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with_root(LINUX, None, notes(), path!("/folder/Kiln.md"), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    file_command("delete", cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+    file_command("rename", cx);
+    let refused = desk.line(cx);
+    key("ctrl-a", cx);
+    cx.simulate_input("Oven");
+    if !refused {
+        key("enter", cx);
+    }
+    assert_eq!(text(&note, cx), NOTE);
+    let name = if refused {
+        path!("/folder/Kiln.md")
+    } else {
+        path!("/folder/Oven.md")
+    };
+    assert!(fs.is_file(Path::new(name)).await);
+}
+
+#[gpui::test]
+async fn line_file_trash_does_not_apply_to_a_later_save(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    file_command("delete", cx);
+    assert!(cx.has_pending_prompt());
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    desk.workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.save_active_item(workspace::SaveIntent::Save, window, cx)
+        })
+        .await
+        .unwrap();
+    draw(cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let path = Path::new(path!("/folder/Kiln.md"));
+    assert!(fs.load(path).await.unwrap().contains("New words."));
+    cx.simulate_prompt_answer("Trash");
+    draw(cx);
+    assert!(fs.is_file(path).await);
+    assert!(fs.load(path).await.unwrap().contains("New words."));
+}
+
+#[gpui::test]
+async fn line_file_rename_before_the_file_list_is_ready(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    rename_to("Bridge", cx);
+    assert_eq!(text(&note, cx), NOTE);
+}
+
+#[gpui::test]
+#[cfg(unix)]
+async fn line_file_rename_in_a_relative_folder(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    rename_to("Week/Beam: shear", cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert_eq!(
+        fs.load(Path::new("/folder/Week/Beam: shear.md"))
+            .await
+            .unwrap(),
+        NOTE
+    );
+    assert_eq!(text(&note, cx), NOTE);
+}
+
+#[gpui::test]
+async fn line_file_rename_when_the_note_vanishes_before_enter(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    key(LINUX.finds, cx);
+    cx.simulate_input("rename");
+    draw(cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    fs.remove_file(Path::new(path!("/folder/Kiln.md")), Default::default())
+        .await
+        .unwrap();
+    draw(cx);
+    key("enter", cx);
+    key("ctrl-a", cx);
+    cx.simulate_input("Bridge");
+    draw(cx);
+    assert_eq!(text(&note, cx), NOTE);
+    assert!(desk.line(cx));
+}
+
+#[gpui::test]
+async fn study_move_from_the_line(cx: &mut TestAppContext) {
+    let mut files = notes();
+    files["Kiln.study"] = json!("The list");
+    let (desk, cx) = Desk::new(LINUX, None, files, cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    rename_to("Oven", cx);
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Oven.md"))).await.unwrap(),
+        NOTE
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Oven.study")))
+            .await
+            .unwrap(),
+        "The list"
+    );
+    assert!(!fs.is_file(Path::new(path!("/folder/Kiln.study"))).await);
 }

@@ -150,6 +150,7 @@ static TABLE: &[Row] = &[
     first(Deed::Command("paper::Print"), Group::Study),
     first(Deed::Command("markdown::AskMeLater"), Group::Study),
     first(Deed::Command("study::GoodNight"), Group::Study),
+    later(Deed::Command("study::GoodNightWords"), Group::Study),
     hint(&LOOK_AT_ROW, Group::Study),
     hint(&ASK_HERE, Group::Study),
     first(Deed::Command("agent::FocusAgent"), Group::Study),
@@ -193,6 +194,8 @@ static TABLE: &[Row] = &[
     later(Deed::Command("markdown_export::ExportToEpub"), Group::Files),
     later(Deed::Command("file_finder::Toggle"), Group::Files),
     later(Deed::Command("workspace::Open"), Group::Files),
+    later(wishes::RENAME, Group::Files),
+    later(wishes::DELETE, Group::Files),
     later(Deed::Command("pane::CloseActiveItem"), Group::Files),
     later(Deed::Command("pane::ReopenClosedItem"), Group::Files),
 ];
@@ -354,6 +357,7 @@ pub fn why_not_wish(
     Some(match wish.deed {
         Deed::Uncover => "Nothing is covered.",
         Deed::Read(_) => "It is so already.",
+        Deed::Command("auto_sync::SyncNow") => "Sync is not turned on for this folder.",
         _ if wish.needs_note && note.is_some_and(|note| !is_reading(note.read(cx))) => {
             "Only in reading view."
         }

@@ -726,13 +726,17 @@ async fn test_a_number_is_at_the_edge_whatever_the_form_is(cx: &mut TestAppConte
         let note = exercise.replace(last_words, &numbered);
         let after = show(&note, &mut vault);
         assert_eq!(after[step].form, form, "{what}");
-        for (before, after) in before.iter().zip(&after) {
+        for (index, (before, after)) in before.iter().zip(&after).enumerate() {
             assert_eq!(
                 (before.form, before.axis),
                 (after.form, after.axis),
                 "{what}"
             );
-            assert_eq!(before.drawn.is_some(), after.drawn.is_some(), "{what}");
+            if index == step && last_words.contains(r"\boxed") {
+                assert!(before.drawn.is_some() && after.drawn.is_none(), "{what}");
+            } else {
+                assert_eq!(before.drawn.is_some(), after.drawn.is_some(), "{what}");
+            }
         }
 
         let range = anchors(&mut vault, &numbered);
@@ -1249,4 +1253,61 @@ async fn test_a_selection_is_even_over_the_steps(cx: &mut TestAppContext) {
         from_middle.iter().all(|path| !path.intersects(&next)),
         "the third formula is not selected: {from_middle:?}"
     );
+}
+
+#[gpui::test]
+async fn numbered_results_keep_their_frames_in_both_views(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "Results\n", 1200.).await;
+    let mut missing = Vec::new();
+    for source in [
+        r"\boxed{a = \frac{b}{c}} \tag{2.1}",
+        r"\tag{3} \boxed{p = q}",
+        r"\boxed{k = 2} \tag*{A}",
+        r"\tag*{B} \boxed{k = 3}",
+        r"\begin{aligned} &\boxed{a=b}\tag{1} \\ &\tag{2}\boxed{c=d} \end{aligned}",
+        r"\begin{align} &\tag{1}\boxed{a=b} \\ &\boxed{c=d}\tag{2} \end{align}",
+        r"\begin{align} &\boxed{a=b} \\ &\boxed{c=d} \end{align}",
+        r"\boxed{\begin{aligned} a &= b \\ c &= d \end{aligned}} \tag{5}",
+        r"\boxed{a=b\tag{6}}",
+    ] {
+        let note = format!("Results\n\n$${source}$$\n\nEnd\n");
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            editor.set_text(note.clone(), window, cx);
+        });
+        frames(&mut vault);
+        for view in ["reading", "writing"] {
+            let editor = active(&mut vault);
+            let Some(formula) = vault.cx.update(|_, cx| formulas_on_page(&editor, cx)).pop() else {
+                missing.push(format!("{view}: {source} (no formula)"));
+                switch(&mut vault);
+                continue;
+            };
+            let framed = vault.cx.update(|_, cx| {
+                let key = MathKey {
+                    source: formula.source.clone(),
+                    style: MathStyle::Display,
+                };
+                matches!(cx.global::<MathCache>().entries.get(&key),
+                    Some(MathEntry::Ready { ink, .. }) if ink.has_frame())
+            });
+            let outside = vault
+                .cx
+                .debug_bounds("mdlp-math-number")
+                .is_some_and(|number| number.left() > formula.picture.right());
+            if !framed
+                || !outside
+                || formula.source.matches(r"\boxed").count() != source.matches(r"\boxed").count()
+            {
+                missing.push(format!(
+                    "{view}: {source} (frame {framed}, outside {outside})"
+                ));
+            }
+            assert_eq!(
+                active(&mut vault).read_with(vault.cx, |editor, cx| editor.text(cx)),
+                note
+            );
+            switch(&mut vault);
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }

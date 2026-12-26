@@ -9136,6 +9136,7 @@ dependencies = [
  "language",
  "log",
  "menu",
+ "paths",
  "project",
  "settings",
  "theme",
@@ -11206,10 +11207,12 @@ dependencies = [
 name = "markdown_writing"
 version = "0.1.0"
 dependencies = [
+ "clock",
  "editor",
  "gpui",
  "language",
  "multi_buffer",
+ "pretty_assertions",
  "pulldown-cmark 0.13.6",
  "settings",
  "theme",
@@ -11217,6 +11220,7 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
@@ -13229,6 +13233,7 @@ dependencies = [
  "futures 0.3.34",
  "fuzzy",
  "gpui",
+ "language",
  "menu",
  "picker",
  "project",
@@ -18980,6 +18985,7 @@ dependencies = [
  "project",
  "serde_json",
  "settings",
+ "suzuri_line",
  "tempfile",
  "theme",
  "theme_settings",

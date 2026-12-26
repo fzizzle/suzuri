@@ -727,6 +727,7 @@
       "space": "stand::GoOn",
       "backspace": "stand::GoBack",
       "up": "stand::GoBack",
+      "left": "stand::GoBack",
       "tab": "stand::CoverAgain",
       "escape": "stand::Close",
       // Not for what lies under it.
@@ -2102,6 +2103,14 @@
     "use_key_equivalents": true,
     "bindings": {
       "cmd-p": null,
+    },
+  },
+  // SUZURI: the question of the evening keeps what was written, so the line can come over it.
+  {
+    "context": "EveningQuestion || (EveningQuestion > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-p": ["the_line::Open", { "only_around_notes": true }],
     },
   },
   // A worked line is there again after anything but closing its note.

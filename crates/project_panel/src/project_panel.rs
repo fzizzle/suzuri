@@ -2253,6 +2253,18 @@ impl ProjectPanel {
                 cx.notify();
                 return;
             }
+            if !edit_state.is_new_entry()
+                && self
+                    .project
+                    .read(cx)
+                    .path_style(cx)
+                    .has_root(Path::new(trimmed_filename))
+            {
+                edit_state.validation_state =
+                    ValidationState::Error("Use a name or a path inside this folder.".to_string());
+                cx.notify();
+                return;
+            }
             let trimmed_filename = trimmed_filename.trim_start_matches('/');
 
             let Ok(filename) = RelPath::from_unix_str(trimmed_filename) else {
@@ -2331,7 +2343,9 @@ impl ProjectPanel {
             // while the actual one without the dot gets populated by the file watcher
             filename.truncate(filename.trim_end_matches('.').len());
         }
-        if filename.trim().is_empty() {
+        if filename.trim().is_empty()
+            || (!is_new_entry && path_style.has_root(Path::new(filename.trim())))
+        {
             return None;
         }
 
@@ -2783,14 +2797,20 @@ impl ProjectPanel {
                     validation_state: ValidationState::None,
                     temporarily_unfolded: None,
                 });
-                let file_name = entry.path.file_name().unwrap_or_default().to_string();
+                // SUZURI: a file that was opened by itself has no path in its worktree.
+                let path = if entry.path.is_empty() {
+                    worktree.read(cx).root_name()
+                } else {
+                    &entry.path
+                };
+                let file_name = path.file_name().unwrap_or_default().to_string();
                 let selection = selection.unwrap_or_else(|| {
                     // Folders have no extension, so select the whole name. Only
                     // files keep their extension unselected for quick renames.
                     let selection_end = if entry.is_dir() {
                         file_name.len()
                     } else {
-                        let file_stem = entry.path.file_stem();
+                        let file_stem = path.file_stem();
                         file_stem.map_or(file_name.len(), |file_stem| file_stem.len())
                     };
                     0..selection_end
@@ -2809,8 +2829,30 @@ impl ProjectPanel {
         }
     }
 
-    fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+    /// SUZURI: Makes the file at `path` the only one that is chosen. False when it is not there.
+    pub fn choose(&mut self, path: &ProjectPath, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.project.read(cx).entry_for_path(path, cx) else {
+            return false;
+        };
+        let file = SelectedEntry {
+            worktree_id: path.worktree_id,
+            entry_id: entry.id,
+        };
+        self.expand_entry(file.worktree_id, file.entry_id, cx);
+        self.marked_entries.clear();
+        self.marked_entries.push(file);
+        self.selection = Some(file);
+        cx.notify();
+        true
+    }
+
+    pub fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_impl(None, window, cx);
+    }
+
+    /// SUZURI: Asks whether the chosen files should go to the trash.
+    pub fn ask_to_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove(true, false, window, cx);
     }
 
     fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {
@@ -3100,12 +3142,20 @@ impl ProjectPanel {
             let project = self.project.read(cx);
 
             let mut dirty_buffers = 0;
+            let mut checked = Vec::new();
             let file_paths = items_to_delete
                 .iter()
                 .filter_map(|selection| {
                     let project_path = project.path_for_entry(selection.entry_id, cx)?;
-                    dirty_buffers +=
-                        project.dirty_buffers(cx).any(|path| path == project_path) as usize;
+                    let buffer = project.get_open_buffer(&project_path, cx);
+                    dirty_buffers += usize::from(
+                        buffer
+                            .as_ref()
+                            .is_some_and(|buffer| buffer.read(cx).is_dirty()),
+                    );
+                    let version =
+                        buffer.map(|buffer| (buffer.entity_id(), buffer.read(cx).version()));
+                    checked.push((selection.entry_id, project_path.clone(), version));
 
                     Some((
                         selection.entry_id,
@@ -3149,6 +3199,26 @@ impl ProjectPanel {
                     return anyhow::Ok(());
                 }
 
+                // The question covers only the files and edits that were there when it opened.
+                if !skip_prompt
+                    && panel.read_with(cx, |panel, cx| {
+                        let project = panel.project.read(cx);
+                        checked.iter().any(|(entry, path, version)| {
+                            project.path_for_entry(*entry, cx).as_ref() != Some(path)
+                                || project.get_open_buffer(path, cx).is_some_and(|buffer| {
+                                    match version {
+                                        Some((id, before)) => {
+                                            *id != buffer.entity_id()
+                                                || *before != buffer.read(cx).version()
+                                        }
+                                        None => buffer.read(cx).is_dirty(),
+                                    }
+                                })
+                        })
+                    })?
+                {
+                    return Ok(());
+                }
                 let mut changes = Vec::new();
                 let total_count = file_paths.len();
                 let mut failed_count = 0;
@@ -4545,7 +4615,7 @@ impl ProjectPanel {
             new_path.push(source_name);
 
             let new_project_path: ProjectPath = (destination_worktree_id, new_path).into();
-            let rename = (new_project_path.path.as_ref() != source_path.path.as_ref()).then(|| {
+            let rename = (new_project_path != source_path).then(|| {
                 let task = project.rename_entry(entry_to_move, new_project_path.clone(), cx);
                 (new_project_path, task)
             });

@@ -85,6 +85,50 @@ pub struct NoteWork {
     pub words: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worked_at: Option<SystemTime>,
+    /// The words that were there before, kept for whoever wants them back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put_away: Option<LeftWords>,
+    /// Words that are being written and were not said yet. The note can close over them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<LeftWords>,
+}
+
+/// Words left at a line of a note, and when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeftWords {
+    pub at: Spot,
+    pub words: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at: Option<SystemTime>,
+}
+
+impl NoteWork {
+    /// The words that are to be read there.
+    pub fn left_words(&self) -> Option<LeftWords> {
+        Some(LeftWords {
+            at: self.worked_on.clone()?,
+            words: self.words.clone()?,
+            left_at: self.worked_at,
+        })
+    }
+
+    /// Words that the note closed over count as said.
+    pub fn say_draft(&mut self) {
+        if let Some(draft) = self.draft.take() {
+            self.put_words_away();
+            self.worked_on = Some(draft.at);
+            self.words = Some(draft.words);
+            self.worked_at = draft.left_at;
+        }
+    }
+
+    fn put_words_away(&mut self) {
+        let words = self.draft.take().or_else(|| self.left_words());
+        if words.is_some() {
+            self.put_away = words;
+        }
+        self.words = None;
+    }
 }
 
 /// The last visible piece and any visible rows of the formula at its foot.
@@ -399,9 +443,15 @@ impl Editor {
     /// The path a place is stored under. A remote file has none, which is a path on another
     /// machine.
     fn note_path(&self, cx: &App) -> Option<String> {
-        if !WorkspaceSettings::get(None, cx).restore_on_file_reopen {
-            return None;
-        }
+        WorkspaceSettings::get(None, cx)
+            .restore_on_file_reopen
+            .then(|| self.path_of_marks(cx))
+            .flatten()
+    }
+
+    /// The path under which words are kept. They were left on purpose, so they are kept too where
+    /// notes open at their top.
+    fn path_of_marks(&self, cx: &App) -> Option<String> {
         let buffer = self.buffer.read(cx).as_singleton()?;
         let file = buffer.read(cx).file()?.as_local()?;
         // A lossy copy of a path that is not UTF-8 would name another file.
@@ -412,6 +462,11 @@ impl Editor {
     /// own, such as a link to a heading, scrolls there afterwards.
     pub(crate) fn open_note_at_kept_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.note_path(cx) else {
+            let work = self.note_work(cx);
+            if work.words.is_some() || work.draft.is_some() {
+                self.place.opened = Some(PageMarks { work, sheet: None });
+                cx.emit(EditorEvent::NotePlaceOpened);
+            }
             return;
         };
         let staged = store::staged_marks(&path, cx).cloned();
@@ -607,6 +662,31 @@ impl Editor {
         self.scroll_manager.opened_at = Some(opened_at);
     }
 
+    /// Whether the page is where the note was opened, or at its very top.
+    pub fn is_as_opened(&self, cx: &App) -> bool {
+        let scroll = self.scroll_manager.shared_scroll_anchor(cx).scroll_anchor;
+        let text = self.buffer.read(cx).snapshot(cx);
+        self.scroll_manager.opened_at.is_some()
+            || (scroll.anchor.to_point(&text) == Point::zero() && scroll.offset.y <= 0.)
+    }
+
+    /// Opens the note so many lines further down than it was left, as for words that wait for the
+    /// reader there. That does not count as moving it either.
+    pub fn open_further_down(&mut self, lines: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_manager.opened_at.is_none() {
+            // Nothing holds a note that opens at its very top.
+            let scroll = self
+                .scroll_manager
+                .native_anchor(&self.display_snapshot(cx), cx);
+            self.scroll_manager.opened_at = Some(OpenedAt { scroll, text: None });
+        }
+        self.correct_opened_place(lines, window, cx);
+        if let Some(opened_at) = &mut self.scroll_manager.opened_at {
+            // The top line is what holds the place from now on.
+            opened_at.text = None;
+        }
+    }
+
     /// Says that the page is on its way to somewhere else.
     pub fn leave_opened_place(&mut self) {
         self.scroll_manager.opened_at = None;
@@ -649,14 +729,20 @@ impl Editor {
         (work.worked_on, work.words)
     }
 
+    /// The words that were last left in the note, whether they are still to be read or were put
+    /// away.
+    pub fn last_left_words(&self, cx: &App) -> Option<LeftWords> {
+        let work = self.note_work(cx);
+        work.left_words().or(work.put_away)
+    }
+
     pub fn note_work(&self, cx: &App) -> NoteWork {
         self.page_marks(cx).unwrap_or_default().work
     }
 
     pub fn take_opened_work(&mut self) -> Option<NoteWork> {
         let work = &mut self.place.opened.as_mut()?.work;
-        work.worked_on.as_ref()?;
-        Some(mem::take(work))
+        (work.worked_on.is_some() || work.draft.is_some()).then(|| mem::take(work))
     }
 
     pub fn take_opened_sheet(&mut self) -> Option<SavedSheet> {
@@ -664,15 +750,19 @@ impl Editor {
     }
 
     fn page_marks(&self, cx: &App) -> Option<PageMarks> {
-        if let Some(path) = self.note_path(cx) {
-            if let Some(marks) = store::staged_marks(&path, cx) {
-                return Some(marks.clone());
-            }
-            if let Some(place) = store::place_of_note(&path, cx) {
-                return Some(place.marks);
-            }
+        let known = self.place.known.as_ref().map(|place| &place.marks);
+        let stored = self.path_of_marks(cx).and_then(|path| {
+            let staged = store::staged_marks(&path, cx).cloned();
+            staged.or_else(|| Some(store::place_of_note(&path, cx)?.marks))
+        });
+        match stored {
+            Some(marks) if self.note_path(cx).is_some() => Some(marks),
+            Some(PageMarks { work, .. }) => Some(PageMarks {
+                work,
+                sheet: known.and_then(|marks| marks.sheet.clone()),
+            }),
+            None => known.cloned(),
         }
-        self.place.known.as_ref().map(|place| place.marks.clone())
     }
 
     pub fn set_evening_place(
@@ -682,11 +772,16 @@ impl Editor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let mut before = self.note_work(cx);
+        before.draft = None;
+        before.put_words_away();
         self.set_note_work(
             NoteWork {
                 worked_at: worked_on.as_ref().map(|_| SystemTime::now()),
                 worked_on,
                 words: words.filter(|words| !words.trim().is_empty()),
+                put_away: before.put_away,
+                draft: None,
             },
             window,
             cx,
@@ -699,6 +794,11 @@ impl Editor {
         let first_text = self.first_text_on_screen(window, cx);
         let mut place = self.current_place(first_text, cx);
         place.marks.work = work;
+        if self.keeps_place(cx)
+            && let Some(path) = self.path_of_marks(cx)
+        {
+            store::stage_marks(path, place.marks.clone(), cx);
+        }
         self.place.known = Some(place);
         self.place.has_moved = false;
         if self.keeps_place(cx) {
@@ -706,13 +806,38 @@ impl Editor {
         }
     }
 
-    pub fn take_evening_words(
+    /// Words that are being written, or `None` once they are said or given up. They are written
+    /// down with the place, also when the note, its window or the app closes.
+    pub fn set_evening_draft(
+        &mut self,
+        draft: Option<LeftWords>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut marks = self.page_marks(cx).unwrap_or_default();
+        if !self.keeps_place(cx) || marks.work.draft == draft {
+            return;
+        }
+        marks.work.draft = draft;
+        if let Some(path) = self.path_of_marks(cx) {
+            store::stage_marks(path, marks, cx);
+        } else {
+            let mut place = self.current_place(None, cx);
+            place.marks = marks;
+            self.place.known = Some(place);
+        }
+        self.place_changed(window, cx);
+    }
+
+    /// Takes the words off the page. They can be had back from [`NoteWork::put_away`].
+    pub fn put_evening_words_away(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let mut work = self.note_work(cx);
-        let words = work.words.take()?;
+        let words = work.words.clone()?;
+        work.put_words_away();
         self.set_note_work(work, window, cx);
         Some(words)
     }
@@ -740,6 +865,7 @@ impl Editor {
             return;
         }
         let Some(path) = self.note_path(cx) else {
+            self.put_evening_words_away(window, cx);
             return;
         };
         let is_markdown = self
@@ -755,11 +881,9 @@ impl Editor {
         let map = self.display_snapshot(cx);
         let cursor = self.selections.newest::<Point>(&map).head();
         let mut marks = self.page_marks(cx).unwrap_or_default();
-        marks.work = NoteWork {
-            worked_on: Some(Spot::new(cursor, map.buffer_snapshot())),
-            words: None,
-            worked_at: Some(SystemTime::now()),
-        };
+        marks.work.put_words_away();
+        marks.work.worked_on = Some(Spot::new(cursor, map.buffer_snapshot()));
+        marks.work.worked_at = Some(SystemTime::now());
         store::stage_marks(path, marks, cx);
         self.place.save_soon.take();
         self.place_changed(window, cx);
@@ -840,7 +964,7 @@ impl Editor {
             Some(self.write_place_of_note(cx))
         } else {
             // Enter can have queued the write just before the window asked to close.
-            self.note_path(cx)
+            self.path_of_marks(cx)
                 .and_then(|path| store::flush_place_of_note(path, cx))
         };
         let place = self.place.known.as_ref()?;
@@ -854,10 +978,14 @@ impl Editor {
     }
 
     fn write_place_of_note(&self, cx: &mut App) -> Task<()> {
-        match (self.note_path(cx), &self.place.known) {
-            (Some(path), Some(place)) => store::write_place_of_note(path, place.clone(), cx),
-            _ => Task::ready(()),
+        let Some((path, place)) = self.path_of_marks(cx).zip(self.place.known.as_ref()) else {
+            return Task::ready(());
+        };
+        let is_wanted = self.note_path(cx).is_some() || store::staged_marks(&path, cx).is_some();
+        if !is_wanted {
+            return Task::ready(());
         }
+        store::write_place_of_note(path, place.clone(), cx)
     }
 
     /// Notes where the student is. Returns whether that is somewhere else than before.

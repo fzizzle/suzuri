@@ -41,6 +41,8 @@ pub fn init(cx: &mut App) {
                 TypeId::of::<editor::actions::Tab>(),
                 move |_, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
+                        // Or the editor under this never gets a Tab.
+                        cx.propagate();
                         return;
                     }
                     let is_laid = weak_lines
