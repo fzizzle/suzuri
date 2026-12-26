@@ -904,3 +904,22 @@ async fn backtab_in_the_first_cell_keeps_the_keys_there(cx: &mut TestAppContext)
         "{note}"
     );
 }
+
+#[gpui::test]
+async fn closing_a_property_field_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
+    for leave in ["enter", "tab", "escape"] {
+        let mut vault =
+            column::open(cx, "---\nstatus: dry\n---\n\nForce $F = 6$ here.\n\nEnd\n").await;
+        open_six(&mut vault);
+        click_control(&mut vault, "mdlp-property-field-0");
+        match leave {
+            "enter" => vault.cx.dispatch_action(editor::actions::Newline),
+            "tab" => vault.cx.dispatch_action(editor::actions::Tab),
+            _ => vault.cx.dispatch_action(editor::actions::Cancel),
+        }
+        column::draw(&mut vault);
+        vault.cx.simulate_input("QQ");
+        let note = super::beside::finished_note(&mut vault);
+        assert!(note.contains("Force $F = 6$"), "{leave}: {note}");
+    }
+}

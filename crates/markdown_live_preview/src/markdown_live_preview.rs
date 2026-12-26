@@ -12884,6 +12884,7 @@ fn install_property_editor(
 ) {
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
+        leave_formula_cursor(editor, cx);
         // As for a cell in `start_cell_edit`.
         let focus_handle = editor.focus_handle(cx);
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
