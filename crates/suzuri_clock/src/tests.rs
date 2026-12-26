@@ -2887,3 +2887,64 @@ async fn marks_of_an_exam_are_kept_when_another_began_elsewhere(cx: &mut TestApp
     let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
     assert!(is_covered, "the marked question is asked again");
 }
+
+#[gpui::test]
+async fn an_exam_is_the_same_after_two_restarts_in_every_stage(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    // Presses of Space, and whether the last answer is marked. Each is closed for some time.
+    for (stage, presses, is_marked) in [
+        ("first", 0, false),
+        ("second", 1, false),
+        ("last", 2, false),
+        ("last, said", 3, false),
+        ("first answer", 4, false),
+        ("first answer, marked", 4, true),
+        ("last answer, marked", 6, true),
+    ] {
+        let note = desk.read("note.md", cx).await;
+        begin(cx);
+        for _ in 0..presses {
+            tap("space", cx);
+        }
+        if is_marked {
+            tap("tab", cx);
+        }
+        let before = (page(&note, cx), is_drawn(PAPER, cx));
+        desk.close(note, cx);
+        for restart in 1..=2 {
+            let note = desk.open("note.md", cx).await;
+            assert!(takes_exam(&note, cx), "{stage}, restart {restart}");
+            let after = (page(&note, cx), is_drawn(PAPER, cx));
+            assert_eq!(before, after, "{stage}, restart {restart}");
+            desk.close(note, cx);
+        }
+        desk.open("note.md", cx).await;
+        tap("escape", cx);
+        tap("escape", cx);
+        cx.dispatch_action(workspace::CloseActiveItem::default());
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+async fn an_exam_whose_time_ran_out_is_over_after_every_restart(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    desk.close(note, cx);
+    // Three questions make 45 minutes.
+    set_clock(50 * MINUTE, cx);
+    for _ in 0..2 {
+        let note = desk.open("note.md", cx).await;
+        assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+        let shown = page(&note, cx);
+        assert!(
+            shown.contains("how far") && !shown.contains("namely"),
+            "{shown}"
+        );
+        desk.close(note, cx);
+        // The clock is put back.
+        set_clock(10 * MINUTE, cx);
+    }
+}
