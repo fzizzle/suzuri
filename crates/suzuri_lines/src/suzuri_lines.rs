@@ -8,12 +8,12 @@ mod read;
 mod tests;
 mod typeset;
 
-use std::{cell::Cell, rc::Rc};
+use std::{any::TypeId, cell::Cell, rc::Rc};
 
 use editor::{Addon, Editor};
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, KeystrokeEvent,
-    Pixels, SharedString, Subscription, WeakEntity, Window,
+    App, AppContext as _, Context, DispatchPhase, Entity, EntityInputHandler as _, Focusable as _,
+    KeystrokeEvent, Pixels, SharedString, Subscription, WeakEntity, Window,
 };
 use markdown_live_preview::{
     CoveredFormula, LayerOwner, bounds_of, covered_formula, covered_from, lay_sheet, lift_sheet,
@@ -34,13 +34,23 @@ pub fn init(cx: &mut App) {
         let holds_note = Rc::new(Cell::new(false));
         let lines = cx.new(|cx| Lines::new(&note, holds_note.clone(), window, cx));
         let weak_lines = lines.downgrade();
-        let _tab = editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
-            let is_laid = weak_lines
-                .update(cx, |lines, cx| lines.lay_again(window, cx))
-                .unwrap_or(false);
-            if !is_laid {
-                cx.propagate();
-            }
+        // Before Tab goes to the page, which would begin with a row of its own.
+        let _tab = editor.register_action_renderer(move |_, window, _| {
+            let weak_lines = weak_lines.clone();
+            window.on_action(
+                TypeId::of::<editor::actions::Tab>(),
+                move |_, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let is_laid = weak_lines
+                        .update(cx, |lines, cx| lines.lay_again(window, cx))
+                        .unwrap_or(false);
+                    if is_laid {
+                        cx.stop_propagation();
+                    }
+                },
+            );
         });
         editor.register_addon(LinesAddon {
             lines,
@@ -545,9 +555,12 @@ impl Lines {
     /// sheet would come where nobody looks.
     fn lay_again(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let is_free = self.paper.is_none() && self.covered_from.is_none();
+        // A field on the page has a Tab of its own.
         let is_read = self
             .note
-            .read_with(cx, |note, _| is_reading(note))
+            .read_with(cx, |note, cx| {
+                is_reading(note) && note.focus_handle(cx).is_focused(window)
+            })
             .unwrap_or(false);
         let is_here = is_free
             && is_read
