@@ -165,6 +165,25 @@ impl Line<'_> {
         (is_short_name || is_question_heading(bold)).then_some(bold)
     }
 
+    /// A question and its answer can both be in the heading.
+    fn answer_in_title(&self) -> Option<usize> {
+        let (_, title) = self.heading()?;
+        if !is_question_heading(title) || !names_solution(title) {
+            return None;
+        }
+        let answer = sentences(self.content)
+            .into_iter()
+            .skip(1)
+            .find(|range| opens_answer(&self.content[range.clone()]))?;
+        let prompt = &self.content[..answer.start];
+        asks(
+            prompt
+                .split_once(['.', ':', '?'])
+                .map_or(prompt, |(_, rest)| rest.trim()),
+        )
+        .then_some(self.start + answer.start)
+    }
+
     /// Where an answer starts in this line, when the line says so.
     fn answer_start(&self) -> Option<usize> {
         if self.is_inside {
@@ -589,7 +608,7 @@ impl Note<'_> {
             let end = level.map_or(source.end, |level| self.end_of_work(&source, level));
             found.push(Found {
                 title: line.content.to_string(),
-                title_until: line.end,
+                title_until: line.answer_in_title().unwrap_or(line.end),
                 named_until: if level.is_some() {
                     line.end
                 } else {
@@ -636,8 +655,23 @@ impl Note<'_> {
             let is_free = !taken
                 .iter()
                 .any(|taken| taken.start < section.end && section.start < taken.end);
-            if is_free && !names_solution(section_title) {
-                found.extend(self.named_in_section(&section, section_title));
+            if is_free {
+                if let Some((line, level, title)) = self.headings_in(&section).next()
+                    && let Some(until) = line.answer_in_title()
+                {
+                    found.push(Found {
+                        title: title.to_string(),
+                        title_until: until,
+                        named_until: line.end,
+                        range: section.clone(),
+                        given: self.given_above(line.start, level),
+                        numbered_level: numbered_level(Some((level, title))),
+                        level,
+                        list_until: None,
+                    });
+                } else if !names_solution(section_title) {
+                    found.extend(self.named_in_section(&section, section_title));
+                }
             }
             section_start = section_end;
             section_title = next_title;
@@ -1219,7 +1253,7 @@ impl Note<'_> {
         };
         let solution = self
             .headings_in(&(last.range.start..self.text.len()))
-            .find(|(_, _, title)| names_solution(title));
+            .find(|(line, _, title)| line.start > last.range.start && names_solution(title));
         // "Solution" inside the last question is to that alone, and "Solutions" is not.
         let is_shared = last.list_until.is_some()
             || solution.as_ref().is_some_and(|(_, level, title)| {

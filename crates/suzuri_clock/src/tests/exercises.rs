@@ -298,3 +298,14 @@ fn solution_boxes() {
         ],
     );
 }
+
+#[test]
+fn heading_answer() {
+    exercise(
+        "## Question 1. Find the shear. Answer: 17 kN\n\n## Question 2. Compute the rotation. Answer: 0.03 rad\n",
+        &[
+            ("1", "Find the shear.", "17 kN"),
+            ("2", "Compute the rotation.", "0.03 rad"),
+        ],
+    );
+}
