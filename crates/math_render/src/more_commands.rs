@@ -186,6 +186,12 @@ fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) 
             has_decimal = true;
             *index += 1;
         } else if text == " " {
+            if *index > 0
+                && is_digits(texts[*index - 1])
+                && texts.get(*index + 1).is_some_and(|text| is_digits(text))
+            {
+                pieces.push(Piece::Word(r"\,"));
+            }
             *index += 1;
         } else {
             break;
