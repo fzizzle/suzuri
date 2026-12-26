@@ -1961,54 +1961,20 @@ async fn test_exam_in_another_window_outlives_the_previous_answers(cx: &mut Test
         tap("space", cx);
     }
     assert!(page(&first, cx).contains("namely"));
-    let files = desk.workspace.read_with(cx, |workspace, cx| {
-        workspace.project().read(cx).fs().clone()
-    });
     let mut app = cx.cx.clone();
-    let (second, other) = Desk::window(files, &mut app).await;
+    let (second, other) = Desk::window(files(&desk, cx), &mut app).await;
     set_clock(MINUTE, other);
     let note = second.read("note.md", other).await;
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx) && !takes_exam(&note, other));
+    // Its window was still for writing. Only the cover kept it to reading.
+    second.read("note.md", other).await;
     begin(other);
     tap("space", other);
-    tap("escape", cx);
-    assert!(!takes_exam(&first, cx));
-    assert!(takes_exam(&note, other));
+    assert!(takes_exam(&first, cx) && !page(&first, cx).contains("namely"));
+    // Only the first window is left, and then a view that opens anew.
     second.close(note, other);
-    let note = second.open("note.md", other).await;
-    assert!(takes_exam(&note, other));
-    assert!(page(&note, other).contains("Compute"));
-    assert!(!page(&note, other).contains("namely"));
-}
-
-#[gpui::test]
-async fn test_exam_in_an_older_window_cannot_replace_the_newer_place(cx: &mut TestAppContext) {
-    separate_exams(MINUTE, cx).await;
-}
-
-#[gpui::test]
-async fn test_exams_started_in_the_same_second_are_still_separate(cx: &mut TestAppContext) {
-    separate_exams(0, cx).await;
-}
-
-async fn separate_exams(delay: u64, cx: &mut TestAppContext) {
-    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
-    let first = desk.read("note.md", cx).await;
-    let files = desk.workspace.read_with(cx, |workspace, cx| {
-        workspace.project().read(cx).fs().clone()
-    });
-    let mut app = cx.cx.clone();
-    let (second, other) = Desk::window(files, &mut app).await;
-    let note = second.read("note.md", other).await;
-    begin(cx);
-    set_clock(delay, other);
-    begin(other);
-    tap("space", other);
-    tap("down", cx);
-    tap("up", cx);
-    tap("escape", cx);
-    tap("escape", cx);
-    assert!(!takes_exam(&first, cx));
-    second.close(note, other);
+    desk.close(first, cx);
     let note = second.open("note.md", other).await;
     assert!(takes_exam(&note, other));
     assert!(page(&note, other).contains("Compute"));
@@ -2325,28 +2291,27 @@ async fn a_second_restart_keeps_an_unseen_answer_covered(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-async fn an_older_window_cannot_mark_the_new_exam(cx: &mut TestAppContext) {
+async fn marks_go_with_the_exam_to_the_other_window(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
     let first = desk.read("note.md", cx).await;
-    let files = desk.workspace.read_with(cx, |workspace, cx| {
-        workspace.project().read(cx).fs().clone()
-    });
     let mut app = cx.cx.clone();
-    let (second, other) = Desk::window(files, &mut app).await;
+    let (second, other) = Desk::window(files(&desk, cx), &mut app).await;
     let note = second.read("note.md", other).await;
     begin(cx);
-    begin(other);
     for _ in 0..4 {
         tap("space", cx);
-        tap("space", other);
     }
     assert!(page(&first, cx).contains("second zero"));
     tap("tab", cx);
     assert!(is_drawn(PAPER, cx));
+    desk.close(first, cx);
+    draw(other);
+    assert!(page(&note, other).contains("second zero"));
+    assert!(is_drawn(PAPER, other), "the mark is still there");
     second.close(note, other);
     let note = second.open("note.md", other).await;
     assert!(page(&note, other).contains("second zero"));
-    assert!(!is_drawn(PAPER, other), "only the first exam was marked");
+    assert!(is_drawn(PAPER, other), "and it is kept");
 }
 
 #[gpui::test]
@@ -2868,7 +2833,6 @@ async fn marks_of_an_exam_are_kept_when_another_began_elsewhere(cx: &mut TestApp
     let (second, other) = Desk::window(files(&desk, cx), &mut app).await;
     let note = second.read("note.md", other).await;
     begin(cx);
-    begin(other);
     for _ in 0..4 {
         tap("space", cx);
     }
@@ -2878,6 +2842,7 @@ async fn marks_of_an_exam_are_kept_when_another_began_elsewhere(cx: &mut TestApp
         "it says that the note opens here tomorrow"
     );
     tap("escape", cx);
+    begin(other);
     tap("escape", other);
     tap("escape", other);
     second.close(note, other);
@@ -3205,26 +3170,26 @@ async fn the_remaining_column_keeps_the_unrecognised_note_covered(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn a_column_keeps_its_own_exam_when_another_window_has_started_one(cx: &mut TestAppContext) {
+async fn the_column_beside_it_takes_the_exam_before_another_window(cx: &mut TestAppContext) {
     let (desk, first, second, cx) = two_columns(cx).await;
     let mut app = cx.cx.clone();
     let (other, there) = Desk::window(files(&desk, cx), &mut app).await;
-    let separate = other.read("note.md", there).await;
-    begin(there);
+    let third = other.read("note.md", there).await;
     activate_column(&desk, &first, cx);
     desk.close(first, cx);
     activate_column(&desk, &second, cx);
+    // Only the view that has the exam draws its thread.
+    assert!(is_drawn(THREAD, cx) && !is_drawn(THREAD, there));
     let shown = page(&second, cx);
     assert!(
         takes_exam(&second, cx) && shown.contains("Compute") && !shown.contains("namely"),
         "{shown}"
     );
+    assert!(takes_exam(&third, there) && !page(&third, there).contains("namely"));
     tap("escape", cx);
     tap("escape", cx);
-    assert!(!takes_exam(&second, cx) && takes_exam(&separate, there));
-    tap("escape", there);
-    tap("escape", there);
-    assert!(!takes_exam(&separate, there));
+    assert!(!takes_exam(&second, cx) && !takes_exam(&third, there));
+    assert!(page(&third, there).contains("namely"));
 }
 
 #[gpui::test]
@@ -3300,4 +3265,87 @@ async fn the_window_open_before_the_exam_can_also_take_over(cx: &mut TestAppCont
     tap("escape", there);
     tap("escape", there);
     assert!(page(&second, there).contains("namely"));
+}
+
+#[gpui::test]
+async fn two_windows_that_ask_for_an_exam_share_one(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let mut app = cx.cx.clone();
+    let (other, there) = Desk::window(files(&desk, cx), &mut app).await;
+    let second = other.read("note.md", there).await;
+    // Both windows ask how long before either begins.
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    there.dispatch_action(AnExam);
+    draw(there);
+    tap("enter", cx);
+    tap("enter", there);
+    tap("space", cx);
+    let shown = [page(&first, cx), page(&second, there)];
+    // No page is left that Escape does not open.
+    for _ in 0..4 {
+        tap("escape", cx);
+    }
+    assert!(page(&first, cx).contains("namely"));
+    assert!(!takes_exam(&first, cx) && !takes_exam(&second, there));
+    assert!(page(&second, there).contains("namely"));
+    for shown in shown {
+        assert!(
+            shown.contains("Compute") && !shown.contains("namely"),
+            "{shown}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn an_exam_that_covers_nothing_goes_on_in_the_other_view(cx: &mut TestAppContext) {
+    let whole = "## Question 1\n\nState the first law.";
+    let (desk, cx) = Desk::new(&[("note.md", whole), ("other.md", ORDINARY)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let mut app = cx.cx.clone();
+    let (other, there) = Desk::window(files(&desk, cx), &mut app).await;
+    let second = other.read("note.md", there).await;
+    begin(cx);
+    draw(there);
+    assert!(takes_exam(&second, there));
+    desk.close(first, cx);
+    draw(there);
+    tap("escape", there);
+    tap("escape", there);
+    assert!(!takes_exam(&second, there), "Escape ends it here");
+
+    // The same when the whole window goes.
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    draw(there);
+    assert!(takes_exam(&second, there));
+    drop(first);
+    cx.update(|window, _| window.remove_window());
+    draw(there);
+    tap("escape", there);
+    tap("escape", there);
+    assert!(!takes_exam(&second, there), "Escape ends it here");
+}
+
+#[gpui::test]
+async fn escape_works_in_a_view_opened_through_a_link(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    files(&desk, cx)
+        .create_symlink(
+            path!("/notes/link.md").as_ref(),
+            path!("/notes/note.md").into(),
+        )
+        .await
+        .expect("a link");
+    draw(cx);
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    let link = desk.open("link.md", cx).await;
+    assert!(!page(&link, cx).contains("namely"));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx));
+    assert!(page(&link, cx).contains("namely") && page(&note, cx).contains("namely"));
 }
