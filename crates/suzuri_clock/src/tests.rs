@@ -1588,6 +1588,22 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_some());
 
+    // The line that asks how long would lie across what the stand shows.
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(cx.debug_bounds("exam-begin").is_some());
+    assert!(cx.debug_bounds("stand").is_none(), "it goes before that");
+    tap("escape", cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(cx.debug_bounds("exam-begin").is_none());
+    assert!(cx.debug_bounds("stand").is_some(), "it comes back");
+    tap("escape", cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(cx.debug_bounds("stand").is_none(), "the stand had the keys");
+
+    open_stand(cx);
+    assert!(cx.debug_bounds("stand").is_some());
     begin(cx);
     wait(Duration::from_secs(1), cx);
     assert!(takes_exam(&note, cx));
@@ -3891,5 +3907,17 @@ $$";
             "{}",
             part.answer
         );
+    }
+}
+
+#[test]
+fn test_points_are_not_an_exam() {
+    for title in [
+        "From raw test points to a curve",
+        "Tensile test results",
+        "Test points",
+    ] {
+        let text = format!("# {title}\n\n1. Find the mean strain.\n2. Calculate the slope.\n");
+        assert!(find(&text).is_empty(), "{title}");
     }
 }

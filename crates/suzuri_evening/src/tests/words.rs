@@ -413,3 +413,103 @@ async fn words_stay_where_notes_open_at_their_top(cx: &mut TestAppContext) {
     assert!(!has_room(&note, cx));
     assert_eq!(note.update(cx, |note, cx| note.scroll_position(cx).y), 0.);
 }
+
+#[gpui::test]
+async fn a_move_for_the_words_is_cancelled_by_scrolling(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n\n".repeat(80);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 70.), window, cx);
+        assert!(!note.is_as_opened(cx));
+        let before = note.scroll_position(cx);
+        // Space for the words is made a frame after the line was measured.
+        crate::room::Moves::AsOpened.go_down(5., note, window, cx);
+        assert_eq!(note.scroll_position(cx), before);
+    });
+}
+
+#[gpui::test]
+async fn escape_does_not_clear_another_windows_draft(cx: &mut TestAppContext) {
+    let mut app = cx.clone();
+    let (a, first) = Desk::new(cx).await;
+    let (b, second) = Desk::window(a.fs.clone(), &mut app).await;
+    write_words(&a, first);
+    draw(first);
+    write_words(&b, second);
+    second.simulate_input(" again");
+    draw(second);
+    let draft = |cx: &mut VisualTestContext| {
+        b.note
+            .read_with(cx, |note, cx| note.note_work(cx).draft.map(|d| d.words))
+    };
+    assert_eq!(draft(second).as_deref(), Some("check the sum again"));
+    first.update(|window, _| window.activate_window());
+    draw(first);
+    first.simulate_keystrokes("escape");
+    draw(first);
+    assert!(a.evening(first).is_none());
+    assert_eq!(draft(second).as_deref(), Some("check the sum again"));
+}
+
+#[gpui::test]
+async fn draft_without_restoring_the_page(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.restore_on_file_reopen = Some(false)
+            })
+        })
+    });
+    write_words(&desk, cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    assert_eq!(
+        note.read_with(cx, |note, cx| note.evening_place(cx).1)
+            .as_deref(),
+        Some("check the sum")
+    );
+}
+
+#[gpui::test]
+async fn another_window_does_not_read_an_unfinished_evening(cx: &mut TestAppContext) {
+    let mut app = cx.clone();
+    let (a, first) = Desk::new(cx).await;
+    write_words(&a, first);
+    wait(2000, first);
+    let (b, second) = Desk::window(a.fs.clone(), &mut app).await;
+    frames(second);
+    assert_eq!(b.words(second), None);
+    first.update(|window, _| window.activate_window());
+    draw(first);
+    first.simulate_keystrokes("escape");
+    draw(first);
+    assert!(a.evening(first).is_none());
+    assert_eq!(b.words(second), None);
+    assert!(
+        b.note
+            .read_with(second, |note, cx| note.note_work(cx).draft.is_none())
+    );
+}
+
+#[gpui::test]
+async fn quitting_while_typing_writes_the_words_to_the_database(cx: &mut TestAppContext) {
+    let app = cx.clone();
+    let (desk, cx) = Desk::new(cx).await;
+    let state = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.app_state().clone());
+    let database = cx.update(|_, cx| {
+        workspace::init(state, cx);
+        db::AppDatabase::global(cx).clone()
+    });
+    write_words(&desk, cx);
+    drop(desk);
+    app.quit();
+    let place = database
+        .select_row::<String>("SELECT place FROM suzuri_note_places")
+        .unwrap()()
+    .unwrap();
+    assert!(place.is_some_and(|place| place.contains("check the sum")));
+}

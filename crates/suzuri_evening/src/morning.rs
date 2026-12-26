@@ -57,7 +57,10 @@ fn open(note: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(mut work) = note.take_opened_work() else {
         return;
     };
-    if work.draft.is_some() {
+    if let Some(draft) = &work.draft {
+        if super::still_writing(draft, cx) {
+            return;
+        }
         work.say_draft();
         note.set_note_work(work.clone(), window, cx);
     }

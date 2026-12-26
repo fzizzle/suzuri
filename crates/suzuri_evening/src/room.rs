@@ -69,8 +69,9 @@ impl Moves {
                 scroll.y = map.row_after_visual_offset(scroll.y, lines);
                 note.set_scroll_position(scroll, window, cx);
             }
-            Self::AsOpened => note.open_further_down(lines, window, cx),
-            Self::Never => {}
+            // The reader may have scrolled since the words were measured.
+            Self::AsOpened if note.is_as_opened(cx) => note.open_further_down(lines, window, cx),
+            Self::AsOpened | Self::Never => {}
         }
     }
 }

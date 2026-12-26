@@ -124,6 +124,25 @@ struct LeftOpen {
 
 impl Global for LeftOpen {}
 
+/// Opening the same file in another window is not the end of the evening.
+#[derive(Default)]
+struct Writing(Vec<WeakEntity<Evening>>);
+
+impl Global for Writing {}
+
+fn still_writing(draft: &LeftWords, cx: &App) -> bool {
+    cx.try_global::<Writing>().is_some_and(|writing| {
+        writing
+            .0
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .any(|evening| {
+                let evening = evening.read(cx);
+                matches!(evening.phase, Phase::Asking) && evening.draft.as_ref() == Some(draft)
+            })
+    })
+}
+
 struct Evening {
     note: WeakEntity<Editor>,
     paper: Rc<Paper>,
@@ -133,6 +152,7 @@ struct Evening {
     /// Left with Escape, which gives up what was written.
     is_given_up: bool,
     before: Option<Confirmation>,
+    draft: Option<LeftWords>,
     /// Words from an evening before, which this one lies over.
     words_before: Option<morning::Resting>,
     words: SharedString,
@@ -149,10 +169,20 @@ impl Evening {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let this = cx.weak_entity();
+        let writing = cx.default_global::<Writing>();
+        writing.0.retain(|other| other.upgrade().is_some());
+        writing.0.push(this);
         let left_open = cx
             .try_global::<LeftOpen>()
             .is_some_and(|left| left.note == note.downgrade())
             .then(|| cx.remove_global::<LeftOpen>().words);
+        let draft = left_open.as_ref().and_then(|words| {
+            note.read(cx)
+                .note_work(cx)
+                .draft
+                .filter(|draft| draft.words == words.trim())
+        });
         let input = cx.new(|cx| {
             let mut input = Editor::auto_height(1, 3, window, cx);
             input.set_soft_wrap();
@@ -231,6 +261,7 @@ impl Evening {
             phase: Phase::Asking,
             is_given_up: false,
             before: None,
+            draft,
             words_before,
             words: SharedString::default(),
             wake_key: None,
@@ -315,7 +346,7 @@ impl Evening {
     }
 
     /// The note can close over the question, and with it the window or the app.
-    fn keep_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn keep_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let words = self.input.read(cx).text(cx).trim().to_owned();
         let Some((note, line)) = self.note.upgrade().zip(self.paper.line()) else {
             return;
@@ -327,14 +358,21 @@ impl Evening {
                 words,
                 left_at: Some(SystemTime::now()),
             });
-            note.set_evening_draft(draft, window, cx);
+            if draft.is_some() || note.note_work(cx).draft == self.draft {
+                note.set_evening_draft(draft.clone(), window, cx);
+            }
+            self.draft = draft;
         });
     }
 
     fn give_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_given_up = true;
         self.note
-            .update(cx, |note, cx| note.set_evening_draft(None, window, cx))
+            .update(cx, |note, cx| {
+                if note.note_work(cx).draft == self.draft {
+                    note.set_evening_draft(None, window, cx);
+                }
+            })
             .ok();
         cx.emit(DismissEvent);
     }

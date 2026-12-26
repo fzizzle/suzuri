@@ -33,6 +33,7 @@ mod chat;
 mod enter;
 mod guard;
 mod keep;
+mod later;
 mod margin;
 mod privacy;
 mod row;
@@ -81,6 +82,7 @@ impl<'a> Desk<'a> {
             command_palette_hooks::init(cx);
             command_palette::init(cx);
             suzuri_study::init(cx);
+            suzuri_stand::init(cx);
             suzuri_clock::init(cx);
             suzuri_evening::init(cx);
             suzuri_paper::init(cx);

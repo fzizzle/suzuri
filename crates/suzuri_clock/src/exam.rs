@@ -404,6 +404,7 @@ struct Following {
 /// What a note knows of exams.
 #[derive(Default)]
 pub(crate) struct Exams {
+    pub(crate) asking_for_length: bool,
     exam: Option<Exam>,
     following: Option<Following>,
     /// Said at the foot of a note without an exam.

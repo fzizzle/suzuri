@@ -1136,6 +1136,12 @@ impl PageLayer for StandLayer {
         window: &mut Window,
         cx: &mut App,
     ) -> LayerElements {
+        if cx
+            .try_global::<crate::KeptAway>()
+            .is_some_and(|kept| (kept.0)(editor.read(cx)))
+        {
+            return LayerElements::default();
+        }
         LayerElements {
             over_page: self
                 .0

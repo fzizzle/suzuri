@@ -36,7 +36,15 @@ actions!(
 /// Call it after `markdown_live_preview::init`.
 pub fn init(cx: &mut App) {
     // The stand would show the answers.
-    suzuri_stand::keep_away_while(exam::is_under_way, cx);
+    suzuri_stand::keep_away_while(
+        |note| {
+            exam::is_under_way(note)
+                || note
+                    .addon::<exam::Exams>()
+                    .is_some_and(|exams| exams.asking_for_length)
+        },
+        cx,
+    );
     suzuri_study::check_for_exam(exam::is_under_way, cx);
     cx.observe_new(|editor: &mut Editor, window, cx| {
         if let Some(window) = window
@@ -123,8 +131,7 @@ fn ask_for_length(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
             if questions.is_empty() {
                 return;
             }
-            // A stand over the note would show the answers, so it goes first. The keys are for
-            // the note then, and do not go back to the stand when the line closes.
+            // A cancelled proposal leaves the stand at the same step.
             if dismiss_page_layer(&asked, LayerOwner::Stand, window, cx) {
                 window.focus(&asked.focus_handle(cx), cx);
             }

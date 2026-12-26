@@ -18841,6 +18841,7 @@ dependencies = [
  "suzuri_evening",
  "suzuri_kept",
  "suzuri_paper",
+ "suzuri_stand",
  "suzuri_study",
  "text",
  "theme",
