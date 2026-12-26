@@ -2132,3 +2132,43 @@ async fn the_strip_holds_one_question(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// No heading is above the title of a note that was joined to others, so its question stayed over
+/// all that came after it.
+#[test]
+fn test_an_exercise_under_a_top_heading_ends_with_the_next_one() {
+    let task =
+        "> [!question] Task\n> A beam is loaded.\n> 1. Find the force.\n> 2. Find the stress.\n";
+    let joined = format!(
+        "# Exercise 4: a beam\n\n{task}\n## 1. Force\n\nfirst\n\n## 2. Stress\n\nsecond\n\n\
+         # Solution by hand\n\nby hand\n\n# Part 2: a joist\n\nafter\n\n## Heat\n\nlast\n"
+    );
+    let found = questions(&joined);
+    assert_eq!(
+        question_for(&joined, &found, "first"),
+        Some("1. Find the force.")
+    );
+    assert_eq!(
+        question_for(&joined, &found, "second"),
+        Some("2. Find the stress.")
+    );
+    assert!(question_for(&joined, &found, "by hand").is_some());
+    assert_eq!(question_for(&joined, &found, "after"), None);
+    assert_eq!(question_for(&joined, &found, "last"), None);
+
+    // With the work under headings of the same level it goes on, as at every other level.
+    let flat = format!(
+        "# Exercise 4: a beam\n\n{task}\n# 1. Force\n\nfirst\n\n## Moment\n\nmoment\n\n\
+         # 2. Stress\n\nsecond\n\n# Check\n\nchecked\n"
+    );
+    let found = questions(&flat);
+    assert_eq!(
+        question_for(&flat, &found, "moment"),
+        Some("1. Find the force.")
+    );
+    assert_eq!(
+        question_for(&flat, &found, "second"),
+        Some("2. Find the stress.")
+    );
+    assert!(question_for(&flat, &found, "checked").is_some());
+}
