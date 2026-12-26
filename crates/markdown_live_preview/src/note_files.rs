@@ -21,8 +21,10 @@ use unicode_normalization::UnicodeNormalization as _;
 use workspace::{Pane, Workspace};
 
 use super::{
-    LivePreviewAddon, apply_decorations, buffer_base_directory, is_note_extension, jump_to_heading,
-    reading, resolve_embed_target,
+    LinkDestination, LivePreviewAddon, apply_decorations, buffer_base_directory, is_note_extension,
+    jump_to_heading,
+    missing_links::{MissingLinks, say_missing},
+    resolve_embed_target,
 };
 
 /// How long an index is trusted when a name is not in it. A note opened on its
@@ -461,6 +463,7 @@ fn refresh_editors(editors: HashSet<WeakEntity<Editor>>, cx: &mut App) {
 pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.image_files = ImageFiles::default();
+        addon.missing_links = MissingLinks::default();
     }
     apply_decorations(editor, cx);
 }
@@ -580,7 +583,7 @@ fn is_not_a_file(destination: &str) -> bool {
 }
 
 /// Markdown links percent-encode spaces; the filesystem stores them raw.
-fn decoded(destination: &str) -> String {
+pub(crate) fn decoded(destination: &str) -> String {
     urlencoding::decode(destination)
         .map_or_else(|_| destination.to_string(), |decoded| decoded.into_owned())
 }
@@ -826,25 +829,13 @@ pub(crate) fn open_note_by_name(
 ) {
     let project = workspace.read(cx).project().clone();
     let origin = editor.clone();
+    let destination = LinkDestination::Wikilink(note.to_string().into());
     let path = find_file_for_click(note_names(note), note_directory, project, editor, cx);
-    let note = note.to_string();
     window
         .spawn(cx, async move |cx| {
             let Some(path) = path.await else {
-                if cx.update(|_, cx| reading::passes_over_missing(&origin, cx))? {
-                    return anyhow::Ok(());
-                }
                 workspace.update(cx, |workspace, cx| {
-                    workspace.show_toast(
-                        workspace::Toast::new(
-                            workspace::notifications::NotificationId::Named(
-                                "markdown-live-preview-wikilink".into(),
-                            ),
-                            format!("No note named \u{201c}{note}\u{201d} in this project."),
-                        )
-                        .autohide(),
-                        cx,
-                    );
+                    say_missing(workspace, &destination, cx);
                 });
                 return anyhow::Ok(());
             };

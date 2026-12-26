@@ -10,7 +10,7 @@ use multi_buffer::{
 };
 use text::Point;
 
-use super::{is_or_will_be_read, is_reading, place};
+use super::{is_or_will_be_read, place};
 use crate::{
     InlineKind, LinkDestination, LivePreviewAddon, MarkerSet, note_editor, open_link,
     unfold_callouts_around,
@@ -230,14 +230,6 @@ pub(crate) fn jump_to(
     unfold_callouts_around(editor, row, false, window, cx);
     place::bring_into_view(editor, snapshot.anchor_after(position), window, cx);
     true
-}
-
-/// Whether a link in `editor` that leads nowhere is passed over in silence: writing makes notes,
-/// reading does not.
-pub(crate) fn passes_over_missing(editor: &WeakEntity<Editor>, cx: &App) -> bool {
-    note_editor(editor, cx)
-        .read_with(cx, |note, _| is_reading(note))
-        .unwrap_or(false)
 }
 
 #[cfg(test)]

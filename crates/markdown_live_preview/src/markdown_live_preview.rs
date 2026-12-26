@@ -71,6 +71,7 @@ pub use formula_text::{
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
+use missing_links::{MissingLinks, say_missing};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use other_views::{NoteCovers, note_is_covered, note_path};
@@ -989,6 +990,7 @@ fn attach_live_preview(
         image_cache,
         drawing_cache,
         image_files: Default::default(),
+        missing_links: Default::default(),
         pdf_pages: pdf_page::PageStore::new(
             editor
                 .project()
@@ -1080,6 +1082,7 @@ struct LivePreviewAddon {
     /// colours for the current page theme and lamp state.
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
     image_files: note_files::ImageFiles,
+    missing_links: MissingLinks,
     pdf_pages: Entity<pdf_page::PageStore>,
     diagrams: Entity<frames_page::NoteDiagrams>,
     markers: Option<Arc<MarkerSet>>,
@@ -3027,6 +3030,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let diagrams = addon.diagrams.clone();
     let places = addon.places.clone();
     let mut image_files = std::mem::take(&mut addon.image_files);
+    let mut missing_links = std::mem::take(&mut addon.missing_links);
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
@@ -3173,6 +3177,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     } else {
         Vec::new()
     };
+    missing_links.begin_pass(base_directory.clone());
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
@@ -3237,7 +3242,12 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             done.start.cmp(&marker.range.start, &snapshot).is_le()
                 && marker.range.end.cmp(&done.end, &snapshot).is_le()
         });
+        let is_missing = matches!(&marker.kind, InlineKind::Link { destination, .. }
+            if missing_links.is_missing(destination, project.as_ref(), &weak_editor, cx));
         let mut content_key = marker_content_key(&marker.kind);
+        if is_missing {
+            content_key ^= 0x2545_f491_4f6c_dd1d;
+        }
         if is_marked {
             content_key ^= 0x9e37_79b9_7f4a_7c15;
         }
@@ -3246,7 +3256,14 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(marker, look, is_marked, is_struck, weak_editor.clone()),
+            placeholder: fold_placeholder(
+                marker,
+                look,
+                is_marked,
+                is_struck,
+                is_missing,
+                weak_editor.clone(),
+            ),
             content_key: look.content_key(content_key),
         });
     }
@@ -3277,7 +3294,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(&marker, look, false, false, weak_editor.clone()),
+            placeholder: fold_placeholder(&marker, look, false, false, false, weak_editor.clone()),
             content_key: 0,
         });
     }
@@ -4490,6 +4507,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.image_files = image_files;
+        addon.missing_links = missing_links;
         addon.inline_math = inline_math;
         addon.concealments = concealments;
         addon.applied_blocks = new_applied_blocks;
@@ -5647,6 +5665,7 @@ fn fold_placeholder(
     look: Look,
     is_marked: bool,
     is_struck: bool,
+    is_missing: bool,
     editor: WeakEntity<Editor>,
 ) -> FoldPlaceholder {
     // Pure hides collapse to zero-width text; bullets and checkboxes keep the
@@ -5762,11 +5781,22 @@ fn fold_placeholder(
                         .child(label);
                     div()
                         .id(fold_id)
-                        .debug_selector(|| "mdlp-link".into())
+                        .debug_selector(move || {
+                            if is_missing {
+                                "mdlp-missing-link".into()
+                            } else {
+                                "mdlp-link".into()
+                            }
+                        })
                         .cursor_pointer()
                         .font(look.font(cx))
                         .text_size(font_size)
-                        .text_color(colors.text_accent)
+                        // The colour of a link promises that it leads somewhere.
+                        .text_color(if is_missing {
+                            colors.text_muted
+                        } else {
+                            colors.text_accent
+                        })
                         .when(look.is_reading(), |this| this.underline())
                         .hover(|style| style.underline())
                         .child(words)
@@ -10791,6 +10821,15 @@ fn open_markdown_link(
     open_markdown_link_from(OpenIn::Place, editor, destination, None, window, cx);
 }
 
+fn has_scheme(destination: &str) -> bool {
+    destination.split_once(':').is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character))
+    })
+}
+
 /// `open_markdown_link`, resolving a relative path against `base_directory`
 /// instead of the editor's note when one is given.
 fn open_markdown_link_from(
@@ -10809,13 +10848,7 @@ fn open_markdown_link_from(
     if destination.is_empty() {
         return;
     }
-    let has_scheme = destination.split_once(':').is_some_and(|(scheme, _)| {
-        !scheme.is_empty()
-            && scheme
-                .chars()
-                .all(|character| character.is_ascii_alphanumeric() || "+-.".contains(character))
-    });
-    if has_scheme {
+    if has_scheme(destination) {
         // Through the OS, a zed:// link would reach Zed itself, since Suzuri
         // registers suzuri:// instead. Both are Suzuri's own commands here.
         if destination.starts_with("zed://") || destination.starts_with("suzuri://") {
@@ -10864,6 +10897,7 @@ fn open_markdown_link_from(
     };
 
     let origin = editor.clone();
+    let missing = LinkDestination::Markdown(destination.to_string().into());
     let pdf_page_index = pdf_page::pdf_target(destination).map(|(_, page_index)| page_index);
     let path_style = project.read(cx).path_style(cx);
     let named_file = (!decoded.is_empty() && !path_style.is_absolute(Path::new(&decoded)))
@@ -10932,20 +10966,8 @@ fn open_markdown_link_from(
             if let Some(found) = found_by_name {
                 path = found;
             } else if !is_file {
-                if cx.update(|_, cx| reading::passes_over_missing(&origin, cx))? {
-                    return anyhow::Ok(());
-                }
                 workspace.update(cx, |workspace, cx| {
-                    workspace.show_toast(
-                        workspace::Toast::new(
-                            workspace::notifications::NotificationId::Named(
-                                "markdown-live-preview-link".into(),
-                            ),
-                            format!("No file at \u{201c}{}\u{201d}.", path.display()),
-                        )
-                        .autohide(),
-                        cx,
-                    );
+                    say_missing(workspace, &missing, cx);
                 });
                 return anyhow::Ok(());
             }
@@ -16422,6 +16444,7 @@ mod line_break;
 mod line_pictures;
 mod list_hang;
 mod math_rows;
+mod missing_links;
 mod note_files;
 mod note_menu;
 mod number_check;

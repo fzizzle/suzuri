@@ -769,7 +769,7 @@ async fn test_a_click_follows_a_link_and_a_key_leads_back(cx: &mut TestAppContex
     assert_eq!(file(&mut vault), "Note.md");
     assert!((y_of(&mut vault, "[**strong") - place).abs() < 1.5);
 
-    // Writing makes notes, reading does not.
+    // Nothing is made of a link that leads nowhere, and that is said.
     let y = y_of(&mut vault, "[[Nowhere]]") + 8.;
     let start = left(&mut vault);
     click(&mut vault, start + 30., y);
@@ -777,7 +777,7 @@ async fn test_a_click_follows_a_link_and_a_key_leads_back(cx: &mut TestAppContex
     let toast =
         workspace::notifications::NotificationId::Named("markdown-live-preview-wikilink".into());
     assert!(
-        !vault
+        vault
             .workspace
             .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
     );
