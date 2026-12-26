@@ -47,24 +47,16 @@ impl Desk<'_> {
         self.cx.read(|cx| note.read(cx).named_in.clone())
     }
 
-    /// The colour of each hairline. One that passes a line of text is drawn in two pieces, which
-    /// stand one above the other.
+    /// The colour of each hairline. Each has its own, and one that passes a line of text is drawn in
+    /// two pieces.
     fn line_colors(&mut self) -> Vec<Hsla> {
-        let mut colors = Vec::new();
-        let mut before = None;
-        for stroke in self.drawn() {
-            let Stroke::Line { points, color } = stroke else {
-                continue;
-            };
-            let (first, last) = (points[0], points[points.len() - 1]);
-            let goes_on = before.is_some_and(|(x, its_color): (f32, Hsla)| {
-                (x - first.x).abs() < 0.5 && its_color == color
-            });
-            if !goes_on {
-                colors.push(color);
-            }
-            before = Some((last.x, color));
-        }
+        let drawn = self.drawn().into_iter();
+        let pieces = drawn.filter_map(|stroke| match stroke {
+            Stroke::Line { color, .. } => Some(color),
+            _ => None,
+        });
+        let mut colors = pieces.collect::<Vec<_>>();
+        colors.dedup();
         colors
     }
 
