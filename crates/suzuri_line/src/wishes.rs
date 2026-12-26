@@ -20,6 +20,7 @@ use theme::ActiveTheme as _;
 use theme_settings::{
     ThemeSelection, ThemeSettings, adjust_buffer_font_size, reset_buffer_font_size,
 };
+use workspace::Workspace;
 
 use crate::words::{root_key, words_of};
 
@@ -854,6 +855,36 @@ pub fn action(deed: Deed, cx: &App) -> Option<Box<dyn Action>> {
     cx.build_action(name, None).ok()
 }
 
+/// Why a command that is known here would do nothing now, or would show what is covered.
+pub fn hindrance(
+    deed: Deed,
+    note: Option<&Entity<Editor>>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<&'static str> {
+    let Deed::Command(name) = deed else {
+        return None;
+    };
+    if name == "pane::SplitRight" {
+        // The second view of the note would have no cover.
+        let is_covered = note.is_some_and(|note| crate::line::here_covered(note, cx).is_some());
+        return is_covered.then_some("A part of this note is covered.");
+    }
+    let workspace = Workspace::for_window(window, cx)?;
+    let workspace = workspace.read(cx);
+    let pane = workspace.active_pane().read(cx);
+    match name {
+        "workspace::ActivateNextPane" | "pane::JoinAll" if workspace.panes().len() < 2 => {
+            Some("There is only one column.")
+        }
+        "pane::GoBack" if !pane.can_navigate_backward() => Some("There is nothing to go back to."),
+        "pane::GoForward" if !pane.can_navigate_forward() => {
+            Some("There is nothing to go forward to.")
+        }
+        _ => None,
+    }
+}
+
 /// Whether it makes sense here and now.
 pub fn is_possible(
     deed: Deed,
@@ -874,7 +905,14 @@ pub fn is_possible(
             Some(note) => {
                 window.is_action_available_in(action.as_ref(), &note.focus_handle(cx), cx)
             }
-            None => window.is_action_available(action.as_ref(), cx),
+            // The line is no part of the pane that knows the way back.
+            None => match Workspace::for_window(window, cx) {
+                Some(workspace) => {
+                    let pane = workspace.read(cx).active_pane().focus_handle(cx);
+                    window.is_action_available_in(action.as_ref(), &pane, cx)
+                }
+                None => window.is_action_available(action.as_ref(), cx),
+            },
         }),
         _ => true,
     }

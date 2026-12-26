@@ -4748,7 +4748,10 @@ impl Render for Pane {
                             if has_worktrees || !self.should_display_welcome_page {
                                 let message = self.render_empty.and_then(|render| {
                                     let workspace = self.workspace.upgrade()?;
-                                    render(workspace.read(cx), window, cx)
+                                    let workspace = workspace.read(cx);
+                                    // A pane at the side, such as that of the terminal, has no notes.
+                                    let has_notes = workspace.panes().contains(&cx.entity());
+                                    has_notes.then(|| render(workspace, window, cx))?
                                 });
                                 placeholder.children(message)
                             } else {

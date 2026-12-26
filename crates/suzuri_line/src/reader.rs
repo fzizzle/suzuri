@@ -138,12 +138,14 @@ pub fn follow(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     .detach();
 }
 
-/// The file that is looked at, a note or not, if it is in one of the folders.
+/// The file that is looked at, a note or not, if it is in one of the folders, or a note that was
+/// opened by itself.
 pub fn open_file(workspace: &Workspace, cx: &App) -> Option<Arc<Path>> {
     let place = workspace.active_item(cx)?.project_path(cx)?;
     let project = workspace.project().read(cx);
     let folder = project.worktree_for_id(place.worktree_id, cx)?.read(cx);
-    (folder.is_visible() && !folder.is_single_file()).then(|| folder.absolutize(&place.path).into())
+    let is_known = folder.is_visible() && !folder.is_single_file() || is_a_note_alone(folder);
+    is_known.then(|| folder.absolutize(&place.path).into())
 }
 
 /// Where the note is that an editor shows. None if it is no note of its own.
