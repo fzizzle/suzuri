@@ -1250,3 +1250,34 @@ async fn test_a_selection_is_even_over_the_steps(cx: &mut TestAppContext) {
         "the third formula is not selected: {from_middle:?}"
     );
 }
+
+/// Only the steps in view are looked at, wherever that is in a long derivation.
+#[gpui::test]
+async fn test_a_selection_is_even_in_the_middle_of_many_steps(cx: &mut TestAppContext) {
+    let steps = (1..=40).map(|step| {
+        format!(
+            "**Step {step}.** Take the moment\nof the load.\n\n\
+             $$\nM_{{{step}}} = {step} F L\n$$\n\n"
+        )
+    });
+    let note = format!(
+        "# Many steps\n\nA start.\n\n{}End\n",
+        steps.collect::<String>()
+    );
+    let mut vault = open(cx, &note, 1400.).await;
+    set(&mut vault, true);
+    active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+        editor.select_all(&Default::default(), window, cx);
+    });
+    for part in [0.3, 0.5, 0.52, 0.54, 0.8] {
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let row = f64::from(map.max_point().row().0) * part;
+            editor.set_scroll_position(gpui::point(0., row), window, cx);
+        });
+        frames(&mut vault);
+        let paths = vault.cx.update(|window, _| window.painted_path_bounds());
+        let wide = paths.iter().filter(|path| path.size.width.as_f32() > 12.);
+        assert_eq!(wide.count(), 1, "at {part}: {paths:?}");
+    }
+}
