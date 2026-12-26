@@ -773,3 +773,45 @@ async fn leaving_a_cell_draws_the_formula_just_written(cx: &mut TestAppContext) 
         );
     });
 }
+
+#[gpui::test]
+async fn clicking_a_table_closes_the_open_formula(cx: &mut TestAppContext) {
+    let source = "Top\n\n$$\n\\begin{aligned}\nx &= 1 \\\\\n  &= 2\n\\end{aligned}\n$$\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nEnd\n";
+    let mut vault = open(cx, source).await;
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .open_row = Some(true);
+            });
+        });
+    });
+    let card_is_open = |vault: &mut Vault| {
+        vault.editor.read_with(vault.cx, |editor, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .expect("a note")
+                .open_row
+                .is_open()
+        })
+    };
+    put_cursor(&mut vault, source.find("x &").expect("first row") + 1);
+    assert!(card_is_open(&mut vault));
+    click(&mut vault, "mdlp-cell-0-0");
+    let stayed_open = card_is_open(&mut vault);
+    vault.cx.dispatch_action(editor::actions::SelectAll);
+    type_text(&mut vault, "new");
+    vault.cx.dispatch_action(Newline);
+    draw(&mut vault);
+    assert_eq!(
+        super::deleting::saved(&mut vault).await,
+        source.replace("| 1 |", "| new |")
+    );
+    assert!(
+        !stayed_open,
+        "the table has the keys but the card stayed open"
+    );
+    assert!(!card_is_open(&mut vault));
+}
