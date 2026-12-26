@@ -69,14 +69,59 @@ fn go_on_with<A: Action>(
 }
 
 fn has_step(buffer: &MultiBuffer, is_back: bool, cx: &App) -> bool {
-    buffer.as_singleton().is_some_and(|buffer| {
-        let buffer = buffer.read(cx);
-        if is_back {
-            buffer.peek_undo_stack().is_some()
-        } else {
-            buffer.peek_redo_stack().is_some()
+    next_step(buffer, is_back, cx).is_some()
+}
+
+fn next_step(buffer: &MultiBuffer, is_back: bool, cx: &App) -> Option<text::TransactionId> {
+    let buffer = buffer.as_singleton()?.read(cx);
+    let entry = if is_back {
+        buffer.peek_undo_stack()
+    } else {
+        buffer.peek_redo_stack()
+    };
+    entry.map(|step| step.transaction_id())
+}
+
+/// A second writer can even add to the last step before it is closed.
+fn size(buffer: &MultiBuffer, step: text::TransactionId, cx: &App) -> Option<usize> {
+    Some(
+        buffer
+            .as_singleton()?
+            .read(cx)
+            .get_transaction(step)?
+            .edit_ids
+            .len(),
+    )
+}
+
+/// The buffer is shared. Only steps begun in this view belong to its cells.
+pub(super) fn remember(editor: &mut Editor, step: Option<text::TransactionId>, cx: &App) {
+    if let Some(step) = step
+        && let Some(size) = size(editor.buffer().read(cx), step, cx)
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        addon.own_steps.insert(step, size);
+    }
+}
+
+/// A change made directly in the buffer, without an editor transaction.
+pub(super) fn edit(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+    change: impl FnOnce(&mut MultiBuffer, &mut Context<MultiBuffer>),
+) {
+    let step = editor.buffer().update(cx, |buffer, cx| {
+        if let Some(last) = buffer.last_transaction_id(cx)
+            && let Some(addon) = editor.addon::<LivePreviewAddon>()
+            && addon.own_steps.get(&last).copied() != size(buffer, last, cx)
+        {
+            buffer.finalize_last_transaction(cx);
         }
-    })
+        buffer.start_transaction(cx);
+        change(buffer, cx);
+        buffer.end_transaction(cx)
+    });
+    remember(editor, step, cx);
 }
 
 /// Where a step of the note is to be seen.
@@ -100,8 +145,11 @@ fn step(
     let last = buffer.read(cx).last_transaction_id(cx);
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
     let active = addon.active_cell.as_ref()?;
+    let next = next_step(buffer.read(cx), is_back, cx)?;
     // What another view or program has written since the cell was opened stays.
-    if last != active.opened_after || !has_step(buffer.read(cx), is_back, cx) {
+    if last != active.opened_after
+        || addon.own_steps.get(&next).copied()? != size(buffer.read(cx), next, cx)?
+    {
         return None;
     }
     let cell = active.cell_range.start;

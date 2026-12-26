@@ -1642,3 +1642,94 @@ async fn cell_paste_stops_at_the_next_block_with_a_bar(cx: &mut TestAppContext) 
         assert_eq!(text(&mut vault), note);
     }
 }
+
+#[gpui::test]
+async fn cell_undo_does_not_take_an_outside_edit_after_tab(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    click(&mut vault, "mdlp-cell-0-0");
+    rewrite(&mut vault, "end", "other");
+    vault.cx.update(|_, cx| {
+        cx.bind_keys([
+            gpui::KeyBinding::new("tab", editor::actions::Tab, None),
+            gpui::KeyBinding::new("ctrl-z", Undo, None),
+        ])
+    });
+    vault.cx.simulate_keystrokes("tab");
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("2"));
+    vault.cx.simulate_keystrokes("ctrl-z");
+    draw(&mut vault);
+    assert_eq!(text(&mut vault), NOTE.replace("end", "other"));
+}
+
+#[gpui::test]
+async fn cell_redo_cannot_put_back_an_outside_edit(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    rewrite(&mut vault, "end", "other");
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| buffer.undo(cx));
+    });
+    draw(&mut vault);
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, editor::actions::Redo);
+    assert_eq!(text(&mut vault), NOTE);
+}
+
+#[gpui::test]
+async fn cell_undo_stops_at_a_reload(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    let other = NOTE.replace("end", "other");
+    vault.write("Note.md", &other).await;
+    draw(&mut vault);
+    assert_eq!(text(&mut vault), other);
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), other);
+}
+
+#[gpui::test]
+async fn cell_undo_cannot_take_a_letter_from_a_second_column(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    let pane = vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.split_and_clone(
+                workspace.active_pane().clone(),
+                workspace::SplitDirection::Right,
+                window,
+                cx,
+            )
+        })
+        .await
+        .expect("other column");
+    draw(&mut vault);
+    let other = super::reading_behaviour::active(&mut vault);
+    assert_ne!(other.entity_id(), vault.editor.entity_id());
+    type_text(&mut vault, "Q");
+    let edited = text(&mut vault);
+    assert_eq!(edited, format!("Q{NOTE}"));
+    pane.update_in(vault.cx, |pane, window, cx| {
+        pane.remove_item(other.entity_id(), true, true, window, cx);
+    });
+    draw(&mut vault);
+    click(&mut vault, "mdlp-cell-0-0");
+    assert_eq!(active_text(&mut vault).as_deref(), Some("1"));
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), edited);
+}
+
+#[gpui::test]
+async fn cell_undo_does_not_take_a_shared_step(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.set_group_interval(std::time::Duration::from_secs(5), cx)
+        });
+    });
+    type_text(&mut vault, "Z");
+    rewrite(&mut vault, "end", "other");
+    let edited = text(&mut vault);
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, Undo);
+    assert!(text(&mut vault).contains("other"), "{edited}");
+}

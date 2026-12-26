@@ -437,9 +437,22 @@ fn attach_live_preview(
                     recompute(editor, cx);
                 }
             }
+            EditorEvent::TransactionBegun { transaction_id } => {
+                if editor.buffer().read(cx).last_transaction_id(cx) == Some(*transaction_id) {
+                    cell_steps::remember(editor, Some(*transaction_id), cx);
+                }
+            }
             EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
             // A step back or on can put another row where the selected one was.
-            EditorEvent::Edited { .. } => {
+            EditorEvent::Edited { transaction_id } => {
+                // Consecutive letters can have been joined to the first step.
+                if editor
+                    .addon::<LivePreviewAddon>()
+                    .is_some_and(|addon| addon.own_steps.contains_key(transaction_id))
+                    && editor.buffer().read(cx).last_transaction_id(cx) == Some(*transaction_id)
+                {
+                    cell_steps::remember(editor, Some(*transaction_id), cx);
+                }
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
                     && (addon.selected_cells.take().is_some()
                         | addon.selected_table_unit.take().is_some())
@@ -1085,6 +1098,7 @@ fn attach_live_preview(
         table_cells: Vec::new(),
         body_cache: Default::default(),
         selected_image: None,
+        own_steps: HashMap::default(),
         active_cell: None,
         active_property: None,
         selected_table_unit: None,
@@ -1177,6 +1191,7 @@ struct LivePreviewAddon {
     /// The image widget currently selected (Obsidian-style click state),
     /// identified by its marker range.
     selected_image: Option<Range<Anchor>>,
+    own_steps: HashMap<text::TransactionId, usize>,
     /// The table cell currently being edited in place.
     active_cell: Option<ActiveTableCell>,
     /// The frontmatter property currently being edited in place through the
@@ -6238,7 +6253,7 @@ fn toggle_task_marker(
                 leave_formula_cursor(editor, cx);
                 let replacement = if currently_checked { "[ ]" } else { "[x]" };
                 // The one change that is made on a page, where the editor takes no others.
-                editor.buffer().clone().update(cx, |buffer, cx| {
+                cell_steps::edit(editor, cx, |buffer, cx| {
                     buffer.edit([(range, replacement)], None, cx)
                 });
             }
@@ -7400,7 +7415,7 @@ fn delete_adjacent_to_block(weak_editor: &WeakEntity<Editor>, forward: bool, cx:
         if !borders_decoration || deletions.is_empty() {
             return false;
         }
-        editor.buffer().update(cx, |multibuffer, cx| {
+        cell_steps::edit(editor, cx, |multibuffer, cx| {
             multibuffer.edit(
                 deletions.into_iter().map(|deletion| {
                     (
@@ -7461,7 +7476,7 @@ fn delete_adjacent_citation(weak_editor: &WeakEntity<Editor>, forward: bool, cx:
             return false;
         };
         let deletion = MultiBufferOffset(group.start)..MultiBufferOffset(group.end);
-        editor.buffer().update(cx, |multibuffer, cx| {
+        cell_steps::edit(editor, cx, |multibuffer, cx| {
             multibuffer.edit([(deletion, "")], None, cx);
         });
         true
@@ -7553,7 +7568,7 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
                 (start..range.end.to_offset(&snapshot), format!("{bar}  "))
             })
             .collect::<Vec<_>>();
-        editor.buffer().update(cx, |multibuffer, cx| {
+        cell_steps::edit(editor, cx, |multibuffer, cx| {
             multibuffer.edit(edits, None, cx);
         });
         cx.notify();
@@ -7772,9 +7787,10 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     let bar = bar_before_empty_cell(&snapshot, span.start, &replacement);
     replacement.insert_str(0, bar);
     let written = span.start + bar.len()..span.start + replacement.len();
-    active.source.write(&buffer, span, replacement, cx);
+    let step = active.source.write(&buffer, span, replacement, cx);
     let snapshot = buffer.read(cx).snapshot(cx);
     active.cell_range = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
+    cell_steps::remember(editor, step, cx);
     cx.notify();
 }
 
@@ -8388,7 +8404,7 @@ fn apply_table_structural_change(
         source.push_str(&format_row(&edge, row));
     }
 
-    editor.buffer().update(cx, |multibuffer, cx| {
+    cell_steps::edit(editor, cx, |multibuffer, cx| {
         multibuffer.edit([(table_offsets.start..table_offsets.end, source)], None, cx);
     });
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -10876,7 +10892,7 @@ fn resize_image_to_width(
         // Keep the widget selected across the rewrite.
         addon.selected_image = Some(range.clone());
     }
-    editor.buffer().update(cx, |multibuffer, cx| {
+    cell_steps::edit(editor, cx, |multibuffer, cx| {
         multibuffer.edit([(old_width, new_width)], None, cx);
     });
 }
@@ -11056,7 +11072,7 @@ fn move_image_to_row(
         // widget the reader just dropped.
         addon.last_resize_at = Some(std::time::Instant::now());
     }
-    editor.buffer().update(cx, |multibuffer, cx| {
+    cell_steps::edit(editor, cx, |multibuffer, cx| {
         multibuffer.edit(edits, None, cx);
     });
 
@@ -13018,7 +13034,7 @@ fn set_property_value(
                 return;
             };
             leave_formula_cursor(editor, cx);
-            editor.buffer().update(cx, |multibuffer, cx| {
+            cell_steps::edit(editor, cx, |multibuffer, cx| {
                 multibuffer.edit(
                     [(
                         MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
@@ -13329,7 +13345,8 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
         }
     };
-    active.source.write(&buffer, span, replacement, cx);
+    let step = active.source.write(&buffer, span, replacement, cx);
+    cell_steps::remember(editor, step, cx);
     cx.notify();
 }
 

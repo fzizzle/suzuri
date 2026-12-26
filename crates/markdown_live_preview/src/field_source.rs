@@ -51,13 +51,13 @@ impl FieldSource {
         span: Range<MultiBufferOffset>,
         replacement: String,
         cx: &mut Context<Editor>,
-    ) {
+    ) -> Option<text::TransactionId> {
         if replacement == self.text {
-            return;
+            return None;
         }
         if replacement == self.original {
             self.restore(buffer, cx);
-            return;
+            return None;
         }
         buffer.update(cx, |buffer, cx| {
             // Keep one undo step per visit. Never group across another view's edit.
@@ -65,7 +65,7 @@ impl FieldSource {
             buffer.finalize_last_transaction(cx);
             buffer.edit([(span, replacement.clone())], None, cx);
             if buffer.last_transaction_id(cx) == previous {
-                return;
+                return None;
             }
             if let Some(last) = previous
                 && self.transactions.last() == Some(&last)
@@ -79,7 +79,8 @@ impl FieldSource {
                 self.transactions.push(last);
             }
             self.text = replacement;
-        });
+            self.transactions.last().copied()
+        })
     }
 
     pub(super) fn restore(&mut self, buffer: &Entity<MultiBuffer>, cx: &mut Context<Editor>) {

@@ -193,10 +193,12 @@ fn write_cells(
             .buffer()
             .update(cx, |buffer, cx| buffer.edit(edits, None, cx));
     }
-    editor.buffer().clone().update(cx, |buffer, cx| {
-        buffer.end_transaction(cx);
+    let step = editor.buffer().update(cx, |buffer, cx| {
+        let step = buffer.end_transaction(cx);
         buffer.finalize_last_transaction(cx);
+        step
     });
+    crate::cell_steps::remember(editor, step, cx);
 
     refocus_main_editor(editor, window, cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
