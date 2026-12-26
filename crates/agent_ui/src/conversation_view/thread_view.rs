@@ -1486,8 +1486,9 @@ impl ThreadView {
             MessageEditorEvent::Send => self.send(window, cx),
             MessageEditorEvent::SendImmediately => self.interrupt_and_send(window, cx),
             MessageEditorEvent::Cancel => {
-                if !self.close_thread_search(window, cx) {
-                    self.cancel_generation(cx);
+                // SUZURI: with nothing to stop, Esc leaves the chat. See `AgentPanel::leave_chat`.
+                if !self.close_thread_search(window, cx) && !self.stop_what_runs(cx) {
+                    window.dispatch_action(Box::new(menu::Cancel), cx);
                 }
             }
             MessageEditorEvent::Focus => {
@@ -2817,6 +2818,21 @@ impl ThreadView {
             acp_error_code = acp_error_code,
             message = message,
         );
+    }
+
+    /// SUZURI: stops the answer that is being written, or takes away what went wrong with it.
+    /// False if there is neither.
+    fn stop_what_runs(&mut self, cx: &mut Context<Self>) -> bool {
+        let status = self.thread.read(cx).status();
+        let runs = status == ThreadStatus::Generating
+            || self.thread_error.is_some()
+            || self.thread_retry_status.is_some();
+        // An agent that does not say what it does is asked to stop too. It may never say, so that
+        // is no reason to stay.
+        if runs || status == ThreadStatus::Unconfirmed && self.has_messages(cx) {
+            self.cancel_generation(cx);
+        }
+        runs
     }
 
     pub fn cancel_generation(&mut self, cx: &mut Context<Self>) {
@@ -14295,8 +14311,9 @@ impl Render for ThreadView {
             .key_context("AcpThread")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &menu::Cancel, _, cx| {
-                if this.parent_session_id.is_none() {
-                    this.cancel_generation(cx);
+                // SUZURI: with nothing to stop, Esc leaves the chat.
+                if this.parent_session_id.is_some() || !this.stop_what_runs(cx) {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(

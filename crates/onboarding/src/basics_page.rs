@@ -3,15 +3,13 @@ use std::time::Duration;
 
 use client::{Client, TelemetrySettings, UserStore, zed_urls};
 use cloud_api_types::Plan;
-use collections::HashMap;
 use fs::Fs;
 use gpui::{Action, Animation, AnimationExt, App, Entity, IntoElement, TaskExt, pulsating_between};
+use project::agent_registry_store::add_registry_agent;
 use project::agent_server_store::AllAgentServersSettings;
 use project::project_settings::ProjectSettings;
 use project::{AgentRegistryStore, RegistryAgent};
-use settings::{
-    BaseKeymap, CustomAgentServerSettings, Settings, SettingsStore, update_settings_file,
-};
+use settings::{BaseKeymap, Settings, SettingsStore, update_settings_file};
 use theme::{Appearance, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeAppearanceMode, ThemeName, ThemeSelection, ThemeSettings};
 use ui::{
@@ -585,20 +583,7 @@ fn render_registry_agent_button(
         .disabled(installed)
         .on_click(move |_, window, cx| {
             telemetry::event!("Welcome Agent Install Clicked", agent = agent_id.as_str());
-            update_settings_file(fs.clone(), cx, {
-                let agent_id = agent_id.clone();
-                move |settings, _| {
-                    let agent_servers = settings.agent_servers.get_or_insert_default();
-                    agent_servers.entry(agent_id).or_insert_with(|| {
-                        CustomAgentServerSettings::Registry {
-                            env: Default::default(),
-                            default_mode: None,
-                            default_config_options: HashMap::default(),
-                            favorite_config_option_values: HashMap::default(),
-                        }
-                    });
-                }
-            });
+            drop(add_registry_agent(agent_id.clone(), fs.clone(), cx));
             window.dispatch_action(
                 Box::new(zed_actions::agent::SelectAgent {
                     agent: agent_id.clone(),

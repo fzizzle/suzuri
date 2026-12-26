@@ -315,9 +315,13 @@ impl AgentConnectionStore {
         cx: &mut Context<Self>,
     ) {
         let store = store.read(cx);
-        self.entries.retain(|key, _| match key {
+        self.entries.retain(|key, entry| match key {
             Agent::NativeAgent => true,
-            Agent::Custom { id } => store.external_agents.contains_key(id),
+            // SUZURI: one that is starting may only just be added.
+            Agent::Custom { id } => {
+                store.external_agents.contains_key(id)
+                    || matches!(entry.read(cx), AgentConnectionEntry::Connecting { .. })
+            }
             #[cfg(any(test, feature = "test-support"))]
             Agent::Stub => true,
         });
