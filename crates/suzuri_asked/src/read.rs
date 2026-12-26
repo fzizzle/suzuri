@@ -441,9 +441,15 @@ impl Reading {
         let (keys, hidden) = (keys_of(keys), keys_of(hidden));
         // The list may have a sign without the index or the brackets it has on the page.
         let is_begun_by = |key: &str| {
-            keys.iter()
-                .filter_map(|longer| longer.strip_prefix(key))
-                .any(|more| more.starts_with(['_', '^', '(']))
+            keys.iter().any(|longer| {
+                let Some(more) = longer.strip_prefix(key) else {
+                    return false;
+                };
+                if more.starts_with('(') {
+                    return self.meanings.told_as(longer) == key;
+                }
+                more.starts_with(['_', '^']) && !self.meanings.keys().any(|known| known == longer)
+            })
         };
         let from = covered.iter().map(|range| range.start).min();
         let sheet = from.map(|from| suzuri_study::SheetWords::new(&self.text, from));

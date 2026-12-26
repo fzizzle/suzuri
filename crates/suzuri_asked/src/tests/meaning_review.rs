@@ -229,3 +229,30 @@ fn a_quoted_formula_in_a_definition_keeps_the_case_of_its_letters() {
     );
     assert!(!answer(&note, "T", 1).contains("$a$"));
 }
+
+#[test]
+fn a_function_does_not_send_the_other_meaning_of_its_letter() {
+    let text = "$R(t)$ is the radius of the circle.\n\n$$A=R(t)$$";
+    let note = read(text, &["R  reaction at the wall"]);
+    let question = sent::question(&note, None, text.find("A=").unwrap(), &[]);
+    assert!(
+        !question.context.contains("reaction"),
+        "{}",
+        question.context
+    );
+}
+
+#[test]
+fn a_named_index_does_not_send_the_other_meaning_of_its_letter() {
+    let text = "$$A=R_1$$";
+    let note = read(
+        text,
+        &["R  reaction at the wall", "R_1  radius of the circle"],
+    );
+    let question = sent::question(&note, None, text.find("A=").unwrap(), &[]);
+    assert!(
+        !question.context.contains("reaction"),
+        "{}",
+        question.context
+    );
+}
