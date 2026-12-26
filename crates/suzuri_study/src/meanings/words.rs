@@ -1196,6 +1196,15 @@ pub(super) fn is_about_same(one: &str, other: &str) -> bool {
             .all(|word| many.iter().any(|other| labels::is_alike(word, other)))
 }
 
+/// Whether a name before a sign can be short for what the list says: "uniform load" for "load on
+/// each metre". It is not where it tells of what it is, or which one of several.
+pub(super) fn is_short_for(name: &str, means: &str) -> bool {
+    let (words, listed) = (head(name), head(means));
+    let has_object = name.split_whitespace().count() > words.len();
+    let is_another = |word: &String| labels::tells_which(word) && !listed.contains(word);
+    !has_object && !words.iter().any(is_another) && is_about_same(name, means)
+}
+
 /// Whether two sentences tell different things of a sign.
 pub(super) fn differ(one: &Said, other: &Said) -> bool {
     if one.is_label || other.is_label {

@@ -13,7 +13,7 @@ const QUANTITIES: &[&[&str]] = &[
     &["radius", "rayon"],
     &["diameter", "diamètre"],
     &["thickness", "épaisseur"],
-    &["distance"],
+    &["distance", "gap"],
     &["area", "section", "cross-section", "aire", "surface"],
     &["volume"],
     &["speed", "velocity", "vitesse"],
@@ -141,6 +141,41 @@ const AFTER: &[&str] = &[
     "d'young",
     "d’young",
 ];
+
+/// Whether the word tells one of several quantities of a kind from the others: the inner radius is
+/// not just any radius.
+pub(super) fn tells_which(word: &str) -> bool {
+    const WHICH: &[&str] = &[
+        "inner",
+        "outer",
+        "internal",
+        "external",
+        "total",
+        "mean",
+        "average",
+        "maximum",
+        "minimum",
+        "initial",
+        "final",
+        "critical",
+        "relative",
+        "intérieur",
+        "intérieure",
+        "extérieur",
+        "extérieure",
+        "interne",
+        "externe",
+        "totale",
+        "moyen",
+        "moyenne",
+        "maximal",
+        "maximale",
+        "initiale",
+        "finale",
+        "critique",
+    ];
+    WHICH.contains(&word)
+}
 
 /// Whether one word can stand for the other.
 pub(super) fn is_alike(one: &str, other: &str) -> bool {

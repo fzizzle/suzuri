@@ -17,8 +17,8 @@ use crate::{
     read::{Formula, Name},
 };
 use words::{
-    Drawn, FORMULA, Paragraph, Said, TO_FIND, differ, is_about_same, is_collection, meaning,
-    names_quantity, split,
+    Drawn, FORMULA, Paragraph, Said, TO_FIND, differ, is_about_same, is_collection, is_short_for,
+    meaning, names_quantity, split,
 };
 
 /// All that a note says about its signs.
@@ -157,18 +157,9 @@ impl Meanings {
         if is_told(key) {
             return key;
         }
-        if let Some((letter, mut arguments)) = signs::function(key) {
-            // What is made from a whole function is something else.
-            let is_function = |argument: &str| {
-                let starts = [format!("{argument}("), format!("{argument}'")];
-                let dotted =
-                    [r"\dot", r"\ddot"].map(|dot| signs::key(&format!("{dot} {argument}")));
-                self.keys.iter().any(|key| {
-                    dotted.contains(key) || starts.iter().any(|start| key.starts_with(start))
-                })
-            };
-            let is_same = is_told(letter) && !arguments.any(is_function);
-            return if is_same { letter } else { key };
+        if signs::function(key).is_some() {
+            let letter = self.letter_of(key).filter(|letter| is_told(letter));
+            return letter.unwrap_or(key);
         }
         let mut functions = self.keys().map(String::as_str).filter(|other| {
             signs::function(other).is_some_and(|(letter, mut arguments)| {
@@ -179,6 +170,19 @@ impl Meanings {
             Some(function) if functions.all(|other| other == function) => function,
             _ => key,
         }
+    }
+
+    /// The letter of a function. What is made from a whole function is something else.
+    fn letter_of<'a>(&self, key: &'a str) -> Option<&'a str> {
+        let (letter, mut arguments) = signs::function(key)?;
+        let is_function = |argument: &str| {
+            let starts = [format!("{argument}("), format!("{argument}'")];
+            let dotted = [r"\dot", r"\ddot"].map(|dot| signs::key(&format!("{dot} {argument}")));
+            self.keys.iter().any(|key| {
+                dotted.contains(key) || starts.iter().any(|start| key.starts_with(start))
+            })
+        };
+        (!arguments.any(is_function)).then_some(letter)
     }
 
     /// Whether a sentence that ends behind `from` tells what the sign is.
@@ -203,8 +207,14 @@ impl Meanings {
         if self.units_and_constants.contains(&at) {
             return Meaning::Unsaid;
         }
-        let listed = self.named.get(key).into_iter().flatten();
+        // The note can tell `M(x)` where the list has `M`.
+        let listed = self
+            .named
+            .get(key)
+            .or_else(|| self.named.get(self.letter_of(key)?));
         let listed = listed
+            .into_iter()
+            .flatten()
             .filter(|(entry, _)| visible(*entry))
             .collect::<Vec<_>>();
         let (meaning, words) = match (self.nearest(key, at, end), listed.as_slice()) {
@@ -223,17 +233,15 @@ impl Meanings {
                     };
                     is_same_meaning(words.trim_end_matches('.'), &said.words)
                 };
-                if said.from > at && listed.iter().any(|(_, words)| !agrees(words)) {
+                // The same quantity can be measured on two different objects.
+                // Keep the words here unless the list actually says the same,
+                // or says more than a short name like "uniform load".
+                let is_it = |means: &str| {
+                    agrees(means) || said.is_label && is_short_for(&said.words, means)
+                };
+                if said.from > at && listed.iter().any(|(_, words)| !is_it(words)) {
                     return Meaning::Unsaid;
                 }
-                // The same quantity can be measured on two different objects.
-                // Keep the words here unless the list actually says the same.
-                let is_it = |means: &str| {
-                    agrees(means)
-                        || said.is_label
-                            && !said.words.contains(' ')
-                            && is_about_same(means, &said.words)
-                };
                 let mut fitting = listed.iter().filter(|(_, means)| is_it(means));
                 match (fitting.next(), fitting.next()) {
                     (Some((entry, means)), None) => (Meaning::Listed(*entry), means),
@@ -595,7 +603,12 @@ pub fn is_same_meaning(one: &str, other: &str) -> bool {
             .map(signs::key)
             .collect::<Vec<_>>()
     };
-    meaning(one) == meaning(other) && formulas(one) == formulas(other)
+    // The formulas may have other spaces in them.
+    let plain = |words: &str| {
+        let words = meaning(words);
+        words.split('$').step_by(2).collect::<Vec<_>>().join("$")
+    };
+    plain(one) == plain(other) && formulas(one) == formulas(other)
 }
 
 impl Said {

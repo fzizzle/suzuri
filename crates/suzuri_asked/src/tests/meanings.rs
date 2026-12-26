@@ -562,3 +562,92 @@ fn a_number_from_before_does_not_go_with_a_new_meaning() {
         assert_eq!(told.last().map(String::as_str), Some(means), "{text}");
     }
 }
+
+/// What Space shows at each place of a letter that the question knows too.
+fn told_by_space(reading: &Reading, sign: &str) -> Vec<String> {
+    let rows = reading.study.formulas.iter().flat_map(|it| &it.rows);
+    let marks = rows.flat_map(|row| &row.marks).collect::<Vec<_>>();
+    let signs = reading.rows.iter().flat_map(|row| &row.signs);
+    let signs = signs.filter(|other| other.key == key(sign));
+    let means = signs.map(|sign| {
+        let mark = marks
+            .iter()
+            .find(|mark| mark.range.start == sign.range.start && mark.entry.is_some());
+        let entry = mark.and_then(|mark| mark.entry);
+        entry.map_or(String::new(), |entry| {
+            reading.study.names[entry].means.clone()
+        })
+    });
+    means.collect()
+}
+
+#[test]
+fn a_line_of_the_list_counts_where_the_note_names_the_same_quantity() {
+    let text = "# A shelf\n\n## Statement\n\n\
+                A shelf of length $a = 2.00\\ \\text{m}$ carries a uniform load \
+                $p = 5.00\\ \\text{N/m}$. A cord pulls with a constant force $T$ a distance $h$ \
+                above it.\n\n1. Find the bending moment $M(x)$.\n\n\
+                > [!info] Assumptions\n> 1. **Even load.** The same $p$ on every part.\n\n\
+                ## 1. Forces\n\n$$S = \\frac{pa}{2} + T h$$\n\nCut it at $x$:\n\n\
+                $$M(x) = S\\,x - \\frac{p\\,x^2}{2}$$\n\n$$B = B_0 + M(x)$$\n\n\
+                where $B_0$ is the moment at $x = 0$.";
+    let reading = read(
+        text,
+        &[
+            "p    load on each metre of shelf",
+            "T    pull of the cord",
+            "h    gap between the cord and the shelf",
+            "M    bending moment",
+            "B_0  moment at $x=0$",
+        ],
+    );
+    for (sign, means, count) in [
+        ("p", "load on each metre of shelf", 4),
+        ("T", "pull of the cord", 2),
+        ("h", "gap between the cord and the shelf", 2),
+        ("M(x)", "bending moment", 3),
+        ("B_0", "moment at $x=0$", 2),
+    ] {
+        let wanted = vec![means.to_string(); count];
+        assert_eq!(told_of(&reading, sign), wanted, "{sign}");
+        assert_eq!(told_by_space(&reading, sign), wanted, "{sign} by Space");
+    }
+}
+
+#[test]
+fn a_line_of_the_list_counts_before_the_note_names_the_same_quantity() {
+    let text = "Water leaves the hose at $v=15$ m/s.\n\n\
+                1. The jet keeps a uniform speed $v = 15$ m/s.\n\n$$Q = v A$$";
+    let reading = read(text, &["v  uniform speed of the jet"]);
+    let wanted = vec!["uniform speed of the jet".to_string(); 3];
+    assert_eq!(told_of(&reading, "v"), wanted);
+    assert_eq!(told_by_space(&reading, "v"), wanted);
+}
+
+#[test]
+fn a_line_of_the_list_does_not_count_for_another_of_the_same_kind() {
+    for (text, line) in [
+        (
+            "A tube of inner radius $a$ turns.\n\n$$A = \\pi a^2$$",
+            "a  radius of the wire",
+        ),
+        (
+            "The final speed $a$ is small.\n\n$$A = \\pi a^2$$",
+            "a  initial speed of the ball",
+        ),
+        (
+            "The shear stress $a$ is small.\n\n$$A = \\pi a^2$$",
+            "a  normal stress in the bar",
+        ),
+        (
+            "The length of the rail $a$ changes.\n\n$$A = \\pi a^2$$",
+            "a  length of the cord",
+        ),
+    ] {
+        let reading = read(text, &[line]);
+        let told = told_of(&reading, "a");
+        let means = line.trim_start_matches("a  ");
+        assert!(told.iter().all(|told| told != means), "{told:?} in {text}");
+        assert_eq!(told_by_space(&reading, "a"), ["", ""], "{text}");
+    }
+}
