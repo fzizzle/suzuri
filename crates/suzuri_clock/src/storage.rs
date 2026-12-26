@@ -32,6 +32,8 @@ pub(crate) struct ExamUnderWay {
     /// How many of the answers have been on the page, or one more where questions came between
     /// them. Nothing while the questions are asked.
     pub answers: i64,
+    /// What was on the page with its answer. Empty while the answer is held back.
+    pub shown: Option<String>,
 }
 
 /// When it began, its length, the question and the answers, as the columns are.
@@ -73,6 +75,7 @@ impl Domain for ExamsDb {
             ALTER TABLE suzuri_exam_under_way ADD COLUMN heading TEXT;
             ALTER TABLE suzuri_exam_under_way ADD COLUMN row INTEGER;
         ),
+        sql!(ALTER TABLE suzuri_exam_under_way ADD COLUMN shown TEXT;),
     ];
 
     fn migrations(
@@ -85,7 +88,7 @@ impl Domain for ExamsDb {
         )?()?;
         if first.as_deref() == Some("answers") {
             const STEPS: &[&str] = ExamsDb::MIGRATIONS;
-            const ANSWERS_FIRST: &[&str] = &[STEPS[0], STEPS[2], STEPS[3], STEPS[1]];
+            const ANSWERS_FIRST: &[&str] = &[STEPS[0], STEPS[2], STEPS[3], STEPS[1], STEPS[4]];
             Ok(ANSWERS_FIRST)
         } else {
             Ok(Self::MIGRATIONS)
@@ -104,8 +107,8 @@ impl ExamsDb {
 
     pub(crate) fn under_way(&self, abs_path: String) -> Result<Option<ExamUnderWay>> {
         let row = self.under_way_row(abs_path)?;
-        Ok(
-            row.map(|(id, (started_at, seconds, question, answers), asked)| {
+        Ok(row.map(
+            |(id, (started_at, seconds, question, answers), asked, shown)| {
                 let (line, before, heading, row) = asked;
                 let asked = line.zip(before).zip(heading.zip(row)).map(
                     |((line, before), (heading, row))| LineMark {
@@ -122,9 +125,10 @@ impl ExamsDb {
                     question,
                     asked,
                     answers,
+                    shown,
                 }
-            }),
-        )
+            },
+        ))
     }
 
     pub(crate) async fn save_under_way(
@@ -144,9 +148,11 @@ impl ExamsDb {
             None => (None, None, None, None),
         };
         if starting {
-            self.write_under_way(abs_path, exam.id, course, asked).await
+            self.write_under_way(abs_path, exam.id, course, asked, exam.shown)
+                .await
         } else {
-            self.keep_place(course, asked, abs_path, exam.id).await
+            self.keep_place(course, asked, exam.shown, abs_path, exam.id)
+                .await
         }
     }
 
@@ -219,26 +225,26 @@ impl ExamsDb {
     }
 
     query! {
-        fn under_way_row(abs_path: String) -> Result<Option<(Option<Uuid>, Course, Asked)>> {
-            SELECT exam_id, started_at, seconds, question, answers, line, previous_line, heading, row
+        fn under_way_row(abs_path: String) -> Result<Option<(Option<Uuid>, Course, Asked, Option<String>)>> {
+            SELECT exam_id, started_at, seconds, question, answers, line, previous_line, heading, row, shown
             FROM suzuri_exam_under_way
             WHERE abs_path = ?
         }
     }
 
     query! {
-        async fn write_under_way(abs_path: String, id: Option<Uuid>, course: Course, asked: Asked) -> Result<()> {
+        async fn write_under_way(abs_path: String, id: Option<Uuid>, course: Course, asked: Asked, shown: Option<String>) -> Result<()> {
             INSERT OR REPLACE INTO suzuri_exam_under_way(
-                abs_path, exam_id, started_at, seconds, question, answers, line, previous_line, heading, row
+                abs_path, exam_id, started_at, seconds, question, answers, line, previous_line, heading, row, shown
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         }
     }
 
     query! {
-        async fn keep_place(course: Course, asked: Asked, abs_path: String, id: Option<Uuid>) -> Result<()> {
+        async fn keep_place(course: Course, asked: Asked, shown: Option<String>, abs_path: String, id: Option<Uuid>) -> Result<()> {
             UPDATE suzuri_exam_under_way SET started_at = ?, seconds = ?, question = ?, answers = ?,
-                line = ?, previous_line = ?, heading = ?, row = ? WHERE abs_path = ? AND exam_id IS ?
+                line = ?, previous_line = ?, heading = ?, row = ?, shown = ? WHERE abs_path = ? AND exam_id IS ?
         }
     }
 

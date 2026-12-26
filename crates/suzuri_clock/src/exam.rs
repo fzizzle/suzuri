@@ -871,7 +871,10 @@ fn save_exam(editor: &Editor, starting: bool, cx: &App) {
         return;
     };
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let row = exam.question().map(|it| row_named_at(it, &snapshot));
+    let row = exam
+        .question()
+        .filter(|_| !exam.is_lost)
+        .map(|it| row_named_at(it, &snapshot));
     let answers = match exam.stage {
         Stage::Running | Stage::Over => 0,
         Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
@@ -885,6 +888,13 @@ fn save_exam(editor: &Editor, starting: bool, cx: &App) {
         question: exam.current as i64,
         asked: row.and_then(|row| LineMark::at(&snapshot.text(), row)),
         answers,
+        shown: exam.shows_answer().then(|| {
+            if exam.has_answer_on_page() {
+                exam.asked.get(exam.current).cloned().unwrap_or_default()
+            } else {
+                String::new()
+            }
+        }),
     };
     db::write_and_log(cx, move || async move {
         database.save_under_way(path, under_way, starting).await
@@ -1044,8 +1054,16 @@ fn resume(
             })
             .collect();
         // Where another question stands now, nobody has asked for its answer yet.
-        let is_new = found == Some(None) || !reached.compared.contains(&reached.current);
-        reached.is_held_back = is_new;
+        // A numbered heading can stay the same while its question changes.
+        // Saving this place must not count as having seen the replacement.
+        let changed = under_way.shown.as_ref().is_some_and(|shown| {
+            shown.is_empty() || words_asked(&text, &questions).get(reached.current) != Some(shown)
+        });
+        reached.is_held_back =
+            changed || found == Some(None) || !reached.compared.contains(&reached.current);
+        if reached.is_held_back {
+            reached.compared.remove(&reached.current);
+        }
         // What was marked in this exam. What is kept from another is about answers to come.
         reached.differed = kept
             .iter()

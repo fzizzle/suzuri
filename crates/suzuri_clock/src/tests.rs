@@ -2289,3 +2289,37 @@ fn a_new_request_after_an_answer_is_still_asked() {
         );
     }
 }
+
+#[gpui::test]
+async fn a_second_restart_keeps_an_unseen_answer_covered(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    assert!(page(&note, cx).contains("namely"));
+    let file_system = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    desk.close(note, cx);
+    let path = Path::new(path!("/notes/note.md")).to_path_buf();
+    file_system
+        .atomic_write(
+            path,
+            HEADINGS
+                .replace("## Question 1", "## Question 8")
+                .replace("State the equation", "Explain the law"),
+        )
+        .await
+        .expect("change the question");
+    for restart in 1..=2 {
+        let note = desk.open("note.md", cx).await;
+        let shown = page(&note, cx);
+        assert!(
+            takes_exam(&note, cx) && !shown.contains("namely"),
+            "restart {restart}: {shown}"
+        );
+        desk.close(note, cx);
+    }
+}
