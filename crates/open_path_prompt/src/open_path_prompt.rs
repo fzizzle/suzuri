@@ -1585,17 +1585,17 @@ mod tests {
     #[test]
     fn test_what_has_no_beginning_is_in_the_folder_of_the_line() {
         let unix = PathStyle::Unix;
-        let notes = Path::new("/home/me/notes");
+        let notes = Path::new("/disk/me/notes");
         for (typed, folder) in [
-            ("", "/home/me/notes/"),
-            ("Lectures/", "/home/me/notes/Lectures/"),
-            ("what?/", "/home/me/notes/what?/"),
-            ("~me/", "/home/me/notes/~me/"),
+            ("", "/disk/me/notes/"),
+            ("Lectures/", "/disk/me/notes/Lectures/"),
+            ("what?/", "/disk/me/notes/what?/"),
+            ("~me/", "/disk/me/notes/~me/"),
             ("~/", "~/"),
             ("~/Desktop/", "~/Desktop/"),
             ("/elsewhere/", "/elsewhere/"),
             // Only a name on this computer.
-            (r"C:\notes/", r"/home/me/notes/C:\notes/"),
+            (r"C:\notes/", r"/disk/me/notes/C:\notes/"),
         ] {
             assert_eq!(resolve_relative_path(typed, notes, unix), folder, "{typed}");
         }
