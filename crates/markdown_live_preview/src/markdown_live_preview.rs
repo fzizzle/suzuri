@@ -449,8 +449,6 @@ fn attach_live_preview(
                 open_row::refresh(editor, cx);
                 if still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
-                } else {
-                    spaces::mark(editor, cx);
                 }
             }
             // The row is drawn as it is written at once, and not only when the note was read again.
@@ -2529,7 +2527,6 @@ const TAG: usize = 9;
 const CITATION_UNKNOWN: usize = 10;
 const CODE: usize = 11;
 /// 12 and 13 are [`reading::page::DONE`] and [`reading::book::REASON`].
-const SPACE: usize = 14;
 const HEADING_STYLE_BASE: usize = 100;
 const QUOTE_PARAGRAPH_GAP: usize = 199;
 
@@ -3011,7 +3008,6 @@ struct DesiredBlock<'a> {
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     before_edit::put_widgets_back(editor, cx);
     open_row::refresh(editor, cx);
-    spaces::mark(editor, cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
