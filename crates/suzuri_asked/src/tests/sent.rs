@@ -587,3 +587,11 @@ fn a_question_in_own_words_is_sent_as_one() {
     assert!(sent("why is it zero").ends_with("\nThe question: why is it zero?"));
     assert!(sent("u_2").ends_with("\nThe sign: $u_2$"));
 }
+
+#[test]
+fn a_question_in_own_words_has_just_one_question_mark() {
+    let reading = Reading::new(BAR.into(), None);
+    let at = BAR.find("k u_2 - k u_1").unwrap();
+    let sent = |typed: &str| message(&question(&reading, Some(typed.into()), at, &[]));
+    assert!(sent("why is it zero?").ends_with("\nThe question: why is it zero?"));
+}

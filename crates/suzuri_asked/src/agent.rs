@@ -127,7 +127,7 @@ pub(crate) fn message(question: &AgentQuestion) -> String {
     } = question;
     let sign = match about {
         About::Sign { tex } if crate::signs::is_question(tex) => {
-            format!("\nThe question: {tex}?")
+            format!("\nThe question: {}?", tex.trim_end_matches('?'))
         }
         About::Sign { tex } => format!("\nThe sign: ${tex}$"),
         About::Row => String::new(),
