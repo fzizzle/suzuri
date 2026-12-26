@@ -751,3 +751,22 @@ fn masking_keeps_spacing_around_the_answer() {
         );
     }
 }
+
+#[test]
+fn masking_keeps_boxes_closed_and_hides_a_repeated_answer() {
+    for (written, expected) in [
+        (
+            r"S=5,\ D=5\cdot77=\boxed{385}\,\mathrm{mm}",
+            r"S=5,\ D=5\cdot77=\boxed{?}\,\mathrm{mm}",
+        ),
+        (r"D=385\,\mathrm{mm}=385,\ S=5", r"D=?\,\mathrm{mm}=?,\ S=5"),
+    ] {
+        let note =
+            format!("## Question\n\nShow that ${written}$.\n\n### Step 1: Work\n\n$$\nD=385\n$$");
+        assert_eq!(
+            exercises(&note)[0].steps[0].ask,
+            format!("Show that ${expected}$."),
+            "{written}"
+        );
+    }
+}

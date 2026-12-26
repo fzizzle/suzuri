@@ -114,8 +114,8 @@ pub(crate) struct Statement {
     /// anything has one side.
     pub sides: Vec<String>,
     pub is_boxed: bool,
-    /// The first relation and the end of its right side in the original formula.
-    pub relation: Option<Range<usize>>,
+    /// The relations and the end of the last side in the original formula.
+    pub relations: Vec<Range<usize>>,
     pub end: usize,
 }
 
@@ -139,7 +139,7 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
         about: String::new(),
         sides: vec![String::new()],
         starts: 0,
-        relation: None,
+        relations: Vec::new(),
         end: 0,
         follows_comma: false,
         is_cut: false,
@@ -262,7 +262,7 @@ struct Reader<'a> {
     sides: Vec<String>,
     /// Where the statement at hand begins in `latex`.
     starts: usize,
-    relation: Option<Range<usize>>,
+    relations: Vec<Range<usize>>,
     end: usize,
     follows_comma: bool,
     /// The rest of it says when it holds.
@@ -273,7 +273,7 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn relate(&mut self, relation: Range<usize>) {
-        self.relation.get_or_insert(relation);
+        self.relations.push(relation);
         self.sides.push(String::new());
     }
 
@@ -302,7 +302,7 @@ impl Reader<'_> {
 
     fn end(&mut self, at: usize, by_comma: bool) {
         let sides = std::mem::replace(&mut self.sides, vec![String::new()]);
-        let relation = self.relation.take();
+        let relations = std::mem::take(&mut self.relations);
         let written = self.latex.get(self.starts..at).unwrap_or_default();
         self.starts = at;
         let is_cut = std::mem::take(&mut self.is_cut);
@@ -338,7 +338,7 @@ impl Reader<'_> {
         self.found.push(Statement {
             sides,
             is_boxed: is_boxed(written),
-            relation,
+            relations,
             end: self.end,
         });
     }

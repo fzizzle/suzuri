@@ -239,15 +239,14 @@ pub(crate) fn formula_tells(latex: &str, results: &[Found]) -> bool {
         .any(|statement| matching(statement, results).is_some())
 }
 
-fn matching<'a>(statement: &Statement, results: &'a [Found]) -> Option<&'a Found> {
+/// The first relation followed by an answer, e.g. the second in D = 5 * 77 = 385.
+fn matching(statement: &Statement, results: &[Found]) -> Option<usize> {
     let (left, values) = statement.sides.split_first()?;
     let left = Left::new(left);
-    results.iter().find(|result| {
-        left.is(&result.left)
-            && values.iter().any(|value| {
-                is_same_value(value, &result.value)
-                    || is_same_value(nominal(value), nominal(&result.value))
-            })
+    values.iter().position(|value| {
+        results.iter().any(|result| {
+            left.is(&result.left) && is_same_value(nominal(value), nominal(&result.value))
+        })
     })
 }
 
@@ -292,41 +291,45 @@ pub(crate) fn hide_formula(latex: &mut String, results: &[Found], question: bool
     let mut changed = false;
     let mut plain = None;
     for statement in statements(latex).iter().rev() {
-        let Some(result) = matching(statement, results) else {
-            continue;
-        };
-        let Some(relation) = &statement.relation else {
+        let Some(first) = matching(statement, results) else {
             continue;
         };
         let source = plain.get_or_insert_with(|| unboxed(latex));
-        let Some(right) = source.get(relation.end..statement.end) else {
-            continue;
-        };
-        let mut value = trimmed(right);
-        // A unit and tolerance belong to the question. Only split at a unit
-        // when what precedes it is itself the result.
-        for (at, _) in right.match_indices(['\\', '±']) {
-            let suffix = &right[at..];
-            if [r"\text", r"\mathrm", r"\pm", "±"]
-                .iter()
-                .any(|mark| suffix.starts_with(mark))
-                && is_same_value(&right[..at], nominal(&result.value))
-            {
-                value = trimmed(&right[..at]);
-                break;
-            }
-        }
-        if question || statement.is_boxed {
-            // The value can have a spacing command on either side.
-            let start = relation.end + right.find(value).unwrap_or_default();
-            latex.replace_range(start..start + value.len(), "?");
-        } else {
-            let from = source[..relation.start].trim_end().len();
+        if !question && !statement.is_boxed {
+            let from = source[..statement.relations[0].start].trim_end().len();
             latex.replace_range(from..statement.end, "");
+        } else {
+            // A chain can repeat the answer in another unit. Blank each value
+            // separately so its box and unit are left in place.
+            let mut end = statement.end;
+            for relation in statement.relations[first..].iter().rev() {
+                if let Some(right) = source.get(relation.end..end) {
+                    let value = without_unit(right);
+                    let start = relation.end + right.find(value).unwrap_or_default();
+                    latex.replace_range(start..start + value.len(), "?");
+                }
+                end = relation.start;
+            }
         }
         changed = true;
     }
     changed
+}
+
+/// Leave the unit and tolerance alone when the part before them is the value.
+fn without_unit(right: &str) -> &str {
+    let value = trimmed(right);
+    for (at, _) in value.match_indices(['\\', '±']) {
+        let suffix = &value[at..];
+        if [r"\text", r"\mathrm", r"\pm", "±"]
+            .iter()
+            .any(|mark| suffix.starts_with(mark))
+            && is_same_value(&value[..at], nominal(value))
+        {
+            return trimmed(&value[..at]);
+        }
+    }
+    value
 }
 
 pub(crate) fn inline_formulas(markdown: &str) -> Vec<(Range<usize>, String)> {
