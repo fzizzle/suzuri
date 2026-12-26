@@ -998,6 +998,7 @@ mod tests {
                 Open note:
 
                 4| # Beam
+                6| [Embedded item]
                 8| It bends as in Method, tried in the lab.
                 The figure on line 6:
                 #60x30
@@ -1177,5 +1178,41 @@ mod tests {
         .await;
         let source = vault.gather().await;
         assert!(source.figures.is_empty(), "{source:?}");
+    }
+
+    #[gpui::test]
+    async fn private_voice_a_covered_picture_keeps_its_line(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", b"Beam\n\n![[plot.png]]"),
+                ("plot.png", &png(5, 5)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let (mut context, opening) = TalkContext::open(vault.gather().await, None);
+        assert!(
+            opening
+                .message
+                .parts
+                .iter()
+                .any(|part| matches!(part, MessagePart::Picture(_)))
+        );
+        let mut view = vault.view();
+        view.situation.covered_from = Some(2);
+        let question = Question {
+            text: "Why?".into(),
+            typed: false,
+            replaces: false,
+            heard: None,
+        };
+        let sent = context.question(&view.text, &view.situation, &question);
+        assert!(
+            sent.parts.iter().any(
+                |part| matches!(part,MessagePart::Text(text) if text.contains("Covered: line 3."))
+            ),
+            "{sent:?}"
+        );
     }
 }

@@ -60,7 +60,7 @@ pub fn changes(text: &str, formulas: &[super::Formula], covered: &[Range<usize>]
 
 /// Omit the same material in a talk, without moving any of the line numbers.
 pub fn talk_changes(text: &str) -> Vec<Change> {
-    changes_for_talk(text, Links::Caption)
+    changes_for_talk(text, Links::Talk)
 }
 
 /// For local file lookup only. A comment or code block must not introduce
@@ -120,6 +120,7 @@ pub fn fragment(text: &str) -> String {
 enum Links {
     Keep,
     Caption,
+    Talk,
     Omit,
 }
 
@@ -242,10 +243,14 @@ fn omissions(
                     let overlaps = covered
                         .iter()
                         .any(|range| range.start < at + length && range.end > at);
-                    let words = if links == Links::Caption && !overlaps {
-                        fragment(&caption).trim().to_string()
-                    } else {
-                        String::new()
+                    // A picture still goes with a talk. Without a mark on
+                    // its line, a cover over just that picture has no address.
+                    let words = match links {
+                        Links::Talk if character == '!' => "[Embedded item]".to_string(),
+                        Links::Caption | Links::Talk if !overlaps => {
+                            fragment(&caption).trim().to_string()
+                        }
+                        _ => String::new(),
                     };
                     (length, words)
                 }
