@@ -29,7 +29,6 @@ pub(crate) struct Kept {
     pub name: String,
     /// Where the note refers to it.
     pub at: usize,
-    pub definition: usize,
     pub tex: Option<String>,
     pub words: String,
 }
@@ -180,7 +179,7 @@ pub(crate) fn kept(note: &str) -> Vec<Kept> {
         match after.strip_prefix(':').filter(|_| begins_line) {
             Some(answer) => {
                 let answer = answer.lines().next().unwrap_or("").trim();
-                answers.push((name, answer, at));
+                answers.push((name, answer));
             }
             None => references.push((name, at)),
         }
@@ -188,7 +187,7 @@ pub(crate) fn kept(note: &str) -> Vec<Kept> {
     references
         .into_iter()
         .filter_map(|(name, at)| {
-            let (_, answer, definition) = answers.iter().find(|(answer, ..)| *answer == name)?;
+            let (_, answer) = answers.iter().find(|(answer, _)| *answer == name)?;
             let sign = answer
                 .strip_prefix('$')
                 .and_then(|rest| rest.split_once('$'));
@@ -199,7 +198,6 @@ pub(crate) fn kept(note: &str) -> Vec<Kept> {
             Some(Kept {
                 name: name.to_string(),
                 at,
-                definition: *definition,
                 tex,
                 words: words.to_string(),
             })

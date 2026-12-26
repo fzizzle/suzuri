@@ -240,6 +240,19 @@ impl<'a> Desk<'a> {
             .update(self.cx, |note, cx| note.scroll_position(cx).y)
     }
 
+    /// Where a piece of the text stands on the page.
+    fn words(&mut self, words: &str) -> Bounds<Pixels> {
+        let at = self.text().find(words).expect("in the note");
+        let note = self.note.clone();
+        self.cx.update(|_, cx| {
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            let at = snapshot.anchor_before(multi_buffer::MultiBufferOffset(at));
+            let thing = markdown_live_preview::thing_containing(&note, at..at, cx);
+            let thing = thing.expect("something on the page");
+            markdown_live_preview::bounds_of(&note, &thing, cx).expect("in sight")
+        })
+    }
+
     fn has_keys(&mut self) -> bool {
         let note = self.note.clone();
         self.cx
@@ -1220,4 +1233,40 @@ async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext
         answered("J", "is the inertia of the silver wheel")
     );
     assert_eq!(agent.count(), 0);
+}
+
+/// It was read already, and its row is still there. That it is written at the end of the note, like
+/// every footnote, is nothing the sheet hides.
+#[gpui::test]
+async fn a_kept_answer_stays_beside_its_row_when_the_sheet_is_laid(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.click(formula.center());
+    desk.keys("? enter enter");
+    let asked = desk.asked();
+    let kept = |desk: &Desk| asked.read_with(desk.cx, |asked, _| asked.kept.len());
+    assert_eq!(kept(&desk), 1);
+    desk.click(formula.center());
+    desk.keys("f7");
+    let editor = desk.note.clone();
+    let covered = |desk: &mut Desk| {
+        editor
+            .update(desk.cx, |editor, cx| covered_from(editor, cx))
+            .is_some()
+    };
+    assert!(covered(&mut desk));
+    assert_eq!(kept(&desk), 1);
+    assert!(desk.is_shown("asked-kept"));
+    desk.keys("f7");
+    assert!(!covered(&mut desk));
+    assert_eq!(kept(&desk), 1);
+
+    // One that belongs to a covered row does wait under the sheet.
+    let heading = desk.words("Question");
+    desk.click(heading.center());
+    desk.keys("f7");
+    assert!(covered(&mut desk));
+    assert_eq!(kept(&desk), 0);
+    desk.keys("f7");
+    assert_eq!(kept(&desk), 1);
 }

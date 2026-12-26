@@ -1487,10 +1487,8 @@ impl NoteAsked {
             let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
             let is_first = before.is_empty() && self.steps.is_empty();
             for kept in footnote::kept(&snapshot.text()) {
-                if self
-                    .edge
-                    .is_some_and(|from| kept.definition >= from || kept.at >= from)
-                {
+                // Its row counts. What it says is at the end of the note, like every footnote.
+                if self.edge.is_some_and(|from| kept.at >= from) {
                     continue;
                 }
                 let known = before.iter().position(|line| {
