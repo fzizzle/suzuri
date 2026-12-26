@@ -8,7 +8,7 @@
 use std::{any::TypeId, ops::Range};
 
 use editor::{
-    Editor, EditorEvent,
+    Addon, Editor, EditorEvent,
     actions::{Backspace, Newline, Paste},
 };
 use gpui::{App, Context, DispatchPhase, Window, actions};
@@ -19,6 +19,7 @@ use util::ResultExt as _;
 use emphasis::Emphasis;
 
 mod carry_line;
+mod closing_fence;
 mod emphasis;
 mod next_row;
 mod word_count;
@@ -101,6 +102,7 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut C
     register::<ToggleHeading5>(editor, |text, selection| set_heading(text, selection, 5));
     register::<ToggleHeading6>(editor, |text, selection| set_heading(text, selection, 6));
     register::<ClearHeading>(editor, |text, selection| set_heading(text, selection, 0));
+    editor.register_addon(TypedText);
     register_key::<Newline>(editor, |editor, window, cx| {
         carry_line::carry_line_at_cursor(editor, window, cx) || continue_quotes(editor, window, cx)
     });
@@ -644,6 +646,53 @@ fn set_heading(text: &str, selection: Range<usize>, level: usize) -> Change {
         selection: map(selection.start)..map(selection.end),
         text: output,
     }
+}
+
+/// Hears what is typed in a note.
+struct TypedText;
+
+impl Addon for TypedText {
+    fn typed_text(&self) -> Option<editor::TypedText> {
+        Some(close_box_of_code)
+    }
+
+    fn to_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Puts a line that is only a closing fence as far in as the opening one, with its last sign.
+fn close_box_of_code(
+    editor: &mut Editor,
+    typed: Option<&str>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some(typed @ ("`" | "~")) = typed else {
+        return false;
+    };
+    if editor.read_only(cx) || !is_markdown(editor, cx) {
+        return false;
+    }
+    let display = editor.display_snapshot(cx);
+    let selections = editor.selections.all::<MultiBufferOffset>(&display);
+    let [selection] = selections.as_slice() else {
+        return false;
+    };
+    let text = display.buffer_snapshot().text();
+    let Some((range, prefix)) = selection
+        .is_empty()
+        .then(|| closing_fence::place_of_closing_fence(&text, selection.start.0, typed))
+        .flatten()
+    else {
+        return false;
+    };
+    let range = MultiBufferOffset(range.start)..MultiBufferOffset(range.end);
+    editor.transact(window, cx, |editor, window, cx| {
+        editor.edit([(range, prefix)], cx);
+        editor.handle_input(typed, window, cx);
+    });
+    true
 }
 
 /// For a key that means something else in some places of a note. `run` says whether it took it.

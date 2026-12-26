@@ -386,7 +386,7 @@ fn backticks(text: &str) -> usize {
     text.len() - text.trim_start_matches('`').len()
 }
 
-fn line_at(text: &str, offset: usize) -> Range<usize> {
+pub(crate) fn line_at(text: &str, offset: usize) -> Range<usize> {
     let start = text[..offset].rfind('\n').map_or(0, |index| index + 1);
     let end = text[offset..]
         .find('\n')
