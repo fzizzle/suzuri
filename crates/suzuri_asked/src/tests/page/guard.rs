@@ -219,3 +219,46 @@ async fn an_answer_in_a_note_of_plain_words_is_not_lost(cx: &mut TestAppContext)
         (Some((None, false)), 1)
     );
 }
+
+#[gpui::test]
+async fn the_sheet_in_another_view_covers_what_would_be_sent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let note = desk.note.clone();
+    let other = desk.cx.update(|window, cx| {
+        let buffer = note
+            .read(cx)
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .expect("a note");
+        gpui::AppContext::new(cx, |cx| Editor::for_buffer(buffer, None, window, cx))
+    });
+    desk.ask_the_note();
+    desk.wait(BEFORE_YES);
+    desk.cx.update(|window, cx| {
+        other.update(cx, |other, cx| {
+            let text = other.buffer().read(cx).snapshot(cx);
+            let at = text.text().find("J \\").expect("the row");
+            let anchor = text.anchor_before(multi_buffer::MultiBufferOffset(at));
+            markdown_live_preview::lay_sheet(other, anchor, window, cx);
+            assert!(covered_from(other, cx).is_some());
+        });
+    });
+    desk.keys("enter");
+    let (asked, _) = claude.waiting();
+    assert!(!asked.context.contains("stay."), "{asked:?}");
+}
+
+#[gpui::test]
+async fn a_sign_itself_cannot_be_taken_from_under_a_sheet(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let _claude = StandIn::new(&mut desk);
+    desk.ask_the_note();
+    let asked = desk.asked();
+    desk.cx.read(|cx| {
+        let question = asked.read(cx).question.as_ref().expect("offered");
+        let range = question.asked.as_ref().expect("a sign").range.clone();
+        assert!(question.question_for_agent(&[range]).is_none());
+    });
+}

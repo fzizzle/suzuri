@@ -75,7 +75,7 @@ impl NoteStudy {
         let editor = self.editor.upgrade();
         let can_ask = matches!(row.kind, ThingKind::Formula | ThingKind::FormulaRow { .. })
             && editor.is_some_and(|editor| asks_row(editor.read(cx), cx).is_some());
-        self.say_nothing(row, NOTHING, can_ask, cx);
+        self.say_nothing(row, if can_ask { ENTER_ASKS } else { NOTHING }, can_ask, cx);
     }
 
     /// Space has been held on a row whose step cannot be shown now.
@@ -115,7 +115,7 @@ impl NoteStudy {
                 .nothing
                 .as_ref()
                 .is_some_and(|nothing| nothing.can_ask && nothing.is_open());
-        if !is_offered || self.is_kept_from_view(cx) {
+        if !window.is_window_active() || !is_offered || self.is_kept_from_view(cx) {
             return false;
         }
         let Some(editor) = self.editor.upgrade() else {
@@ -127,8 +127,13 @@ impl NoteStudy {
         let now = cx.background_executor().now();
         if let Some(nothing) = &mut self.nothing {
             let is_repeat = std::mem::replace(&mut nothing.is_enter_down, true);
-            if is_repeat || now.saturating_duration_since(nothing.since) < BEFORE_YES {
+            if window.is_key_repeat()
+                || is_repeat
+                || now.saturating_duration_since(nothing.since) < BEFORE_YES
+            {
                 nothing.since = now;
+                nothing.words = "Enter again.";
+                self.redraw(cx);
                 return true;
             }
         }
@@ -205,13 +210,9 @@ impl NoteStudy {
                 .line_height(size * 1.36)
                 .text_color(ink)
                 .debug_selector(|| "study-nothing".into())
-                .child(words)
+                .when(!can_ask, |line| line.child(words))
                 .when(can_ask, |line| {
-                    line.child(
-                        div()
-                            .debug_selector(|| "study-ask".into())
-                            .child(ENTER_ASKS),
-                    )
+                    line.child(div().debug_selector(|| "study-ask".into()).child(words))
                 })
         };
         let beside = column.left + column.width + BESIDE;

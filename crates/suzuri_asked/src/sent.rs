@@ -6,7 +6,11 @@
 
 use std::{collections::VecDeque, ops::Range};
 
-use suzuri_study::{one_line, parts::plain};
+use suzuri_study::{
+    one_line,
+    outgoing::{self, Change, fragment, written},
+    parts::plain,
+};
 
 use crate::{
     agent::{About, AgentQuestion},
@@ -29,10 +33,12 @@ pub(crate) fn question(
     at: usize,
     covered: &[Range<usize>],
 ) -> AgentQuestion {
-    let changes = changes(reading, covered);
+    let changes = outgoing::changes(&reading.text, &reading.study.formulas, covered);
     AgentQuestion {
         about: match sign {
-            Some(tex) => About::Sign { tex },
+            Some(tex) => About::Sign {
+                tex: cut(&outgoing::sign(&tex), MOST_ROW).to_string(),
+            },
             None => About::Row,
         },
         row: row(reading, &changes, at),
@@ -40,21 +46,13 @@ pub(crate) fn question(
     }
 }
 
-/// A piece of the note, and what is sent in its place.
-type Change = (Range<usize>, String);
-
 /// The row of a formula in dollars, or the line of text.
 fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
     let text = &reading.text;
-    if let Some(row) = reading.row_at(at)
-        && reading.study.formulas[row.formula].display
-    {
-        return format!(
-            "$${}$$",
-            one_line(&written(text, changes, row.range.clone()))
-        );
-    }
-    let line = line_around(text, at);
+    let formula = reading
+        .row_at(at)
+        .filter(|row| reading.study.formulas[row.formula].display);
+    let line = formula.map_or_else(|| line_around(text, at), |row| row.range.clone());
     let around = if line.len() <= MOST_ROW {
         line
     } else {
@@ -63,7 +61,13 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
         let end = text.floor_char_boundary(at + MOST_ROW / 2);
         start.max(line.start)..end.min(line.end)
     };
-    one_line(&written(text, changes, around))
+    let words = one_line(&written(text, changes, around));
+    let words = cut(&words, MOST_ROW);
+    if formula.is_some() {
+        format!("$${words}$$")
+    } else {
+        words.to_string()
+    }
 }
 
 fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<usize>]) -> String {
@@ -83,7 +87,21 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
     if !headings.is_empty() {
         top += &format!("Under: {}\n\n", cut(&headings, MOST_HEADINGS));
     }
-    let names = reading.names_list(covered);
+    // Omissions can overlap. At each start remember the furthest end so a
+    // short link under a long sheet cannot make the rest of the sheet visible.
+    let mut end = 0;
+    let hidden = changes
+        .iter()
+        .map(|(range, _)| {
+            end = end.max(range.end);
+            range.start..end
+        })
+        .collect::<Vec<_>>();
+    let names = reading.names_list(covered, |sign| {
+        let before = hidden.partition_point(|range| range.start < sign.end);
+        before == 0 || hidden[before - 1].end <= sign.start
+    });
+    let names = fragment(&names);
     if !names.is_empty() {
         top += &format!("Names:\n{}\n\n", cut(&names, MOST_NAMES));
     }
@@ -179,304 +197,4 @@ fn around(above: &str, below: &str, most: usize) -> String {
         }
     }
     Vec::from(lines).join("\n")
-}
-
-/// A part of the note as it is sent.
-fn written(text: &str, changes: &[Change], range: Range<usize>) -> String {
-    let mut sent = String::new();
-    let mut at = range.start;
-    for (piece, instead) in changes {
-        if piece.end <= at {
-            continue;
-        }
-        if piece.start >= range.end {
-            break;
-        }
-        if piece.start >= at {
-            sent += &text[at..piece.start];
-            sent += instead;
-        }
-        at = piece.end;
-    }
-    if at < range.end {
-        sent += &text[at..range.end];
-    }
-    let mut lines: Vec<&str> = Vec::new();
-    for line in sent.lines().map(str::trim_end) {
-        if !line.is_empty() || lines.last().is_some_and(|last| !last.is_empty()) {
-            lines.push(line);
-        }
-    }
-    while lines.last().is_some_and(|last| last.is_empty()) {
-        lines.pop();
-    }
-    lines.join("\n")
-}
-
-/// All that is not sent as it stands, in the order of the note.
-fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
-    let text = &reading.text;
-    let covered = covered.iter().map(|range| (range.clone(), String::new()));
-    let mut changes = covered.collect::<Vec<Change>>();
-    let mut formulas = reading.study.formulas.iter().peekable();
-    let mut at = 0;
-    if let Some(end) = end_of_properties(text) {
-        changes.push((0..end, String::new()));
-        at = end;
-    }
-    while let Some(character) = text[at..].chars().next() {
-        while formulas
-            .next_if(|formula| formula.range.start <= at)
-            .is_some()
-        {}
-        if let Some(formula) = formulas.peek() {
-            let dollars = if formula.display { 2 } else { 1 };
-            if formula.range.start == at + dollars {
-                at = formula.range.end + dollars;
-                continue;
-            }
-        }
-        let rest = &text[at..];
-        let starts_line = at == 0 || text.as_bytes()[at - 1] == b'\n';
-        if let Some(length) = length_of_code(rest).filter(|_| starts_line) {
-            changes.push((at..at + length, String::new()));
-            at += length;
-            continue;
-        }
-        if let Some(length) = length_of_reference(rest).filter(|_| starts_line) {
-            changes.push((at..at + length, String::new()));
-            at += length;
-            continue;
-        }
-        let starts_word = !text[..at].ends_with(|before: char| before.is_alphanumeric());
-        if let Some(length) = length_of_address(rest).filter(|_| starts_word) {
-            changes.push((at..at + length, String::new()));
-            at += length;
-            continue;
-        }
-        let (length, instead) = match character {
-            // What is escaped begins nothing.
-            '\\' => {
-                let next = rest[1..].chars().next();
-                at += 1 + next.map_or(0, char::len_utf8);
-                continue;
-            }
-            '`' => {
-                let run = rest.len() - rest.trim_start_matches('`').len();
-                let Some(end) = end_of_code(paragraph(rest), run) else {
-                    at += run;
-                    continue;
-                };
-                (end, String::new())
-            }
-            '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
-            '<' if rest.starts_with("<!--") => (length_to(rest, 4, "-->"), String::new()),
-            '<' => match length_of_tag(rest) {
-                Some(length) => (length, String::new()),
-                None => {
-                    at += 1;
-                    continue;
-                }
-            },
-            '!' | '[' => match link(rest) {
-                Some(link) => link,
-                None => {
-                    at += 1;
-                    continue;
-                }
-            },
-            _ => {
-                at += character.len_utf8();
-                continue;
-            }
-        };
-        changes.push((at..at + length, instead));
-        at += length;
-    }
-    changes.sort_by_key(|(range, _)| range.start);
-    changes
-}
-
-/// Up to the end of what closes it. What nothing closes goes to the end of the note.
-fn length_to(rest: &str, from: usize, close: &str) -> usize {
-    rest[from..]
-        .find(close)
-        .map_or(rest.len(), |end| from + end + close.len())
-}
-
-fn end_of_properties(text: &str) -> Option<usize> {
-    let body = text.strip_prefix("---\n")?;
-    let mut at = text.len() - body.len();
-    for line in body.split_inclusive('\n') {
-        at += line.len();
-        if line.trim_end() == "---" {
-            return Some(at);
-        }
-    }
-    None
-}
-
-/// A block of code that begins with this line, up to the line that closes it.
-fn length_of_code(rest: &str) -> Option<usize> {
-    let written = |line: &str| line.trim_start_matches([' ', '\t', '>']).to_string();
-    let mut lines = rest.split_inclusive('\n');
-    let first = lines.next()?;
-    let opened = written(first);
-    let fence = ["```", "~~~"].into_iter().find(|f| opened.starts_with(f))?;
-    let mut length = first.len();
-    for line in lines {
-        length += line.len();
-        if written(line).starts_with(fence) {
-            break;
-        }
-    }
-    Some(length)
-}
-
-/// Up to the next blank line.
-fn paragraph(rest: &str) -> &str {
-    let mut length = 0;
-    for line in rest.split_inclusive('\n') {
-        if line.trim().is_empty() {
-            break;
-        }
-        length += line.len();
-    }
-    &rest[..length]
-}
-
-/// The end of code inside a line that begins with `run` marks, which as many marks close.
-fn end_of_code(rest: &str, run: usize) -> Option<usize> {
-    let mut at = run;
-    loop {
-        at += rest[at..].find('`')?;
-        let marks = rest[at..].len() - rest[at..].trim_start_matches('`').len();
-        at += marks;
-        if marks == run {
-            return Some(at);
-        }
-    }
-}
-
-/// A line that says where a link of the note leads, as `[1]: /a/table.pdf "The table"`. A
-/// footnote is text.
-fn length_of_reference(rest: &str) -> Option<usize> {
-    let line = rest.split_inclusive('\n').next()?;
-    let inside = line.trim_start_matches([' ', '>']).strip_prefix('[')?;
-    let (label, target) = inside.split_once("]:")?;
-    if label.starts_with('^') || label.contains(']') {
-        return None;
-    }
-    let target = target.trim();
-    let after = match target.strip_prefix('<') {
-        Some(target) => target.split_once('>')?.1,
-        None => target
-            .split_once([' ', '\t'])
-            .map_or("", |(_, after)| after),
-    };
-    let after = after.trim();
-    let is_title = after.is_empty() || after.starts_with(['"', '\'', '(']);
-    (!target.is_empty() && is_title).then_some(line.len())
-}
-
-/// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
-/// `/srv/a.pdf` or `C:\a.pdf`. What ends the sentence is not part of it.
-fn length_of_address(rest: &str) -> Option<usize> {
-    let first = rest.chars().next()?;
-    if !first.is_ascii_alphabetic() && !matches!(first, '/' | '~') {
-        return None;
-    }
-    let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
-    let word = &rest[..end.unwrap_or(rest.len())];
-    let has_name = |after: &str| after.starts_with(|c: char| c.is_alphanumeric() || c == '.');
-    let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
-    let is_address = scheme.is_some_and(|end| word[end..].starts_with("://"))
-        || word.strip_prefix("~/").is_some_and(has_name)
-        // One slash alone may be meant as "over".
-        || word.strip_prefix('/').is_some_and(|path| {
-            path.split_once('/').is_some_and(|(folder, name)| has_name(folder) && has_name(name))
-        })
-        || (first.is_ascii_alphabetic() && word[1..].starts_with(":\\"));
-    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
-    is_address.then_some(word.len())
-}
-
-/// An HTML tag, which can hold a path. Its words are not in it, but those of a script or a
-/// drawing are code.
-fn length_of_tag(rest: &str) -> Option<usize> {
-    let tag = paragraph(rest);
-    let inside = tag.strip_prefix('<')?;
-    let name = inside.strip_prefix('/').unwrap_or(inside);
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-        return None;
-    }
-    let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '-')?;
-    // As in `<https://…>` too.
-    if !name[end..].starts_with(|c: char| c.is_whitespace() || matches!(c, '>' | '/' | ':')) {
-        return None;
-    }
-    let length = tag.find('>')? + 1;
-    // "x <y and z> 2" compares.
-    let has_words = name[end..length - 1 - (tag.len() - name.len())].contains(char::is_whitespace);
-    if has_words && !tag[..length].contains(['=', '/']) {
-        return None;
-    }
-    let name = name[..end].to_ascii_lowercase();
-    let is_code = ["script", "style", "svg"].contains(&name.as_str());
-    if is_code && !inside.starts_with('/') && !tag[..length].ends_with("/>") {
-        let closed = rest.to_ascii_lowercase().find(&format!("</{name}"));
-        return Some(closed.map_or(rest.len(), |at| length_to(rest, at, ">")));
-    }
-    Some(length)
-}
-
-/// How long a link or a picture is, and the words it is read as.
-fn link(rest: &str) -> Option<(usize, String)> {
-    let line = paragraph(rest);
-    let is_picture = line.starts_with('!');
-    let inside = line.strip_prefix('!').unwrap_or(line);
-    let marks = line.len() - inside.len();
-    if let Some(inside) = inside.strip_prefix("[[") {
-        let end = inside.find("]]")?;
-        let target = &inside[..end];
-        let words = match target.rsplit_once('|') {
-            Some((_, words)) => words.to_string(),
-            // Not the folders before the name.
-            None => {
-                let name = target.rsplit('/').next().unwrap_or(target);
-                name.trim_start_matches('#').replace('#', ", ")
-            }
-        };
-        let words = if is_picture { String::new() } else { words };
-        return Some((marks + 2 + end + 2, words));
-    }
-    let inside = inside.strip_prefix('[')?;
-    let end = inside.find(']')?;
-    let address = inside[end + 1..].strip_prefix('(')?;
-    let length = marks + 1 + end + 2 + end_of_address(address)?;
-    let words = if is_picture { "" } else { &inside[..end] };
-    Some((length, without_code(words)))
-}
-
-/// The end of the brackets around the address of a link, which can have brackets in it.
-fn end_of_address(address: &str) -> Option<usize> {
-    if let Some(inside) = address.strip_prefix('<') {
-        let end = 1 + inside.find('>')?;
-        return Some(end + address[end..].find(')')? + 1);
-    }
-    let mut depth = 0;
-    for (at, character) in address.char_indices() {
-        match character {
-            '(' => depth += 1,
-            ')' if depth == 0 => return Some(at + 1),
-            ')' => depth -= 1,
-            _ => {}
-        }
-    }
-    None
-}
-
-fn without_code(words: &str) -> String {
-    let words = words.split('`').step_by(2).collect::<Vec<_>>();
-    words.join("").trim().to_string()
 }

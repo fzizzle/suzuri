@@ -360,14 +360,22 @@ impl ClaudeCode {
 /// Has the program run in the folder, and see only what it may see of our
 /// environment.
 fn prepare(command: &mut Command, folder: &Folder) {
-    let refused: Vec<OsString> = std::env::vars_os()
-        .map(|(name, _)| name)
-        .chain(command.get_envs().map(|(name, _)| name.to_owned()))
-        .filter(|name| !keeps_variable(&name.to_string_lossy()))
-        .collect();
-    for name in refused {
-        command.env_remove(name);
+    // Start from an empty environment. A shell or an editor may have exported
+    // the whole note, a project path or the directory it was launched from.
+    let mut allowed = std::env::vars_os()
+        .filter(|(name, _)| keeps_variable(&name.to_string_lossy()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for (name, value) in command.get_envs() {
+        let keep = keeps_variable(&name.to_string_lossy());
+        #[cfg(test)]
+        let keep = keep || name == "NOTES" || name == "SAID";
+        if keep && let Some(value) = value {
+            allowed.insert(name.to_owned(), value.to_owned());
+        } else {
+            allowed.remove(name);
+        }
     }
+    command.env_clear().envs(allowed);
     command
         .current_dir(&folder.path)
         // `current_dir` does not set it, and it would tell our own folder.
@@ -495,17 +503,20 @@ fn empty_folder(parent: Option<PathBuf>, home: &Path) -> Result<Folder> {
             .and_then(|()| std::fs::read_dir(&path))
             .map(|mut entries| entries.next().is_none());
         match is_empty {
-            Ok(true) => {
+            Ok(true)
+                if !path.is_symlink()
+                    && path.canonicalize().is_ok_and(|real| !holds_name(&real)) =>
+            {
                 return Ok(Folder {
                     path,
                     _temporary: None,
                 });
             }
-            Ok(false) => log::warn!("the folder for Claude Code is not empty"),
+            Ok(_) => log::warn!("the folder for Claude Code cannot be used"),
             Err(error) => log::warn!("no folder for Claude Code: {error}"),
         }
     }
-    let parent = if cfg!(unix) {
+    let parent = if cfg!(unix) && !cfg!(test) {
         PathBuf::from("/tmp")
     } else {
         std::env::temp_dir()
@@ -558,15 +569,38 @@ fn answer_wait(message: &Message) -> Duration {
     ANSWER_WAIT + Duration::from_secs((size.sum::<usize>() / SLOW_CONNECTION) as u64)
 }
 
-/// Whether Claude Code may see this variable of our environment. The rest would
-/// change who pays, which model answers or how it thinks, or tell it that it
-/// runs inside another Claude Code.
+/// Keep the program, sign-in, system libraries and network settings it needs.
 fn keeps_variable(name: &str) -> bool {
-    match name {
-        "CLAUDE_CONFIG_DIR" | "CLAUDE_CODE_OAUTH_TOKEN" => true,
-        "MAX_THINKING_TOKENS" | "FORCE_PROMPT_CACHING_5M" => false,
-        _ => !name.starts_with("ANTHROPIC_") && !name.starts_with("CLAUDE"),
-    }
+    matches!(
+        name,
+        "PATH"
+            | "HOME"
+            | "USERPROFILE"
+            | "SystemRoot"
+            | "SYSTEMROOT"
+            | "WINDIR"
+            | "APPDATA"
+            | "LOCALAPPDATA"
+            | "PATHEXT"
+            | "COMSPEC"
+            | "CLAUDE_CONFIG_DIR"
+            | "CLAUDE_CODE_OAUTH_TOKEN"
+            | "LANG"
+            | "LC_ALL"
+            | "LC_CTYPE"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "NODE_EXTRA_CA_CERTS"
+            | "HTTPS_PROXY"
+            | "HTTP_PROXY"
+            | "NO_PROXY"
+            | "http_proxy"
+            | "https_proxy"
+            | "no_proxy"
+            | "DBUS_SESSION_BUS_ADDRESS"
+            | "XDG_RUNTIME_DIR"
+            | "XDG_CONFIG_HOME"
+    )
 }
 
 /// One session in Claude Code's language: JSON, one value to a line.
@@ -1902,6 +1936,19 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_working_folder_cannot_be_a_link_into_a_personal_folder() {
+        let temp = tempfile::tempdir().expect("a temporary folder");
+        let home = temp.path().join("somebody");
+        let other = home.join("empty");
+        std::fs::create_dir_all(&other).expect("a folder");
+        let link = temp.path().join("suzuri-voice");
+        std::os::unix::fs::symlink(&other, &link).expect("a link");
+        let folder = empty_folder(Some(temp.path().to_path_buf()), &home).expect("a folder");
+        let real = folder.path.canonicalize().expect("a real folder");
+        assert!(!real.starts_with(home));
+    }
     #[test]
     fn the_folder_is_empty_and_has_no_name() {
         let parent = tempfile::tempdir().expect("a temporary folder");
@@ -2269,4 +2316,34 @@ mod tests {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn environment_is_private() {
+    let folder = tempfile::tempdir().expect("folder");
+    let folder = Folder {
+        path: folder.path().to_owned(),
+        _temporary: Some(folder),
+    };
+    let mut command = Command::new("stand-in");
+    for name in [
+        "OLDPWD",
+        "INIT_CWD",
+        "NOTE",
+        "USER",
+        "LOGNAME",
+        "PROJECT_DIR",
+        "EDITOR",
+    ] {
+        command.env(name, "private-folder");
+    }
+    prepare(&mut command, &folder);
+    let leaks = command
+        .get_envs()
+        .filter_map(|(name, value)| {
+            (value == Some(std::ffi::OsStr::new("private-folder"))).then_some(name)
+        })
+        .collect::<Vec<_>>();
+    assert!(leaks.is_empty(), "{leaks:?}");
 }

@@ -350,6 +350,11 @@ impl Paper {
 }
 
 impl PageLayer for Paper {
+    // At dawn the words can stay, but the sheet no longer hides the page.
+    fn keeps_from_view(&self, _: &Editor) -> bool {
+        self.active.get()
+    }
+
     fn draw(
         &self,
         page: &TextOverlayContext,

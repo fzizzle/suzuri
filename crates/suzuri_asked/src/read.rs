@@ -484,8 +484,22 @@ impl Reading {
             .collect()
     }
 
-    /// The names that are kept with the note, a line for each.
-    pub fn names_list(&self, covered: &[Range<usize>]) -> String {
+    /// Only definitions of signs visible on the page belong in the question.
+    pub fn names_list(
+        &self,
+        covered: &[Range<usize>],
+        visible: impl Fn(&Range<usize>) -> bool,
+    ) -> String {
+        if self.study.names.is_empty() {
+            return String::new();
+        }
+        let keys = self
+            .rows
+            .iter()
+            .flat_map(|row| row.signs.iter())
+            .filter(|sign| visible(&sign.range))
+            .map(|sign| sign.key.as_str())
+            .collect::<std::collections::HashSet<_>>();
         let sheet = covered
             .iter()
             .map(|range| range.start)
@@ -495,7 +509,10 @@ impl Reading {
         names
             .filter(|name| !sheet.as_ref().is_some_and(|sheet| sheet.hides(&name.means)))
             .filter(|name| {
-                !name.written.starts_with('@') && !name.means.is_empty() && !name.is_agents
+                !name.written.starts_with('@')
+                    && !name.means.is_empty()
+                    && !name.is_agents
+                    && keys.contains(signs::key(&name.written).as_str())
             })
             .map(|name| format!("${}$: {}", name.written, name.means))
             .collect::<Vec<_>>()

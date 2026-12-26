@@ -257,3 +257,141 @@ async fn enter_in_the_writing_view_only_writes(cx: &mut TestAppContext) {
     assert_eq!(claude.count(), 0);
     assert_eq!(desk.text().len(), ROWS.len() + 3);
 }
+
+#[gpui::test]
+async fn a_held_key_from_elsewhere_never_confirms_an_offer(cx: &mut TestAppContext) {
+    for way in [Way::Click, Way::Row] {
+        let mut cx = cx.clone();
+        let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+        let claude = StandIn::new(&mut desk);
+        ask(&mut desk, way);
+        desk.wait(A_WHILE);
+        desk.hold_enter(false, true);
+        desk.wait(A_WHILE);
+        assert_eq!(claude.count(), 0, "{way:?}");
+    }
+}
+
+#[gpui::test]
+async fn an_inactive_window_cannot_consent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    desk.cx.deactivate_window();
+    desk.draw();
+    assert!(!desk.cx.update(|window, _| window.is_window_active()));
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+}
+
+#[gpui::test]
+async fn enabling_claude_does_not_consent_to_a_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    assert_eq!(desk.stage(), Some(Stage::Silent));
+    let claude = StandIn::new(&mut desk);
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+    assert_eq!(desk.stage(), Some(Stage::Offered));
+    desk.say_yes();
+    assert_eq!(claude.count(), 1);
+}
+
+#[gpui::test]
+async fn one_offer_at_the_foot_and_beside_the_row(cx: &mut TestAppContext) {
+    for width in [1252., 520.] {
+        let mut cx = cx.clone();
+        let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+        let _claude = StandIn::new(&mut desk);
+        desk.cx.simulate_resize(size(px(width), px(420.)));
+        desk.draw();
+        ask(&mut desk, Way::Row);
+        let line = desk.cx.debug_bounds("study-nothing").expect("line");
+        let offer = desk.cx.debug_bounds("study-ask").expect("offer");
+        // The foot adds 12 and 16 pixels of padding and a one pixel rule.
+        let padding = if width < 600. { px(29.) } else { px(0.) };
+        assert_eq!(line.size.height, offer.size.height + padding, "{width}");
+        assert!(offer.bottom() <= px(420.) && offer.right() <= px(width));
+    }
+}
+
+#[gpui::test]
+async fn a_quick_enter_has_a_visible_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(Duration::from_millis(300));
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+    let asked = desk.asked();
+    let words = desk.cx.read(|cx| {
+        asked
+            .read(cx)
+            .question
+            .as_ref()
+            .and_then(|q| q.texts.answer.as_ref())
+            .expect("offer")
+            .word_count()
+    });
+    assert!(words > 3);
+    assert!(!desk.is_shown("asked-notice"));
+    desk.wait(Duration::from_millis(450));
+    desk.keys("enter");
+    assert_eq!(claude.count(), 1);
+}
+
+#[gpui::test]
+async fn enter_in_the_command_palette_does_not_confirm_a_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    desk.cx
+        .dispatch_action(zed_actions::command_palette::Toggle);
+    desk.draw();
+    assert!(!desk.is_asking());
+    desk.write("toggle sheet");
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+}
+
+#[gpui::test]
+async fn a_retry_and_a_new_question_go_once_each(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    claude.reply(Err(suzuri_claude::Problem::Offline));
+    desk.draw();
+    desk.say_yes();
+    desk.keys("enter enter");
+    desk.wait(A_WHILE);
+    assert_eq!(claude.count(), 2);
+    let (_, reply) = claude.waiting();
+    desk.keys("?");
+    desk.write("Z");
+    desk.keys("enter enter");
+    assert!(reply.is_canceled());
+    assert_eq!(claude.count(), 2);
+    desk.say_yes();
+    desk.keys("enter enter");
+    assert_eq!(claude.count(), 3);
+}
+
+#[gpui::test]
+async fn enter_in_a_table_cell_does_not_confirm_a_question(cx: &mut TestAppContext) {
+    let note = format!("{ROWS}\n| a | b |\n| - | - |\n| 1 | 2 |\n");
+    let mut desk = Desk::open_with(cx, &note, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    let cell = desk.cx.debug_bounds("mdlp-cell-0-0").expect("a table cell");
+    desk.click(cell.center());
+    desk.write("Q");
+    desk.keys("enter");
+    assert!(desk.text().contains("Q"));
+    assert_eq!(claude.count(), 0);
+}

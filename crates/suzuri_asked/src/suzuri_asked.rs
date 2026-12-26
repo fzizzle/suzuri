@@ -10,7 +10,7 @@
 //! Enter keeps an answer of the note as a footnote. That is the only thing here that
 //! writes into the note, and it is one step that can be taken back: see [`write`].
 //! One of the agent goes into the second file instead: see [`keep`]. What the agent
-//! said once is [`remembered`] on this computer. With an answer there, A opens a [`chat`]
+//! said once is [`remembered`] on this computer. With an answer there, A offers a [`chat`]
 //! about it.
 //!
 //! What is drawn lies over the page as a [`PageLayer`], and the keys of an open

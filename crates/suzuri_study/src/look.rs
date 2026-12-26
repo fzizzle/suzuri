@@ -37,7 +37,7 @@ use gpui::{
 use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, MeantBy, PageLayer,
     RowLine, RowMeant, TextColumn, TextPart, Thing, TintedBox, figures_on_page, formula_sizes,
-    formulas_on_page, is_note_partly_off_page, page_colors, page_in_sight,
+    formulas_on_page, page_colors, page_in_sight,
     reading::{WayBack, default_study_row, is_reading, measures::Measures, row_for_study},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -1241,8 +1241,9 @@ impl NoteStudy {
     /// What the looks show is taken from all over the note, so while a part of it is kept from
     /// the reader, as during an exam, nothing of it is shown.
     fn is_kept_from_view(&self, cx: &App) -> bool {
-        let editor = self.editor.upgrade();
-        editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+        self.editor
+            .upgrade()
+            .is_none_or(|editor| crate::help_is_blocked(&editor, cx))
     }
 
     /// Closes all that is open. What was sent away stays away.

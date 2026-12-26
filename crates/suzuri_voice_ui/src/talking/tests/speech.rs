@@ -1659,3 +1659,18 @@ async fn test_the_page_is_drawn_only_while_something_on_it_moves(cx: &mut TestAp
     desk.drawings_in(8.);
     assert_eq!(desk.drawings_in(60.), 0, "it listens again");
 }
+
+#[gpui::test]
+async fn the_opening_is_current_when_the_student_speaks(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.wait(3);
+    desk.change("slowly", "quickly");
+    desk.ask_aloud();
+    let opening = text_of(&desk.session().opening.message);
+    assert!(
+        !opening.contains("slowly") && opening.contains("quickly"),
+        "{opening}"
+    );
+    assert_eq!(desk.questions(), 1);
+}

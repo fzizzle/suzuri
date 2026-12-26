@@ -504,7 +504,9 @@ impl NoteAsked {
             .on_action(cx.listener(|note, _: &LookThere, window, cx| {
                 note.look_there(window, cx);
             }))
-            .on_action(cx.listener(|note, _: &OpenChat, window, cx| note.open_chat(window, cx)))
+            .on_action(
+                cx.listener(|note, _: &OpenChat, window, cx| note.open_chat(false, window, cx)),
+            )
             .on_action(cx.listener(|note, _: &PutAway, window, cx| {
                 note.put_away(window, cx);
             }))

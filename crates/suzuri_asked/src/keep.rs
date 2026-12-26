@@ -35,7 +35,7 @@ const NO_ROW: &str = "This line has no formula to keep it with.";
 
 const BY_AGENT: &str = "From the agent, not from the note. Enter keeps it.";
 /// Where a chat can be opened. Short, so that it stays at two lines beside the page.
-const BY_AGENT_OR_CHAT: &str = "From the agent, not the note. Enter keeps it, A opens the chat.";
+const BY_AGENT_OR_CHAT: &str = "From the agent, not the note. Enter keeps it, A offers a chat.";
 const JUST_KEPT: &str = "Kept with the note, from the agent.";
 
 /// An answer in the list. One without a sign tells why its row follows from the one above.

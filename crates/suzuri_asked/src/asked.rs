@@ -24,7 +24,7 @@ use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
     choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page, has_page_layer,
-    is_note_partly_off_page, layer_takes_click, light_formulas, ranges_kept_from_view,
+    layer_takes_click, light_formulas, ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -68,7 +68,7 @@ pub(crate) const ENTER_ASKS: &str = "Enter asks Claude.";
 pub(crate) const ASKING: &str = "Asking Claude…";
 const UNSURE: &str = "The agent cannot tell either.";
 /// Where a chat can be opened.
-const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A opens the chat.";
+const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A offers a chat.";
 pub(crate) const OLD_NOTE: &str = "The note has changed. Press ? to ask again.";
 
 /// The pointer at the last key, by window.
@@ -226,6 +226,8 @@ pub(crate) enum Stage {
     Silent,
     /// The same, and Claude can be asked. Nothing is sent before Enter.
     Offered,
+    /// The chat can use the project folder. Enter opens it with this prior answer.
+    Chat(Option<String>),
     UnderSheet,
     /// The agent is asked.
     Waiting,
@@ -364,6 +366,7 @@ pub(crate) struct Question {
     /// Since when its answer stands, or an Enter was too soon to mean it.
     stands_since: Instant,
     is_enter_down: bool,
+    offered_claude: bool,
     /// The note is not the one that was read.
     pub(crate) is_stale: bool,
     /// Asks the agent for as long as it is here.
@@ -519,8 +522,9 @@ impl NoteAsked {
     /// An answer quotes the note, so while a part of it is kept from the reader, as during an
     /// exam, nothing is asked and nothing that was kept is shown.
     pub(crate) fn is_kept_from_view(&self, cx: &App) -> bool {
-        let editor = self.editor.upgrade();
-        editor.is_some_and(|editor| is_note_partly_off_page(&editor, cx))
+        self.editor
+            .upgrade()
+            .is_none_or(|editor| suzuri_study::help_is_blocked(&editor, cx))
     }
 
     // --- The question ---
@@ -680,6 +684,7 @@ impl NoteAsked {
             lifted: None,
             stands_since: now,
             is_enter_down: false,
+            offered_claude: false,
             is_stale: false,
             agent: None,
             number: 0,
@@ -864,7 +869,7 @@ impl NoteAsked {
         let question = self.question.as_mut();
         let is_repeat =
             question.is_some_and(|question| std::mem::replace(&mut question.is_enter_down, true));
-        if !is_repeat {
+        if !is_repeat && !window.is_key_repeat() && window.is_window_active() {
             self.confirm(window, cx);
         }
     }
@@ -894,10 +899,15 @@ impl NoteAsked {
             Stage::Elsewhere(_)
                 | Stage::General
                 | Stage::Silent
+                | Stage::Chat(_)
                 | Stage::Offered
                 | Stage::Trouble(_)
         );
         if sends && !question.has_stood(cx.background_executor().now()) {
+            if question.stage == Stage::Offered {
+                question.texts.answer = Some(formula_text("Enter again for Claude."));
+                self.changed(cx);
+            }
             return;
         }
         match &question.stage {
@@ -929,8 +939,11 @@ impl NoteAsked {
                 }
             }
             Stage::Elsewhere(_) | Stage::General | Stage::Silent | Stage::Offered => {
-                self.ask_agent(true, window, cx);
+                let said_yes = question.stage == Stage::Offered
+                    || (question.offered_claude && question.stage != Stage::Silent);
+                self.ask_agent(said_yes, window, cx);
             }
+            Stage::Chat(_) => self.open_chat(true, window, cx),
             Stage::Trouble(problem) => match problem {
                 Problem::NotInstalled | Problem::TooOld => cx.open_url(INSTALL_PAGE),
                 Problem::SignedOut => self.sign_in(window, cx),
@@ -1029,6 +1042,7 @@ impl NoteAsked {
         question.answer_show = Tween::still(0., now);
         let begins = if has_thread { now + THREAD } else { now };
         question.answer_show.go(1., begins, come, now);
+        question.offered_claude = can_ask;
         question.stage = stage;
         question.stands_since = now;
         self.changed(cx);
@@ -1037,7 +1051,13 @@ impl NoteAsked {
     // --- The agent ---
 
     /// Shows something that no place of the note says.
-    fn show(&mut self, stage: Stage, words: String, line: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn show(
+        &mut self,
+        stage: Stage,
+        words: String,
+        line: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let now = cx.background_executor().now();
         let come = lasting(COME, cx);
         let Some(question) = &mut self.question else {
@@ -1078,6 +1098,9 @@ impl NoteAsked {
         let Some(answerer) = answerer(editor.read(cx), cx) else {
             return;
         };
+        if !window.is_window_active() {
+            return;
+        }
         if question.is_stale {
             self.show(Stage::Silent, OLD_NOTE.into(), None, cx);
             return;
@@ -1176,22 +1199,32 @@ impl NoteAsked {
             .unwrap_or_default()
     }
 
-    /// What of the note is covered in this view of it.
+    /// What of the note is covered here or in another view.
     pub(crate) fn covered(&self, cx: &mut App) -> Vec<Range<usize>> {
         let Some(editor) = self.editor.upgrade() else {
             return Vec::new();
         };
-        editor.update(cx, |editor, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let mut covered = ranges_kept_from_view(editor)
-                .into_iter()
-                .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
-                .collect::<Vec<_>>();
-            if let Some(from) = covered_from(editor, cx) {
+        let note = editor.read(cx);
+        let buffer = note.buffer().read(cx).as_singleton();
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let mut covered = ranges_kept_from_view(note)
+            .into_iter()
+            .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
+            .collect::<Vec<_>>();
+        // A sheet may be lower in this view than in another view of the same note.
+        let mut others = markdown_live_preview::note_editors(cx);
+        others.retain(|other| other != &editor);
+        for view in std::iter::once(&editor).chain(&others) {
+            if view != &editor
+                && (buffer.is_none() || view.read(cx).buffer().read(cx).as_singleton() != buffer)
+            {
+                continue;
+            }
+            if let Some(from) = view.update(cx, |view, cx| covered_from(view, cx)) {
                 covered.push(from.to_offset(&snapshot).0..snapshot.len().0);
             }
-            covered
-        })
+        }
+        covered
     }
 
     /// Opens the page of the program in the browser, from a terminal of the app.
@@ -1939,6 +1972,7 @@ impl Question {
         self.turned = None;
         self.asked = None;
         self.stage = Stage::Asking;
+        self.offered_claude = false;
         self.notice = None;
         self.said_at = None;
         self.thread = None;
@@ -1972,10 +2006,19 @@ impl Question {
 
     pub(crate) fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
         let reading = self.reading.as_ref()?;
+        let at = self.at()?;
+        if covered.iter().any(|range| {
+            range.contains(&at)
+                || self.asked.as_ref().is_some_and(|sign| {
+                    range.start < sign.range.end && range.end > sign.range.start
+                })
+        }) {
+            return None;
+        }
         Some(sent::question(
             reading,
             (!self.is_about_row).then(|| self.tex()),
-            self.at()?,
+            at,
             covered,
         ))
     }
