@@ -11206,10 +11206,12 @@ dependencies = [
 name = "markdown_writing"
 version = "0.1.0"
 dependencies = [
+ "clock",
  "editor",
  "gpui",
  "language",
  "multi_buffer",
+ "pretty_assertions",
  "pulldown-cmark 0.13.6",
  "settings",
  "theme",
@@ -11217,6 +11219,7 @@ dependencies = [
  "ui",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
