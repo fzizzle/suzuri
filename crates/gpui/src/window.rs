@@ -1590,7 +1590,7 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     pub(crate) window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
-    repeating_key: bool, // SUZURI: Only during dispatch.
+    repeating_key: bool,                 // SUZURI: Only during dispatch.
     focus_at_key_press: Option<FocusId>, // SUZURI: See `dispatch_key_event`.
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
@@ -2793,7 +2793,7 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::new(handle.window_id())?,
             last_input_modality: InputModality::Mouse,
-            repeating_key: false, // SUZURI
+            repeating_key: false,     // SUZURI
             focus_at_key_press: None, // SUZURI
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
