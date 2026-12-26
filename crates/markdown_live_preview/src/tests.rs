@@ -23,6 +23,7 @@ mod cell_words;
 mod chosen_row;
 mod column;
 mod comments;
+mod display_lines;
 mod drawing_faults;
 mod drawings;
 mod edge;
@@ -59,6 +60,7 @@ mod speed_page;
 mod still_page;
 mod svg_block;
 mod table_keys;
+mod table_rewrites;
 mod writing_pages;
 
 fn init_test(cx: &mut TestAppContext) {

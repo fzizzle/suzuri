@@ -61,6 +61,8 @@ pub use book_picture::only_picture;
 use callout_title::CalloutTitle;
 use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
+pub use display_lines::unclosed_dollars;
+use display_lines::{DisplayLine, display_line, is_list_marks, pair_signs};
 use formula_ink::FormulaInk;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
@@ -1779,7 +1781,7 @@ impl InlineMarker {
     /// the rest of the line rendered.
     fn reveal_span(&self) -> &Range<Anchor> {
         match &self.kind {
-            InlineKind::Hide { reveal_span } | InlineKind::LineBreak { reveal_span, .. } => {
+            InlineKind::Hide { reveal_span, .. } | InlineKind::LineBreak { reveal_span, .. } => {
                 reveal_span
             }
             // Math reveals when the selection touches the formula, so putting
@@ -1803,6 +1805,8 @@ enum InlineKind {
         /// The whole construct (e.g. `**bold**` including delimiters); the
         /// marker reveals when the selection touches this span.
         reveal_span: Range<Anchor>,
+        /// Leave escapes visible while writing, including unmatched math delimiters.
+        reading_only: bool,
     },
     /// `<br>` and the space after it, which ends its row. See `line_break`.
     LineBreak {
@@ -3176,6 +3180,17 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 shows_source: false,
             });
         }
+        if !is_reading
+            && matches!(
+                marker.kind,
+                InlineKind::Hide {
+                    reading_only: true,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
         // Where a footnote starts, the file shows as it is while it is written.
         if !is_reading
             && matches!(
@@ -3225,6 +3240,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         let marker = InlineMarker {
             range: marker_range,
             kind: InlineKind::Hide {
+                reading_only: false,
                 reveal_span: block.range.clone(),
             },
         };
@@ -3942,7 +3958,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     space_after,
                                 } => CellPiece::Text {
                                     is_only_signs: cell_text::is_only_signs(&text),
-                                    markdown: cell_markdown(&text, (row, column, index), cx),
+                                    markdown: cell_markdown(
+                                        &cell_text::as_cell_text(&text),
+                                        (row, column, index),
+                                        cx,
+                                    ),
                                     space_before,
                                     space_after,
                                 },
@@ -3953,7 +3973,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     marked,
                                 } => {
                                     let key = MathKey {
-                                        source: SharedString::from(source.to_string()),
+                                        source: SharedString::from(source.replace(r"\|", "|")),
                                         style: MathStyle::Inline,
                                     };
                                     block_math.push(key.clone());
@@ -5634,7 +5654,7 @@ fn fold_placeholder(
                 // border past the edge of a callout body, and draw its border
                 // in muted text colour so empty boxes remain visible on light
                 // pages where theme borders are faint.
-                let checkbox = h_flex()
+                h_flex()
                     .id(fold_id)
                     .size(Checkbox::container_size())
                     .justify_center()
@@ -5665,8 +5685,7 @@ fn fold_placeholder(
                                 )
                             }),
                     )
-                    .into_any_element();
-                reading::marks::with_visible_frame(checkbox, cx)
+                    .into_any_element()
             })
         }
         InlineKind::Link { destination, label } => {
@@ -6317,6 +6336,7 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
         return Cow::Borrowed(text);
     }
     let code_spans = code_span_ranges(text);
+    let formulas = cell_math_ranges(text);
     let mut out = String::new();
     let mut copied = 0;
     let mut search_from = 0;
@@ -6338,6 +6358,7 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
         if code_spans
             .iter()
             .any(|span| span.start < close + 2 && open < span.end)
+            || formulas.iter().any(|(math, _)| math.contains(&open))
         {
             continue;
         }
@@ -7184,10 +7205,9 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
             .filter_map(|position| structure.cell_at(position))
             .filter(|range| !(range.start == Anchor::Min && range.end == Anchor::Min))
             .map(|range| {
-                (
-                    range.start.to_offset(&snapshot)..range.end.to_offset(&snapshot),
-                    "  ",
-                )
+                let start = range.start.to_offset(&snapshot);
+                let bar = bar_before_empty_cell(&snapshot, start, "");
+                (start..range.end.to_offset(&snapshot), format!("{bar}  "))
             })
             .collect::<Vec<_>>();
         editor.buffer().update(cx, |multibuffer, cx| {
@@ -7398,7 +7418,9 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     replacement.push_str(&text[start_of_part..]);
     replacement.push(' ');
-    let written = start..start + replacement.len();
+    let bar = bar_before_empty_cell(&snapshot, start, &replacement);
+    let written = start + bar.len()..start + bar.len() + replacement.len();
+    replacement.insert_str(0, bar);
     editor.buffer().update(cx, |multibuffer, cx| {
         multibuffer.edit([(start..end, replacement)], None, cx);
     });
@@ -7411,6 +7433,22 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         active.written = field;
     }
     cx.notify();
+}
+
+/// A row can be written without its first bar. Where its first cell has nothing in it, the next
+/// one would then be read as the first.
+fn bar_before_empty_cell(
+    snapshot: &MultiBufferSnapshot,
+    start: MultiBufferOffset,
+    text: &str,
+) -> &'static str {
+    let row = start.to_point(snapshot).row;
+    let line_start = Point::new(row, 0).to_offset(snapshot);
+    let is_first = text.trim().is_empty()
+        && !snapshot
+            .text_for_range(line_start..start)
+            .any(|part| part.contains('|'));
+    if is_first { "|" } else { "" }
 }
 
 fn unescaped_table_pipes(text: &str) -> Vec<usize> {
@@ -7428,17 +7466,169 @@ fn unescaped_table_pipes(text: &str) -> Vec<usize> {
     boundaries
 }
 
+/// A formula of a row that has a bar in it.
+struct FormulaOverBars {
+    range: Range<usize>,
+    /// Two prices with the edge of a cell between them can be written like a formula too:
+    /// `| $5 | 10$ |`.
+    may_be_prices: bool,
+}
+
+/// The formulas of a row, read sign by sign: the parser of Markdown takes the text for a line of
+/// words, where the dollar of one cell can pair with that of the next and hide a formula.
+fn formulas_over_bars(row: &str) -> Vec<FormulaOverBars> {
+    let mut found = Vec::new();
+    if !row.contains('$') && !row.contains(r"\(") {
+        return found;
+    }
+    let has_bar = |range: Range<usize>| !unescaped_table_pipes(&row[range]).is_empty();
+    let mut brackets = inline_bracket_math(row).into_iter().peekable();
+    let mut at = 0;
+    while let Some(rest) = row.get(at..).filter(|rest| !rest.is_empty()) {
+        while brackets.next_if(|(range, _)| range.start < at).is_some() {}
+        if let Some((range, source)) = brackets.next_if(|(range, _)| range.start == at) {
+            at = range.end;
+            if has_bar(source) {
+                found.push(FormulaOverBars {
+                    range,
+                    may_be_prices: false,
+                });
+            }
+            continue;
+        }
+        let run_of = |sign: char| rest.len() - rest.trim_start_matches(sign).len();
+        let sign = rest.chars().next().unwrap_or_default();
+        match sign {
+            '\\' => at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            '`' => {
+                let ticks = run_of('`');
+                // The edge of a cell also ends its code.
+                at = end_of_code(row, at + ticks, ticks)
+                    .filter(|end| !has_bar(at..*end))
+                    .unwrap_or(at + ticks);
+            }
+            '$' => {
+                let dollars = run_of('$').min(2);
+                let source = at + dollars;
+                let Some(end) = end_of_formula(row, source, dollars) else {
+                    at = source;
+                    continue;
+                };
+                let range = at..end + dollars;
+                at = range.end;
+                if has_bar(source..end) {
+                    let may_be_prices = dollars == 1 && may_be_prices(&row[source..end]);
+                    if may_be_prices {
+                        // The second dollar can begin a formula: `|$5|$x$|`.
+                        at = source;
+                    }
+                    found.push(FormulaOverBars {
+                        range,
+                        may_be_prices,
+                    });
+                }
+            }
+            _ => at += sign.len_utf8(),
+        }
+    }
+    found
+}
+
+/// Where the code ends that so many backticks before `from` began.
+fn end_of_code(text: &str, from: usize, ticks: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(next) = text[at..].find('`') {
+        at += next;
+        let run = text[at..].len() - text[at..].trim_start_matches('`').len();
+        at += run;
+        if run == ticks {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Where the dollars are that close the formula which begins at `from`, by the rules for formulas
+/// among words.
+fn end_of_formula(text: &str, from: usize, dollars: usize) -> Option<usize> {
+    let mut is_escaped = false;
+    let end = text[from..].bytes().enumerate().find_map(|(at, byte)| {
+        if is_escaped {
+            is_escaped = false;
+            return None;
+        }
+        is_escaped = byte == b'\\';
+        (byte == b'$' && (dollars == 1 || text[from + at + 1..].starts_with('$')))
+            .then_some(from + at)
+    })?;
+    let source = &text[from..end];
+    let is_formula = if dollars == 1 {
+        !source.is_empty() && !loose_dollars(text, source, end + 1)
+    } else {
+        source.contains(|sign: char| !sign.is_whitespace() && sign != '|')
+    };
+    is_formula.then_some(end)
+}
+
+/// Whether what is between two dollars reads like the end of one price, cells, and the beginning
+/// of another: `5 | 10`, `5 each | about 7`, `5 | US`.
+fn may_be_prices(source: &str) -> bool {
+    let bars = unescaped_table_pipes(source);
+    let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
+        return false;
+    };
+    let (first, last) = (source[..*first].trim(), source[last + 1..].trim());
+    if [first, last]
+        .iter()
+        .any(|part| part.contains(['\\', '^', '_', '{', '}', '=', '<', '>']))
+    {
+        return false;
+    }
+    if first.is_empty() || last.is_empty() {
+        // `|x|` has a second bar. A dollar alone in its cell leaves only one.
+        return bars.len() == 1 || starts_with_amount(first);
+    }
+    let has_word = first
+        .split(|character: char| !character.is_alphabetic())
+        .any(|word| word.chars().count() >= 3);
+    let ends_like_a_price = last.split_whitespace().last().is_some_and(|word| {
+        let is_currency = word.len() >= 2 && word.bytes().all(|byte| byte.is_ascii_uppercase());
+        let amount = word.trim_start_matches(|character: char| !character.is_alphanumeric());
+        is_currency || is_amount(amount)
+    });
+    starts_with_amount(first) && (has_word || ends_like_a_price)
+}
+
+fn is_amount(word: &str) -> bool {
+    word.starts_with(|character: char| character.is_ascii_digit())
+        && word
+            .chars()
+            .all(|character| character.is_ascii_digit() || matches!(character, '.' | ',' | '\''))
+}
+
+/// Whether the text begins with a number that is a price, as in `5 each`, `1.2k` or `5/month`, and
+/// not with one that belongs to a letter, as in `2x`.
+fn starts_with_amount(text: &str) -> bool {
+    let end = text
+        .find(|character: char| {
+            !character.is_ascii_digit() && !matches!(character, '.' | ',' | '\'')
+        })
+        .unwrap_or(text.len());
+    let after = text[end..].trim_start_matches(['k', 'K', 'M']);
+    text.starts_with(|character: char| character.is_ascii_digit())
+        && !after.starts_with(char::is_alphabetic)
+}
+
+/// Leaves the bars that are edges of cells.
 fn exclude_math_pipes(text: &str, pipes: &mut Vec<usize>) {
-    if pipes.is_empty() || !(text.contains('$') || text.contains(r"\(")) {
+    if pipes.is_empty() {
         return;
     }
-    let formulas = cell_math_ranges(text);
-    let mut formulas = formulas.iter().peekable();
+    let formulas = formulas_over_bars(text);
     pipes.retain(|pipe| {
-        while formulas.next_if(|(range, _)| range.end <= *pipe).is_some() {}
         !formulas
-            .peek()
-            .is_some_and(|(range, _)| range.contains(pipe))
+            .iter()
+            .any(|formula| !formula.may_be_prices && formula.range.contains(pipe))
     });
 }
 
@@ -7489,26 +7679,48 @@ fn table_alignments(line: &str) -> Option<Vec<CellAlignment>> {
         .collect()
 }
 
+/// The cells of a row of a table with so many columns, and whether bars in formulas were counted
+/// with their cells to have no more than that.
 fn split_table_row_text(text: &str, columns: usize) -> (Vec<Range<usize>>, bool) {
+    // The bar of a formula is never the edge of a cell: a row can have fewer cells than the table,
+    // and more, and rewriting it must not tear the formula.
     let mut pipes = unescaped_table_pipes(text);
-    let cells = table_cell_ranges(text, &pipes);
-    // Prices in adjacent cells can pair as math when parsed as a single line.
-    // Keep the ordinary split whenever it already fits the delimiter row.
+    let written = pipes.len();
+    let formulas = formulas_over_bars(text);
+    let in_formula = |pipe: &usize, may_be_prices: bool| {
+        formulas
+            .iter()
+            .any(|formula| formula.may_be_prices == may_be_prices && formula.range.contains(pipe))
+    };
+    pipes.retain(|pipe| !in_formula(pipe, false));
+    let mut cells = table_cell_ranges(text, &pipes);
+    // Only where the row has too many cells is `$5 | 10$` more likely a formula than two prices.
     if cells.len() > columns {
-        let excess = cells.len() - columns;
-        let original = pipes.len();
-        exclude_math_pipes(text, &mut pipes);
-        if original - pipes.len() == excess {
-            return (table_cell_ranges(text, &pipes), true);
+        let mut fewer = pipes.clone();
+        fewer.retain(|pipe| !in_formula(pipe, true));
+        let joined = table_cell_ranges(text, &fewer);
+        if fewer.len() < pipes.len() && joined.len() <= columns {
+            cells = joined;
+            pipes = fewer;
         }
     }
-    (cells, false)
+    let is_joined = pipes.len() < written && cells.len() <= columns;
+    (cells, is_joined)
 }
 
 fn table_line(snapshot: &MultiBufferSnapshot, row: u32) -> (String, MultiBufferOffset) {
     let start = Point::new(row, 0).to_offset(snapshot);
     let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(snapshot);
     (snapshot.text_for_range(start..end).collect(), start)
+}
+
+/// Where the first cell of a row begins, after the space before it or the mark of a list.
+fn row_edge(line: &str) -> usize {
+    let bar = line.find('|').unwrap_or(0);
+    if is_list_marks(&line[..bar]) {
+        return bar;
+    }
+    line.len() - line.trim_start().len()
 }
 
 /// Parses the pipe table containing `near` straight from buffer text. Widget
@@ -7560,7 +7772,14 @@ fn parse_table_rows(
 ) -> Option<(Range<MultiBufferOffset>, TableStructure)> {
     let split_row = |row| {
         let (text, start) = table_line(snapshot, row);
-        let (cells, recovered) = split_table_row_text(&text, alignments.len());
+        // A table can begin in the line of a list's mark.
+        let edge = if row == header_row {
+            row_edge(&text)
+        } else {
+            0
+        };
+        let (text, start) = (&text[edge..], start + edge);
+        let (cells, recovered) = split_table_row_text(text, alignments.len());
         let cells: Vec<_> = cells
             .into_iter()
             .map(|range| {
@@ -7730,8 +7949,17 @@ fn apply_table_structural_change(
         row.resize(columns, String::new());
     }
 
-    let format_row = |cells: &[String]| -> String {
-        let mut line = String::from("|");
+    // Without the space before it, a table in a list would leave the list.
+    let header_row = table_offsets.start.to_point(&snapshot).row;
+    let edge_of = |row| {
+        let (mut line, _) = table_line(&snapshot, row);
+        line.truncate(row_edge(&line));
+        line
+    };
+    let (header_edge, edge) = (edge_of(header_row), edge_of(header_row + 1));
+
+    let format_row = |edge: &str, cells: &[String]| -> String {
+        let mut line = format!("{edge}|");
         for cell in cells {
             line.push(' ');
             if cell.is_empty() {
@@ -7744,7 +7972,7 @@ fn apply_table_structural_change(
         line
     };
     let delimiter: String = {
-        let mut line = String::from("|");
+        let mut line = format!("{edge}|");
         for alignment in &alignments {
             let marker = match alignment {
                 CellAlignment::None => " --- ",
@@ -7758,12 +7986,12 @@ fn apply_table_structural_change(
         line
     };
 
-    let mut source = format_row(&header);
+    let mut source = format_row(&header_edge, &header);
     source.push('\n');
     source.push_str(&delimiter);
     for row in &rows {
         source.push('\n');
-        source.push_str(&format_row(row));
+        source.push_str(&format_row(&edge, row));
     }
 
     editor.buffer().update(cx, |multibuffer, cx| {
@@ -7787,10 +8015,7 @@ fn cell_math_ranges(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
                 continue;
             }
             pulldown_cmark::Event::InlineMath(source) => {
-                if source.starts_with(char::is_whitespace)
-                    || source.ends_with(char::is_whitespace)
-                    || closes_before_digit(text, range.end)
-                {
+                if loose_dollars(text, &source, range.end) {
                     continue;
                 }
                 source
@@ -7886,6 +8111,12 @@ fn inline_bracket_math(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
 /// Pandoc's rule for single-`$` math: a closing `$` followed by a digit is a
 /// price, not a delimiter, so "$0.20 / $0.80 ≈ **$1.00**" stays prose even
 /// though `$0.80 ≈ **$` has no space inside either delimiter.
+fn loose_dollars(text: &str, source: &str, end: usize) -> bool {
+    source.starts_with(char::is_whitespace)
+        || source.ends_with(char::is_whitespace)
+        || closes_before_digit(text, end)
+}
+
 fn closes_before_digit(text: &str, close_end: usize) -> bool {
     text.get(close_end..)
         .and_then(|rest| rest.chars().next())
@@ -13069,23 +13300,34 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
 
     let mut block_roots = Vec::new();
     let mut inline_roots = Vec::new();
+    let mut retry_dollars = Vec::new();
     let mut delimiters = Vec::new();
     for layer in buffer_snapshot.syntax_layers() {
         match layer.language.name().as_ref() {
             MARKDOWN => block_roots.push(layer.node()),
             MARKDOWN_INLINE => {
-                collect_bracket_math_delimiters(layer.node(), &text, &mut delimiters);
+                collect_math_delimiters(layer.node(), &text, &mut delimiters, &mut retry_dollars);
                 inline_roots.push(layer.node());
             }
             _ => {}
         }
     }
     delimiters.sort_by_key(|(range, _)| range.start);
+    let (displays, unclosed) = extraction.claim_display_lines(&block_roots, &inline_roots);
+    let in_display = |offset| {
+        let index = displays.partition_point(|math| math.end <= offset);
+        displays
+            .get(index)
+            .is_some_and(|math| math.contains(&offset))
+    };
+    delimiters.retain(|(range, _)| !in_display(range.start));
     for root in block_roots {
-        extraction.walk_block_layer(root, &delimiters);
+        extraction.walk_block_layer(root, &delimiters, in_display);
     }
+    extraction.recover_tables_below(&displays, unclosed);
     extraction.claim_bracket_math(delimiters);
     extraction.bracket_math.sort_by_key(|range| range.start);
+    extraction.retry_dollars(retry_dollars);
     for root in inline_roots {
         extraction.walk_inline_layer(root);
     }
@@ -13096,10 +13338,18 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         .is_some_and(|callout| callout.starts_in_comment);
     extraction.scan_comments(starts_in_comment);
     extraction.scan_drawings();
+    order_spans(&mut extraction.code_spans);
+    // Heading text can carry links, notes and marks too. Keep it separate
+    // for paragraph breaks and tags, where a leading # means something else.
+    let paragraphs = extraction.prose_regions.len();
+    extraction
+        .prose_regions
+        .extend_from_slice(&extraction.heading_regions);
     extraction.scan_wikilinks();
     extraction.scan_citations();
     extraction.scan_footnotes();
     extraction.scan_highlights();
+    extraction.prose_regions.truncate(paragraphs);
     extraction.scan_tags();
     // Pandoc syntax that plain notes never meant: a `:::` or `{#id}` in a
     // `.md` note stays text, as it always has.
@@ -13208,6 +13458,19 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     })
 }
 
+// A drawing or comment may enclose other spans. Keep both ends in order
+// so later scans can find the first possible overlap by halves.
+fn order_spans(spans: &mut Vec<Range<usize>>) {
+    spans.sort_by_key(|range| range.start);
+    spans.dedup_by(|next, previous| {
+        if next.start >= previous.end {
+            return false;
+        }
+        previous.end = previous.end.max(next.end);
+        true
+    });
+}
+
 struct Extraction<'a> {
     text: &'a str,
     snapshot: &'a MultiBufferSnapshot,
@@ -13279,17 +13542,38 @@ enum BracketMathOverlap {
 /// particular order. Working from the tree rather than the text means a
 /// formula's `\\[2pt]` line break is the escape `\\` followed by `[`, not an
 /// opening `\[`, and code spans and `$` math are skipped for free.
-fn collect_bracket_math_delimiters(
+fn collect_math_delimiters(
     root: tree_sitter::Node,
     text: &str,
     delimiters: &mut Vec<(Range<usize>, BracketMathDelimiter)>,
+    retry_dollars: &mut Vec<usize>,
 ) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node.kind() {
             // `Foo_\(bar\)` in a destination escapes a URL's parentheses.
-            "code_span" | "latex_block" | "html_tag" | "uri_autolink" | "email_autolink"
-            | "link_destination" | "link_title" => {}
+            "code_span" | "html_tag" | "uri_autolink" | "email_autolink" | "link_destination"
+            | "link_title" => {}
+            "latex_block" if holds_other_formulas(&text[node.byte_range()]) => {
+                let source = &text[node.byte_range()];
+                let lines = source.match_indices('\n').map(|(end, _)| end + 1);
+                retry_dollars.extend(
+                    std::iter::once(0)
+                        .chain(lines)
+                        .map(|line| node.start_byte() + line),
+                );
+            }
+            "latex_block" => {
+                if let Some(body) = text[node.byte_range()]
+                    .strip_prefix('$')
+                    .and_then(|s| s.strip_suffix('$'))
+                    && !body.starts_with('$')
+                    && !body.ends_with('$')
+                    && loose_dollars(text, body, node.end_byte())
+                {
+                    retry_dollars.push(node.end_byte() - 1);
+                }
+            }
             "backslash_escape" => {
                 let delimiter = match text.get(node.byte_range()) {
                     Some(r"\(") => BracketMathDelimiter::OpenInline,
@@ -13303,6 +13587,33 @@ fn collect_bracket_math_delimiters(
             _ => push_children(node, &mut stack),
         }
     }
+}
+
+/// Whether a `$$…$$` holds more dollars: then its first pair is one that somebody has just begun in
+/// front of other formulas. Those in the braces of `\text{}` are part of the formula.
+fn holds_other_formulas(formula: &str) -> bool {
+    let Some(body) = formula
+        .strip_prefix("$$")
+        .and_then(|formula| formula.strip_suffix("$$"))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut is_escaped = false;
+    for byte in body.bytes() {
+        if is_escaped {
+            is_escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' => is_escaped = true,
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b'$' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 impl<'a> Extraction<'a> {
@@ -13367,9 +13678,52 @@ impl Extraction<'_> {
             self.inline.push(InlineMarker {
                 range: self.anchor_range(range),
                 kind: InlineKind::Hide {
+                    reading_only: false,
                     reveal_span: self.anchor_range(reveal_span),
                 },
             });
+        }
+    }
+
+    /// In "$5 then $x$" the grammar used the opener of x to close the price.
+    /// Read that line again from the disputed dollar before walking its syntax,
+    /// so the next pair of misplaced delimiters cannot claim the same signs.
+    fn retry_dollars(&mut self, mut starts: Vec<usize>) {
+        starts.sort_unstable();
+        let mut through = 0;
+        let mut found = Vec::new();
+        for start in starts {
+            if start < through {
+                continue;
+            }
+            let line = self.text[start..].split('\n').next().unwrap_or_default();
+            through = start + line.len();
+            for (math, source) in cell_math_ranges(line) {
+                if !line[math.clone()].starts_with('$') {
+                    continue;
+                }
+                let range = start + math.start..start + math.end;
+                let next = self
+                    .bracket_math
+                    .partition_point(|other| other.end <= range.start);
+                if self
+                    .bracket_math
+                    .get(next)
+                    .is_some_and(|other| other.start < range.end)
+                {
+                    continue;
+                }
+                found.push((
+                    range.start..start + source.start,
+                    start + source.end..range.end,
+                ));
+            }
+        }
+        if !found.is_empty() {
+            for (open, close) in found {
+                self.claim_bracket_formula(open, close, false);
+            }
+            self.bracket_math.sort_by_key(|range| range.start);
         }
     }
 
@@ -13387,6 +13741,13 @@ impl Extraction<'_> {
     /// compact text style) because a block replacement would swallow its
     /// neighbors and display-style layout cannot fit within a line.
     fn latex(&mut self, node: tree_sitter::Node) {
+        if self
+            .text
+            .get(node.byte_range())
+            .is_some_and(holds_other_formulas)
+        {
+            return;
+        }
         let mut delimiters = Vec::new();
         for index in 0..node.child_count() {
             let Some(child) = node.child(index) else {
@@ -13413,11 +13774,7 @@ impl Extraction<'_> {
         }
 
         let display = open.byte_range().len() >= 2;
-        if !display
-            && (source.starts_with(|c: char| c.is_whitespace())
-                || source.ends_with(|c: char| c.is_whitespace())
-                || closes_before_digit(self.text, close.end_byte()))
-        {
+        if !display && loose_dollars(self.text, &source, close.end_byte()) {
             return;
         }
 
@@ -13772,13 +14129,138 @@ impl Extraction<'_> {
         }
     }
 
+    /// A sign at the left of a formula can make the grammar take the lines below the formula for the
+    /// text of a list, and a table there for words. So it is while the formula is being written.
+    fn recover_tables_below(&mut self, displays: &[Range<usize>], unclosed: Vec<usize>) {
+        for start in displays.iter().map(|math| math.end).chain(unclosed) {
+            let next = displays.partition_point(|math| math.end <= start);
+            let end = displays
+                .get(next)
+                .map_or(self.text.len(), |math| math.start);
+            let first = MultiBufferOffset(start).to_point(self.snapshot).row + 1;
+            let lines = self.text.get(start..end).unwrap_or_default();
+            let lines = lines.split('\n').skip(1).take_while(|line| {
+                let line = line.trim_start();
+                !line.is_empty() && !line.starts_with(['<', '`', '~'])
+            });
+            let mut lines = lines.zip(first..).peekable();
+            while let Some((header, row)) = lines.next() {
+                let alignments = lines.peek().and_then(|(line, _)| table_alignments(line));
+                let Some(alignments) = alignments else {
+                    continue;
+                };
+                let cells = split_table_row_text(header, alignments.len()).0;
+                let is_known = self.blocks.iter().any(|block| {
+                    block.range.start.to_point(self.snapshot).row <= row
+                        && row <= block.range.end.to_point(self.snapshot).row
+                });
+                if is_known || cells.len() != alignments.len() || !header.contains('|') {
+                    continue;
+                }
+                let body = lines
+                    .clone()
+                    .skip(1)
+                    .take_while(|(line, _)| line.contains('|'))
+                    .map(|(_, row)| row);
+                if let Some((range, table)) =
+                    parse_table_rows(self.snapshot, row, alignments, body, false)
+                {
+                    let end = range.end.to_point(self.snapshot).row;
+                    self.push_block_rows(row, end, end - row + 2, BlockRenderKind::Table(table));
+                    while lines.next_if(|(_, row)| *row <= end).is_some() {}
+                }
+            }
+        }
+    }
+
+    /// Signs at the left of a sum can split it into lists, headings and quotes
+    /// before the inline grammar gets to see both delimiters. Only join whole
+    /// lines with a closing delimiter in the same run of nonblank text.
+    fn claim_display_lines(
+        &mut self,
+        blocks: &[tree_sitter::Node],
+        inlines: &[tree_sitter::Node],
+    ) -> (Vec<Range<usize>>, Vec<usize>) {
+        if !self.text.contains("$$") && !self.text.contains(r"\[") {
+            return Default::default();
+        }
+
+        let mut literal = Vec::new();
+        let mut stack = blocks.iter().chain(inlines).copied().collect::<Vec<_>>();
+        while let Some(node) = stack.pop() {
+            match node.kind() {
+                "fenced_code_block"
+                | "indented_code_block"
+                | "html_block"
+                | "minus_metadata"
+                | "plus_metadata"
+                | "pipe_table"
+                | "code_span"
+                | "html_tag"
+                | "link_destination"
+                | "link_title" => literal.push(node.byte_range()),
+                _ => push_children(node, &mut stack),
+            }
+        }
+        literal.sort_by_key(|range| range.start);
+        let mut literal = literal.into_iter().peekable();
+        let mut runs = Vec::new();
+        let mut signs = Vec::new();
+        let mut offset = 0;
+        for line in self.text.split_inclusive('\n') {
+            let start = offset;
+            offset += line.len();
+            while literal.peek().is_some_and(|range| range.end <= start) {
+                literal.next();
+            }
+            if line.trim().is_empty()
+                || literal.peek().is_some_and(|range| range.start < offset)
+                || line.contains("%%")
+            {
+                runs.push(std::mem::take(&mut signs));
+                continue;
+            }
+            match display_line(line, start) {
+                DisplayLine::Nothing => {}
+                DisplayLine::Sign(sign) => signs.push(sign),
+                DisplayLine::Wall => runs.push(std::mem::take(&mut signs)),
+            }
+        }
+        runs.push(signs);
+        let mut unclosed = Vec::new();
+        for signs in runs {
+            let pairs = pair_signs(self.text, &signs);
+            unclosed.extend(signs.iter().map(|sign| sign.range.end).filter(|end| {
+                !pairs
+                    .iter()
+                    .any(|(open, close)| *end == open.end || *end == close.end)
+            }));
+            for (open, close) in pairs {
+                // After the mark of a list there is no room for a line of its own.
+                let is_alone = self.range_is_alone_on_its_lines(open.start..close.end);
+                self.claim_bracket_formula(open, close, is_alone);
+            }
+        }
+        (self.bracket_math.clone(), unclosed)
+    }
+
     fn walk_block_layer(
         &mut self,
         root: tree_sitter::Node,
         delimiters: &[(Range<usize>, BracketMathDelimiter)],
+        in_display: impl Fn(usize) -> bool,
     ) {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
+            // A container can continue beyond the closing line. Keep walking
+            // so that a later list item or paragraph still gets its markers.
+            if in_display(node.start_byte())
+                || (node.kind() == "setext_heading"
+                    && in_display(node.end_byte().saturating_sub(2)))
+            {
+                push_children(node, &mut stack);
+                continue;
+            }
             match node.kind() {
                 "atx_heading" => {
                     self.heading_regions.extend(
@@ -14069,6 +14551,22 @@ impl Extraction<'_> {
                 "latex_block" => {
                     self.latex(node);
                 }
+                // Two spaces that end a line are not seen, but a backslash is.
+                "backslash_escape" | "hard_line_break"
+                    if self
+                        .text
+                        .get(node.byte_range())
+                        .is_some_and(|sign| sign.starts_with('\\')) =>
+                {
+                    let start = node.start_byte();
+                    self.inline.push(InlineMarker {
+                        range: self.anchor_range(start..start + 1),
+                        kind: InlineKind::Hide {
+                            reveal_span: self.anchor_range(node.byte_range()),
+                            reading_only: true,
+                        },
+                    });
+                }
                 "html_tag" => self.line_break(node),
                 "code_span" => {
                     self.code_spans.push(node.byte_range());
@@ -14258,11 +14756,26 @@ impl Extraction<'_> {
         }
     }
 
+    fn overlaps_code(&self, range: Range<usize>) -> bool {
+        let first = self
+            .code_spans
+            .partition_point(|span| span.end <= range.start);
+        self.code_spans
+            .get(first)
+            .is_some_and(|span| span.start < range.end)
+    }
+
     /// Conceal Obsidian-style wikilinks: `[[Note]]`, `[[Note|alias]]`, and
     /// `[[Note#heading]]`. Zed's markdown grammar has no wikilink nodes, so
     /// this scans the prose regions directly, skipping code spans; embeds
     /// (`![[...]]`) are left raw.
     fn scan_wikilinks(&mut self) {
+        if !self.text.contains("[[") {
+            return;
+        }
+        let mut replaced = Vec::new();
+        let mut links = std::mem::take(&mut self.link_text);
+        let mut inline = std::mem::take(&mut self.inline);
         let regions = std::mem::take(&mut self.prose_regions);
         for region in &regions {
             let Some(region_text) = self.text.get(region.clone()) else {
@@ -14284,15 +14797,11 @@ impl Extraction<'_> {
                 let is_embed = region_text[..open].ends_with('!');
                 let start = region.start + open;
                 let end = region.start + close + 2;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 if is_embed {
-                    self.embed_block(start - 1, end, inner);
+                    self.embed_block(start - 1, end, inner, &mut replaced);
                     continue;
                 }
 
@@ -14304,7 +14813,7 @@ impl Extraction<'_> {
                     None => (inner, inner, start + 2),
                 };
                 // The grammar takes the inner brackets for a link of their own.
-                self.forget_link_within(start..end);
+                replaced.push(start..end);
                 let range = self.anchor_range(label_start..end - 2);
                 self.link_text.push(range);
                 // As with a Markdown link, a formula in the label is drawn in the text.
@@ -14325,18 +14834,21 @@ impl Extraction<'_> {
             }
         }
         self.prose_regions = regions;
-    }
 
-    /// Takes back the signs hidden for a link in `range`, and its text.
-    fn forget_link_within(&mut self, range: Range<usize>) {
+        // Remove the inner links once, before adding the labels and markers
+        // just made. Each search only has to check one wikilink.
+        replaced.sort_by_key(|range| range.start);
         let snapshot = self.snapshot;
         let is_within = |inner: &Range<Anchor>| {
-            range.start <= inner.start.to_offset(snapshot).0
-                && inner.end.to_offset(snapshot).0 <= range.end
+            let start = inner.start.to_offset(snapshot).0;
+            let index = replaced.partition_point(|range| range.end <= start);
+            replaced.get(index).is_some_and(|range| {
+                range.start <= start && inner.end.to_offset(snapshot).0 <= range.end
+            })
         };
-        self.link_text.retain(|text| !is_within(text));
-        self.inline.retain(|marker| {
-            let InlineKind::Hide { reveal_span } = &marker.kind else {
+        links.retain(|text| !is_within(text));
+        inline.retain(|marker| {
+            let InlineKind::Hide { reveal_span, .. } = &marker.kind else {
                 return true;
             };
             let starts_with_bracket = self
@@ -14345,6 +14857,10 @@ impl Extraction<'_> {
                 .is_some_and(|text| text.starts_with('['));
             !starts_with_bracket || !is_within(reveal_span)
         });
+        links.append(&mut self.link_text);
+        inline.append(&mut self.inline);
+        self.link_text = links;
+        self.inline = inline;
     }
 
     /// Renders an Obsidian embed as a block widget when it is the only
@@ -14359,7 +14875,13 @@ impl Extraction<'_> {
     /// Anything else is a note transclusion (`![[Some Note]]`,
     /// `![[Some Note#Part]]`), whose target is a note name resolved against
     /// the whole project rather than a path.
-    fn embed_block(&mut self, embed_start: usize, embed_end: usize, inner: &str) {
+    fn embed_block(
+        &mut self,
+        embed_start: usize,
+        embed_end: usize,
+        inner: &str,
+        replaced: &mut Vec<Range<usize>>,
+    ) {
         let row = self
             .snapshot
             .offset_to_point(MultiBufferOffset(embed_start))
@@ -14372,7 +14894,7 @@ impl Extraction<'_> {
                 self.push_block_rows(row, row, height, kind);
             } else {
                 // The grammar takes the inner brackets for a link of their own.
-                self.forget_link_within(embed_start..embed_end);
+                replaced.push(embed_start..embed_end);
                 self.picture_in_line(embed_start..embed_end, kind, height);
             }
             return;
@@ -14461,11 +14983,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + open;
                 let end = region.start + close + 1;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
 
@@ -14496,11 +15014,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + key.start;
                 let end = region.start + key.end;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 self.bare_citations.push(self.anchor_range(start..end));
@@ -14538,11 +15052,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + open;
                 let end = region.start + close + 1;
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 search_from = close + 1;
@@ -14587,19 +15097,38 @@ impl Extraction<'_> {
     /// so like wikilinks this scans the prose regions directly, skipping code
     /// spans.
     fn scan_highlights(&mut self) {
+        if !self.text.contains("==") {
+            return;
+        }
+        // A highlight may contain a formula. Only the equal signs inside
+        // it are unavailable as delimiters, not the words on either side.
+        order_spans(&mut self.literal_regions);
         let regions = std::mem::take(&mut self.prose_regions);
         for region in &regions {
             let Some(region_text) = self.text.get(region.clone()) else {
                 continue;
             };
-            let mut search_from = 0;
-            while let Some(open_offset) = region_text[search_from..].find("==") {
-                let open = search_from + open_offset;
-                search_from = open + 2;
-                let Some(close_offset) = region_text[open + 2..].find("==") else {
-                    break;
-                };
-                let close = open + 2 + close_offset;
+            let signs: Vec<_> = region_text
+                .match_indices("==")
+                .filter_map(|(offset, _)| {
+                    let start = region.start + offset;
+                    let index = self
+                        .literal_regions
+                        .partition_point(|range| range.end <= start);
+                    self.literal_regions
+                        .get(index)
+                        .is_none_or(|range| range.start >= start + 2)
+                        .then_some(offset)
+                        .filter(|_| {
+                            matches!(
+                                self.bracket_math_overlap(start..start + 2),
+                                BracketMathOverlap::Clear
+                            )
+                        })
+                })
+                .collect();
+            let mut signs = signs.into_iter().peekable();
+            while let (Some(open), Some(&close)) = (signs.next(), signs.peek()) {
                 let inner = &region_text[open + 2..close];
                 // Delimiters bind tightly, as emphasis does: without this,
                 // prose comparing two values ("a == b == c") reads as a mark.
@@ -14612,14 +15141,21 @@ impl Extraction<'_> {
                 }
                 let start = region.start + open;
                 let end = region.start + close + 2;
-                if self
-                    .code_spans
+                // A whole formula in it is marked with the words around it.
+                let first = self.code_spans.partition_point(|span| span.end <= start);
+                let holds_code = self.code_spans[first..]
                     .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                    .take_while(|span| span.start < end)
+                    .any(|span| {
+                        !self
+                            .bracket_math
+                            .binary_search_by_key(&span.start, |math| math.start)
+                            .is_ok_and(|index| self.bracket_math[index] == *span)
+                    });
+                if holds_code {
                     continue;
                 }
-                search_from = close + 2;
+                signs.next();
 
                 let reveal = start..end;
                 self.hide(start..start + 2, reveal.clone());
@@ -14742,12 +15278,7 @@ impl Extraction<'_> {
             };
             for span in quarto_attribute_spans(text) {
                 let range = region.start + span.start..region.start + span.end;
-                if self
-                    .code_spans
-                    .iter()
-                    .chain(&self.bracket_math)
-                    .any(|other| other.start < range.end && range.start < other.end)
-                {
+                if self.overlaps_code(range.clone()) {
                     continue;
                 }
                 self.hide(range.clone(), range);
@@ -14787,11 +15318,7 @@ impl Extraction<'_> {
                 }
                 let start = region.start + hash;
                 let end = start + 1 + body.len();
-                if self
-                    .code_spans
-                    .iter()
-                    .any(|span| span.start < end && start < span.end)
-                {
+                if self.overlaps_code(start..end) {
                     continue;
                 }
                 let range = self.anchor_range(start..end);
@@ -15754,6 +16281,7 @@ mod cell_text;
 mod column;
 mod comments;
 mod diagram_tab;
+mod display_lines;
 mod equation_numbers;
 mod formula_ink;
 mod formula_text;

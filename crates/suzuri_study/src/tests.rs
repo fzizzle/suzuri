@@ -1744,3 +1744,64 @@ async fn a_look_paints_nothing_of_a_box_on_the_next_screen(cx: &mut TestAppConte
         }
     }
 }
+
+/// What the page draws as a formula on lines of its own, the second file must find too, or its
+/// names and rows are laid on another formula.
+#[gpui::test]
+async fn the_second_file_finds_the_formulas_of_the_page(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, "$$\na\n$$\n", None).await;
+    let trimmed = |formula: &str| {
+        formula
+            .lines()
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut wrong = Vec::new();
+    for note in [
+        "$$\na\n+ b\n$$\nWords.\n$$\nc\n- d\n$$",
+        "$$\n\nWords.\n\n$$\nx\n$$",
+        "Words.\n$$\nMore words.\n$$\nx\n+ y\n$$\nWords.\n$$\nz\n$$",
+        "$$\nx\n$$\n$$",
+        "$$ a = b\n+ c$$\nWords.\n$$\nz\n$$",
+        "```\n$$\n```\n$$\na\n$$",
+        "<!-- $$ -->\n\n$$\na\n$$",
+        "%% $$ %%\n\n$$\na\n$$",
+        "I paid $5.\n\n$$\na\n$$",
+        "> [!note] Sum\n> $$\n> a\n> - b\n> $$\n>\n> Words.\n>\n> $$\n> c\n> $$",
+        "> [!note] Sum\n> $$\n>\n> Words.\n>\n> $$\n> c\n> $$",
+        "$$\na\n---\nb\n$$",
+        "$$\na\n$$\n| a | b |\n| - | - |\n| 1 | 2 |\n\n$$\nb\n$$",
+        "Costs 5 $$ here.\n\n$$\nb\n$$",
+        "- one\n- $$\n- two\n\n$$\nb\n$$",
+        "$$a$$\n$$b$$\n$$\nc\n$$",
+    ] {
+        let editor = desk.editor.clone();
+        desk.cx.update(|_, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.buffer().update(cx, |buffer, cx| {
+                    let end = buffer.len(cx);
+                    buffer.edit([(MultiBufferOffset(0)..end, note)], None, cx);
+                });
+            });
+        });
+        desk.draw();
+        desk.draw();
+        let drawn = desk.cx.update(|_, cx| {
+            formulas_on_page(&editor, cx)
+                .iter()
+                .map(|formula| trimmed(formula.written.trim()))
+                .collect::<Vec<_>>()
+        });
+        let read = crate::read(note, r#"{"study": 1, "list": ["x: y"], "rows": []}"#)
+            .formulas
+            .iter()
+            .filter(|formula| formula.display)
+            .map(|formula| trimmed(formula.source.trim()))
+            .collect::<Vec<_>>();
+        if drawn != read {
+            wrong.push(format!("{note:?}: page {drawn:?}, file {read:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
