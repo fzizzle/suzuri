@@ -1239,7 +1239,7 @@ impl NoteStudy {
         let Some(editor) = self.editor.upgrade() else {
             return false;
         };
-        let row = row_for_study(&editor, window, cx);
+        let row = self.row_meant(window, cx);
         let ask = row.is_none() && unknown::asks_row(editor.read(cx), cx).is_some();
         if (self.study.is_none() && row.is_none() && !ask) || self.is_kept_from_view(cx) {
             return false;
