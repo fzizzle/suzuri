@@ -92,8 +92,6 @@ pub(crate) struct QuestionStrip {
     pub(crate) drawn: Option<String>,
     /// How much of the top of the page is under a pinned question now.
     covered: Pixels,
-    /// The first row of the page when it was drawn last.
-    seen_top: Option<f64>,
     /// How many words the strip had room for when it was drawn last.
     pub(crate) fitting: usize,
 }
@@ -229,10 +227,6 @@ fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<DrawnStrip> {
-    let seen_top = editor.update(cx, |editor, _| {
-        let addon = editor.addon_mut::<LivePreviewAddon>()?;
-        addon.question_strip.seen_top.replace(context.top_row)
-    });
     let strip = editor.update(cx, |editor, cx| strip_at(editor, context.top_row, cx))?;
     let words = editor
         .read(cx)
@@ -298,46 +292,8 @@ fn render(
     if covers_cursor {
         return None;
     }
-    // A page that has been turned on by about a screen. What was at its foot would be under the
-    // strip, or gone.
-    let page_rows = f64::from(context.text_bounds.size.height / context.line_height);
-    let turned_from = seen_top.filter(|from| {
-        let moved = context.top_row - from;
-        moved > page_rows * 0.5 && moved < page_rows * 1.3
-    });
-    if let Some(from) = turned_from {
-        let editor = editor.downgrade();
-        let under = context.text_bounds.top() + height;
-        window.on_next_frame(move |window, cx| {
-            editor
-                .update(cx, |editor, cx| {
-                    show_under_strip(editor, from + page_rows - 1., under, window, cx)
-                })
-                .log_err();
-        });
-    }
     *covered = height;
     Some(DrawnStrip::Top(element))
-}
-
-/// Has the row `row`, which was the last of the page before it was turned, stand right below the
-/// strip, whose lower edge is `under` from the top of the window.
-fn show_under_strip(
-    editor: &mut Editor,
-    row: f64,
-    under: Pixels,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let map = editor.display_snapshot(cx);
-    let row = DisplayRow(row.max(0.) as u32).min(map.max_point().row());
-    let place = map.display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Right);
-    let is_under = editor
-        .window_y_of_text(place, &map, window, cx)
-        .is_some_and(|y| under - y.start > px(0.5));
-    if is_under {
-        editor.scroll_text_to_window_y(place, under, cx);
-    }
 }
 
 /// Whether a note keeps its questions at the top.

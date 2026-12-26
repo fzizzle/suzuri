@@ -2,7 +2,7 @@
 
 use super::heights::course;
 use super::note_files::Vault;
-use super::reading_behaviour::{active, frame, frames, press, read, switch, y_of};
+use super::reading_behaviour::{active, frame, frames, line_of, press, read, switch, y_of};
 use super::*;
 use crate::page_layer::{LayerElements, LayerOwner, PageLayer, set_page_layer};
 use crate::reading::{TestScreen, test_screens};
@@ -209,9 +209,59 @@ async fn test_a_widget_higher_than_the_window_goes_on_by_parts(cx: &mut TestAppC
         }
     }
     assert!(seen >= bottom - 0.3, "{seen} of {bottom}");
-    for screen in &known[1..] {
+    for index in 1..known.len() {
         press(&mut vault, "space");
+        // A part begins with a whole row once the page has come to it.
+        let screen = screens(&mut vault)[index];
+        assert!((screen.scroll - known[index].scroll).abs() < 3.);
         assert!((scrolled(&mut vault) - screen.scroll).abs() < 0.05);
+    }
+}
+
+/// Each line of a box that goes on over several screens is whole on one of them, and none of them
+/// begins in the middle of a line, there and back.
+#[gpui::test]
+async fn test_a_part_of_a_box_begins_with_a_whole_line(cx: &mut TestAppContext) {
+    let formula = "> $$\n> F = \\frac{q L^2}{8}\n> $$\n>\n";
+    let lines = (0..60)
+        .map(|line| {
+            let formula = if line % 7 == 3 { formula } else { "" };
+            format!("> Paragraph {line} of the box.\n>\n{formula}")
+        })
+        .collect::<String>();
+    let words = "More words.\n\n".repeat(30);
+    let note = format!("# Long\n\nWords before it.\n\n> [!note] Box\n{lines}\n\n{words}");
+    let mut vault = open(cx, &note).await;
+    let mut whole = [false; 60];
+    let mut parts = Vec::new();
+    let page = |whole: &mut [bool; 60], vault: &mut Vault| {
+        let note = active(vault);
+        let seen = vault
+            .cx
+            .read(|cx| crate::page::page_in_sight(&note, cx))
+            .expect("the note is drawn");
+        let (top, bottom) = (f32::from(seen.top()), f32::from(seen.bottom()));
+        for (index, whole) in whole.iter_mut().enumerate() {
+            let line = line_of(vault, &format!("Paragraph {index} of"));
+            assert!(
+                line.start > top - 1.5 || line.end < top + 1.5,
+                "line {index} at {line:?} is cut at the top of {top}..{bottom}"
+            );
+            *whole |= line.start > top - 1.5 && line.end < bottom + 1.5;
+        }
+        scrolled(vault)
+    };
+    while !whole[59] {
+        parts.push(page(&mut whole, &mut vault));
+        assert!(parts.len() < 20, "{whole:?}");
+        press(&mut vault, "space");
+    }
+    assert!(whole.iter().all(|whole| *whole), "{whole:?}");
+    assert!(parts.len() > 3, "{parts:?}");
+    for before in parts.iter().rev() {
+        press(&mut vault, "shift-space");
+        let back = page(&mut whole, &mut vault);
+        assert!((back - before).abs() < 0.05, "{back} in {parts:?}");
     }
 }
 
@@ -277,7 +327,7 @@ async fn test_a_chapter_below_a_hidden_line_begins_a_screen(cx: &mut TestAppCont
     }
 }
 
-fn scroll(vault: &mut Vault, delta: ScrollDelta, touch_phase: TouchPhase) {
+pub(super) fn scroll(vault: &mut Vault, delta: ScrollDelta, touch_phase: TouchPhase) {
     vault.cx.simulate_event(ScrollEvent {
         position: point(px(300.), px(300.)),
         delta,

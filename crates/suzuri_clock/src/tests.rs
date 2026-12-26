@@ -19,7 +19,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     AnExam, SetClock,
-    exam::{FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
+    exam::{ABOVE, FOOT, HOLD, LINE, MORE, PAPER, is_under_way},
     paint::{THREAD, WORDS, even_lines},
     prompt::PROMPT,
     questions::{ExamQuestion, find},
@@ -703,25 +703,32 @@ async fn write_from_another_note(desk: &Desk, cx: &mut VisualTestContext) {
     desk.open("note.md", cx).await;
 }
 
+/// The answers stay covered, whatever the other notes of the window do. The note goes along with
+/// them once its exam is over.
 #[gpui::test]
-async fn test_the_note_can_be_written_during_an_exam(cx: &mut TestAppContext) {
+async fn test_another_note_does_not_uncover_the_answers(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST), ("other.md", ORDINARY)], cx).await;
     let note = desk.read("note.md", cx).await;
     begin(cx);
     tap("space", cx);
+    let shown = page(&note, cx);
     write_from_another_note(&desk, cx).await;
-    assert!(!is_drawn(THREAD, cx) && page(&note, cx).contains("namely"));
-    cx.dispatch_action(editor::actions::MoveToEnd);
+    assert!(note.read_with(cx, |note, _| is_reading(note)));
+    assert!(is_drawn(THREAD, cx) && takes_exam(&note, cx));
+    assert_eq!(page(&note, cx), shown);
+
+    // Its keys are still the exam's.
+    tap("down", cx);
     cx.simulate_input("x");
     draw(cx);
-    note.read_with(cx, |note, cx| {
-        assert_eq!(note.text(cx).len(), LIST.len() + 1)
-    });
-
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
-    assert!(is_drawn(THREAD, cx) && page(&note, cx).contains("how far"));
     assert!(!page(&note, cx).contains("namely"));
+    note.read_with(cx, |note, cx| assert_eq!(note.text(cx), LIST));
+
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx) && !is_drawn(THREAD, cx));
+    assert!(!note.read_with(cx, |note, _| is_reading(note)));
+    assert!(page(&note, cx).contains("namely"));
 }
 
 /// Only Escape ends an exam, and says so before it does. No other key brings the answers.
@@ -785,6 +792,31 @@ async fn test_no_other_key_leads_out_of_the_exam(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(write);
     draw(cx);
     assert!(!note.read_with(cx, |note, _| is_reading(note)));
+}
+
+/// There is no place to type an answer, and Space between two words does not go on.
+#[gpui::test]
+async fn test_who_types_an_answer_stays_at_the_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let first = page(&note, cx);
+    assert!(!is_drawn(LINE, cx));
+    for word in ["x", "is", "2"] {
+        cx.simulate_input(word);
+        draw(cx);
+        assert!(is_drawn(LINE, cx));
+        wait(Duration::from_millis(300), cx);
+        tap("space", cx);
+        assert_eq!(page(&note, cx), first);
+        assert!(is_drawn(LINE, cx));
+    }
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+
+    wait(Duration::from_secs(2), cx);
+    tap("space", cx);
+    assert_ne!(page(&note, cx), first, "nobody types any more");
+    assert!(!is_drawn(LINE, cx));
 }
 
 /// A page that was turned covers what belongs to its other screens. That is not a cover for the
@@ -895,6 +927,89 @@ async fn test_a_click_in_a_callout_leaves_the_keys_to_the_exam(cx: &mut TestAppC
     // The answers have come, with that of the first question inside its callout.
     tap("space", cx);
     assert_ne!(page(&note, cx), shown);
+}
+
+/// The first question of a statement begins with that. The others would look the same on a small
+/// window, so they begin with what they ask.
+#[gpui::test]
+async fn test_a_question_is_seen_that_does_not_fit_below_its_statement(cx: &mut TestAppContext) {
+    let given = (0..14)
+        .map(|index| format!("The bench is long, and given {index} says how long.\n\n"))
+        .collect::<String>();
+    let list = LIST.replace("A ball leaves the ground at an angle.\n\n", &given);
+    let text = list.replace(
+        "| Property | Value |\n| --- | --- |\n| Speed | 12 |\n\n",
+        "",
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let line = |words: &str, cx: &mut VisualTestContext| {
+        let offset = text.find(words).expect("in the note");
+        note.update_in(cx, |note, window, cx| {
+            let map = note.display_snapshot(cx);
+            let place = map
+                .buffer_snapshot()
+                .anchor_after(multi_buffer::MultiBufferOffset(offset));
+            let y = note.window_y_of_text(place, &map, window, cx);
+            y.expect("it is drawn")
+        })
+    };
+    let settle = |cx: &mut VisualTestContext| {
+        for _ in 0..8 {
+            draw(cx);
+        }
+    };
+    for height in [400., 411., 422.] {
+        cx.simulate_resize(size(px(500.), px(height)));
+        begin(cx);
+        settle(cx);
+        let top = note.read_with(cx, |note, _| note.last_bounds().expect("drawn").top());
+        assert!(
+            line("given 0", cx).start >= top,
+            "it begins with the statement"
+        );
+        assert!(is_drawn(MORE, cx) && !is_drawn(ABOVE, cx));
+        for asks in ["Compute how far", "Which angle"] {
+            tap("down", cx);
+            settle(cx);
+            let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
+            let asked = line(asks, cx);
+            assert!(
+                asked.start >= top && asked.end <= foot.top() + px(1.),
+                "{asks} at {asked:?} between {top:?} and {foot:?}"
+            );
+            assert!(is_drawn(ABOVE, cx) && !is_drawn(MORE, cx));
+            assert!(
+                line("given 13", cx).start >= top,
+                "the end of the statement"
+            );
+            for index in 0..14 {
+                let given = line(&format!("given {index} "), cx);
+                assert!(
+                    given.start >= top - px(1.) || given.end <= top + px(1.),
+                    "{given:?} is cut at {top:?}"
+                );
+            }
+            for _ in 0..8 {
+                cx.dispatch_action(editor::actions::MovePageUp::default());
+                wait(Duration::from_secs(1), cx);
+                settle(cx);
+            }
+            assert!(line("given 0", cx).start >= top, "back to the statement");
+        }
+        tap("escape", cx);
+        tap("escape", cx);
+        settle(cx);
+    }
+
+    // Where all of it fits it stays as it is.
+    cx.simulate_resize(size(px(1000.), px(1400.)));
+    begin(cx);
+    tap("down", cx);
+    settle(cx);
+    let first = line("given 0", cx);
+    let top = note.read_with(cx, |note, _| note.last_bounds().expect("drawn").top());
+    assert!(first.start >= top && !is_drawn(ABOVE, cx));
 }
 
 #[gpui::test]
@@ -1245,22 +1360,11 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_none(), "it does not open");
 
-    // Nor while the note is written, when the exam has left the page and the note looks whole.
+    // Nor when the window writes.
     write_from_another_note(&desk, cx).await;
-    assert!(!note.read_with(cx, |note, _| is_reading(note)));
-    assert!(note.read_with(cx, |note, _| is_under_way(note)));
-    let is_offered =
-        cx.update(|window, cx| window.is_action_available(&suzuri_stand::TheStand, cx));
-    assert!(!is_offered);
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_none(), "nor from writing");
-    assert!(
-        !note.read_with(cx, |note, _| is_reading(note)),
-        "the view stays"
-    );
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
-    wait(Duration::from_secs(1), cx);
+    assert!(note.read_with(cx, |note, _| is_reading(note) && is_under_way(note)));
 
     // The keys are the exam's: after the last question Space brings the answers.
     let first = page(&note, cx);

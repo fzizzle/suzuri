@@ -21,7 +21,7 @@ use super::{
     behaviour::{FIRST_FRAME, scrolled},
     edge,
     place::line_height,
-    screens::{NEAR, Screen, screens, y_of},
+    screens::{NEAR, Screen, begin_with_line, screens, y_of},
 };
 use crate::LivePreviewAddon;
 
@@ -359,6 +359,9 @@ pub(super) fn turn_page(
         .is_some_and(|screen| screen.scroll < from - apart);
     if forward && is_back {
         return;
+    }
+    if forward && standing.is_some() && !is_moving {
+        begin_with_line(editor, index, window, cx);
     }
     let pace = if is_moving { Pace::Out } else { Pace::InOut };
     go_to_screen(editor, index, TURN, pace, Purpose::Turn, window, cx);

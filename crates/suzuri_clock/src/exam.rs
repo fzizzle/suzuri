@@ -10,7 +10,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use editor::{
@@ -19,14 +19,14 @@ use editor::{
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
-    KeyContext, KeyUpEvent, Pixels, SharedString, Subscription, Task, WeakEntity, Window, actions,
-    canvas, ease_out_quint, point, px,
+    KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString, Subscription, Task,
+    WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
     drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
     lay_sheet_again, line_cut_at,
-    reading::{ToggleReadingMode, is_reading, read},
+    reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
@@ -62,6 +62,9 @@ pub(crate) const LINE: &str = "suzuri-exam-line";
 /// The sign that what is asked goes on below the page.
 pub(crate) const MORE: &str = "suzuri-exam-more";
 
+/// The sign that the statement stands above the page.
+pub(crate) const ABOVE: &str = "suzuri-exam-above";
+
 /// Beside another line at the foot, which says how to go on already.
 const MORE_FOLLOWS: &str = "more ↓";
 /// A MacBook has no key of its own for a page down.
@@ -69,6 +72,12 @@ const REST: &str = if cfg!(target_os = "macos") {
     "**Fn+Down** shows the rest."
 } else {
     "**Page Down** shows the rest."
+};
+/// Where a question stands alone, since what is given for it does not fit above it.
+const STATEMENT: &str = if cfg!(target_os = "macos") {
+    "**Fn+Up** shows the statement."
+} else {
+    "**Page Up** shows the statement."
 };
 /// Where a line stands at the foot during an exam.
 pub(crate) const SLOT: &str = "suzuri-exam-slot";
@@ -78,6 +87,8 @@ const KEY_CONTEXT: &str = "markdown_exam";
 
 /// Pressed for longer than this, Space is held.
 pub(crate) const HOLD: Duration = Duration::from_millis(220);
+/// Whoever typed a letter less than this ago is still typing.
+const TYPING: Duration = Duration::from_millis(1200);
 /// The flame moves by about a pixel at a time.
 const STEPS_OF_THREAD: u32 = 600;
 const SHORTEST_STEP: Duration = Duration::from_secs(3);
@@ -87,6 +98,8 @@ const FLAME_SINKS: f32 = 60.;
 const LINE_STAYS: Duration = Duration::from_secs(5);
 const AROUND_PAPER: Pixels = px(10.);
 const FRAMES_TO_SETTLE: usize = 4;
+/// The line that says where the statement is comes after the first of them, and takes room.
+const FRAMES_TO_BRING_QUESTION: usize = 6;
 /// What the thread and a line of words take there, one above the other.
 const ROOM_AT_FOOT: Pixels = px(140.);
 
@@ -122,6 +135,8 @@ enum Line {
     HowToMark,
     ComesTomorrow,
     NoAnswer,
+    /// Something was typed, and there is no place for it.
+    OnPaper,
 }
 
 impl Line {
@@ -133,6 +148,7 @@ impl Line {
             Self::HowToMark => "**Tab** if yours was different. **Space** goes on.",
             Self::ComesTomorrow => "Tomorrow the note opens here.",
             Self::NoAnswer => "The note has no answer to this one.",
+            Self::OnPaper => "Answer on paper. **Space** goes on.",
         }
     }
 }
@@ -166,6 +182,8 @@ struct Exam {
     /// The answer on the page was just covered or uncovered, which is seen to happen.
     paper_moves: bool,
     press: Option<Press>,
+    /// When a letter was typed last.
+    typed_at: Option<Instant>,
     /// Whether the note shows it. The window can turn to writing in the meantime.
     is_on_page: bool,
     place_before: Place,
@@ -185,6 +203,20 @@ impl Exam {
 
     fn has_answer_on_page(&self) -> bool {
         self.shows_answer() && !self.is_held_back
+    }
+
+    /// What this question asks of its own, when what is given above that was on the page for the
+    /// question before as well.
+    fn own_part(&self) -> Option<Range<usize>> {
+        let question = self.question()?;
+        let before = self.questions.get(self.current.checked_sub(1)?)?;
+        let part = question
+            .shown
+            .iter()
+            .find(|part| part.end > question.named_at)?;
+        let start = part.start.max(question.named_at);
+        (before.starts_at() == question.starts_at() && start > question.starts_at())
+            .then(|| start..question.asked_until())
     }
 
     /// Takes the questions as the note has them after text from elsewhere. Which one is asked,
@@ -435,6 +467,7 @@ pub(crate) fn begin(
         is_held_back: false,
         paper_moves: false,
         press: None,
+        typed_at: None,
         is_on_page: true,
         place_before,
         _clock: None,
@@ -522,8 +555,65 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
         editor.set_scroll_position(point(0., 0.), window, cx);
         if shows_answer {
             bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
+        } else {
+            bring_question_over_frames(FRAMES_TO_BRING_QUESTION, cx.weak_entity(), window);
         }
     }
+}
+
+fn bring_question_over_frames(frames: usize, editor: WeakEntity<Editor>, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        let Some(note) = editor.upgrade() else {
+            return;
+        };
+        // Page Up leads away from there.
+        if frames > 0 && !is_page_on_its_way(note.read(cx)) {
+            bring_question(&note, window, cx);
+            bring_question_over_frames(frames - 1, editor, window);
+        }
+    });
+}
+
+/// Moves the page up when a question does not fit on it below its statement, which has been read
+/// for the question before. The end of the statement stays above it, from a whole line on.
+fn bring_question(note: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    let Some(part) = exam(note.read(cx))
+        .filter(|exam| exam.is_on_page && !exam.is_lost && !exam.has_answer_on_page())
+        .and_then(Exam::own_part)
+    else {
+        return;
+    };
+    let Some(bounds) = note.read(cx).last_bounds().copied() else {
+        return;
+    };
+    let is_moved = note.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
+    let cut = line_cut_at(note, bounds.top() + px(1.), cx).filter(|_| is_moved);
+    note.update(cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        let snapshot = map.buffer_snapshot();
+        let start = snapshot.anchor_after(MultiBufferOffset(part.start));
+        let end = snapshot.anchor_before(MultiBufferOffset(part.end));
+        let top = editor.window_y_of_text(start, &map, window, cx);
+        let bottom = window_y_below(editor, end, &map, window, cx);
+        let Some((top, bottom)) = top.zip(bottom) else {
+            return;
+        };
+        let foot = editor
+            .addon::<Exams>()
+            .map_or(px(0.), |exams| exams.foot_height.get());
+        let free = bounds.bottom() - foot - bottom;
+        // Room for the line that would be cut at the top.
+        let line = (top.end - top.start) * 1.2;
+        let by = match cut {
+            _ if free < px(0.) => free - line,
+            Some(cut) if cut <= free => cut,
+            _ => return,
+        };
+        let y = (top.start + by).max(bounds.top());
+        if (y - top.start).abs() > px(1.) {
+            editor.scroll_text_to_window_y(start, y, cx);
+        }
+    });
 }
 
 /// What stands above the answer has its height only once it is drawn, and some of it is drawn only
@@ -672,6 +762,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     exam.place_before.restore(editor, window, cx);
     // After the cursor is back, which would otherwise be under the sheet.
     lay_sheet_again(editor, window, cx);
+    follow_window(editor, window, cx);
 }
 
 // --- What is kept ---
@@ -950,6 +1041,14 @@ pub(crate) fn register(
                     }
                 }
             });
+            window.on_key_event({
+                let weak_editor = weak_editor.clone();
+                move |event: &KeyDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && types_a_sign(&event.keystroke) {
+                        weak_editor.update(cx, say_where_to_answer).log_err();
+                    }
+                }
+            });
             let weak_editor = weak_editor.clone();
             window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
@@ -962,11 +1061,39 @@ pub(crate) fn register(
     ]
 }
 
+/// Whether it would write something other than a space.
+fn types_a_sign(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    let is_command = modifiers.control || modifiers.platform || modifiers.function;
+    let types = |text: &String| text.chars().any(|c| !c.is_whitespace() && !c.is_control());
+    !is_command && keystroke.key_char.as_ref().is_some_and(types)
+}
+
+/// For who begins to type an answer.
+fn say_where_to_answer(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
+    let Some(exam) = exam_mut(editor) else { return };
+    exam.typed_at = Some(now);
+    if exam.stage == Stage::Running && exam.line != Some(Line::OnPaper) {
+        exam.line = Some(Line::OnPaper);
+        cx.notify();
+    }
+}
+
 /// A key that is held down comes again and again, and counts once.
 fn press(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
     let Some(exam) = exam_mut(editor).filter(|exam| exam.press.is_none()) else {
         return;
     };
+    // The space between two words that somebody types.
+    if exam
+        .typed_at
+        .is_some_and(|typed_at| now.saturating_duration_since(typed_at) < TYPING)
+    {
+        exam.press = Some(Press::Spent);
+        return;
+    }
     let hold = (exam.stage == Stage::Running).then(|| {
         cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(HOLD).await;
@@ -1121,6 +1248,10 @@ impl PageLayer for ExamLayer {
         true
     }
 
+    fn keeps_reading(&self) -> bool {
+        true
+    }
+
     fn draw(
         &self,
         page: &TextOverlayContext,
@@ -1182,6 +1313,9 @@ impl PageLayer for ExamLayer {
 
         let (foot_height, line_height) = (exams.foot_height.clone(), exams.line_height.clone());
         let part_asked = part_asked(editor.read(cx));
+        let is_below_statement = !exam.has_answer_on_page()
+            && exam.own_part().is_some()
+            && editor.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
         // Nothing but the thread is there without a line.
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
         let top_without = top_of_line + line_height.get();
@@ -1208,9 +1342,13 @@ impl PageLayer for ExamLayer {
                 });
                 Some(h_flex().gap_6().child(said.min_w_0()).children(more))
             }
-            None => is_more.then(|| {
+            None if is_more => {
                 let rest = line_of_keys(REST, cx).debug_selector(|| MORE.into());
-                h_flex().child(rest)
+                Some(h_flex().child(rest))
+            }
+            None => is_below_statement.then(|| {
+                let above = line_of_keys(STATEMENT, cx).debug_selector(|| ABOVE.into());
+                h_flex().child(above)
             }),
         };
         let has_foot = line.is_some() || lying.is_some();
