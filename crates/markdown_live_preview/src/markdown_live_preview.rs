@@ -8867,7 +8867,7 @@ fn render_table_block(
                 active_column = Some((column_index, is_header, text));
             }
         }
-        let column_widths = match &measures {
+        let mut column_widths = match &measures {
             None => {
                 let measured = writing_columns.get(
                     std::iter::once(&header_markdown).chain(&rows_markdown),
@@ -8921,6 +8921,11 @@ fn render_table_block(
                 })
             }
         };
+        // Layout snaps each cell separately. Add those same widths when
+        // finding the far edge and the cell the cursor has reached.
+        for width in &mut column_widths {
+            *width = block_cx.window.pixel_snap(*width);
+        }
         let fallback_column_width = column_width(8.);
         let table_width = column_widths
             .iter()

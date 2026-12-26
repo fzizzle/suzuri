@@ -458,3 +458,44 @@ async fn test_the_first_line_of_a_new_note_does_not_move(cx: &mut TestAppContext
     draw(&mut vault);
     assert_eq!(line_of(&mut vault, "T"), empty);
 }
+
+#[gpui::test]
+async fn the_right_border_of_a_small_table_in_a_box_is_painted(cx: &mut TestAppContext) {
+    let note = "Scale\n\n> [!important] Calibration\n> | Symbol | Measure |\n> | --- | --- |\n> | $s$ | cm |\n> | $v$ | cm/s |\n";
+    let mut vault = open(cx, note).await;
+    vault.cx.simulate_resize(size(px(1280.), px(900.)));
+    for scale in [1., 1.25, 2.] {
+        vault.cx.simulate_scale_factor_change(scale);
+        for size in [16., 17., 18., 20., 21.] {
+            vault.cx.update(|_, cx| {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.theme.buffer_font_size = Some(size.into());
+                    });
+                });
+            });
+            draw(&mut vault);
+            let last = bounds(&mut vault, "mdlp-cell-h-1").scale(scale);
+            let quads = vault.cx.update(|window, _| window.painted_quads());
+            // GPUI paints each side as a separate strip of the same quad.
+            let right = quads.iter().any(|q| {
+                let strip = q.content_mask.bounds;
+                q.bounds.contains(&last.center())
+                    && (q.bounds.right().0 - last.right().0).abs() <= 1.
+                    && strip.right() == q.bounds.right()
+                    && strip.size.width.0 <= scale.ceil()
+                    && strip.size.width.0 > 0.
+                    && strip.top() < last.center().y
+                    && strip.bottom() > last.center().y
+            });
+            assert!(
+                right,
+                "missing right border at font {size} and scale {scale}: {last:?}"
+            );
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(vault.folder.join("Note.md")).expect("file"),
+        note
+    );
+}
