@@ -185,7 +185,7 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
 /// See [`PageLayer::keeps_reading`].
 pub(crate) fn keeps_reading(addon: &LivePreviewAddon) -> bool {
     let mut layers = addon.page_layer.lowest_first();
-    layers.any(|layer| layer.keeps_reading())
+    addon.other_views.keep_something_off() || layers.any(|layer| layer.keeps_reading())
 }
 
 /// See [`PageLayer::ends_the_page`].
