@@ -3583,6 +3583,27 @@ impl Workspace {
         self.navigate_history(pane, NavigationMode::GoingBack, window, cx)
     }
 
+    // SUZURI
+    /// As [`Self::go_back`], past all places in what is open now.
+    pub fn go_back_to_item_before(
+        &mut self,
+        pane: WeakEntity<Pane>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Task<Result<()>> {
+        let current = pane
+            .read_with(cx, |pane, _| pane.active_item().map(|item| item.item_id()))
+            .ok()
+            .flatten();
+        self.navigate_history_impl(
+            pane,
+            NavigationMode::GoingBack,
+            window,
+            &mut |history, cx| history.pop_elsewhere(current, cx),
+            cx,
+        )
+    }
+
     pub fn go_forward(
         &mut self,
         pane: WeakEntity<Pane>,

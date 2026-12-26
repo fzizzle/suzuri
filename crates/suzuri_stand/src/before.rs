@@ -3,7 +3,7 @@
 
 use crate::{
     needs::{Need, NeedContent, NeedKey, caption_of, unboxed},
-    results::{APART, Found, formula_tells, inline_formulas, results},
+    results::{APART, Found, formula_tells, inline_formulas, results, tells},
     steps::{Exercise, Piece, PieceKind, Step},
 };
 
@@ -90,6 +90,8 @@ pub(crate) fn goes_on_from(exercise: &Exercise, step: usize) -> Vec<(Need, usize
     let row = row_before(exercise, step);
     if let Some((earlier, piece, statement)) = &row {
         needs.push(need_of(exercise, *earlier, *piece, statement, &found));
+    } else {
+        needs.extend(table_before(exercise, step, &found));
     }
     let mut lines: Vec<(usize, usize, String)> = Vec::new();
     for sign in signs_put_in(this, row.as_ref().map(|(_, _, statement)| statement)) {
@@ -129,6 +131,58 @@ pub(crate) fn goes_on_from(exercise: &Exercise, step: usize) -> Vec<(Need, usize
         ));
     }
     needs
+}
+
+/// The table that the step right before this one ends with, as far as this step uses it: the
+/// columns with one of its signs, and the first one, which says what the rows are.
+fn table_before(exercise: &Exercise, step: usize, found: &[Found]) -> Option<(Need, usize)> {
+    let from = &exercise.steps[step.checked_sub(1)?];
+    let mut worked = from.worked.iter();
+    let table = worked.rfind(|piece| !matches!(piece.kind, PieceKind::Text(_)))?;
+    let PieceKind::Table(rows) = &table.kind else {
+        return None;
+    };
+    let this = &exercise.steps[step];
+    let words = words_of(this).flat_map(inline_formulas);
+    let mut used = words
+        .flat_map(|(_, latex)| signs(&latex))
+        .collect::<Vec<_>>();
+    used.extend(this.worked.iter().filter_map(formula).flat_map(signs));
+    let is_used = |column: &usize| {
+        rows.iter()
+            .filter_map(|row| row.get(*column))
+            .flat_map(|cell| inline_formulas(cell))
+            .any(|(_, latex)| signs(&latex).iter().any(|sign| used.contains(sign)))
+    };
+    let widest = rows.iter().map(Vec::len).max()?;
+    let columns = (1..widest).filter(is_used).collect::<Vec<_>>();
+    if columns.is_empty() {
+        return None;
+    }
+    let cells = |row: &Vec<String>| {
+        let columns = std::iter::once(&0).chain(&columns);
+        columns
+            .map(|column| row.get(*column).cloned().unwrap_or_default())
+            .collect::<Vec<_>>()
+    };
+    let rows = rows.iter().map(cells).collect::<Vec<_>>();
+    let place = table.range.start;
+    let need = Need {
+        key: NeedKey::Taken(place),
+        with_result: rows.iter().flatten().any(|cell| tells(cell, found)),
+        content: NeedContent::Table(rows),
+        caption: caption_of(from),
+    };
+    Some((need, place))
+}
+
+/// What a step says before its result, with its title at the end.
+fn words_of(step: &Step) -> impl Iterator<Item = &str> {
+    let said = step.say.iter().filter_map(|piece| match &piece.kind {
+        PieceKind::Text(text) => Some(text.as_str()),
+        _ => None,
+    });
+    said.chain([step.title.as_str()])
 }
 
 fn need_of(
@@ -196,11 +250,7 @@ fn signs_put_in(step: &Step, row: Option<&Statement>) -> Vec<String> {
     let end = signs(&last.value);
     let mut put_in = row.map_or(Vec::new(), |row| signs(&row.value));
     put_in.retain(|sign| !end.contains(sign));
-    let words = step.say.iter().filter_map(|piece| match &piece.kind {
-        PieceKind::Text(text) => Some(text.as_str()),
-        _ => None,
-    });
-    for words in words.chain([step.title.as_str()]) {
+    for words in words_of(step) {
         for (_, latex) in inline_formulas(words) {
             if let [sign] = signs(&latex).as_slice()
                 && rows.iter().any(|row| signs(&row.value).contains(sign))

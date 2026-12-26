@@ -344,6 +344,24 @@ impl SelectionLayout {
             user_name,
         }
     }
+
+    /// SUZURI: Lets the selection look as if it went over all of a block that stands for the text
+    /// it ends in. For the display it ends at the top of that block.
+    fn go_over_last_block(&mut self, end: Point, map: &DisplaySnapshot) {
+        let row = self.range.end.row();
+        if self.range.end.column() > 0
+            || !map.is_block_line(row)
+            || end <= DisplayPoint::new(row, 0).to_point(map)
+        {
+            return;
+        }
+        let block = map.blocks_in_range(row..row.next_row()).next();
+        if let Some((start, block)) = block
+            && block.is_replacement()
+        {
+            self.range.end = DisplayPoint::new(DisplayRow(start.0 + block.height()), 0);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -997,7 +1015,8 @@ impl EditorElement {
                     let is_empty = selection.start == selection.end;
                     let is_newest = selection == newest;
 
-                    let layout = SelectionLayout::new(
+                    let end = selection.end; // SUZURI
+                    let mut layout = SelectionLayout::new(
                         selection,
                         editor.selections.line_mode(),
                         editor.cursor_offset_on_selection,
@@ -1007,6 +1026,10 @@ impl EditorElement {
                         editor.leader_id.is_none(),
                         None,
                     );
+                    // SUZURI
+                    if !is_empty && editor.shows_selected_blocks() {
+                        layout.go_over_last_block(end, &snapshot.display_snapshot);
+                    }
                     if is_newest {
                         newest_selection_head = Some(layout.head);
                     }
@@ -7090,6 +7113,11 @@ impl EditorElement {
                                                 + alignment_offset,
                                         ) - layout.position_map.scroll_pixel_position.x,
                                     )
+                            } else if let Some(width) = layout.selected_block_width
+                                && layout.position_map.snapshot.is_block_line(row)
+                            {
+                                // SUZURI: A block does not go to the side with the text.
+                                layout.content_origin.x + width
                             } else {
                                 Pixels::from(
                                     ScrollPixelOffset::from(
@@ -10845,6 +10873,12 @@ impl Element for EditorElement {
                         expand_toggles,
                         text_align: self.style.text.text_align,
                         content_width: text_hitbox.size.width,
+                        // SUZURI
+                        selected_block_width: self
+                            .editor
+                            .read(cx)
+                            .shows_selected_blocks()
+                            .then_some(editor_width),
                     }
                 })
             })
@@ -11062,6 +11096,8 @@ pub struct EditorLayout {
     document_colors: Option<(DocumentColorsRenderMode, Vec<(Range<DisplayPoint>, Hsla)>)>,
     text_align: TextAlign,
     content_width: Pixels,
+    // SUZURI: How far a selection goes over a block, which has no text in its rows.
+    selected_block_width: Option<Pixels>,
 }
 
 impl EditorLayout {

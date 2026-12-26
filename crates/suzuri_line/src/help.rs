@@ -136,10 +136,11 @@ static TABLE: &[Row] = &[
     first(Deed::Read(true), Group::Read),
     first(Deed::List(List::Contents), Group::Read),
     first(Deed::List(List::Recent), Group::Read),
-    first(Deed::Command("pane::GoBack"), Group::Read),
+    first(Deed::Command("pane::GoToItemBefore"), Group::Read),
     first(Deed::Command("pane::SplitRight"), Group::Read),
     first(Deed::Command("workspace::ActivateNextPane"), Group::Read),
     first(Deed::Command("pane::JoinAll"), Group::Read),
+    later(Deed::Command("pane::GoBack"), Group::Read),
     later(Deed::Command("pane::GoForward"), Group::Read),
     later(Deed::Command("note_graph::OpenLocalGraph"), Group::Read),
     // Study

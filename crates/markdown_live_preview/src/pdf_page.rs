@@ -34,8 +34,9 @@ use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
 
 use super::{
-    BlockRenderKind, LivePreviewAddon,
+    BlockRenderKind, LinkDestination, LivePreviewAddon,
     column::TextRoom,
+    missing_links::say_missing,
     note_editor,
     note_files::{self, Lookup, OpenIn},
     page, reading, reveal_source_on_mouse_down,
@@ -1009,21 +1010,12 @@ pub(crate) fn open_wikilinked_page(
         editor,
         cx,
     );
-    let file = file.to_string();
+    let destination = LinkDestination::Wikilink(file.to_string().into());
     window
         .spawn(cx, async move |cx| {
             let Some(path) = path.await else {
                 workspace.update(cx, |workspace, cx| {
-                    workspace.show_toast(
-                        workspace::Toast::new(
-                            workspace::notifications::NotificationId::Named(
-                                "markdown-live-preview-wikilink".into(),
-                            ),
-                            format!("No file named \u{201c}{file}\u{201d}."),
-                        )
-                        .autohide(),
-                        cx,
-                    );
+                    say_missing(workspace, &destination, cx);
                 });
                 return anyhow::Ok(());
             };

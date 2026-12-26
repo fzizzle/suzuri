@@ -342,6 +342,65 @@ async fn test_images_in_callouts_and_embeds_are_found_by_name(cx: &mut TestAppCo
     assert_eq!(vault.scans(), 1);
 }
 
+fn draw(vault: &mut Vault) {
+    for _ in 0..3 {
+        vault.cx.run_until_parked();
+        vault.cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    vault.cx.run_until_parked();
+}
+
+/// A link that leads nowhere looks a little different, and a click on it says so and makes nothing.
+#[gpui::test]
+async fn test_a_link_to_a_missing_note(cx: &mut TestAppContext) {
+    for link in ["[[Method]]", "[how](Method.md)"] {
+        for opened in ["", "Note.md"] {
+            let note = format!("top\n\nSee {link} and [[Other#Part]].\n");
+            let files = [("Note.md", note.as_str()), ("Other.md", "Other\n")];
+            let mut vault = Vault::open(cx, &files, "Note.md", opened).await;
+            draw(&mut vault);
+            assert!(vault.cx.debug_bounds("mdlp-link").is_some());
+            let missing = vault
+                .cx
+                .debug_bounds("mdlp-missing-link")
+                .unwrap_or_else(|| panic!("{link} looks as if it led somewhere"));
+            vault
+                .cx
+                .simulate_click(missing.center(), gpui::Modifiers::none());
+            vault.cx.run_until_parked();
+            let id = if link.starts_with("[[") {
+                "markdown-live-preview-wikilink"
+            } else {
+                "markdown-live-preview-link"
+            };
+            let id = workspace::notifications::NotificationId::Named(id.into());
+            assert!(
+                vault
+                    .workspace
+                    .read_with(vault.cx, |workspace, _| workspace.has_notification(&id))
+            );
+            assert_eq!(vault.active_file(), Some(vault.folder.join("Note.md")));
+            assert!(!vault.folder.join("Method.md").exists());
+        }
+    }
+}
+
+/// The links of a note are looked for once, and again when a file with such a name comes.
+#[gpui::test]
+async fn test_a_link_leads_to_a_note_that_came_later(cx: &mut TestAppContext) {
+    let files = [("Note.md", "top\n\nSee [[Method]].\n")];
+    let mut vault = Vault::open(cx, &files, "Note.md", "").await;
+    draw(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-missing-link").is_some());
+    vault.write("Method.md", "Method\n").await;
+    draw(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-missing-link").is_none());
+    assert!(vault.cx.debug_bounds("mdlp-link").is_some());
+}
+
 #[gpui::test]
 async fn test_a_note_opened_alone_follows_a_wikilink(cx: &mut TestAppContext) {
     let mut vault = Vault::open(

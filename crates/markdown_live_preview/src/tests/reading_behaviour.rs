@@ -769,7 +769,7 @@ async fn test_a_click_follows_a_link_and_a_key_leads_back(cx: &mut TestAppContex
     assert_eq!(file(&mut vault), "Note.md");
     assert!((y_of(&mut vault, "[**strong") - place).abs() < 1.5);
 
-    // Writing makes notes, reading does not.
+    // Nothing is made of a link that leads nowhere, and that is said.
     let y = y_of(&mut vault, "[[Nowhere]]") + 8.;
     let start = left(&mut vault);
     click(&mut vault, start + 30., y);
@@ -777,7 +777,7 @@ async fn test_a_click_follows_a_link_and_a_key_leads_back(cx: &mut TestAppContex
     let toast =
         workspace::notifications::NotificationId::Named("markdown-live-preview-wikilink".into());
     assert!(
-        !vault
+        vault
             .workspace
             .read_with(vault.cx, |workspace, _| workspace.has_notification(&toast))
     );
@@ -880,6 +880,50 @@ async fn test_a_line_above_a_formula_is_copied_without_it(cx: &mut TestAppContex
     frames(&mut vault);
     let copied = copied(&mut vault).expect("the line is selected");
     assert_eq!(copied.trim_end(), "The sum is");
+}
+
+/// Whether what shows a selection lies under all of a drawn formula.
+fn is_marked(formula: gpui::Bounds<Pixels>, vault: &mut Vault) -> bool {
+    let (paths, scale) = vault
+        .cx
+        .update(|window, _| (window.painted_path_bounds(), window.scale_factor()));
+    let (start, end) = (
+        formula.origin.scale(scale),
+        formula.bottom_right().scale(scale),
+    );
+    paths
+        .iter()
+        .any(|path| path.contains(&start) && path.contains(&end))
+}
+
+/// A formula has no text on the screen that could be marked. While writing its source is shown.
+#[gpui::test]
+async fn test_a_selected_formula_looks_selected(cx: &mut TestAppContext) {
+    let formula = "$$\nF = ma\n$$";
+    let note = format!("top\n\nfirst\n\n{formula}\n\nlast\n");
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("a formula");
+    assert!(!is_marked(drawn, &mut vault));
+    let left = left(&mut vault);
+    let above = (left + 1., y_of(&mut vault, "first") + 8.);
+    let below = (left + 200., y_of(&mut vault, "last") + 8.);
+    drag(&mut vault, above, below);
+    assert!(is_marked(drawn, &mut vault));
+    let expected = format!("first\n\n{formula}\n\nlast");
+    assert_eq!(copied(&mut vault).as_deref(), Some(expected.as_str()));
+
+    // From there only as far as into it, and from it to what is below.
+    let inside = (f32::from(drawn.center().x), f32::from(drawn.center().y));
+    for (from, to) in [(above, inside), (below, inside)] {
+        drag(&mut vault, from, to);
+        let copied = copied(&mut vault).expect("something is selected");
+        assert!(copied.contains(formula), "{copied}");
+        assert!(is_marked(drawn, &mut vault), "{copied}");
+    }
+    // The line above it ends where it begins.
+    drag(&mut vault, above, (left + 600., above.1));
+    assert!(!is_marked(drawn, &mut vault));
 }
 
 fn row_in(note: &str, text: &str) -> u32 {

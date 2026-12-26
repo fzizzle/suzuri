@@ -19,9 +19,9 @@ use gpui::{
     AnyElement, App, AppContext as _, AvailableSpace, Bounds, ContentMask, Context, DismissEvent,
     Entity, EntityId, EventEmitter, FocusHandle, Focusable, Font, FontStyle, FontWeight,
     HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Point,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    Task, TaskExt as _, TextAlign, TextRun, TextStyleRefinement, WeakEntity, Window, canvas, div,
-    fill, point, px, size,
+    Render, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Subscription, Task, TaskExt as _, TextAlign, TextRun, TextStyleRefinement, WeakEntity, Window,
+    canvas, div, fill, point, px, size,
 };
 use markdown_live_preview::{
     PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, is_live_preview_enabled,
@@ -46,7 +46,7 @@ use crate::{
     page::{OpenPage, go_to},
     reader::{CourseReader, is_note, open_file, path_of, reader_of},
     reply::Reply,
-    row::{Foot, Row, RowKey, Target, help_row, said, visited_row, with_keys, words},
+    row::{Foot, Press, Row, RowKey, Target, help_row, hints, said, visited_row, with_keys, words},
     wishes::{self, Deed, Granted, List, Outcome, Wish},
     words::words_of,
 };
@@ -55,6 +55,7 @@ pub(crate) const QUESTION: &str = "the-line-question";
 pub(crate) const ROW: &str = "the-line-row";
 pub(crate) const CHOSEN_ROW: &str = "the-line-chosen";
 pub(crate) const FOOT: &str = "the-line-foot";
+pub(crate) const HINT: &str = "the-line-hint";
 /// Where a row is from, written beside it or over it.
 pub(crate) const WHENCE: &str = "the-line-whence";
 pub(crate) const HELP_WORD: &str = "the-line-help-word";
@@ -179,6 +180,12 @@ pub struct TheLine {
     first: usize,
     /// How many are shown.
     fitting: usize,
+    /// How far one of them is from the next, taken together.
+    row_step: Pixels,
+    /// What the wheel was turned and has not moved the rows yet.
+    wheeled: Pixels,
+    /// The wheel moved the rows, so the chosen one is one of those that show.
+    choice_follows: bool,
     /// What may be told too early.
     waiting: Option<(Reply, Vec<Row>)>,
     /// Enter was pressed before there was an answer.
@@ -332,6 +339,9 @@ impl TheLine {
             new_note_chosen: false,
             first: 0,
             fitting: 0,
+            row_step: px(0.),
+            wheeled: px(0.),
+            choice_follows: false,
             waiting: None,
             is_confirmed: None,
             is_asking: false,
@@ -958,6 +968,57 @@ impl TheLine {
         self.typeset(cx);
         self.tick_soon(window, cx);
         cx.notify();
+    }
+
+    /// The rows go with the wheel, and the choice stays where it is as long as it shows.
+    fn turn_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open)
+            || self.wish.is_some()
+            || self.fitting == 0
+            || self.row_step <= px(0.)
+        {
+            return;
+        }
+        self.wheeled += event.delta.pixel_delta(window.line_height()).y;
+        let rows = (self.wheeled / self.row_step) as i32;
+        if rows == 0 {
+            return;
+        }
+        self.wheeled -= self.row_step * rows as f32;
+        let count = rows.unsigned_abs() as usize;
+        let last_first = self.rows.len().saturating_sub(self.fitting);
+        let first = if rows > 0 {
+            self.first.saturating_sub(count)
+        } else {
+            (self.first + count).min(last_first).max(self.first)
+        };
+        if first == self.first {
+            self.wheeled = px(0.);
+            return;
+        }
+        self.first = first;
+        self.chosen = self.chosen.max(first);
+        self.choice_follows = true;
+        self.help_notice = None;
+        self.typeset(cx);
+        self.tick_soon(window, cx);
+        cx.notify();
+    }
+
+    /// A click on a hint does what it says.
+    fn press(&mut self, press: Press, window: &mut Window, cx: &mut Context<Self>) {
+        match press {
+            Press::Enter => self.confirm_in(Opens::Here, window, cx),
+            Press::Escape => self.cancel(&menu::Cancel, window, cx),
+            // The rest, and not only the next row.
+            Press::Down if self.wish.is_none() && !self.new_note_waits => {
+                self.move_page(true, window, cx)
+            }
+            Press::Down => self.select_next(window, cx),
+            Press::Help => self
+                .input
+                .update(cx, |input, cx| input.set_text("?", window, cx)),
+        }
     }
 
     fn menu_next(&mut self, _: &menu::SelectNext, window: &mut Window, cx: &mut Context<Self>) {
@@ -1693,6 +1754,7 @@ impl TheLine {
             let room = page.bottom() - goal_top - height - foot_height - BELOW;
             let (rows, rows_height) = self.rows_that_fit(column, page, room, window, cx);
             self.fitting = rows.len();
+            self.row_step = rows_height / rows.len().max(1) as f32;
             let lasts = self.motion(ROWS_MOVE, cx);
             let mut glides = HashMap::default();
             for (key, row, y) in rows {
@@ -1886,11 +1948,16 @@ impl TheLine {
                     fitted.push((known.key.clone(), row, start));
                 }
             }
-            if self.chosen < self.first + fitted.len() || self.first >= self.chosen {
+            let end_of_shown = self.first + fitted.len();
+            if self.choice_follows && self.chosen >= end_of_shown {
+                self.chosen = end_of_shown.saturating_sub(1);
+            }
+            if self.chosen < end_of_shown || self.first >= self.chosen {
                 break (fitted, end);
             }
             self.first += 1;
         };
+        self.choice_follows = false;
         if self.first != first_before {
             self.typeset(cx);
         }
@@ -2374,34 +2441,64 @@ impl TheLine {
         })
     }
 
-    fn draw_foot(&self, foot: Foot, column: TextColumn, cx: &App) -> AnyElement {
+    fn draw_foot(&self, foot: Foot, column: TextColumn, cx: &Context<Self>) -> AnyElement {
         let size = column.text_size(cx) * FOOT_SIZE;
-        let mut text = String::new();
-        let mut highlights = Vec::new();
-        for (part, is_key) in foot {
-            let start = text.len();
-            text.push_str(&part);
-            if is_key {
-                let key = HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    font_style: Some(FontStyle::Normal),
-                    ..HighlightStyle::default()
-                };
-                highlights.push((start..text.len(), key));
+        let colors = cx.theme().colors();
+        let pieces = hints(foot).into_iter().enumerate().map(|(index, piece)| {
+            let (words, press) = piece;
+            let shown = div()
+                .id(("the-line-hint", index))
+                .debug_selector(move || match press {
+                    Some(press) => format!("{HINT}-{press:?}"),
+                    None => format!("{HINT}-{index}"),
+                })
+                .child(styled(words));
+            match press {
+                Some(press) => shown
+                    .cursor_pointer()
+                    .hover(|shown| shown.text_color(colors.text))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.press(press, window, cx)),
+                    ),
+                None => shown,
             }
-        }
+        });
         div()
             .debug_selector(|| FOOT.into())
+            // A click beside a hint is not one beside the line.
+            .occlude()
+            .flex()
+            .flex_wrap()
+            .justify_center()
             .w(column.width)
             .font(column.font(cx))
             .italic()
             .text_size(size)
             .line_height((size * FOOT_LINE).round())
             .text_align(TextAlign::Center)
-            .text_color(cx.theme().colors().text_muted)
-            .child(StyledText::new(text).with_highlights(highlights))
+            .text_color(colors.text_muted)
+            .children(pieces)
             .into_any_element()
     }
+}
+
+/// The words of a foot, with the keys in it standing out.
+fn styled(foot: Foot) -> StyledText {
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    for (part, is_key) in foot {
+        let start = text.len();
+        text.push_str(&part);
+        if is_key {
+            let key = HighlightStyle {
+                font_weight: Some(FontWeight::BOLD),
+                font_style: Some(FontStyle::Normal),
+                ..HighlightStyle::default()
+            };
+            highlights.push((start..text.len(), key));
+        }
+    }
+    StyledText::new(text).with_highlights(highlights)
 }
 
 /// The notes of which a part is kept from the reader in an open editor: off the page, as during an
@@ -2619,6 +2716,7 @@ impl Render for TheLine {
             });
         }
         let this = cx.entity();
+        let for_wheel = this.clone();
         // The note is laid out before what is over it, so only from there on is its place that of
         // this frame.
         canvas(
@@ -2636,10 +2734,17 @@ impl Render for TheLine {
                 });
                 Some(drawing)
             },
-            |_, drawing: Option<Drawing>, window, cx| {
+            move |_, drawing: Option<Drawing>, window, cx| {
                 let Some(mut drawing) = drawing else {
                     return;
                 };
+                let room = drawing.room;
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                    if phase.bubble() && room.contains(&event.position) {
+                        for_wheel.update(cx, |this, cx| this.turn_wheel(event, window, cx));
+                        cx.stop_propagation();
+                    }
+                });
                 for (bounds, color) in drawing.veils {
                     window.paint_quad(fill(bounds, color));
                 }
