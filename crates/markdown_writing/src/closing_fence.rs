@@ -128,4 +128,19 @@ mod tests {
             assert_eq!(cx.buffer_text(), format!("{before}~~~"));
         }
     }
+
+    #[gpui::test]
+    async fn a_dead_key_does_not_close_a_fence(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let mut cx = markdown_editor(cx).await;
+        cx.set_state("```rust\n    ˇ");
+        for _ in 0..2 {
+            cx.update_editor(|editor, window, cx| {
+                editor.replace_and_mark_text_in_range(None, "`", None, window, cx);
+                editor.replace_text_in_range(None, "`", window, cx);
+            });
+            cx.executor().run_until_parked();
+        }
+        assert_eq!(cx.buffer_text(), "```rust\n    ``");
+    }
 }

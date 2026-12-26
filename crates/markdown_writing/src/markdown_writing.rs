@@ -11,7 +11,7 @@ use editor::{
     Addon, Editor, EditorEvent,
     actions::{Backspace, Backtab, Newline, Paste, Tab},
 };
-use gpui::{App, Context, DispatchPhase, Window, actions};
+use gpui::{App, Context, DispatchPhase, EntityInputHandler as _, Window, actions};
 use language::{BufferSnapshot, LanguageName, TransactionId};
 use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
@@ -721,7 +721,10 @@ fn close_box_of_code(
     let Some(typed @ ("`" | "~")) = typed else {
         return false;
     };
-    if editor.read_only(cx) || !is_markdown(editor, cx) {
+    if editor.read_only(cx)
+        || !is_markdown(editor, cx)
+        || editor.marked_text_range(window, cx).is_some()
+    {
         return false;
     }
     let display = editor.display_snapshot(cx);
