@@ -217,7 +217,7 @@ pub(crate) async fn settle(
                 return Err(error);
             }
         }
-        None => fs.write(note, &format.write(&text)).await?,
+        None => fs.write(note, &format.write(&text)?).await?,
     }
     Ok(asked.is_some())
 }

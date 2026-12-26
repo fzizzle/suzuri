@@ -1424,7 +1424,6 @@ async fn notes_safe_a_change_during_the_backup(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a saved formula comes back as character references"]
 async fn notes_safe_a_formula_in_an_older_encoding(cx: &mut TestAppContext) {
     let fs = notes(cx, NOTE).await;
     let original = "La poutre est chargée et le problème reste entier après la mise à l'épreuve.\n";
@@ -1440,6 +1439,7 @@ async fn notes_safe_a_formula_in_an_older_encoding(cx: &mut TestAppContext) {
     wait(SETTLED, &window);
     if editor.read_with(&window, |editor, cx| editor.is_dirty(cx)) {
         assert!(is_told(&workspace, &editor, &window));
+        assert_eq!(fs.load_bytes(PATH.as_ref()).await.unwrap(), bytes);
         return;
     }
     let (_workspace, reopened, cx) = open_window(fs, path!("/notes").as_ref(), "note.md", cx).await;

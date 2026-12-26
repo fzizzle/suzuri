@@ -42,12 +42,12 @@ impl Default for Format {
 }
 
 impl Format {
-    pub fn write(self, text: &str) -> Vec<u8> {
+    pub fn write(self, text: &str) -> Result<Vec<u8>> {
         let text = match self.line_ending {
             LineEnding::Unix => text.to_string(),
             LineEnding::Windows => text.replace('\n', "\r\n"),
         };
-        file_content::encode_text(text, self.encoding, self.has_bom)
+        file_content::encode_for_save(text, self.encoding, self.has_bom)
     }
 
     fn read(self, bytes: &[u8]) -> Option<String> {
@@ -144,7 +144,7 @@ pub async fn save(
     new: NewText,
 ) -> Result<Saved> {
     let file = where_it_leads(fs, note).await?;
-    let bytes = new.format.write(&new.text);
+    let bytes = new.format.write(&new.text)?;
     let written = store.note_written(fs, note, new.expected_text(), &new.text);
     if let Err(error) = written.await {
         log::error!("it will not be known who wrote what in {note:?}: {error:#}");
@@ -248,7 +248,7 @@ impl Saving<'_> {
             // That is no reason not to save.
             log::error!("nothing will be looked for in {folder:?}: {error:#}");
         }
-        let beside = fs::path_beside(self.note, &self.label());
+        let beside = fs::path_beside(self.note, &self.label()?);
         if self.fs.metadata(self.note).await?.is_none() {
             return self.make(&beside).await;
         }
@@ -273,10 +273,14 @@ impl Saving<'_> {
 
     /// By this a file that is left behind is known: which note it is of, and what the page took to
     /// be in it.
-    fn label(&self) -> String {
+    fn label(&self) -> Result<String> {
         let name = self.note.file_name().unwrap_or_default();
-        let expected = self.new.format.write(self.new.expected_text());
-        format!("{}-{}", hash(name.as_encoded_bytes()), hash(&expected))
+        let expected = self.new.format.write(self.new.expected_text())?;
+        Ok(format!(
+            "{}-{}",
+            hash(name.as_encoded_bytes()),
+            hash(&expected)
+        ))
     }
 
     async fn make(&self, beside: &Path) -> Result<Saved> {
