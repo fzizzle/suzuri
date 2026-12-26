@@ -353,3 +353,13 @@ fn a_name_attached_to_a_different_value_stays_out() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_definition_on_the_same_line_can_replace_an_earlier_one() {
+    let note = "## Question\n\nInitially $L=18$ m. Now take $L=23$ mm.\n\n### Step 1: Double\n\n$$\nD=2L\n$$";
+    let rows = side(note);
+    assert!(
+        rows[0].contains("23$ mm") && !rows[0].contains("18"),
+        "{rows:?}"
+    );
+}

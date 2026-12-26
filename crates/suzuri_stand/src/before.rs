@@ -783,7 +783,7 @@ impl<'a> Facts<'a> {
         let start = self.steps[step].range.start;
         // A new definition in this question takes precedence over an earlier step.
         // Keep a law and its numerical value distinct. Several values in one
-        // paragraph or table are alternatives, so do not pick one by position.
+        // cells of one table are alternatives, so do not pick one by position.
         let nearest = ready
             .iter()
             .rev()
@@ -811,6 +811,9 @@ impl<'a> Facts<'a> {
         let only = |is_wanted: &dyn Fn(&Fact) -> bool| {
             let mut wanted = given.iter().copied().filter(|(_, fact)| is_wanted(fact));
             let (last, fact) = wanted.next()?;
+            if fact.said == Said::Words && fact.cell.is_none() {
+                return Some(*last);
+            }
             wanted
                 .take_while(|(_, other)| other.range == fact.range)
                 .all(|(_, other)| {
