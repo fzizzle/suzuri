@@ -903,6 +903,27 @@ async fn first_save_with_a_file_that_appeared(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn first_save_on_closing_two_tabs(cx: &mut TestAppContext) {
+    let (program, workspace, mut window, _note) = first_words(cx, false).await;
+    let second = path!("/notes/Green.md");
+    let other = open_file(&workspace, second, &mut window).await;
+    write(&other, "", OTHER, &mut window);
+    let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+    let closed = pane.update_in(&mut window, |pane, window, cx| {
+        pane.close_all_items(&workspace::pane::CloseAllItems::default(), window, cx)
+    });
+    wait(Duration::from_millis(100), &window);
+    assert!(!window.has_pending_prompt());
+    closed.await.unwrap();
+    for (name, words) in [(NEW_NOTE, MINE), (second, OTHER)] {
+        assert_eq!(
+            program.fs.load(name.as_ref()).await.unwrap().trim_end(),
+            words
+        );
+    }
+}
+
+#[gpui::test]
 async fn first_save_after_another_file_arrived_during_a_restart(cx: &mut TestAppContext) {
     let (program, workspace, mut window, note) = first_words(cx, false).await;
     let saved = quit(&workspace, &mut window).await;

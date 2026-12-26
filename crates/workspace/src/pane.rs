@@ -2073,7 +2073,14 @@ impl Pane {
             })?;
 
             let closing_tabs = save_intent == SaveIntent::Close;
-            if closing_tabs && dirty_items.len() > 1 {
+            if closing_tabs
+                && dirty_items.len() > 1
+                && !cx.update(|_, cx| {
+                    dirty_items
+                        .iter()
+                        .all(|item| item.is_new_note(cx) && item.can_autosave(cx))
+                })?
+            {
                 let answer = pane.update_in(cx, |_, window, cx| {
                     let detail = Self::file_names_for_prompt(&mut dirty_items.iter(), cx);
                     window.prompt(
