@@ -1325,7 +1325,7 @@ fn ask_about_what_is_kept(desk: &mut Desk, kept: &str) -> String {
 }
 
 #[gpui::test]
-async fn test_what_an_exam_keeps_is_covered_for_the_partner(cx: &mut TestAppContext) {
+async fn test_an_exam_keeps_the_question_from_the_partner(cx: &mut TestAppContext) {
     let mut desk = talk_about_the_beam(cx).await;
     desk.cx.dispatch_action(suzuri_clock::AnExam);
     draw(desk.cx);
@@ -1355,8 +1355,10 @@ async fn test_what_an_exam_keeps_is_covered_for_the_partner(cx: &mut TestAppCont
         !is_kept(*on_screen.start()) && !is_kept(*on_screen.end()),
         "{on_screen:?}"
     );
-    let message = ask_about_what_is_kept(&mut desk, "namely-1");
-    assert!(message.contains("Covered: "), "{message}");
+    desk.ask_for(UserRequest::End);
+    desk.write("And now?");
+    assert_eq!(desk.sessions(), 1);
+    assert_eq!(desk.questions(), 1);
 }
 
 #[gpui::test]
@@ -1377,4 +1379,20 @@ async fn test_what_the_covers_of_a_sheet_keep_is_covered_for_the_partner(cx: &mu
     );
     let message = ask_about_what_is_kept(&mut desk, "namely-2");
     assert!(message.contains("Covered: line"), "{message}");
+}
+
+#[gpui::test]
+async fn an_exam_blocks_an_existing_talk(cx: &mut TestAppContext) {
+    let mut desk = talk_about_the_beam(cx).await;
+    desk.cx.dispatch_action(suzuri_clock::AnExam);
+    draw(desk.cx);
+    desk.cx.simulate_keystrokes("enter");
+    draw(desk.cx);
+    assert!(
+        desk.note
+            .read_with(desk.cx, |note, _| suzuri_clock::is_under_way(note))
+    );
+    desk.write("What is the answer?");
+    assert_eq!(desk.questions(), 1);
+    assert_eq!(desk.sessions(), 1);
 }

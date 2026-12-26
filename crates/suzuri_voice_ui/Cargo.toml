@@ -32,6 +32,7 @@ pdf_viewer.workspace = true
 project.workspace = true
 settings.workspace = true
 smol.workspace = true
+suzuri_clock.workspace = true
 suzuri_voice.workspace = true
 suzuri_voice_helper.workspace = true
 text.workspace = true
@@ -54,7 +55,6 @@ pretty_assertions.workspace = true
 project = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
-suzuri_clock.workspace = true
 suzuri_paper.workspace = true
 suzuri_voice = { workspace = true, features = ["test-support"] }
 task.workspace = true

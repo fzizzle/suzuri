@@ -181,6 +181,13 @@ struct RunningTalk {
     signing_in: Vec<Task<()>>,
 }
 
+// A linked note may be the one being examined in another pane or window.
+fn exam_in_progress(cx: &App) -> bool {
+    markdown_live_preview::note_editors(cx)
+        .iter()
+        .any(|note| suzuri_clock::is_under_way(note.read(cx)))
+}
+
 impl Talking {
     pub(crate) fn new(
         outside: Rc<dyn Outside>,
@@ -243,6 +250,11 @@ impl Talking {
     }
 
     fn start(&mut self, note: &Entity<Editor>, by: StartedBy, cx: &mut Context<Self>) {
+        if exam_in_progress(cx) {
+            self.handle(Input::End, cx);
+            self.give_up_wanted(cx);
+            return;
+        }
         // A second question can be written before the first has started the talk.
         if let Some(running) = &self.running
             && self.view.read(cx).is_about(note, cx)
@@ -376,6 +388,11 @@ impl Talking {
     }
 
     fn start_with(&mut self, speech_files: FilesState, cx: &mut Context<Self>) {
+        if exam_in_progress(cx) {
+            self.handle(Input::End, cx);
+            self.give_up_wanted(cx);
+            return;
+        }
         let Some(wanted) = &self.wanted else {
             return;
         };
