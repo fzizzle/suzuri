@@ -147,7 +147,7 @@ fn register_command<A: gpui::Action>(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                if !has_keys(&weak_editor, window, cx) {
+                if is_written_in_a_field(&weak_editor, window, cx) {
                     cx.propagate();
                     return;
                 }
@@ -163,12 +163,16 @@ fn register_command<A: gpui::Action>(
         .detach();
 }
 
-/// Not while a cell of a table or a property of the note is written in. What such a field has no
+/// Whether a cell of a table or a property of the note is written in. What such a field has no
 /// use for comes on to the note, which would write at a cursor that nobody sees.
-fn has_keys(editor: &WeakEntity<Editor>, window: &Window, cx: &App) -> bool {
-    editor
-        .upgrade()
-        .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
+fn is_written_in_a_field(editor: &WeakEntity<Editor>, window: &Window, cx: &App) -> bool {
+    let Some(editor) = editor.upgrade() else {
+        return false;
+    };
+    let focus_handle = editor.focus_handle(cx);
+    focus_handle.contains_focused(window, cx)
+        && !focus_handle.is_focused(window)
+        && !editor.read(cx).mouse_menu_is_focused(window, cx)
 }
 
 pub(crate) fn is_markdown(editor: &Editor, cx: &App) -> bool {
@@ -778,7 +782,7 @@ fn register_key<A: gpui::Action>(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                let handled = has_keys(&weak_editor, window, cx)
+                let handled = !is_written_in_a_field(&weak_editor, window, cx)
                     && weak_editor
                         .update(cx, |editor, cx| run(editor, window, cx))
                         .log_err()

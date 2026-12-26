@@ -440,6 +440,76 @@ fn property(desk: &mut Desk) {
     panic!("no property");
 }
 
+/// Where `words` are, a little into them.
+fn on_words(words: &str, desk: &mut Desk) -> gpui::Point<gpui::Pixels> {
+    let top = desk.y_of(words);
+    let left = desk.editor.read_with(&desk.cx, |editor, _| {
+        editor.drawn_text().unwrap().text_left()
+    });
+    gpui::point(left + px(60.), top + px(8.))
+}
+
+/// The keys are pressed right after each way back to the text, before another frame is drawn.
+#[gpui::test]
+async fn the_note_has_its_keys_again(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = FIELDS.replace("  - two\n", "  - two\n  - three\n");
+    let place = note.find("three").unwrap() + 3;
+    let after_a_cell = |desk: &mut Desk| {
+        let at = on_words("three", desk);
+        desk.click("mdlp-cell-0-0");
+        desk.cx.simulate_click(at, Default::default());
+    };
+    let after_the_line = |desk: &mut Desk| {
+        desk.one_key("ctrl-p");
+        assert!(desk.look().field.is_some());
+        desk.one_key("escape");
+    };
+    let after_a_menu = |desk: &mut Desk| {
+        let at = on_words("three", desk);
+        let button = gpui::MouseButton::Right;
+        desk.cx.simulate_mouse_down(at, button, Default::default());
+        desk.cx.simulate_mouse_up(at, button, Default::default());
+        desk.pause(300);
+        let has_menu = |editor: &Editor, _: &gpui::App| editor.has_mouse_context_menu();
+        assert!(desk.editor.read_with(&desk.cx, has_menu));
+        desk.one_key("escape");
+    };
+    let in_a_second_pane = |desk: &mut Desk| {
+        desk.does(workspace::SplitRight::default());
+        let second = desk.workspace.read_with(&desk.cx, |workspace, cx| {
+            workspace.active_item(cx)?.downcast::<Editor>()
+        });
+        let first = std::mem::replace(&mut desk.editor, second.unwrap());
+        assert_ne!(first, desk.editor);
+        desk.select(&[place..place]);
+    };
+    let ways: [&dyn Fn(&mut Desk); 4] = [
+        &after_a_cell,
+        &after_the_line,
+        &after_a_menu,
+        &in_a_second_pane,
+    ];
+    for (index, way) in ways.into_iter().enumerate() {
+        for (key, item) in [
+            ("alt-b", "\n  - **three**\n"),
+            ("tab", "\n    - three\n"),
+            ("shift-tab", "\n- three\n"),
+            ("enter", ""),
+        ] {
+            let mut desk = open(&note, cx).await;
+            desk.select(&[place..place]);
+            way(&mut desk);
+            desk.one_key(key);
+            let text = desk.look().text;
+            assert!(text.contains(item), "{index} {key} {text}");
+            let lines = note.lines().count() + usize::from(key == "enter");
+            assert_eq!(text.lines().count(), lines, "{index} {key} {text}");
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+}
+
 #[gpui::test]
 async fn keys_stay_in_a_property(cx: &mut TestAppContext) {
     keys_stay_in(property, cx).await;
