@@ -320,3 +320,51 @@ async fn no_reason_shows_during_an_exam(cx: &mut TestAppContext) {
 async fn no_reason_shows_while_covers_lie(cx: &mut TestAppContext) {
     no_reason_shows_of_what_is_kept(cx, Keeping::Covers).await;
 }
+
+#[gpui::test]
+async fn one_citation_brings_both_assumptions_and_each_click_goes_to_its_own(
+    cx: &mut TestAppContext,
+) {
+    let line = "By assumptions 2 and 3, the net force is zero.";
+    let source = format!(
+        "1. The mass is fixed.\n2. The track is level.\n3. The carriage rolls freely.\n\n{}{}\n\n{}",
+        "More about the rails.\n\n".repeat(36),
+        line,
+        "More about the wheels.\n\n".repeat(14)
+    );
+    let entry = |from: &str| json!({"from":from,"at":[{"at":"By assumptions", "by":"assumptions 2 and 3"}]});
+    let study = json!({"study":1,"uses":[entry("The track is level."),entry("The carriage rolls freely.")]});
+    let mut desk = Desk::open(cx, &source, Some(&study.to_string())).await;
+    for (width, keys) in [(1300., false), (700., false), (1300., true)] {
+        desk.cx.simulate_resize(size(px(width), px(700.)));
+        desk.go_to(line);
+        desk.look();
+        let places = desk.cx.read(|cx| {
+            markdown_live_preview::drawn_beside(
+                desk.editor.read(cx),
+                markdown_live_preview::LayerOwner::Study,
+                cx,
+            )
+        });
+        assert_eq!(places.len(), 2, "{width}: {places:?}");
+        assert!(places[0].bottom() <= places[1].top());
+        let line = desk.words(line)[0];
+        assert!(!places.iter().any(|place| place.intersects(&line)));
+        if keys {
+            desk.press("tab");
+            desk.wait(300);
+            desk.press("enter");
+        } else {
+            let at = places[1].center();
+            desk.click(at.x, at.y);
+        }
+        desk.up("space");
+        desk.wait(500);
+        let last = desk.words("The carriage rolls freely.")[0];
+        let first = desk.words("The track is level.")[0];
+        assert!(desk.lit().iter().any(|lit| lit.intersects(&last)));
+        assert!(!desk.lit().iter().any(|lit| lit.intersects(&first)));
+        desk.press("escape");
+        desk.wait(300);
+    }
+}
