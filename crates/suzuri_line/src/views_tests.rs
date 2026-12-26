@@ -628,3 +628,32 @@ async fn source_does_not_open_an_exam(cx: &mut TestAppContext) {
         "here {here} there {there}"
     );
 }
+
+#[gpui::test]
+async fn a_second_sheet_tells_how_to_lift_it(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Sheet, "Edge", cx).await;
+    second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    assert!(cx.debug_bounds("sheet-hint").is_some());
+    press("down", cx);
+    wait(400, cx);
+    assert!(cx.debug_bounds("sheet-hint").is_none());
+}
+
+#[gpui::test]
+async fn a_sheet_kept_aside_in_a_split_explains_itself(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (note, path) = covered(&desk, Cover::Sheet, "Aside", cx).await;
+    let range = between(&note, "Step 1", "Step 2", cx);
+    note.update_in(cx, |note, window, cx| {
+        hide_on_page(note, vec![range], window, cx)
+    });
+    wait(200, cx);
+    let second = second_view(&desk, &note, &path, Way::SplitKey, cx).await;
+    note.update_in(cx, |note, window, cx| {
+        hide_on_page(note, vec![], window, cx)
+    });
+    wait(300, cx);
+    assert!(!shown(&second, cx).contains("walrus"));
+    assert!(cx.debug_bounds("sheet-hint").is_some());
+}

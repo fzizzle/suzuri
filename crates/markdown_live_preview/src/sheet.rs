@@ -548,6 +548,9 @@ pub fn lay_sheet_again(editor: &mut Editor, window: &mut Window, cx: &mut Contex
         .to_offset(&editor.buffer().read(cx).snapshot(cx))
         .0;
     set_sheet(editor, Some(aside), None, cx);
+    if reading::is_reading(editor) {
+        show_hint(editor, window, cx);
+    }
     keep_selections_before(editor, from, window, cx);
 }
 
