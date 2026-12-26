@@ -94,7 +94,7 @@ fn ask_for_length(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
                 window.focus(&asked.focus_handle(cx), cx);
             }
             asked.update(cx, |note, cx| {
-                exam::begin(note, questions, timing, 0, window, cx);
+                exam::begin(note, questions, timing, None, window, cx);
             });
         };
         prompt::Prompt::new(note, proposal, begin, window, cx)
