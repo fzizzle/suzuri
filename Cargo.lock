@@ -11189,6 +11189,7 @@ dependencies = [
  "language",
  "log",
  "markdown",
+ "markdown_live_preview",
  "project",
  "serde_json",
  "settings",

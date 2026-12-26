@@ -880,6 +880,24 @@ fn resume(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
+    // A second view follows the live exam. Starting a second clock from the saved place
+    // would leave it on that question even after the reader ends the exam.
+    if markdown_live_preview::note_editors(cx)
+        .into_iter()
+        .any(|other| {
+            if other.entity_id() == cx.entity_id() {
+                return false;
+            }
+            let note = other.read(cx);
+            exam(note).is_some_and(|exam| exam.id == under_way.id)
+                && path(note, cx) == path(editor, cx)
+                && note
+                    .workspace()
+                    .is_some_and(|workspace| workspace.read(cx).pane_for(&other).is_some())
+        })
+    {
+        return true;
+    }
     let timing = Timing {
         started_at: SystemTime::UNIX_EPOCH
             + Duration::from_secs(under_way.started_at.max(0) as u64),

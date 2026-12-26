@@ -79,6 +79,15 @@ impl Desk {
         cx: &'a mut TestAppContext,
         begin: impl FnOnce(&mut App),
     ) -> (Self, &'a mut VisualTestContext) {
+        Self::with_files(opened, true, cx, begin).await
+    }
+
+    async fn with_files<'a>(
+        opened: &str,
+        case_sensitive: bool,
+        cx: &'a mut TestAppContext,
+        begin: impl FnOnce(&mut App),
+    ) -> (Self, &'a mut VisualTestContext) {
         let app_state = cx.update(|cx| {
             zlog::init_test();
             let settings = SettingsStore::test(cx);
@@ -105,6 +114,7 @@ impl Desk {
             state
         });
         let file_system = app_state.fs.as_fake();
+        file_system.set_case_sensitive(case_sensitive);
         file_system
             .insert_tree(path!("/course"), serde_json::json!({ "Kiln.md": NOTE }))
             .await;

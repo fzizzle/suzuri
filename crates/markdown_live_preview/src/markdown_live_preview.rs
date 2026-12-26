@@ -72,6 +72,7 @@ pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
+pub use other_views::{NoteCovers, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, drawn_end, drawn_in, evening_line, evening_line_at, evening_line_bounds,
@@ -525,6 +526,11 @@ fn attach_live_preview(
             // A diagram in a callout can have the keys.
             note_editor(&weak_editor, cx)
                 .update(cx, |editor, cx| {
+                    // Source would show what the paper or the exam conceals.
+                    if page_layer::is_partly_off_page(editor) && is_live_preview_enabled(editor, cx)
+                    {
+                        return;
+                    }
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         let enabled = addon
                             .enabled_override
@@ -948,6 +954,16 @@ fn attach_live_preview(
     if callout.is_none() {
         page_layer::remember_note_editor(cx.weak_entity(), cx);
     }
+    subscriptions.push(cx.observe_global::<NoteCovers>(|editor, cx| {
+        if let Some(addon) = editor.addon::<LivePreviewAddon>()
+            && addon
+                .applied_blocks
+                .iter()
+                .any(|block| block.embed.is_some())
+        {
+            apply_decorations(editor, cx);
+        }
+    }));
     let is_whole_note = callout.is_none();
     editor.register_addon(LivePreviewAddon {
         embed_keys: HashSet::default(),
@@ -3552,6 +3568,19 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
             _ => None,
         };
+        let embed = match embed {
+            Some(EmbedState::Ready { absolute, .. })
+                if other_views::path_is_covered(&absolute, project.as_ref(), cx) =>
+            {
+                Some(EmbedState::Covered {
+                    absolute: Some(absolute),
+                })
+            }
+            Some(EmbedState::OwnSection { .. }) if note_is_covered(editor, cx) => {
+                Some(EmbedState::Covered { absolute: None })
+            }
+            state => state,
+        };
         let image_file = match &marker.kind {
             BlockRenderKind::Image { destination, .. } => {
                 image_destination(destination.as_deref(), &source).and_then(|destination| {
@@ -4777,6 +4806,9 @@ const MAX_EMBED_DEPTH: usize = 6;
 /// owned snapshot, not a borrow of the global.
 #[derive(Clone, PartialEq)]
 enum EmbedState {
+    Covered {
+        absolute: Option<PathBuf>,
+    },
     Loading,
     Missing,
     /// `absolute` is the note to open, or `None` for a section of the same note.
@@ -4802,7 +4834,8 @@ impl EmbedState {
     fn image_base_directory(&self, embedding_directory: Option<&Path>) -> Option<PathBuf> {
         match self {
             Self::Ready { absolute, .. } => absolute.parent().map(Path::to_path_buf),
-            Self::Loading
+            Self::Covered { .. }
+            | Self::Loading
             | Self::Missing
             | Self::Recursive { .. }
             | Self::OwnSection { .. }
@@ -11042,7 +11075,9 @@ fn render_embed_block(
         let open_editor = editor.clone();
         let open_path = match &state {
             EmbedState::Ready { absolute, .. } => Some(absolute.clone()),
-            EmbedState::Recursive { absolute } => absolute.clone(),
+            EmbedState::Covered { absolute } | EmbedState::Recursive { absolute } => {
+                absolute.clone()
+            }
             EmbedState::Loading
             | EmbedState::Missing
             | EmbedState::OwnSection { .. }
@@ -11130,6 +11165,11 @@ fn render_embed_block(
                         (EmbedState::Ready { .. } | EmbedState::OwnSection { .. }, element) => {
                             this.children(element)
                         }
+                        (EmbedState::Covered { .. }, _) => this.child(
+                            div()
+                                .text_color(muted_color)
+                                .child("Part of this note is covered."),
+                        ),
                         (EmbedState::Recursive { .. }, _) => {
                             this.child(div().text_color(muted_color).child("Recursive embed."))
                         }
