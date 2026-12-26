@@ -675,3 +675,62 @@ async fn test_a_click_and_an_edit_after_an_escaped_bar(cx: &mut TestAppContext) 
         format!("top\n\n{}", table.replace("+x", "+2x"))
     );
 }
+
+const ABOVE_TABLE: &str = "Readings\n\nForce $F = 6$ here.\n\n| $t$ | $x$ |\n| --: | --: |\n| 1 | $2$ |\n| 3 | 4 |\n\n## End\n";
+
+fn open_six(vault: &mut Vault) {
+    let at = point_on("F = 6", MathStyle::Inline, 4, Left, vault.cx);
+    vault.cx.simulate_click(at, Modifiers::none());
+    column::draw(vault);
+    assert!(vault.cx.debug_bounds("mdlp-formula-F = 6").is_none());
+}
+
+fn click_control(vault: &mut Vault, selector: &'static str) {
+    let at = column::bounds(vault, selector).center();
+    vault.cx.simulate_mouse_move(at, None, Modifiers::none());
+    column::draw(vault);
+    use gpui::InputEvent as _;
+    vault.cx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count: 1,
+                modifiers: Modifiers::none(),
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    vault.cx.update(|window, cx| window.draw(cx).clear(cx));
+    vault
+        .cx
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    column::draw(vault);
+}
+
+#[gpui::test]
+async fn adding_to_a_table_after_opening_an_inline_formula_keeps_the_keys(cx: &mut TestAppContext) {
+    for add in ["mdlp-add-row", "mdlp-add-column"] {
+        let mut vault = column::open(cx, ABOVE_TABLE).await;
+        open_six(&mut vault);
+        click_control(&mut vault, "mdlp-cell-0-1");
+        // Force a background parse, as on a long note. Draw before it finishes.
+        vault.editor.update(vault.cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("note");
+            buffer.update(cx, |buffer, _| buffer.set_sync_parse_timeout(None));
+        });
+        click_control(&mut vault, add);
+        vault.cx.simulate_input("QQ");
+        column::draw(&mut vault);
+        let note = super::beside::finished_note(&mut vault);
+        assert!(note.contains("Force $F = 6$"), "{add}: {note}");
+        let expected = if add == "mdlp-add-row" {
+            "| QQ |   |"
+        } else {
+            "| $t$ | $x$ | QQ |"
+        };
+        assert!(note.contains(expected), "{add}: {note}");
+    }
+}

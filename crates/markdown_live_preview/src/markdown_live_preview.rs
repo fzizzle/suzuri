@@ -9835,7 +9835,24 @@ fn render_table_block(
             }
         };
 
+        // The new cell already has the keys, but a background parse can
+        // leave the old grid on screen for a frame. Keep the cell's focus
+        // here until it can draw itself, or the workspace returns it to
+        // the cursor in the note.
+        let waiting = active_editor.as_ref().filter(|_| {
+            editing.is_none()
+                && resolved
+                    .as_ref()
+                    .zip(active_range.as_ref())
+                    .is_some_and(|(snapshot, active)| {
+                        table_range.start.to_offset(snapshot).0 <= active.start
+                            && active.end <= table_range.end.to_offset(snapshot).0
+                    })
+        });
         let table = v_flex()
+            .when_some(waiting, |this, cell| {
+                this.track_focus(&cell.focus_handle(block_cx.app))
+            })
             // The buttons to its right hang into the margin.
             .flex_none()
             .group("mdlp-table")
