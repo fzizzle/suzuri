@@ -757,3 +757,46 @@ fn a_table_can_tell_the_result_across_two_cells() {
         value: "33".into()
     }]));
 }
+
+#[test]
+fn a_given_can_be_an_unknown_in_another_exercise() {
+    let first = "## Exercise 1\n\nFind the load.\n\n### Step 1: Balance\n\n$$\nF = 47\n$$\n\n";
+    let second = "## Exercise 2\n\nFor a load $F = 12$ kN, find the moment.\n\n### Step 1: Balance\n\n$$\nM = F L = 120\n$$";
+    let file = json!({"list": ["F  load  value: $12$ kN"]});
+    for note in [
+        second.to_string(),
+        format!("{first}{second}"),
+        format!("{second}\n\n{first}"),
+    ] {
+        let exercises = exercises(&note);
+        let exercise = exercises
+            .iter()
+            .find(|ex| ex.steps[0].ask.contains("load $F"))
+            .expect("the second exercise");
+        let found = needs(&note, &file.to_string(), exercise, &Default::default());
+        assert!(
+            found[0]
+                .iter()
+                .any(|need| !need.with_result && need.caption == "load"),
+            "{note}\n{found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_given_at_one_end_is_not_the_function_to_find() {
+    let note = "## Question\n\nGiven $M(0) = 12$ kNm, find $M(x)$.\n\n### Step 1: Add\n\n$$\nM(x) = M(0) + R x = 12 + 30 x\n$$";
+    let file = json!({"list": ["M(0)  end moment  value: $12$ kNm"]});
+    let found = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        found[0]
+            .iter()
+            .any(|need| !need.with_result && need.caption == "end moment"),
+        "{found:?}"
+    );
+}

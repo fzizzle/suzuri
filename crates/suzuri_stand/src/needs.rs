@@ -241,6 +241,30 @@ impl<'a> Answers<'a> {
         })
     }
 
+    /// A sign used elsewhere as an unknown can have a value here. Check the
+    /// value and its unit in this question before trusting the second file.
+    fn is_given(&self, sign: &str, value: &str) -> bool {
+        let written = without_spaces(&format!("{sign}={}", value.replace('$', "")));
+        self.question.iter().any(|piece| match &piece.kind {
+            PieceKind::Text(text) => inline_formulas(text).iter().any(|(range, latex)| {
+                let formula = without_spaces(latex);
+                if formula == written {
+                    return true;
+                }
+                let unit = text[range.end..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default();
+                let unit = unit.trim_end_matches([',', '.', ';', ':']);
+                written
+                    .strip_prefix(&formula)
+                    .is_some_and(|rest| !rest.is_empty() && rest == unit)
+            }),
+            PieceKind::Formula(latex) => without_spaces(latex) == written,
+            _ => false,
+        })
+    }
+
     /// Whether a step of the note finds what this sign is. The file can have its value too, and
     /// then that is no given one.
     fn is_found(&self, sign: &str) -> bool {
@@ -814,12 +838,14 @@ fn given(step: usize, signs: &[Signs], study: &Study, answers: &Answers) -> Opti
     entries.sort_unstable();
     entries.dedup();
     entries.retain(|entry| {
-        let is_sign = study.names.get(*entry).is_some_and(|name| {
-            name.value.is_some()
-                && !name.written.starts_with('@')
-                && !answers.is_found(&name.written)
-        });
-        is_sign && !signs.iter().any(|signs| signs.finds(*entry))
+        study.names.get(*entry).is_some_and(|name| {
+            !name.written.starts_with('@')
+                && name.value.as_ref().is_some_and(|value| {
+                    (!answers.is_found(&name.written)
+                        && !signs.iter().any(|signs| signs.finds(*entry)))
+                        || answers.is_given(&name.written, value)
+                })
+        })
     });
     let lines = entries
         .iter()
