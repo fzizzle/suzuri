@@ -49,7 +49,10 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
     if let Some(row) = reading.row_at(at)
         && reading.study.formulas[row.formula].display
     {
-        return format!("$${}$$", one_line(&text[row.range.clone()]));
+        return format!(
+            "$${}$$",
+            one_line(&written(text, changes, row.range.clone()))
+        );
     }
     let line = line_around(text, at);
     let around = if line.len() <= MOST_ROW {

@@ -291,3 +291,11 @@ fn what_only_looks_like_a_path_or_code_is_sent() {
         assert!(!context.contains(private), "{private} is in {context}");
     }
 }
+
+#[test]
+fn outgoing_formula_uses_only_the_visible_part() {
+    let note = "$$\nx = 2 + secret\n$$";
+    let at = note.find("secret").expect("answer");
+    let sent = asked(note, "x =", &[at..at + 6]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
