@@ -482,3 +482,29 @@ async fn test_quiet_letter_in_two_panes_then_quit(cx: &mut TestAppContext) {
     assert!(ready.await.unwrap());
     assert_eq!(fs.load(&path).await.unwrap(), expected);
 }
+
+#[gpui::test]
+async fn test_quiet_letter_then_remove_a_mark(cx: &mut TestAppContext) {
+    let text = "Before the work.\n\n# Title\n\n- Item\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nUse $x$ and [a](Other.md).\n";
+    let mut vault = read(cx, &[("Term.md", text), ("Other.md", "Here.")], "Term.md").await;
+    for end in ["#", "\n-", "|---|", "$x$", "Other.md)"] {
+        at_words(&mut vault, "Bef");
+        vault.cx.simulate_input("é");
+        vault.cx.run_until_parked();
+        assert!(is_waiting(&mut vault));
+        at_words(&mut vault, end);
+        let mut expected = written(&mut vault);
+        let at = expected.find(end).unwrap() + end.len() - 1;
+        expected.remove(at);
+        // A replacement can reach even the source hidden by a table or formula.
+        active(&mut vault).update(vault.cx, |editor, cx| {
+            editor.edit([(MultiBufferOffset(at)..MultiBufferOffset(at + 1), "")], cx);
+        });
+        vault.cx.run_until_parked();
+        assert_eq!(written(&mut vault), expected, "{end}");
+        let before = page(&mut vault);
+        active(&mut vault).update(vault.cx, |editor, cx| recompute(editor, cx));
+        vault.cx.run_until_parked();
+        assert_eq!(before, page(&mut vault), "{end}");
+    }
+}
