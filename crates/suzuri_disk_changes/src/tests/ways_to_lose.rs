@@ -244,8 +244,7 @@ async fn a_file_that_is_empty_for_a_moment_comes_back(cx: &mut TestAppContext) {
     }
 }
 
-/// The other computer deletes the note while it is open here. Its page still has the text, but
-/// closing the tab throws that away without a question.
+/// The reader can close the last page without putting the file back. Its text is kept.
 #[gpui::test]
 async fn a_note_that_was_deleted_elsewhere_is_kept(cx: &mut TestAppContext) {
     delete_elsewhere_and_close(false, cx).await;
@@ -270,7 +269,8 @@ async fn delete_elsewhere_and_close(closes_at_once: bool, cx: &mut TestAppContex
     }
     let closed = close_tab(&workspace, cx);
     cx.run_until_parked();
-    assert!(!cx.has_pending_prompt());
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Close");
     closed.await.unwrap();
     assert!(!has_tabs(&workspace, cx));
     wait(SETTLED, cx);
@@ -1647,5 +1647,84 @@ async fn a_clean_deleted_note_put_back_while_closed_keeps_both_texts(cx: &mut Te
     wait(SETTLED, &cx);
     assert_eq!(page(&editor, &cx), "New file.\n");
     assert_eq!(file(&fs).await, "New file.\n");
+    assert!(versions(&cx).await.iter().any(|text| text == NOTE));
+}
+
+#[gpui::test]
+async fn a_deletion_is_said_even_with_an_earlier_version(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write_elsewhere(&fs, "Shorter.\n", &cx).await;
+    wait(SETTLED, &cx);
+    draw(&mut cx);
+    assert!(cx.debug_bounds("suzuri-kept").is_some());
+    delete_elsewhere(&fs, &cx).await;
+    wait(SETTLED, &cx);
+    draw(&mut cx);
+    assert!(kept_lines(&cx).len() >= 2);
+    assert!(cx.debug_bounds("deleted-elsewhere").is_some());
+    let close = close_tab(&workspace, &mut cx);
+    assert!(cx.has_pending_prompt(), "ask before closing the only page");
+    cx.simulate_prompt_answer("Cancel");
+    close.await.unwrap();
+    assert!(has_tabs(&workspace, &cx));
+    assert_eq!(page(&editor, &cx), "Shorter.\n");
+    assert!(!fs.is_file(Path::new(PATH)).await);
+    let close = close_tab(&workspace, &mut cx);
+    cx.simulate_prompt_answer("Keep it");
+    close.await.unwrap();
+    assert_eq!(file(&fs).await, "Shorter.\n");
+    assert!(!has_tabs(&workspace, &cx));
+}
+
+#[gpui::test]
+async fn a_deleted_note_in_two_columns_asks_only_on_the_last_one(cx: &mut TestAppContext) {
+    let (fs, workspace, _editor, mut cx) = open_note(NOTE, cx).await;
+    workspace
+        .update_in(&mut cx, |workspace, window, cx| {
+            let pane = workspace.active_pane().clone();
+            workspace.split_and_clone(pane, workspace::SplitDirection::Right, window, cx)
+        })
+        .await
+        .unwrap();
+    delete_elsewhere(&fs, &cx).await;
+    wait(SETTLED, &cx);
+    let close = close_tab(&workspace, &mut cx);
+    assert!(!cx.has_pending_prompt());
+    close.await.unwrap();
+    cx.run_until_parked();
+    let close = close_tab(&workspace, &mut cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    close.await.unwrap();
+    assert!(has_tabs(&workspace, &cx));
+}
+
+#[gpui::test]
+async fn a_deleted_note_edited_during_the_question_stays_open(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    let close = close_tab(&workspace, &mut cx);
+    assert!(cx.has_pending_prompt());
+    write(&editor, "First.", "Last words.", &mut cx);
+    cx.simulate_prompt_answer("Close");
+    close.await.unwrap();
+    assert!(has_tabs(&workspace, &cx));
+    assert!(page(&editor, &cx).contains("Last words."));
+}
+
+#[gpui::test]
+async fn a_deleted_note_put_back_during_the_question_is_left_alone(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    delete_elsewhere(&fs, &cx).await;
+    wait(SETTLED, &cx);
+    let close = close_tab(&workspace, &mut cx);
+    assert!(cx.has_pending_prompt());
+    write_elsewhere(&fs, "Returned.\n", &cx).await;
+    wait(SETTLED, &cx);
+    cx.simulate_prompt_answer("Keep it");
+    close.await.unwrap();
+    assert!(has_tabs(&workspace, &cx));
+    assert_eq!(page(&editor, &cx), "Returned.\n");
+    assert_eq!(file(&fs).await, "Returned.\n");
     assert!(versions(&cx).await.iter().any(|text| text == NOTE));
 }
