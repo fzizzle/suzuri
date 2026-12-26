@@ -572,7 +572,7 @@ fn told_by_space(reading: &Reading, sign: &str) -> Vec<String> {
     let means = signs.map(|sign| {
         let mark = marks
             .iter()
-            .find(|mark| mark.range.start == sign.range.start && mark.entry.is_some());
+            .find(|mark| sign.range.contains(&mark.range.start) && mark.entry.is_some());
         let entry = mark.and_then(|mark| mark.entry);
         entry.map_or(String::new(), |entry| {
             reading.study.names[entry].means.clone()
@@ -694,6 +694,13 @@ fn a_definition_counts_beside_a_link_and_without_its_small_words() {
             list: &[],
             sign: "w",
             told: &["is axial displacement"; 2],
+        },
+        Note {
+            text: "$s$ is the pull, half the difference between the longest and the shortest cord \
+                   (see [[Cords]]), and $n$ is the number of turns.\n\n$$n s = 3$$",
+            list: &[],
+            sign: "n",
+            told: &["is the number of turns"; 2],
         },
         // These tell how it is, or are about something else.
         Note {

@@ -1020,9 +1020,14 @@ fn goes_on_after(clause: &str) -> bool {
     let said = [" and", " et"]
         .iter()
         .find_map(|and| clause.strip_suffix(and));
-    said.is_some_and(|said| {
-        !said.ends_with(FORMULA) && !said.contains(" between ") && !said.contains(" entre ")
-    })
+    let is_between_two = |said: &str| {
+        let between = [(" between ", " and "), (" entre ", " et ")];
+        between.iter().any(|(between, and)| {
+            said.rsplit_once(between)
+                .is_some_and(|(_, first)| !first.contains(and))
+        })
+    };
+    said.is_some_and(|said| !said.ends_with(FORMULA) && !is_between_two(said))
 }
 
 /// What comes before the word that leads on to the next in a list.
