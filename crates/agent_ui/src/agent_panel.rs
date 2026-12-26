@@ -14597,7 +14597,7 @@ mod tests {
         }
 
         fn retry(&mut self) {
-            let retry = self.cx.debug_bounds("retry-to-fetch");
+            let retry = self.cx.debug_bounds("retry-agent");
             let retry = retry.expect("the way to try again").center();
             self.cx.simulate_click(retry, gpui::Modifiers::default());
             self.cx.run_until_parked();
@@ -14684,10 +14684,10 @@ mod tests {
         computer.press_a();
         assert_eq!(computer.asked(), 2);
         assert_eq!(computer.title(), "Getting Claude…");
-        assert!(computer.cx.debug_bounds("agent-not-fetched").is_none());
+        assert!(computer.cx.debug_bounds("agent-not-running").is_none());
         assert_eq!(computer.entry(), None, "there is nothing to add yet");
         computer.answer(None);
-        assert!(computer.cx.debug_bounds("agent-not-fetched").is_some());
+        assert!(computer.cx.debug_bounds("agent-not-running").is_some());
         assert_eq!(computer.entry(), None);
         // Another window that tries tells everybody of a change. That is no reason to try here.
         computer.tell_of_a_change();
@@ -14716,7 +14716,7 @@ mod tests {
         };
         assert_eq!(entry, added.into());
         // The program itself cannot be had either.
-        assert!(computer.cx.debug_bounds("agent-not-fetched").is_some());
+        assert!(computer.cx.debug_bounds("agent-not-running").is_some());
 
         computer.have_it_start();
         assert_eq!(computer.text(), WORDS);
@@ -14733,7 +14733,7 @@ mod tests {
         let mut computer = FreshComputer::new(None, cx).await;
         computer.press_a();
         computer.answer(Some(r#"{ "version": "1", "agents": [] }"#));
-        assert!(computer.cx.debug_bounds("agent-not-fetched").is_some());
+        assert!(computer.cx.debug_bounds("agent-not-running").is_some());
         assert_eq!(computer.entry(), None);
     }
 
@@ -14770,7 +14770,37 @@ mod tests {
         computer.press_a();
         assert_eq!(computer.entry(), Some(own.into()));
         assert_eq!(computer.asked(), 1, "nothing is fetched for it");
-        assert!(computer.cx.debug_bounds("agent-not-fetched").is_none());
+    }
+
+    /// One calm line, whatever the reason is.
+    #[gpui::test]
+    async fn a_claude_that_cannot_start_is_told_in_plain_words(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let own = settings::CustomAgentServerSettings::Custom {
+            path: PathBuf::from("/nowhere/a-claude-of-ones-own"),
+            args: Vec::new(),
+            env: Default::default(),
+            default_mode: None,
+            default_config_options: Default::default(),
+            favorite_config_option_values: Default::default(),
+        };
+        let mut computer = FreshComputer::new(Some(own), cx).await;
+        computer.press_a();
+        for _ in 0..200 {
+            if computer.title() != "Loading…" {
+                break;
+            }
+            computer
+                .cx
+                .executor()
+                .timer(Duration::from_millis(10))
+                .await;
+            computer.cx.run_until_parked();
+        }
+        assert_eq!(computer.title(), crate::DEFAULT_THREAD_TITLE);
+        let line = computer.cx.debug_bounds("agent-not-running");
+        assert!(line.expect("a line").size.height < px(60.));
+        assert!(computer.cx.debug_bounds("retry-agent").is_some());
     }
 
     /// Puts something in the place of a note, and the keys of the app in force.
@@ -14858,8 +14888,8 @@ mod tests {
         assert_eq!(first.asked(), 2);
         first.answer(None);
         assert_eq!(first.asked(), 2, "one failed request serves both windows");
-        assert!(first.cx.debug_bounds("agent-not-fetched").is_some());
-        assert!(second.debug_bounds("agent-not-fetched").is_some());
+        assert!(first.cx.debug_bounds("agent-not-running").is_some());
+        assert!(second.debug_bounds("agent-not-running").is_some());
         first.cx.simulate_keystrokes("escape");
         assert_eq!(
             chat_and_note(&first.workspace, &first.panel, &mut first.cx),
@@ -14888,7 +14918,7 @@ mod tests {
         computer.answer(None);
         computer.press_a();
         computer.answer(None);
-        assert!(computer.cx.debug_bounds("agent-not-fetched").is_some());
+        assert!(computer.cx.debug_bounds("agent-not-running").is_some());
         computer.cx.simulate_keystrokes("escape");
         assert_eq!(state(&mut computer), (false, true));
 
@@ -14952,11 +14982,23 @@ mod tests {
         let mut computer = FreshComputer::new(None, cx).await;
         let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
         have_a_note(&workspace, &mut computer.cx);
-        computer.press_a();
-        computer.answer(None);
-        computer.cx.simulate_keystrokes(key);
-        let state = chat_and_note(&workspace, &panel, &mut computer.cx);
-        assert_eq!(state, (false, true));
+        // While it is fetched, when it could not be had, and after a click on the line about that.
+        for (is_answered, is_clicked) in [(false, false), (true, false), (true, true)] {
+            computer.press_a();
+            if is_answered {
+                computer.answer(None);
+            }
+            if is_clicked {
+                let line = computer.cx.debug_bounds("agent-not-running");
+                let place = line.expect("a line").origin + gpui::point(px(40.), px(10.));
+                computer
+                    .cx
+                    .simulate_click(place, gpui::Modifiers::default());
+            }
+            computer.cx.simulate_keystrokes(key);
+            let state = chat_and_note(&workspace, &panel, &mut computer.cx);
+            assert_eq!(state, (false, true));
+        }
         // From its field too, and what was written stays in it.
         computer.press_a();
         computer.answer(Some(&list_with_claude()));

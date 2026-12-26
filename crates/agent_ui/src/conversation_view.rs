@@ -850,6 +850,8 @@ pub struct ConversationView {
     text_about_note: Option<String>,
     /// SUZURI: whether the program was started again by itself since Retry was last pressed.
     has_restarted: bool,
+    /// SUZURI: whether the program ended while a chat was open, and did not fail to start.
+    has_stopped: bool,
     saved_submissions: Vec<SavedSubmission>,
     pending_selections: Vec<AgentContextSelection>,
     focus_handle: FocusHandle,
@@ -1222,6 +1224,7 @@ impl ConversationView {
             is_about_note: false,
             text_about_note: None,
             has_restarted: false,
+            has_stopped: false,
             begins_anew_in: None,
             saved_submissions: Vec::new(),
             pending_selections: Vec::new(),
@@ -2157,6 +2160,9 @@ impl ConversationView {
             }
         }
         self.emit_load_error_telemetry(&err);
+        // SUZURI: the reader gets a sentence, and the reason is for the log.
+        log::error!("{} does not run: {err}", self.agent.agent_id());
+        self.has_stopped = self.root_thread_view().is_some();
         self.set_server_state(ServerState::LoadError { error: err }, cx);
     }
 
@@ -2226,20 +2232,14 @@ impl ConversationView {
                 .loading_status
                 .clone()
                 .unwrap_or_else(|| "Loading…".into()),
-            ServerState::LoadError { error, .. } => match error {
-                LoadError::Unsupported { .. } => {
-                    format!("Upgrade {}", self.agent.agent_id()).into()
-                }
-                LoadError::FailedToInstall(_) => {
-                    format!("Failed to Install {}", self.agent.agent_id()).into()
-                }
-                LoadError::Exited { .. } => format!("{} Exited", self.agent.agent_id()).into(),
-                LoadError::NotFetched(_) => DEFAULT_THREAD_TITLE.into(),
-                LoadError::Other(_) => format!("Error Loading {}", self.agent.agent_id()).into(),
-            },
-            ServerState::ChatIsGone { .. } => ThreadMetadataStore::try_global(cx)
-                .and_then(|store| store.read(cx).entry(self.thread_id)?.title())
-                .unwrap_or_else(|| DEFAULT_THREAD_TITLE.into()),
+            ServerState::LoadError {
+                error: LoadError::Unsupported { .. },
+            } => format!("Upgrade {}", self.agent.agent_id()).into(),
+            ServerState::LoadError { .. } | ServerState::ChatIsGone { .. } => {
+                ThreadMetadataStore::try_global(cx)
+                    .and_then(|store| store.read(cx).entry(self.thread_id)?.title())
+                    .unwrap_or_else(|| DEFAULT_THREAD_TITLE.into())
+            }
         }
     }
 
@@ -2575,34 +2575,15 @@ impl ConversationView {
                 if self.restart_empty_chat(window, cx) {
                     return;
                 }
-                let message = if self.is_empty_chat(cx) {
-                    "The agent has stopped again. Press Retry to start it."
-                } else {
-                    "Agent connection lost. Reconnect to restore the conversation."
-                };
-                self.handle_load_error(LoadError::Other(message.into()), window, cx);
+                let error = LoadError::Other("Agent connection lost".into());
+                self.handle_load_error(error, window, cx);
             }
             AcpThreadEvent::LoadError(error) => {
                 thread.update(cx, |thread, cx| thread.handle_connection_lost(cx));
                 if self.restart_empty_chat(window, cx) {
                     return;
                 }
-                if let Some(view) = self.root_thread_view() {
-                    if view
-                        .read(cx)
-                        .message_editor
-                        .focus_handle(cx)
-                        .is_focused(window)
-                    {
-                        self.focus_handle.focus(window, cx)
-                    }
-                }
-                self.set_server_state(
-                    ServerState::LoadError {
-                        error: error.clone(),
-                    },
-                    cx,
-                );
+                self.handle_load_error(error.clone(), window, cx);
             }
             AcpThreadEvent::TitleUpdated => {
                 let title = self
@@ -3643,9 +3624,9 @@ impl ConversationView {
     }
 
     /// SUZURI: a sentence for the reader, and the way to try again.
-    fn render_not_fetched(&self, sentence: &SharedString, cx: &mut Context<Self>) -> AnyElement {
-        let retry = div().debug_selector(|| "retry-to-fetch".into()).child(
-            Button::new("retry-to-fetch", "Retry").on_click(cx.listener(|this, _, window, cx| {
+    fn render_not_running(&self, sentence: &SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let retry = div().debug_selector(|| "retry-agent".into()).child(
+            Button::new("retry-agent", "Retry").on_click(cx.listener(|this, _, window, cx| {
                 // The chat takes the focus from here to its field.
                 this.focus_handle.focus(window, cx);
                 this.retry_connection(window, cx);
@@ -3653,7 +3634,7 @@ impl ConversationView {
         );
         div()
             .w_full()
-            .debug_selector(|| "agent-not-fetched".into())
+            .debug_selector(|| "agent-not-running".into())
             .child(
                 Callout::new()
                     .severity(Severity::Info)
@@ -3664,52 +3645,43 @@ impl ConversationView {
             .into_any_element()
     }
 
+    /// SUZURI: what the reader is told when the agent does not run.
+    fn sentence_about(&self, error: &LoadError, cx: &App) -> SharedString {
+        if let LoadError::NotFetched(sentence) = error {
+            return sentence.clone();
+        }
+        let id = self.agent.agent_id();
+        let name = if id.as_ref() == agent_servers::CLAUDE_AGENT_ID {
+            "Claude".into()
+        } else {
+            let store = self.agent_server_store.read(cx);
+            store.agent_display_name(&id).unwrap_or(id.0)
+        };
+        let sentence = if !self.has_stopped {
+            format!("{name} could not start. Press Retry to try again.")
+        } else if self.has_words(cx) {
+            format!("{name} has stopped. Press Retry to go on with this chat.")
+        } else {
+            format!("{name} has stopped. Press Retry to start it again.")
+        };
+        sentence.into()
+    }
+
     fn render_load_error(
         &self,
         e: &LoadError,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (title, message) = match e {
-            LoadError::Unsupported {
-                command: path,
-                current_version,
-                minimum_version,
-            } => {
-                return self.render_unsupported(path, current_version, minimum_version, window, cx);
-            }
-            LoadError::NotFetched(sentence) => return self.render_not_fetched(sentence, cx),
-            LoadError::FailedToInstall(msg) => ("Failed to Install", msg.to_string()),
-            LoadError::Exited { status, stderr } => {
-                let mut message = format!("Server exited with status {status}");
-                if let Some(stderr) = stderr {
-                    message.push_str("\n");
-                    message.push_str(stderr);
-                };
-                ("Failed to Launch", message)
-            }
-            LoadError::Other(msg) => ("Failed to Launch", msg.to_string()),
-        };
-
-        let action_slot = h_flex()
-            .gap_1()
-            .child(
-                Button::new("retry-agent-launch", "Retry")
-                    .tooltip(Tooltip::text("Try to restart the agent"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.retry_connection(window, cx);
-                    })),
-            )
-            .child(self.create_copy_button(message.clone()))
-            .into_any_element();
-
-        Callout::new()
-            .severity(Severity::Error)
-            .icon(IconName::XCircleFilled)
-            .title(title)
-            .description(message)
-            .actions_slot(action_slot)
-            .into_any_element()
+        if let LoadError::Unsupported {
+            command: path,
+            current_version,
+            minimum_version,
+        } = e
+        {
+            return self.render_unsupported(path, current_version, minimum_version, window, cx);
+        }
+        self.render_not_running(&self.sentence_about(e, cx), cx)
     }
 
     fn render_unsupported(
@@ -4159,12 +4131,6 @@ impl ConversationView {
             // ACP agent - use the agent name (e.g., "Claude Agent", "Gemini CLI")
             self.agent.agent_id().0
         }
-    }
-
-    fn create_copy_button(&self, message: impl Into<String>) -> impl IntoElement {
-        let message = message.into();
-
-        CopyButton::new("copy-error-message", message).tooltip_label("Copy Error Message")
     }
 
     pub(crate) fn reauthenticate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9118,8 +9084,8 @@ pub(crate) mod tests {
             let title = view.title(cx);
             assert_eq!(
                 title.as_ref(),
-                "Error Loading Codex CLI",
-                "Tab title should show the agent name with an error prefix"
+                DEFAULT_THREAD_TITLE,
+                "nothing from inside the program in the title"
             );
             match &view.server_state {
                 ServerState::LoadError {
@@ -9469,8 +9435,8 @@ pub(crate) mod tests {
         conversation_view: &Entity<ConversationView>,
         cx: &mut VisualTestContext,
     ) -> Option<String> {
-        conversation_view.read_with(cx, |view, _| match &view.server_state {
-            ServerState::LoadError { error } => Some(error.to_string()),
+        conversation_view.read_with(cx, |view, cx| match &view.server_state {
+            ServerState::LoadError { error } => Some(view.sentence_about(error, cx).to_string()),
             _ => None,
         })
     }
@@ -9532,7 +9498,7 @@ pub(crate) mod tests {
 
             end_the_program(&conversation_view, is_exit, cx);
             let error = error_shown(&conversation_view, cx).expect("it says so now");
-            assert!(!error.contains("conversation"), "{error}");
+            assert!(error.ends_with(" has stopped. Press Retry to start it again."));
 
             // Who presses Retry has it tried by itself once more.
             connection.set_next_load_error(chat_not_found());
@@ -9555,7 +9521,7 @@ pub(crate) mod tests {
         fail.store(true, Ordering::SeqCst);
         end_the_program(&conversation_view, false, cx);
         let error = error_shown(&conversation_view, cx).expect("it cannot start");
-        assert!(error.contains("not registered"), "{error}");
+        assert_eq!(error, "Flaky could not start. Press Retry to try again.");
         fail.store(false, Ordering::SeqCst);
         conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
         cx.run_until_parked();
@@ -9597,10 +9563,8 @@ pub(crate) mod tests {
                 });
             }
             end_the_program(&conversation_view, false, cx);
-            assert_eq!(
-                error_shown(&conversation_view, cx).as_deref(),
-                Some("Agent connection lost. Reconnect to restore the conversation.")
-            );
+            let error = error_shown(&conversation_view, cx).expect("it says so");
+            assert!(error.ends_with(" has stopped. Press Retry to go on with this chat."));
         }
     }
 
