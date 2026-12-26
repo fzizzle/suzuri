@@ -1732,6 +1732,13 @@ impl App {
         self.platform.active_window()
     }
 
+    /// SUZURI: The window that is being updated, such as the one that was clicked. No window needs
+    /// to be the active one then: the keys can be elsewhere.
+    pub fn updating_window(&self) -> Option<AnyWindowHandle> {
+        let window_id = self.window_update_stack.last()?.window_id;
+        self.window_handles.get(&window_id).copied()
+    }
+
     /// Returns the display containing the window that is currently focused at the platform level.
     pub fn active_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
         let window_id = self.active_window()?.window_id();
