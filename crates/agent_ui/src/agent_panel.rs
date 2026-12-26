@@ -169,6 +169,9 @@ impl Render for AgentAccountLabels {
 
 const AGENT_PANEL_KEY: &str = "agent_panel";
 const MIN_PANEL_WIDTH: Pixels = px(300.);
+/// SUZURI: whether the chat offers an account with Zed. A reader comes here to ask about a note.
+const OFFERS_ZED: bool = false;
+
 const LAST_USED_AGENT_KEY: &str = "agent_panel__last_used_external_agent";
 const LAST_CREATED_ENTRY_KIND_KEY: &str = "agent_panel__last_created_entry_kind";
 const TERMINAL_AGENT_TELEMETRY_ID: &str = "terminal";
@@ -1879,6 +1882,7 @@ impl AgentPanel {
         if self.should_create_terminal_for_new_entry(cx) {
             self.new_terminal(workspace, AgentThreadSource::AgentPanel, window, cx);
         } else {
+            self.prefer_claude(cx); // SUZURI
             self.activate_new_thread(true, AgentThreadSource::AgentPanel, window, cx);
         }
     }
@@ -4592,6 +4596,62 @@ impl AgentPanel {
         }
     }
 
+    /// SUZURI: whether the reader has set up a model for the agent that is built in. Without one it
+    /// can answer nothing.
+    fn has_model_of_ones_own(&self, cx: &App) -> bool {
+        let zed = language_model::ZED_CLOUD_PROVIDER_ID;
+        let chosen = AgentSettings::get_global(cx).default_model.as_ref();
+        // One that needs no setting: its key is in the environment, for example.
+        let found = LanguageModelRegistry::read_global(cx).default_model();
+        chosen.is_some_and(|model| model.provider.0 != zed.0.as_ref())
+            || found.is_some_and(|model| model.provider_id() != zed)
+    }
+
+    /// SUZURI: a chat is with Claude, unless the reader has chosen another agent that can answer.
+    /// Returns whether that is new.
+    fn prefer_claude(&mut self, cx: &App) -> bool {
+        let is_left = self.selected_agent.is_native()
+            && !self.has_model_of_ones_own(cx)
+            && !self.project.read(cx).is_via_collab();
+        if is_left {
+            self.selected_agent = Agent::Custom {
+                id: agent_servers::CLAUDE_AGENT_ID.into(),
+            };
+        }
+        // Somebody who goes to the chat asks for it, so it is fetched if it is not there.
+        self.has_asked_for_claude = true;
+        is_left
+    }
+
+    /// SUZURI: what the panel shows when it is opened. A chat with something in it stays.
+    fn open_with_claude(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty_draft = self
+            .draft_thread
+            .clone()
+            .filter(|draft| !self.draft_has_content(draft, cx));
+        let shows_other = match &self.base_view {
+            BaseView::Uninitialized => self.draft_thread.is_some() && empty_draft.is_none(),
+            BaseView::AgentThread { conversation_view } => {
+                empty_draft.as_ref() != Some(conversation_view)
+            }
+            BaseView::Terminal { .. } => true,
+        };
+        // An empty panel can also be about to open with a terminal.
+        let shows_other = shows_other
+            || self.pending_terminal_spawn.is_some()
+            || self.should_create_terminal_for_new_entry(cx);
+        if shows_other || !self.prefer_claude(cx) {
+            return;
+        }
+        if let Some(draft) = empty_draft {
+            let id = draft.read(cx).thread_id;
+            ThreadMetadataStore::global(cx).update(cx, |store, cx| store.delete(id, cx));
+            self.draft_thread = None;
+            self._draft_editor_observation = None;
+        }
+        self.activate_draft(false, AgentThreadSource::AgentPanel, window, cx);
+    }
+
     /// SUZURI: Esc, where nothing in the chat takes it: the note has the keys again. A chat the
     /// reader has written nothing in goes away.
     fn leave_chat(&mut self, _: &menu::Cancel, window: &mut Window, cx: &mut Context<Self>) {
@@ -5289,6 +5349,7 @@ impl Panel for AgentPanel {
     fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.is_active = active;
         if active {
+            self.open_with_claude(window, cx); // SUZURI
             self.ensure_thread_initialized(window, cx);
         }
     }
@@ -6109,6 +6170,7 @@ impl AgentPanel {
             (None, self.selected_agent.label())
         };
 
+        let offers_native_agent = self.has_model_of_ones_own(cx); // SUZURI
         let new_thread_menu_builder: Rc<
             dyn Fn(&mut Window, &mut App) -> Option<Entity<ContextMenu>>,
         > = {
@@ -6127,38 +6189,42 @@ impl AgentPanel {
 
             Rc::new(move |window, cx| {
                 Some(ContextMenu::build(window, cx, |menu, _window, cx| {
+                    // SUZURI: only where it can answer.
                     menu.context(focus_handle.clone())
-                        .item(
-                            ContextMenuEntry::new("Zed Agent")
-                                .when(
-                                    !showing_terminal && is_agent_selected(Agent::NativeAgent),
-                                    |this| this.action(Box::new(NewThread)),
-                                )
-                                .icon(IconName::ZedAgent)
-                                .icon_color(Color::Muted)
-                                .handler({
-                                    let workspace = workspace.clone();
-                                    move |window, cx| {
-                                        if let Some(workspace) = workspace.upgrade() {
-                                            workspace.update(cx, |workspace, cx| {
-                                                if let Some(panel) =
-                                                    workspace.panel::<AgentPanel>(cx)
-                                                {
-                                                    panel.update(cx, |panel, cx| {
-                                                        panel.selected_agent = Agent::NativeAgent;
-                                                        panel.activate_new_thread(
-                                                            true,
-                                                            AgentThreadSource::AgentPanel,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            });
+                        .when(offers_native_agent, |menu| {
+                            menu.item(
+                                ContextMenuEntry::new("Zed Agent")
+                                    .when(
+                                        !showing_terminal && is_agent_selected(Agent::NativeAgent),
+                                        |this| this.action(Box::new(NewThread)),
+                                    )
+                                    .icon(IconName::ZedAgent)
+                                    .icon_color(Color::Muted)
+                                    .handler({
+                                        let workspace = workspace.clone();
+                                        move |window, cx| {
+                                            if let Some(workspace) = workspace.upgrade() {
+                                                workspace.update(cx, |workspace, cx| {
+                                                    if let Some(panel) =
+                                                        workspace.panel::<AgentPanel>(cx)
+                                                    {
+                                                        panel.update(cx, |panel, cx| {
+                                                            panel.selected_agent =
+                                                                Agent::NativeAgent;
+                                                            panel.activate_new_thread(
+                                                                true,
+                                                                AgentThreadSource::AgentPanel,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                });
+                                            }
                                         }
-                                    }
-                                }),
-                        )
+                                    }),
+                            )
+                        })
                         .when(supports_terminal, |menu| {
                             menu.item(
                                 ContextMenuEntry::new("Terminal")
@@ -6469,7 +6535,8 @@ impl AgentPanel {
     }
 
     fn should_render_trial_end_upsell(&self, cx: &mut Context<Self>) -> bool {
-        if TrialEndUpsell::dismissed(cx) {
+        // SUZURI
+        if !OFFERS_ZED || TrialEndUpsell::dismissed(cx) {
             return false;
         }
 
@@ -6502,9 +6569,11 @@ impl AgentPanel {
     }
 
     fn should_render_new_user_onboarding(&mut self, cx: &mut Context<Self>) -> bool {
-        if self
-            .new_user_onboarding_upsell_dismissed
-            .load(Ordering::Acquire)
+        // SUZURI
+        if !OFFERS_ZED
+            || self
+                .new_user_onboarding_upsell_dismissed
+                .load(Ordering::Acquire)
         {
             return false;
         }
@@ -14581,6 +14650,12 @@ mod tests {
                 asked,
                 cx,
             };
+            // Nobody has given it a model.
+            computer.cx.update(|_, cx| {
+                LanguageModelRegistry::global(cx).update(cx, |registry, cx| {
+                    registry.set_default_model(None, cx);
+                });
+            });
             // The app asks for the list when it starts.
             computer.answer(None);
             computer
@@ -14733,6 +14808,97 @@ mod tests {
         });
         thread.read_with(&computer.cx, |thread, _| {
             assert!(thread.entries().is_empty(), "nothing was sent");
+        });
+    }
+
+    /// The word "chat", its key, a new chat, and the button that every panel has.
+    #[gpui::test]
+    async fn every_way_to_the_chat_leads_to_claude(cx: &mut TestAppContext) {
+        type Way = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+        let ways: [(&str, Way); 5] = [
+            ("the word", |workspace, window, cx| {
+                AgentPanel::focus(workspace, &FocusAgent, window, cx)
+            }),
+            ("the key", |workspace, window, cx| {
+                AgentPanel::toggle_focus(workspace, &ToggleFocus, window, cx)
+            }),
+            ("the other command", |workspace, window, cx| {
+                AgentPanel::toggle(workspace, &Toggle, window, cx)
+            }),
+            ("the button", |workspace, window, cx| {
+                workspace.open_panel::<AgentPanel>(window, cx)
+            }),
+            ("a new chat", |workspace, window, cx| {
+                let panel = workspace.panel::<AgentPanel>(cx).expect("a panel");
+                panel.update(cx, |panel, cx| {
+                    panel.new_thread_with_workspace(None, window, cx)
+                });
+                workspace.focus_panel::<AgentPanel>(window, cx);
+            }),
+        ];
+        // An older version left an empty chat with the built-in agent, or nothing is known yet.
+        for (way, go) in ways {
+            for has_old_chat in [false, true] {
+                let mut app = cx.new_app();
+                let mut computer = FreshComputer::new(None, &mut app).await;
+                let (workspace, panel) = (computer.workspace.clone(), computer.panel.clone());
+                have_a_note(&workspace, &mut computer.cx);
+                if has_old_chat {
+                    panel.update_in(&mut computer.cx, |panel, window, cx| {
+                        panel.activate_draft(false, AgentThreadSource::AgentPanel, window, cx);
+                        assert!(panel.active_conversation_view().is_some());
+                    });
+                    computer.cx.run_until_parked();
+                }
+                workspace.update_in(&mut computer.cx, go);
+                computer.cx.run_until_parked();
+                computer.cx.update(|_, cx| {
+                    let chat = panel.read(cx).active_conversation_view();
+                    let agent = chat.map(|chat| chat.read(cx).agent_key().clone());
+                    assert_eq!(agent, Some(claude()), "{way}, {has_old_chat}");
+                    assert!(AgentPanel::is_visible(&workspace, cx), "{way}");
+                });
+                assert_eq!(computer.title(), "Getting Claude…", "{way}");
+                computer.answer(Some(&list_with_claude()));
+                computer.have_it_start();
+                assert_eq!(computer.text(), "", "{way}");
+            }
+        }
+    }
+
+    /// A reader who has set up a model of their own for the built-in agent keeps it.
+    #[gpui::test]
+    async fn a_model_of_ones_own_is_not_put_aside(cx: &mut TestAppContext) {
+        let mut computer = FreshComputer::new(None, cx).await;
+        let panel = computer.panel.clone();
+        computer.cx.update(|_, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let agent = content.agent.get_or_insert_default();
+                    agent.default_model = Some(settings::LanguageModelSelection {
+                        provider: "ollama".into(),
+                        model: "small".into(),
+                        enable_thinking: false,
+                        effort: None,
+                        speed: None,
+                    });
+                });
+            });
+        });
+        computer
+            .workspace
+            .update_in(&mut computer.cx, |workspace, window, cx| {
+                AgentPanel::focus(workspace, &FocusAgent, window, cx)
+            });
+        computer.cx.run_until_parked();
+        computer.panel.read_with(&computer.cx, |panel, cx| {
+            let chat = panel.active_conversation_view().expect("a chat is open");
+            assert!(chat.read(cx).agent_key().is_native());
+        });
+        // Nothing is offered for sale beside it.
+        panel.update(&mut computer.cx, |panel, cx| {
+            assert!(!panel.should_render_new_user_onboarding(cx));
+            assert!(!panel.should_render_trial_end_upsell(cx));
         });
     }
 
