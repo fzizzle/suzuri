@@ -98,6 +98,8 @@ pub(crate) struct DrawnNeed {
     pub with_result: bool,
     content: Vec<Drawn>,
     caption: FormulaText,
+    /// What comes next has the same caption, which stands under both where one is below the other.
+    pub shares_caption: bool,
 }
 
 /// What a step says, ready to be drawn.
@@ -145,9 +147,15 @@ impl StepTexts {
     }
 
     pub fn set_needs(&mut self, needs: Vec<Need>, picture: impl Fn(&Path) -> ImageSource) {
+        let shares = |pair: &[Need]| {
+            pair[0].caption == pair[1].caption && pair[0].with_result == pair[1].with_result
+        };
+        let shares_caption = needs.windows(2).map(shares).collect::<Vec<_>>();
         self.needs = needs
             .into_iter()
-            .map(|need| DrawnNeed {
+            .zip(shares_caption.into_iter().chain([false]))
+            .map(|(need, shares_caption)| DrawnNeed {
+                shares_caption,
                 key: need.key,
                 with_result: need.with_result,
                 content: match need.content {
@@ -203,6 +211,8 @@ pub(crate) struct Pen<'a> {
     clue: Hsla,
     on_ledge: Option<Places>,
     at_side: Option<Places>,
+    /// What a step needs stands in one column.
+    pub is_wide: bool,
 }
 
 impl<'a> Pen<'a> {
@@ -232,6 +242,7 @@ impl<'a> Pen<'a> {
             clue: cx.theme().status().warning,
             on_ledge: None,
             at_side: None,
+            is_wide: false,
         }
     }
 
@@ -508,6 +519,10 @@ impl<'a> Pen<'a> {
         }
     }
 
+    pub fn shows_caption(&self, need: &DrawnNeed) -> bool {
+        !need.caption.is_empty() && !(self.is_wide && need.shares_caption)
+    }
+
     /// With `None` for its width it is as wide as it likes.
     pub fn need(
         &self,
@@ -539,7 +554,7 @@ impl<'a> Pen<'a> {
             .children(content);
         v_flex()
             .child(noted(content, need.key.clone(), self.at_side.clone()))
-            .when(!need.caption.is_empty(), |this| {
+            .when(self.shows_caption(need), |this| {
                 this.child(
                     caption
                         .opacity(caption_shows)
@@ -656,6 +671,7 @@ impl Stand {
         let mut pen = Pen::new(column, &self.pictures, editor, fit.unit, window, cx);
         pen.on_ledge = Some(self.on_ledge.clone());
         pen.at_side = Some(self.at_side.clone());
+        pen.is_wide = fit.is_wide;
 
         // How much is seen of all that is not the look. A figure on the page
         // has the page to itself.

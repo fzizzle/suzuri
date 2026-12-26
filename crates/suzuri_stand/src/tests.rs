@@ -766,6 +766,27 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
     assert!(need.top() > ledge.bottom() && need.right() < px(640.));
 }
 
+/// Two laws of one box have its name under them once, and at the foot each has its own.
+#[gpui::test]
+async fn things_from_one_place_share_their_caption(cx: &mut TestAppContext) {
+    let note = "# Pipe\n\n## Question\n\nFind the loss.\n\n> [!info] Formulas used\n> $$\n\
+                > v = Q / S\n> $$\n>\n> $$\n> h = k v^2\n> $$\n\n### Step 1: Put in\n\n\
+                Both laws:\n\n$$\nv = 12,\\quad h = 48\n$$\n";
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Pipe.md", note, cx).await;
+    desk.read("Pipe.md", cx).await;
+    open_stand(cx);
+    let height = |name: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(name).expect("a law").size.height
+    };
+    resize(1280., 900., cx);
+    let [first, second] = ["stand-need-1", "stand-need-2"].map(|name| height(name, cx));
+    assert!(first + px(10.) < second, "{first:?} {second:?}");
+    resize(700., 900., cx);
+    let [first, second] = ["stand-need-1", "stand-need-2"].map(|name| height(name, cx));
+    assert!(first + px(10.) > second, "{first:?} {second:?}");
+}
+
 /// All of it can be read there, and nothing has to be pushed sideways.
 #[gpui::test]
 async fn test_a_table_that_a_step_goes_on_from_stands_at_the_side(cx: &mut TestAppContext) {

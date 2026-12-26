@@ -432,7 +432,7 @@ fn test_what_another_question_found() {
 /// for all that is found.
 #[test]
 fn test_nothing_says_what_is_found_later() {
-    for note in [BEAM, TRUSS, HEAT, FLOW, TABLES, MESH] {
+    for note in [BEAM, TRUSS, HEAT, FLOW, TABLES, MESH, STRIP] {
         let exercises = exercises(note);
         let steps = exercises.iter().flat_map(|exercise| &exercise.steps);
         let found = steps.map(|step| results(&step.worked)).collect::<Vec<_>>();
@@ -486,4 +486,80 @@ fn the_two_parts_use_the_table_then_the_first_result() {
             ["from Step 1 of Perimeter: P = 2(L+B) = 40"]
         ]
     );
+}
+
+/// Constants that the ends give, in words, and then a push on one end.
+const STRIP: &str = indoc! {r"
+    # A strip of rubber
+
+    ## Problem statement
+
+    1. Find how the strip moves.
+    2. Find the push on its end.
+
+    ## 1. How it moves
+
+    **Step 1, the stress.** It grows with the depth:
+
+    $$
+    [\underline{s}]_b = m \begin{pmatrix} 0 & y \\ y & 0 \end{pmatrix}
+    $$
+
+    **Step 2, integrate.** Two things stay open:
+
+    $$
+    \underline{v} = \frac{m}{G}\,y\,\underline{i} + \underline{c}
+    $$
+
+    **Step 3, hold the bottom.** Nothing moves there, so $\underline{c} = \underline{0}$.
+
+    **Step 4, move the top.** The given shift $d$ makes $m = G d / h$.
+
+    **Step 5, put it together.** With both:
+
+    $$
+    \underline{v} = \frac{d}{h}\,y\,\underline{i},\quad \underline{c} = \underline{0},\quad m = G d / h
+    $$
+
+    ## 2. The push on the end
+
+    **Step 1, look at the end.** The outer face: $\underline{s}\,\underline{n} = \frac{G d}{h} y\,\underline{i}$.
+
+    **Step 2, add it up.** One half pulls as the other pushes:
+
+    $$
+    \underline{P} = \underline{0}
+    $$
+"};
+
+#[test]
+fn a_step_has_the_row_that_leaves_open_what_it_finds() {
+    let shown = beside(STRIP);
+    let open = r"from Step 2: \underline{v} = \frac{m}{G}\,y\,\underline{i} + \underline{c}";
+    assert_eq!(shown[2], [open], "the constant");
+    assert_eq!(shown[3], [open], "and the factor");
+}
+
+#[test]
+fn a_step_has_the_parts_of_a_product_that_it_finds() {
+    let shown = beside(STRIP);
+    let stress = r"from Step 1 of How it moves: [\underline{s}]_b = m \begin{pmatrix}";
+    assert!(
+        shown[5].iter().any(|need| need.starts_with(stress)),
+        "{:?}",
+        shown[5]
+    );
+}
+
+#[test]
+fn a_bare_number_comes_from_the_step_before() {
+    let shown = beside(STRIP);
+    assert_eq!(
+        shown[6],
+        [r"from Step 1: $\underline{s}\,\underline{n} = \frac{G d}{h} y\,\underline{i}$"]
+    );
+    // The first step of a question has none before it.
+    let note = STRIP.replace("## 2. The push on the end\n\n**Step 1, look at the end.** The outer face: $\\underline{s}\\,\\underline{n} = \\frac{G d}{h} y\\,\\underline{i}$.\n\n**Step 2, add", "## 2. The push on the end\n\n**Step 1, add");
+    assert_ne!(note, STRIP);
+    assert_eq!(beside(&note)[5], Vec::<String>::new());
 }
