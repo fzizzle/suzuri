@@ -225,7 +225,7 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
     })
 }
 
-fn title(file_name: &str) -> String {
+pub(crate) fn title(file_name: &str) -> String {
     file_name
         .rsplit_once('.')
         .filter(|(_, extension)| is_note_extension(extension))

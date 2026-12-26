@@ -25,9 +25,6 @@ pub(super) struct Session {
     /// Outlives the partner, since what has come of an answer is still shown at
     /// its places.
     pub(super) context: Option<TalkContext>,
-    /// The note for the partner. It waits here for the first question, so that nothing of a note is
-    /// sent because a talk began.
-    opening: Option<Opening>,
     partner: Option<Box<dyn Partner>>,
     /// It came before the note was read.
     waiting: Option<(TurnId, Question)>,
@@ -62,49 +59,85 @@ impl Talking {
         let Some(note) = running.note.upgrade() else {
             return;
         };
+        running.session = Session::default();
+        // Keep the greeting local. The note and its links are read only
+        // when there is a question, after any edits made while listening.
+        if !running.page.was_used() && running.talk.state() == State::Listening {
+            let buffer = note.read(cx).buffer().read(cx).as_singleton();
+            let title = buffer
+                .and_then(|buffer| {
+                    buffer
+                        .read(cx)
+                        .file()
+                        .map(|file| crate::gather::title(file.file_name(cx)))
+                })
+                .unwrap_or_else(|| "Untitled".to_string());
+            let summary = suzuri_voice::context::Summary {
+                title,
+                pictures: 0,
+                notes: Vec::new(),
+            };
+            running.page.tell(&Condition::Started(summary), cx);
+        }
+    }
+
+    fn read_for_talk(&mut self, turn: TurnId, question: Question, cx: &mut Context<Self>) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(note) = running.note.upgrade() else {
+            return;
+        };
         self.sessions += 1;
         let number = self.sessions;
+        let edits = note.read(cx).buffer().read(cx).snapshot(cx).edit_count();
         let source = gather(&note, cx);
+        let note = note.downgrade();
         let earlier = earlier_text(running.talk.turns());
         let reading = cx.spawn(async move |this, cx| {
             let source = source.await;
             let open = async move { TalkContext::open(source, earlier.as_deref()) };
             let (context, opening) = cx.background_spawn(open).await;
-            this.update(cx, |this, cx| this.note_is_read(context, opening, cx))
-                .log_err();
+            this.update(cx, |this, cx| {
+                let Some(running) = &mut this.running else {
+                    return;
+                };
+                if running.session.number != number {
+                    return;
+                }
+                let Some((turn, question)) = running.session.waiting.take() else {
+                    return;
+                };
+                // Resolving a link or drawing can take time. If the note
+                // changed, start over before handing anything to the program.
+                let Some(current) = running.note.upgrade() else {
+                    return;
+                };
+                if current.downgrade() != note
+                    || current.read(cx).buffer().read(cx).snapshot(cx).edit_count() != edits
+                {
+                    this.read_for_talk(turn, question, cx);
+                    return;
+                }
+                running.session.context = Some(context);
+                this.open_partner(opening, cx);
+                this.ask(turn, question, cx);
+            })
+            .log_err();
         });
-        // The one before it ends here, and its question is asked anew if need be.
         running.session = Session {
             number,
+            waiting: Some((turn, question)),
             _reading: Some(reading),
             ..Session::default()
         };
     }
 
-    fn note_is_read(&mut self, context: TalkContext, opening: Opening, cx: &mut Context<Self>) {
-        let Some(running) = &mut self.running else {
-            return;
-        };
-        let started = Condition::Started(context.summary().clone());
-        running.session.context = Some(context);
-        running.session.opening = Some(opening);
-        if !running.page.was_used() && running.talk.state() == State::Listening {
-            running.page.tell(&started, cx);
-        }
-        if let Some((turn, question)) = running.session.waiting.take() {
-            self.ask(turn, question, cx);
-        }
-    }
-
-    /// Starts the partner with the note, now that there is something to ask.
-    fn open_partner(&mut self, cx: &mut Context<Self>) {
+    fn open_partner(&mut self, opening: Opening, cx: &mut Context<Self>) {
         let Some(running) = &mut self.running else {
             return;
         };
         let session = &mut running.session;
-        let Some(opening) = session.opening.take() else {
-            return;
-        };
         let (partner, mut events) = self.outside.open_partner(&running.model, opening, cx);
         let number = session.number;
         session.partner = Some(partner);
@@ -119,13 +152,12 @@ impl Talking {
     }
 
     pub(super) fn ask(&mut self, turn: TurnId, mut question: Question, cx: &mut Context<Self>) {
-        self.open_partner(cx);
         let Some(running) = &mut self.running else {
             return;
         };
         let session = &mut running.session;
         let (Some(partner), Some(context)) = (&mut session.partner, &mut session.context) else {
-            session.waiting = Some((turn, question));
+            self.read_for_talk(turn, question, cx);
             return;
         };
         let Some(note) = running.note.upgrade() else {
