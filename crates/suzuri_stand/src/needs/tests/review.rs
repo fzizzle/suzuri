@@ -337,3 +337,19 @@ fn closing_punctuation_does_not_eat_the_unit() {
     let rows = side(note);
     assert!(rows[0].contains("39$ mm"), "{rows:?}");
 }
+
+#[test]
+fn a_name_attached_to_a_different_value_stays_out() {
+    let note = "## Question\n\nGiven $R=18$ mm, find the diameter.\n\n### Step 1: Double\n\n$$\nD=2R=36\n$$";
+    let file = serde_json::json!({"list":["R  resistance  value: 81 ohm"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        !rows[0].iter().any(|n| n.caption.contains("resistance")),
+        "{rows:?}"
+    );
+}

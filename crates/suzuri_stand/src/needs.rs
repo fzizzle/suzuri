@@ -839,6 +839,13 @@ fn given(
             let mut names = study.names.iter().filter(is_it);
             let name = names.next();
             name.filter(|_| names.next().is_none())
+                .filter(|name| {
+                    name.value.as_ref().is_none_or(|value| {
+                        let written = format!("{}={value}", name.written);
+                        without_spaces(&written.replace('$', ""))
+                            == without_spaces(&lines[0].replace('$', ""))
+                    })
+                })
                 .map(|name| name.means.clone())
         }
         _ => None,
