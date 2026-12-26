@@ -577,3 +577,28 @@ async fn study_keys_type_on_the_paper_in_reading(cx: &mut TestAppContext) {
         assert!(desk.cx.debug_bounds("asked-question").is_none());
     }
 }
+
+#[gpui::test]
+async fn study_keys_keep_the_attempt(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.rest();
+    desk.press("f7");
+    desk.press("a b");
+    for system in ["linux", "windows", "macos"] {
+        desk.cx.update(|_, cx| {
+            let path = format!("keymaps/default-{system}.json");
+            let keys = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+                .expect("the shipped keys");
+            cx.clear_key_bindings();
+            cx.bind_keys(keys);
+        });
+        let keys = if system == "macos" {
+            "cmd-e cmd-n cmd-w ctrl-tab f9 cmd-p"
+        } else {
+            "ctrl-e ctrl-n ctrl-w ctrl-tab f9 ctrl-p"
+        };
+        desk.press(keys);
+        assert_eq!(desk.typed().as_deref(), Some("ab"), "{system}");
+    }
+}

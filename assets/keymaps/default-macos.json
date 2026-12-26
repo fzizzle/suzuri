@@ -2081,6 +2081,26 @@
       "f9": "stand::TheStand",
     },
   },
+  // Keep the draft in its field until the reader confirms or cancels it.
+  {
+    "context": "StudyDraft || (StudyDraft > Editor) || SuzuriAsked || WorkedLine || (WorkedLine > Editor) || (TheLine > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-e": null,
+      "cmd-n": null,
+      "cmd-w": null,
+      "ctrl-tab": null,
+      "ctrl-shift-tab": null,
+      "f9": null,
+    },
+  },
+  {
+    "context": "StudyDraft || (StudyDraft > Editor) || SuzuriAsked || WorkedLine || (WorkedLine > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "cmd-p": null,
+    },
+  },
   // The note's question key is punctuation in a worked line.
   {
     "context": "WorkedLine || (WorkedLine > Editor)",
