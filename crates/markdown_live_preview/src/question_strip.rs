@@ -9,7 +9,7 @@ use editor::{
     display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
     scroll::Autoscroll,
 };
-use gpui::{ClickEvent, px};
+use gpui::{ClickEvent, linear_color_stop, linear_gradient, px};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 mod asked;
@@ -274,7 +274,7 @@ fn render(
         .clone();
     let on_click = {
         let editor = editor.downgrade();
-        let strip = strip.clone();
+        let strip = Rc::new(strip.clone());
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             editor
                 .update(cx, |editor, cx| go_to(editor, &strip, window, cx))
@@ -302,7 +302,15 @@ fn render(
         // both have a tall formula.
         strip_height(context) - height > px(0.5)
     });
-    let mut element = draw(&words, column, border, on_click, context, window, cx);
+    let mut element = draw(
+        &words,
+        column,
+        border,
+        on_click.clone(),
+        context,
+        window,
+        cx,
+    );
     let question = match &strip {
         // A note opens at its top with the cursor there, so at the foot this
         // one is clear of both.
@@ -329,7 +337,57 @@ fn render(
         return None;
     }
     *covered = height;
+    if let Some((line, strength)) = line_under(editor, context, height, cx) {
+        let paper = Hsla {
+            a: 1.,
+            ..cx.theme().colors().editor_background
+        };
+        let fade = linear_gradient(
+            180.,
+            linear_color_stop(paper.opacity(strength), 0.),
+            linear_color_stop(paper.opacity(0.), 1.),
+        );
+        // The one above is laid out already.
+        let strip = draw(&words, column, border, on_click, context, window, cx);
+        element = div()
+            .relative()
+            .w_full()
+            .child(strip)
+            .child(
+                div()
+                    .debug_selector(|| "mdlp-question-strip-fade".into())
+                    .absolute()
+                    .top(height)
+                    .left_0()
+                    .w_full()
+                    .h(line)
+                    .bg(fade),
+            )
+            .into_any_element();
+    }
     Some(DrawnStrip::Top(element))
+}
+
+/// How much is left of a line of the page that has gone in part under a strip of this height, and
+/// how strongly it fades there, or it would look cut in half. The fade comes little by little, so
+/// that nothing flashes while the page is moved.
+fn line_under(
+    editor: &Entity<Editor>,
+    context: &TextOverlayContext,
+    height: Pixels,
+    cx: &App,
+) -> Option<(Pixels, f32)> {
+    let edge = context.text_bounds.top() + height;
+    let page = page::Page::of(editor.entity_id(), editor.read(cx), cx)?;
+    let line = page.line_at(edge)?;
+    // The border of the strip is there anyway.
+    let gone = edge - line.start - STRIP_BORDER;
+    let left = line.end - edge;
+    if gone < px(0.5) || left < px(0.5) {
+        return None;
+    }
+    let comes_in = context.line_height * 0.3;
+    Some((left.min(context.line_height), (gone / comes_in).min(1.)))
 }
 
 /// Whether a note keeps its questions at the top.

@@ -915,6 +915,43 @@ async fn test_the_question_shows_once_scrolled_past(cx: &mut TestAppContext) {
     assert_eq!(strip_after_scrolling_to(66., &mut cx), None);
 }
 
+/// Where the page has gone under the strip by a part of a line, that line fades out below the
+/// strip. A line that is whole is left as it is.
+#[gpui::test]
+async fn test_a_line_that_goes_under_the_strip_fades(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    cx.set_state(&exercise());
+    for is_read in [false, true] {
+        if is_read {
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+            draw_frame(&mut cx);
+        }
+        let mut seen = [0, 0];
+        for step in 0..24 {
+            let row = 20. + f64::from(step) * 0.125;
+            let strip = strip_after_scrolling_to(row, &mut cx).expect("a strip");
+            let line = cx.update_editor(|editor, _, cx| {
+                let page = crate::page::Page::of(cx.entity_id(), editor, cx).expect("a page");
+                page.line_at(strip.bottom()).expect("a line of the note")
+            });
+            let fade = cx.cx.debug_bounds("mdlp-question-strip-fade");
+            let gone = strip.bottom() - line.start;
+            if gone < gpui::px(1.5) || line.end - strip.bottom() < gpui::px(0.5) {
+                assert_eq!(fade, None, "{is_read} {row}: {strip:?} {line:?}");
+                seen[0] += 1;
+            } else {
+                let fade = fade.unwrap_or_else(|| panic!("{is_read} {row}: {strip:?} {line:?}"));
+                assert_eq!(fade.top(), strip.bottom());
+                assert!((fade.bottom() - line.end).abs() < gpui::px(0.5));
+                assert_eq!(fade.size.width, strip.size.width);
+                seen[1] += 1;
+            }
+        }
+        assert!(seen[0] > 0 && seen[1] > 10, "{is_read}: {seen:?}");
+    }
+}
+
 /// Scrolls the heading of the second part up the page. The strip asks for that part once the
 /// heading has come to its lower edge, and for the first one while it is well below.
 #[gpui::test]
