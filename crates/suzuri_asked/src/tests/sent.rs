@@ -318,3 +318,10 @@ fn outgoing_study_names_keep_private_words_here() {
     assert!(!message(&sent).contains("secret"), "{sent:?}");
     assert!(sent.context.contains("distance"));
 }
+
+#[test]
+fn outgoing_text_keeps_private_paths_here() {
+    let note = "---\r\nkey: secret-one\r\n---\r\n\nSee ../secret-two/x.md, folder/secret-three.md and [[book/secret-four.md]].\n\n````text\n```\nsecret-five\n````\n\n$x$";
+    let sent = asked(note, "x$", &[]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}

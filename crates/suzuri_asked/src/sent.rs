@@ -331,7 +331,10 @@ fn length_to(rest: &str, from: usize, close: &str) -> usize {
 }
 
 fn end_of_properties(text: &str) -> Option<usize> {
-    let body = text.strip_prefix("---\n")?;
+    let first = text.trim_start_matches('\u{feff}');
+    let body = first
+        .strip_prefix("---\n")
+        .or_else(|| first.strip_prefix("---\r\n"))?;
     let mut at = text.len() - body.len();
     for line in body.split_inclusive('\n') {
         at += line.len();
@@ -348,11 +351,20 @@ fn length_of_code(rest: &str) -> Option<usize> {
     let mut lines = rest.split_inclusive('\n');
     let first = lines.next()?;
     let opened = written(first);
-    let fence = ["```", "~~~"].into_iter().find(|f| opened.starts_with(f))?;
+    let mark = opened
+        .chars()
+        .next()
+        .filter(|mark| matches!(mark, '`' | '~'))?;
+    let run = opened.len() - opened.trim_start_matches(mark).len();
+    if run < 3 {
+        return None;
+    }
     let mut length = first.len();
     for line in lines {
         length += line.len();
-        if written(line).starts_with(fence) {
+        let line = written(line);
+        let after = line.trim_start_matches(mark);
+        if line.len() - after.len() >= run && after.trim().is_empty() {
             break;
         }
     }
@@ -409,14 +421,15 @@ fn length_of_reference(rest: &str) -> Option<usize> {
 /// `/srv/a.pdf` or `C:\a.pdf`. What ends the sentence is not part of it.
 fn length_of_address(rest: &str) -> Option<usize> {
     let first = rest.chars().next()?;
-    if !first.is_ascii_alphabetic() && !matches!(first, '/' | '~') {
+    if !first.is_alphanumeric() && !matches!(first, '/' | '~' | '.' | '_') {
         return None;
     }
     let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
     let word = &rest[..end.unwrap_or(rest.len())];
     let has_name = |after: &str| after.starts_with(|c: char| c.is_alphanumeric() || c == '.');
     let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
-    let is_address = scheme.is_some_and(|end| word[end..].starts_with("://"))
+    let is_address = word.starts_with("./") || word.starts_with("../")
+        || scheme.is_some_and(|end| word[end..].starts_with("://"))
         || word.strip_prefix("~/").is_some_and(has_name)
         // One slash alone may be meant as "over".
         || word.strip_prefix('/').is_some_and(|path| {
@@ -424,7 +437,33 @@ fn length_of_address(rest: &str) -> Option<usize> {
         })
         || (first.is_ascii_alphabetic() && word[1..].starts_with(":\\"));
     let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
-    is_address.then_some(word.len())
+    (is_address || is_file(word)).then_some(word.len())
+}
+
+fn is_file(word: &str) -> bool {
+    let file = word.split(['#', '?']).next().unwrap_or(word);
+    let Some((_, suffix)) = file.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        suffix.to_ascii_lowercase().as_str(),
+        "md" | "markdown"
+            | "study"
+            | "pdf"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "txt"
+            | "csv"
+            | "tex"
+            | "json"
+            | "html"
+            | "docx"
+            | "xlsx"
+    )
 }
 
 /// An HTML tag, which can hold a path. Its words are not in it, but those of a script or a
@@ -467,6 +506,7 @@ fn link(rest: &str) -> Option<(usize, String)> {
         let target = &inside[..end];
         let words = match target.rsplit_once('|') {
             Some((_, words)) => words.to_string(),
+            None if is_file(target) => String::new(),
             // Not the folders before the name.
             None => {
                 let name = target.rsplit('/').next().unwrap_or(target);
