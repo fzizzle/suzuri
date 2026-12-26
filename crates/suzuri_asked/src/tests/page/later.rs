@@ -404,3 +404,23 @@ async fn a_new_question_says_when_it_replaces_a_hidden_one(cx: &mut TestAppConte
         workspace.has_notification(&workspace::notifications::NotificationId::unique::<NoteAsked>())
     }));
 }
+
+#[gpui::test]
+async fn an_answer_waits_for_the_stand_to_close(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &exam_note()).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    desk.cx.dispatch_action(suzuri_stand::TheStand);
+    desk.wait(Duration::from_secs(1));
+    assert!(desk.is_shown("stand"));
+    reply
+        .send(says("swing", "How fast it swings."))
+        .expect("still wanted");
+    desk.draw();
+    assert!(!desk.is_asking() && !desk.is_shown("asked-answer"));
+    desk.keys("escape");
+    desk.wait(Duration::from_secs(1));
+    assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
+    assert_eq!(claude.count(), 1);
+}

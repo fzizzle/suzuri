@@ -492,3 +492,24 @@ async fn another_window_does_not_read_an_unfinished_evening(cx: &mut TestAppCont
             .read_with(second, |note, cx| note.note_work(cx).draft.is_none())
     );
 }
+
+#[gpui::test]
+async fn quitting_while_typing_writes_the_words_to_the_database(cx: &mut TestAppContext) {
+    let app = cx.clone();
+    let (desk, cx) = Desk::new(cx).await;
+    let state = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.app_state().clone());
+    let database = cx.update(|_, cx| {
+        workspace::init(state, cx);
+        db::AppDatabase::global(cx).clone()
+    });
+    write_words(&desk, cx);
+    drop(desk);
+    app.quit();
+    let place = database
+        .select_row::<String>("SELECT place FROM suzuri_note_places")
+        .unwrap()()
+    .unwrap();
+    assert!(place.is_some_and(|place| place.contains("check the sum")));
+}
