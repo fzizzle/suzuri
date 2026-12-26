@@ -19,7 +19,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::{
     AnExam, SetClock,
-    exam::{ABOVE, FOOT, HOLD, LINE, MORE, PAPER, WHOLE, is_under_way},
+    exam::{ABOVE, DIFFERED, FOOT, HOLD, LINE, MORE, WHOLE, is_under_way},
     paint::{THREAD, WORDS, even_lines},
     prompt::PROMPT,
     questions::{ExamQuestion, find},
@@ -839,16 +839,16 @@ async fn test_what_differed_comes_back_the_next_day(cx: &mut TestAppContext) {
     }
     // Marked and taken back.
     tap("tab", cx);
-    assert!(is_drawn(PAPER, cx));
+    assert!(is_drawn(DIFFERED, cx));
     tap("tab", cx);
     wait(Duration::from_secs(1), cx);
     tap("space", cx);
     assert!(page(&note, cx).contains("times the flight"));
-    assert!(!is_drawn(PAPER, cx));
+    assert!(!is_drawn(DIFFERED, cx));
     tap("tab", cx);
-    assert!(is_drawn(PAPER, cx));
+    assert!(is_drawn(DIFFERED, cx));
     tap("space", cx);
-    assert!(!is_drawn(PAPER, cx));
+    assert!(!is_drawn(DIFFERED, cx));
     tap("escape", cx);
     assert!(!takes_exam(&note, cx));
     desk.close(note, cx);
@@ -1053,6 +1053,50 @@ async fn test_who_types_an_answer_stays_at_the_question(cx: &mut TestAppContext)
     tap("space", cx);
     assert_ne!(page(&note, cx), first, "nobody types any more");
     assert!(!is_drawn(LINE, cx));
+}
+
+/// The answer that was different is the one to compare one's own with.
+#[gpui::test]
+async fn an_answer_that_was_different_stays_to_be_read(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    for width in [1200., 420.] {
+        cx.simulate_resize(size(px(width), px(700.)));
+        begin(cx);
+        for _ in 0..4 {
+            tap("space", cx);
+        }
+        let shown = page(&note, cx);
+        let in_one_line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(in_one_line.contains("second zero"), "{shown}");
+        tap("tab", cx);
+        assert_eq!(page(&note, cx), shown);
+        let mark = cx.debug_bounds(DIFFERED).expect("the mark");
+        let text_left = note.update_in(cx, |note, _, _| {
+            note.window_x_of_lines().expect("it is drawn")
+        });
+        assert!(mark.right() < text_left, "{mark:?} over {text_left}");
+        assert!(mark.left() >= px(0.) && mark.size.width <= px(3.));
+        assert!(mark.size.height > px(10.), "{mark:?}");
+        tap("escape", cx);
+        assert!(!takes_exam(&note, cx));
+    }
+}
+
+/// With the answers nobody writes any more, and a letter was a slip.
+#[gpui::test]
+async fn a_letter_at_an_answer_does_not_take_the_next_space(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    assert!(page(&note, cx).contains("second zero"));
+    cx.simulate_input("d");
+    draw(cx);
+    tap("space", cx);
+    assert!(page(&note, cx).contains("times the flight"));
 }
 
 /// A page that was turned covers what belongs to its other screens. That is not a cover for the
@@ -1803,17 +1847,20 @@ async fn test_text_from_elsewhere_keeps_the_question_that_is_asked(cx: &mut Test
         shown.contains("namely large") && !shown.contains("namely new"),
         "{shown}"
     );
-    // With the sheet over it.
+    // With the mark beside it.
     tap("tab", cx);
-    assert!(is_drawn(PAPER, cx));
+    assert!(is_drawn(DIFFERED, cx));
     rewritten(HEADINGS, cx);
-    assert!(is_drawn(PAPER, cx) && page(&note, cx).contains("Compute"));
+    assert!(is_drawn(DIFFERED, cx) && page(&note, cx).contains("Compute"));
     // It is gone: what stands there instead keeps its answer.
     rewritten(&with_new, cx);
     rewritten(without_second, cx);
     let shown = page(&note, cx);
     assert!(takes_exam(&note, cx) && shown.contains("State"), "{shown}");
-    assert!(!shown.contains("namely") && !is_drawn(PAPER, cx), "{shown}");
+    assert!(
+        !shown.contains("namely") && !is_drawn(DIFFERED, cx),
+        "{shown}"
+    );
     // Until it is asked for.
     tap("space", cx);
     assert!(
@@ -1927,7 +1974,7 @@ async fn test_exam_when_a_marked_answer_disappears(cx: &mut TestAppContext) {
     tap("space", cx);
     tap("space", cx);
     tap("tab", cx);
-    assert!(is_drawn(PAPER, cx));
+    assert!(is_drawn(DIFFERED, cx));
     note.update(cx, |note, cx| {
         let buffer = note.buffer().read(cx).as_singleton().expect("one note");
         buffer.update(cx, |buffer, cx| {
@@ -1937,7 +1984,7 @@ async fn test_exam_when_a_marked_answer_disappears(cx: &mut TestAppContext) {
     });
     draw(cx);
     assert!(takes_exam(&note, cx));
-    assert!(!is_drawn(PAPER, cx));
+    assert!(!is_drawn(DIFFERED, cx));
     tap("tab", cx);
     tap("space", cx);
     tap("space", cx);
@@ -2137,13 +2184,13 @@ async fn test_the_answers_are_there_after_a_restart(cx: &mut TestAppContext) {
     desk.close(note, cx);
     let note = desk.open("note.md", cx).await;
     assert!(page(&note, cx).contains("times the flight"));
-    assert!(!is_drawn(PAPER, cx));
+    assert!(!is_drawn(DIFFERED, cx));
     tap("up", cx);
-    assert!(is_drawn(PAPER, cx) && page(&note, cx).contains("second zero"));
+    assert!(is_drawn(DIFFERED, cx) && page(&note, cx).contains("second zero"));
     tap("tab", cx);
     tap("down", cx);
     tap("up", cx);
-    assert!(!is_drawn(PAPER, cx) && page(&note, cx).contains("second zero"));
+    assert!(!is_drawn(DIFFERED, cx) && page(&note, cx).contains("second zero"));
 
     // Once it is ended there is nothing to come back to.
     tap("escape", cx);
@@ -2162,7 +2209,7 @@ async fn test_what_differed_is_kept_until_it_is_compared_again(cx: &mut TestAppC
         tap("space", cx);
     }
     tap("tab", cx);
-    assert!(is_drawn(PAPER, cx));
+    assert!(is_drawn(DIFFERED, cx));
     tap("escape", cx);
     // Another exam, which is left at its first answer.
     begin(cx);
@@ -2322,15 +2369,15 @@ async fn marks_go_with_the_exam_to_the_other_window(cx: &mut TestAppContext) {
     }
     assert!(page(&first, cx).contains("second zero"));
     tap("tab", cx);
-    assert!(is_drawn(PAPER, cx));
+    assert!(is_drawn(DIFFERED, cx));
     desk.close(first, cx);
     draw(other);
     assert!(page(&note, other).contains("second zero"));
-    assert!(is_drawn(PAPER, other), "the mark is still there");
+    assert!(is_drawn(DIFFERED, other), "the mark is still there");
     second.close(note, other);
     let note = second.open("note.md", other).await;
     assert!(page(&note, other).contains("second zero"));
-    assert!(is_drawn(PAPER, other), "and it is kept");
+    assert!(is_drawn(DIFFERED, other), "and it is kept");
 }
 
 #[gpui::test]
@@ -2827,12 +2874,12 @@ async fn a_note_that_is_renamed_keeps_its_exam(cx: &mut TestAppContext) {
         tap("space", cx);
     }
     tap("tab", cx);
-    assert!(page(&note, cx).contains("second zero") && is_drawn(PAPER, cx));
+    assert!(page(&note, cx).contains("second zero") && is_drawn(DIFFERED, cx));
     desk.close(note, cx);
     let note = desk.open("other.md", cx).await;
     assert!(takes_exam(&note, cx), "the exam goes on under the new name");
     assert!(page(&note, cx).contains("second zero"));
-    assert!(is_drawn(PAPER, cx), "what was marked is marked still");
+    assert!(is_drawn(DIFFERED, cx), "what was marked is marked still");
     tap("escape", cx);
     desk.close(note, cx);
     set_clock(DAY, cx);
@@ -2893,12 +2940,12 @@ async fn an_exam_is_the_same_after_two_restarts_in_every_stage(cx: &mut TestAppC
         if is_marked {
             tap("tab", cx);
         }
-        let before = (page(&note, cx), is_drawn(PAPER, cx));
+        let before = (page(&note, cx), is_drawn(DIFFERED, cx));
         desk.close(note, cx);
         for restart in 1..=2 {
             let note = desk.open("note.md", cx).await;
             assert!(takes_exam(&note, cx), "{stage}, restart {restart}");
-            let after = (page(&note, cx), is_drawn(PAPER, cx));
+            let after = (page(&note, cx), is_drawn(DIFFERED, cx));
             assert_eq!(before, after, "{stage}, restart {restart}");
             desk.close(note, cx);
         }
@@ -3612,7 +3659,7 @@ async fn the_mouse_can_read_more_and_mark_an_answer_at_the_foot(cx: &mut TestApp
     click_words("exam-on", cx);
     assert!(page(&note, cx).contains("namely"));
     click_words("exam-mark", cx);
-    assert!(is_drawn(PAPER, cx));
+    assert!(is_drawn(DIFFERED, cx));
     click_words("exam-close", cx);
     assert!(!takes_exam(&note, cx));
 }

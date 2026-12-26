@@ -817,3 +817,42 @@ fn a_proof_target_can_be_written_without_dollars() {
         );
     }
 }
+
+/// Steps in words alone, whose results the last step says once more.
+const ENDS: &str = "## Question\n\nFind how the rod moves.\n\n### Step 1: Left end\n\nThe wall holds it, so $A = 0$.\n\n### Step 2: Right end\n\nThe load pulls there.\n\nThat gives $B = F / S$.\n\nNothing else acts.\n\n### Step 3: All of it\n\n$$\nu = \\frac{F x}{E S},\\quad A = 0,\\quad B = F / S\n$$\n";
+
+#[test]
+fn a_step_in_words_keeps_its_line_when_a_later_one_says_it_again() {
+    let exercise = &exercises(ENDS)[0];
+    let steps = exercise.steps.iter();
+    let shown = steps.map(|step| (texts(&step.say), texts(&step.worked)));
+    assert_eq!(
+        shown.take(2).collect::<Vec<_>>(),
+        [
+            (vec![], vec!["The wall holds it, so $A = 0$."]),
+            (
+                vec!["The load pulls there."],
+                vec!["That gives $B = F / S$.", "Nothing else acts."]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn what_a_step_finds_in_its_first_words_waits_and_is_not_lost() {
+    let note = ENDS.replace("The load pulls there.\n\nThat gives", "The load gives");
+    let step = &exercises(&note)[0].steps[1];
+    assert_eq!(texts(&step.say), Vec::<&str>::new());
+    assert_eq!(
+        texts(&step.worked),
+        ["The load gives $B = F / S$.", "Nothing else acts."]
+    );
+}
+
+#[test]
+fn a_step_in_words_does_not_say_what_a_later_one_finds_as_well() {
+    let note = ENDS.replace("so $A = 0$.", "so $A = 0$.\n\nLater $B = F / S$.");
+    let note = note.replace("The wall holds", "It is built in.\n\nThe wall holds");
+    let step = &exercises(&note)[0].steps[0];
+    assert_eq!(texts(&step.worked), ["The wall holds it, so $A = 0$."]);
+}

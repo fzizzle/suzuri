@@ -80,14 +80,16 @@ impl Pen {
         cx: &Context<NoteAsked>,
     ) -> Div {
         let size = self.size * share;
-        let mut line = div().flex().flex_wrap().gap_x(size * 0.25);
+        // Each word has the space after it, so that the offer has no holes between its words.
+        let space = size * 0.25;
+        let mut line = div().flex().flex_wrap();
         let mut action = None;
         for (index, word) in text.split_whitespace().enumerate() {
             if matches!(word, "Enter" | "Enter:" | "A") {
                 action = Some((word == "A", index));
             }
             let Some((chat, start)) = action.filter(|_| enabled) else {
-                line = line.child(self.said(word, true, share, self.quiet));
+                line = line.child(self.said(word, true, share, self.quiet).pr(space));
                 continue;
             };
             let shown = answer.clone();
@@ -100,6 +102,7 @@ impl Pen {
             };
             let word = self
                 .said(word, true, share, self.quiet)
+                .pr(space)
                 .id((id, index))
                 .when(start == index, |word| {
                     word.debug_selector(move || id.into())

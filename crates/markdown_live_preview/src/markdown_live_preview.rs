@@ -3203,6 +3203,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     remove_stale_restored_folds(editor, cx);
 
     let reveals_source = still_page::reveals_source(editor);
+    // An editor standing in for a rendered document flows a paragraph the
+    // way a renderer does, so a hard-wrapped one fills the width instead of
+    // keeping its source's short lines. Nothing in the buffer changes, and
+    // the lines come back the moment the editor is focused for editing. The
+    // body of a callout, a quote or an embed is part of a page, and keeps its
+    // lines as the paragraphs beside it do.
+    let joins_lines = !reveals_source
+        && editor
+            .addon::<LivePreviewAddon>()
+            .is_some_and(|addon| addon.callout.is_none());
     let selection_rows = if still_page::selections_open_source(editor) {
         selection_row_ranges(editor, &snapshot)
     } else {
@@ -3258,7 +3268,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             sheet.as_ref(),
             &off_page,
             is_body,
-            !reveals_source,
+            joins_lines,
             &snapshot,
             cx,
         )
@@ -3401,12 +3411,8 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             content_key: 0,
         });
     }
-    // An editor standing in for a rendered document flows a paragraph the
-    // way a renderer does, so a hard-wrapped one fills the width instead of
-    // keeping its source's short lines. Nothing in the buffer changes, and
-    // the lines come back the moment the editor is focused for editing.
     let mut joined_rows = HashMap::default();
-    if !reveals_source {
+    if joins_lines {
         let mut taken: Vec<Range<usize>> = concealments
             .iter()
             .map(|concealment| {
@@ -16034,7 +16040,7 @@ const TITLED_BLOCK_ROWS: u32 = 2;
 const CALLOUT_TITLE_ROWS: u32 = 1;
 
 /// The rows a callout is drawn in, leaving out what is collapsed inside it
-/// and counting each paragraph once, since a body joins its hard-wrapped lines.
+/// and counting a line that wraps once.
 ///
 /// This errs on the low side. A block that shrinks when drawn can reveal
 /// another, and the editor only allows a few such passes per frame, while one
@@ -16083,6 +16089,13 @@ fn body_lines_for_height(body: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// Whether `line` gives a paragraph another row. The end of a code block and
+/// a link definition are not drawn.
+fn adds_row(line: &str) -> bool {
+    let is_definition = line.starts_with('[') && !line.starts_with("[^") && line.contains("]:");
+    !is_definition && !line.starts_with("```") && !line.starts_with("~~~")
+}
+
 fn body_height_estimate(body: &str, quarto: bool) -> u32 {
     let mut rows = 0u32;
     let mut in_paragraph = false;
@@ -16126,10 +16139,7 @@ fn body_height_estimate(body: &str, quarto: bool) -> u32 {
             continue;
         }
         let line = line.trim_start();
-        let starts_row = line.is_empty()
-            || line.starts_with(['-', '*', '+', '#', '|', '>'])
-            || line.starts_with(|character: char| character.is_ascii_digit());
-        if starts_row || !in_paragraph {
+        if !in_paragraph || adds_row(line) {
             rows += 1;
         }
         in_paragraph = !line.is_empty();
@@ -16209,9 +16219,7 @@ fn quote_height_estimate(source: &str, indent_columns: u32) -> u32 {
             continue;
         }
         in_blank_run = false;
-        let starts_row = line.starts_with(['-', '*', '+', '#', '|', '>'])
-            || line.starts_with(|character: char| character.is_ascii_digit());
-        if starts_row || !in_paragraph {
+        if !in_paragraph || adds_row(line) {
             rows += 1;
         }
         in_paragraph = true;

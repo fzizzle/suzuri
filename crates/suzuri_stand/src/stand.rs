@@ -81,11 +81,15 @@ pub(crate) enum Look {
     Page(Thing),
 }
 
-/// What the key that goes on is doing.
+/// What the key that goes on is doing, or the mouse on the words that say what it shows.
 enum Space {
     Free,
-    Down { _timer: Task<()> },
+    Down {
+        _timer: Task<()>,
+    },
     Looking,
+    /// The mouse is held on the words. The key has no part in it.
+    Pointing,
 }
 
 pub(crate) struct StepMotion {
@@ -579,11 +583,7 @@ impl Stand {
             cx.background_executor().timer(HOLD).await;
             stand
                 .update_in(cx, |stand, window, cx| {
-                    if let Some(look) = stand.looks(cx).into_iter().next() {
-                        stand.space = Space::Looking;
-                        stand.look_turn = 0;
-                        stand.show(look, window, cx);
-                    }
+                    stand.look_while(Space::Looking, window, cx);
                 })
                 .log_err();
         });
@@ -591,13 +591,37 @@ impl Stand {
     }
 
     pub fn key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key != "space" {
+        if event.keystroke.key != "space" || matches!(self.space, Space::Pointing) {
             return;
         }
         match std::mem::replace(&mut self.space, Space::Free) {
-            Space::Free => {}
+            Space::Free | Space::Pointing => {}
             Space::Down { .. } => self.go_on(window, cx),
             Space::Looking => self.end_look(window, cx),
+        }
+    }
+
+    fn look_while(&mut self, held: Space, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(look) = self.looks(cx).into_iter().next() {
+            self.space = held;
+            self.look_turn = 0;
+            self.show(look, window, cx);
+        }
+    }
+
+    /// The mouse went down on the words that say what Space shows. A press there can only
+    /// mean that, so it does not wait as the key does.
+    pub fn point_at_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_none() && matches!(self.space, Space::Free) {
+            self.look_while(Space::Pointing, window, cx);
+        }
+    }
+
+    /// The mouse was let go, wherever it was by then.
+    pub fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.space, Space::Pointing) {
+            self.space = Space::Free;
+            self.end_look(window, cx);
         }
     }
 
@@ -684,8 +708,15 @@ impl Stand {
             Shows::Clue => Shows::Task,
             Shows::Task if step > 0 => {
                 self.at.step -= 1;
-                self.at.leaf = self.leaves(step - 1, Shows::Result) - 1;
-                Shows::Result
+                let before = &self.texts[step - 1];
+                // One that only has its words is there once on the way back as well.
+                let shows = match (before.worked.is_empty(), before.clue.is_some()) {
+                    (false, _) => Shows::Result,
+                    (true, true) => Shows::Clue,
+                    (true, false) => Shows::Task,
+                };
+                self.at.leaf = self.leaves(step - 1, shows) - 1;
+                shows
             }
             Shows::Task => return,
         };
@@ -702,7 +733,7 @@ impl Stand {
     /// Covers the result. While Space is held it goes from the figure of the step to that of the
     /// question, to its words, and back.
     pub fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.space, Space::Looking) {
+        if matches!(self.space, Space::Looking | Space::Pointing) {
             let looks = self.looks(cx);
             if looks.len() > 1 {
                 self.look_turn = (self.look_turn + 1) % looks.len();
