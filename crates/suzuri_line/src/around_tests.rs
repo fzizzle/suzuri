@@ -393,7 +393,7 @@ async fn test_a_word_that_would_do_nothing_says_why(cx: &mut TestAppContext) {
     for (word, why) in [
         ("other side", "There is only one column."),
         ("one column", "There is only one column."),
-        ("back", "There is nothing to go back to."),
+        ("back", "There is no note to go back to."),
         ("forward", "There is nothing to go forward to."),
         // No chat is there, and that has nothing to do with reading.
         ("chat", "Not here."),
@@ -413,6 +413,44 @@ async fn test_a_word_that_would_do_nothing_says_why(cx: &mut TestAppContext) {
     assert!(desk.foot(cx).contains("goes to the next column"));
     press("enter", cx);
     wait(800, cx);
+    assert_eq!(active(&desk, cx), kiln);
+}
+
+/// Clicks in a note are places to go back to as well, but nobody sees a difference there.
+#[gpui::test]
+async fn test_back_goes_to_the_note_before(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let long = (0..60)
+        .map(|row| format!("The row {row}.\n"))
+        .collect::<String>();
+    add(&desk, VESSELS, &long, cx).await;
+    let kiln = desk.open_note(cx).await;
+    let vessels = open_at(&desk, VESSELS, cx).await;
+    let page = cx.update(|window, _| window.viewport_size());
+    for down in [0.1, 0.8, 0.2, 0.7] {
+        let at = gpui::point(page.width / 2., page.height * down);
+        cx.simulate_click(at, gpui::Modifiers::default());
+        wait(1000, cx);
+    }
+    assert_eq!(active(&desk, cx), vessels);
+    ask(&desk, "back", cx);
+    assert!(
+        desk.foot(cx).contains("goes back to the note before"),
+        "{}",
+        desk.foot(cx)
+    );
+    press("enter", cx);
+    wait(1000, cx);
+    assert_eq!(active(&desk, cx), kiln);
+    // From here there is no other one.
+    ask(&desk, "back", cx);
+    let foot = desk.foot(cx);
+    assert!(
+        foot.starts_with("There is no note to go back to."),
+        "{foot}"
+    );
+    press("enter", cx);
+    wait(1000, cx);
     assert_eq!(active(&desk, cx), kiln);
 }
 

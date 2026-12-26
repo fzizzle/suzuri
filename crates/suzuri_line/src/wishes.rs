@@ -268,10 +268,16 @@ pub static WISHES: &[Wish] = &[
         &["nouvelle note", "nouvelle page", "page blanche"],
     ),
     wish(
-        Deed::Command("pane::GoBack"),
-        "goes back to where you were",
+        Deed::Command("pane::GoToItemBefore"),
+        "goes back to the note before",
         &["back", "go back"],
         &["retour", "revenir"],
+    ),
+    wish(
+        Deed::Command("pane::GoBack"),
+        "goes back to the place before, in this note too",
+        &["place before", "last place"],
+        &["endroit precedent"],
     ),
     wish(
         Deed::Command("pane::GoForward"),
@@ -866,6 +872,9 @@ pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static s
     match name {
         "workspace::ActivateNextPane" | "pane::JoinAll" if workspace.panes().len() < 2 => {
             Some("There is only one column.")
+        }
+        "pane::GoToItemBefore" if !pane.has_item_before() => {
+            Some("There is no note to go back to.")
         }
         "pane::GoBack" if !pane.can_navigate_backward() => Some("There is nothing to go back to."),
         "pane::GoForward" if !pane.can_navigate_forward() => {

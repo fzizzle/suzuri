@@ -293,6 +293,8 @@ actions!(
         GoBack,
         /// Navigates forward in history.
         GoForward,
+        /// Goes back to the note or file that was open before this one. SUZURI
+        GoToItemBefore,
         /// Navigates back in the tag stack.
         GoToOlderTag,
         /// Navigates forward in the tag stack.
@@ -957,6 +959,38 @@ impl Pane {
             })
         }
     }
+
+    // SUZURI: begin. A click in a note is a place to go back to as well, so the way back to the
+    // note before can be long.
+    /// Whether something else was open in this pane before what is open now.
+    pub fn has_item_before(&self) -> bool {
+        let current = self.active_item().map(|item| item.item_id());
+        let history = self.nav_history.0.lock();
+        let mut entries = history.backward_stack.iter();
+        entries.any(|entry| history.leads_elsewhere(entry, current))
+    }
+
+    pub fn go_to_item_before(
+        &mut self,
+        _: &GoToItemBefore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.has_item_before() {
+            return;
+        }
+        if let Some(workspace) = self.workspace.upgrade() {
+            let pane = cx.entity().downgrade();
+            window.defer(cx, move |window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace
+                        .go_back_to_item_before(pane, window, cx)
+                        .detach_and_log_err(cx)
+                })
+            })
+        }
+    }
+    // SUZURI: end
 
     fn navigate_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(workspace) = self.workspace.upgrade() {
@@ -4622,6 +4656,7 @@ impl Render for Pane {
             .on_action(cx.listener(Pane::zoom_in))
             .on_action(cx.listener(Pane::zoom_out))
             .on_action(cx.listener(Self::navigate_backward))
+            .on_action(cx.listener(Self::go_to_item_before))
             .on_action(cx.listener(Self::navigate_forward))
             .on_action(cx.listener(Self::go_to_older_tag))
             .on_action(cx.listener(Self::go_to_newer_tag))
@@ -5027,6 +5062,22 @@ impl NavHistory {
         entry
     }
 
+    // SUZURI
+    /// The next entry on the way back that leads to something else than `current`. Those before it
+    /// are gone from the way back.
+    pub(crate) fn pop_elsewhere(
+        &mut self,
+        current: Option<EntityId>,
+        cx: &mut App,
+    ) -> Option<NavigationEntry> {
+        while let Some(entry) = self.pop(NavigationMode::GoingBack, cx) {
+            if self.0.lock().leads_elsewhere(&entry, current) {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
     pub fn push<D: 'static + Any + Send + Sync>(
         &mut self,
         data: Option<D>,
@@ -5176,6 +5227,18 @@ impl NavHistory {
 }
 
 impl NavHistoryState {
+    // SUZURI
+    /// Whether an entry leads to something that can be opened and is not the `current` item. A
+    /// note that was closed and opened again is still the same.
+    fn leads_elsewhere(&self, entry: &NavigationEntry, current: Option<EntityId>) -> bool {
+        let id = entry.item.id();
+        let path_of = |id: EntityId| self.paths_by_item.get(&id).map(|(path, _)| path);
+        let path = path_of(id);
+        Some(id) != current
+            && (path.is_some() || entry.item.upgrade().is_some())
+            && (path.is_none() || path != current.and_then(path_of))
+    }
+
     pub fn did_update(&self, cx: &mut App) {
         if let Some(pane) = self.pane.upgrade() {
             cx.defer(move |cx| {
