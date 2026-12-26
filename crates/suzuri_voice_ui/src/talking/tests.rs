@@ -40,6 +40,7 @@ use crate::{
 
 mod place;
 mod privacy;
+mod sent;
 mod speech;
 
 use speech::SpeechStandIn;

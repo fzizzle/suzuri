@@ -140,14 +140,17 @@ fn omissions(
     let mut formulas = known.iter().peekable();
     // A dollar that belongs to no known formula.
     let mut is_open = false;
-    // Four spaces can also belong to a nested list or to a formula.
-    // Ask the Markdown reader only where indentation could start code.
-    let mut indented = (text.contains("    ") || text.contains('\t'))
+    // Four spaces can also belong to a nested list or to a formula, and a list or a quote ends the
+    // code in it. Ask the Markdown reader only where there could be code.
+    let mut code = ["    ", "\t", "`", "~~~"]
+        .iter()
+        .any(|mark| text.contains(mark))
         .then(|| Parser::new_ext(text, Options::ENABLE_MATH).into_offset_iter())
         .into_iter()
         .flatten()
         .filter_map(|(event, range)| match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => Some(range),
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => Some((range, true)),
+            Event::Start(Tag::CodeBlock(_)) | Event::Code(_) => Some((range, false)),
             _ => None,
         })
         .peekable();
@@ -157,9 +160,16 @@ fn omissions(
         at = end;
     }
     while let Some(character) = text[at..].chars().next() {
-        while indented.next_if(|range| range.end <= at).is_some() {}
-        if let Some(range) = indented.next_if(|range| range.start <= at) {
-            changes.push((at..range.end, String::new()));
+        // What a comment or a formula hides begins no code after it.
+        while code
+            .next_if(|(range, is_indented)| {
+                let may_begin_before = *is_indented && links == Links::Keep;
+                range.end <= at || range.start < at && !may_begin_before
+            })
+            .is_some()
+        {}
+        if let Some((range, _)) = code.next_if(|(range, _)| range.start <= at) {
+            omit_code(text, at..range.end, links, &mut changes);
             at = range.end;
             continue;
         }
@@ -176,13 +186,6 @@ fn omissions(
         let starts_line = at == 0 || text.as_bytes()[at - 1] == b'\n';
         if starts_line && paragraph(rest).is_empty() {
             is_open = false;
-        }
-        if starts_line && let Some(length) = length_of_code(rest) {
-            // The words before it announce something.
-            let mark = if links == Links::Keep { "" } else { "[code]\n" };
-            changes.push((at..at + length, mark.into()));
-            at += length;
-            continue;
         }
         if starts_line && let Some(length) = length_of_reference(rest) {
             if links == Links::Keep {
@@ -209,18 +212,13 @@ fn omissions(
             }
             '`' => {
                 let run = rest.len() - rest.trim_start_matches('`').len();
-                let Some(end) = end_of_code(paragraph(rest), run) else {
+                // The reader has not found it to be code.
+                let end = end_of_code(paragraph(rest), run).filter(|_| links == Links::Keep);
+                let Some(end) = end else {
                     at += run;
                     continue;
                 };
-                // Code leads to no other note, and a talk goes without it.
-                if matches!(links, Links::Keep | Links::Talk) {
-                    changes.push((at..at + end, String::new()));
-                } else {
-                    omit_addresses(text, at..at + end, &mut changes);
-                }
-                at += end;
-                continue;
+                (end, String::new())
             }
             '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
             // A dollar formula broken across lines may have no entry in the
@@ -230,7 +228,7 @@ fn omissions(
                 (rest.find('\n').unwrap_or(rest.len()), String::new())
             }
             '$' => {
-                is_open = !is_open;
+                is_open = !is_open && begins_formula(&rest[1..]);
                 at += 1;
                 continue;
             }
@@ -291,11 +289,29 @@ fn omissions(
     changes
 }
 
-/// Of code in a sentence only the paths stay here: `len(xs)` is what the sentence is about.
-fn omit_addresses(text: &str, range: Range<usize>, changes: &mut Vec<Change>) {
+/// Code shows on the page, so it is sent, without its addresses. Nothing in it is a mark of the
+/// note, so it leads to no other one.
+fn omit_code(text: &str, range: Range<usize>, links: Links, changes: &mut Vec<Change>) {
+    if links == Links::Keep {
+        changes.push((range, String::new()));
+        return;
+    }
+    let code = &text[range.clone()];
+    // The comments of a diagram do not show in it.
+    let is_diagram = code.lines().next().is_some_and(|line| {
+        line.trim_start_matches([' ', '>', '`', '~'])
+            .starts_with("mermaid")
+    });
     let mut at = range.start;
     while let Some(ch) = text[at..range.end].chars().next() {
-        let length = length_of_address(&text[at..range.end]).filter(|_| begins_word(text, at));
+        let rest = &text[at..range.end];
+        let length = if is_diagram && rest.starts_with("%%") {
+            rest.find('\n').or(Some(rest.len()))
+        } else if at == range.start || begins_word(text, at) {
+            length_of_address(rest)
+        } else {
+            None
+        };
         if let Some(length) = length {
             changes.push((at..at + length, String::new()));
         }
@@ -395,32 +411,6 @@ fn end_of_properties(text: &str) -> Option<usize> {
     None
 }
 
-/// A block of code that begins with this line, up to the line that closes it.
-fn length_of_code(rest: &str) -> Option<usize> {
-    let written = |line: &str| line.trim_start_matches([' ', '\t', '>']).to_string();
-    let mut lines = rest.split_inclusive('\n');
-    let first = lines.next()?;
-    let opened = written(first);
-    let mark = opened
-        .chars()
-        .next()
-        .filter(|mark| matches!(mark, '`' | '~'))?;
-    let run = opened.len() - opened.trim_start_matches(mark).len();
-    if run < 3 {
-        return None;
-    }
-    let mut length = first.len();
-    for line in lines {
-        length += line.len();
-        let line = written(line);
-        let after = line.trim_start_matches(mark);
-        if line.len() - after.len() >= run && after.trim().is_empty() {
-            break;
-        }
-    }
-    Some(length)
-}
-
 /// Up to the next blank line.
 fn paragraph(rest: &str) -> &str {
     let mut length = 0;
@@ -499,6 +489,17 @@ fn has_words(tex: &str) -> bool {
         }
         letters > 1 && !is_command
     })
+}
+
+/// Whether a formula could stand behind this dollar, and no price, as in "$5, or 20 % less".
+fn begins_formula(after: &str) -> bool {
+    let tail = after.trim_start_matches(|c: char| c.is_ascii_digit() || ".,".contains(c));
+    let is_price = tail.len() < after.len()
+        && !tail.starts_with(char::is_alphabetic)
+        && !tail
+            .trim_start()
+            .starts_with(|c: char| "\\^_+-*/=({%".contains(c));
+    !is_price && !after.starts_with(char::is_whitespace)
 }
 
 /// Whether a formula that is open here ends on a later line of the paragraph. The formulas that
@@ -724,4 +725,178 @@ fn end_of_address(address: &str) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// As a question sends it.
+    fn asked(text: &str) -> String {
+        let read = super::super::read(text, "");
+        written(text, &changes(text, &read.formulas, &[]), 0..text.len())
+    }
+
+    #[test]
+    fn an_ordinary_note_goes_to_a_talk_as_it_is() {
+        let note = "\
+# Poutre à l'été, 20 % de plus
+
+L'effort « tranchant » vaut $V = \\frac{q L}{2}$, soit 5 kN/m ou 3 m/s.
+
+> [!note] À retenir
+> Le moment est nul aux appuis[^1].
+
+| Acier | $E$ | Prix |
+| ----- | --- | ---- |
+| S235  | 210 | 5 €  |
+
+- [ ] Load
+    - A steel bar, and/or 1/2/3
+        1. Deeper
+
+$$
+\\begin{aligned}
+    M &= q x \\\\
+    V &= 100 \\% \\cdot (a/b)/c
+\\end{aligned}
+$$
+
+Is 1 < 2 and 3 > 2, a ~ b, f[a], 7 % 3 and *so* on?
+
+[^1]: See above.
+";
+        assert_eq!(for_talk(note), note);
+        assert_eq!(asked(note), note.trim_end());
+    }
+
+    #[test]
+    fn a_price_before_a_percentage_is_no_formula() {
+        for line in [
+            "It costs $5, which is 20% less than before.",
+            r"It costs \$5, which is 20% less than before.",
+            "| Steel | $5 | 20% | grey |",
+            "- Steel is $5, 20% less\n- Wood is $7, 10% more",
+            "It costs $5.50, 20% less.\nThe force $F$ is the same.",
+            r"The \$ sign, 20% of all. The force $F$ too.",
+        ] {
+            assert_eq!(for_talk(line), line);
+            assert_eq!(asked(line), line);
+        }
+    }
+
+    #[test]
+    fn a_fraction_after_a_bracket_is_no_path() {
+        for line in [
+            r"$\frac{q L^4}{8}/E/I$",
+            "$(q L^4)/E/I$",
+            "The slope is (q + p)/E/I here.",
+            "The slope is $q$/E/I here.",
+        ] {
+            assert_eq!(for_talk(line), line);
+            assert_eq!(asked(line), line);
+        }
+        for line in [
+            "(/srv/secret/a)",
+            "$\\text{/srv/secret/a}$",
+            "\"/srv/secret/a\"",
+        ] {
+            assert!(!for_talk(line).contains("secret"), "{line}");
+        }
+    }
+
+    #[test]
+    fn code_ends_where_it_ends() {
+        let inside = "```a``` is code.\n\nThe beam bends. %%secret%%\n\nIt stops.";
+        let in_a_list = "1. ```python\n   a = 1\n\n   b = 2\n   ```\n2. The beam bends. %%secret%%";
+        // The quote, the list or the comment ends it, and no mark closes it.
+        let in_a_quote = "> ```\n> a = 1\n\nThe beam bends. %%secret%%";
+        let begun_in_a_list = "- ```\n  a = 1\n\nThe beam bends. %%secret%%";
+        let lone_marks = "- The ` key %%secret%%\n- and ` again. The beam bends.";
+        let in_a_comment = "%%\n```\n%%\n\nThe beam bends. %%secret%%";
+        for note in [
+            inside,
+            in_a_list,
+            in_a_quote,
+            begun_in_a_list,
+            lone_marks,
+            in_a_comment,
+        ] {
+            for sent in [for_talk(note), asked(note)] {
+                assert!(sent.contains("The beam bends."), "{note}\n=>\n{sent}");
+                assert!(!sent.contains("secret"), "{note}\n=>\n{sent}");
+            }
+        }
+    }
+
+    #[test]
+    fn code_goes_with_a_talk_and_a_question() {
+        let note = "\
+Call `solve(a)` twice.
+
+```python
+def solve(a):
+    return a % 2  # %% not hidden [[a]]
+
+# <b>
+```
+
+    x = 1 %% 2
+
+After. %%secret%%";
+        let shown = note.replace("%%secret%%", "");
+        assert_eq!(for_talk(note), shown);
+        assert_eq!(asked(note), shown.trim_end());
+
+        // Nor does a comment that ends in it make code of what comes after.
+        let hidden = "%%\n\n    a %%\n    b %%secret%%\n\n`a %% b` %% ` secret %% c `";
+        assert!(!for_talk(hidden).contains("secret"));
+
+        let paths = "`/srv/secret/a`\n\n~~~\nopen(\"/srv/secret/b\")\n~~~\n\n    see secret.csv\n";
+        for sent in [for_talk(paths), asked(paths)] {
+            assert!(!sent.contains("secret"), "{sent}");
+            assert!(sent.contains("open(\"\")"), "{sent}");
+        }
+
+        let diagram = "```mermaid\ngraph TD\n  %% secret\n  A --> B\n```";
+        assert_eq!(
+            for_talk(diagram),
+            "```mermaid\ngraph TD\n  \n  A --> B\n```"
+        );
+
+        let looked_up = for_local_lookup("`[[a]]`\n\n```\n![[b.png]]\n```\n\n    [[c]]\n");
+        assert!(!looked_up.contains("[["), "{looked_up}");
+    }
+
+    #[test]
+    fn every_line_keeps_its_number_in_a_talk() {
+        let notes = [
+            "---\na: b\n---\nx",
+            "a %%b\n\nc%% d\ne",
+            "a <!--b\nc--> d\ne",
+            "[a\nb](c.md) d\ne",
+            "[a %%b](c.md)\nd%% e\nf",
+            "[1]: /a/b.md \"c\"\nd",
+            "`a\nb` c\nd",
+            "- ```\n  a\n\n  b\n  ```\nc",
+            "> ```\n> a\n> ```\n> b",
+            "```\na",
+            "$$\na % b\nc %% 7\n$$\nd",
+            "$a % b\n+ c$ d\ne",
+            "<svg\nwidth=\"1\">\n<a/>\n</svg>\nb",
+            "\ta\n\n\tb\n\nc",
+            "%%\n\n    a\n\n%%\nb",
+            "%% ``` %%\na",
+            "a\n%%\n```\n%%\nb",
+        ];
+        for note in notes {
+            for sent in [for_talk(note), for_local_lookup(note)] {
+                let breaks = |text: &str| text.matches('\n').count();
+                assert_eq!(breaks(&sent), breaks(note), "{note:?} => {sent:?}");
+            }
+        }
+        assert_eq!(for_talk(notes[notes.len() - 1]), "a\n\n\n\nb");
+    }
 }

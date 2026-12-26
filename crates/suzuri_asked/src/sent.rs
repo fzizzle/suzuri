@@ -2,7 +2,8 @@
 //! statement of the problem, the parts around it, and then the nearest others for as
 //! long as there is room.
 //!
-//! Properties, comments, pictures, blocks of code, paths and what is covered stay here.
+//! Properties, comments, pictures, paths and what is covered stay here. Which words those are
+//! says [`suzuri_study::outgoing`], for a talk too.
 
 use std::{collections::VecDeque, ops::Range};
 

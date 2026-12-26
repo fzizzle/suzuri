@@ -71,7 +71,7 @@ fn what_is_sent_is_small_and_clean() {
         "sketch",
         "/home",
         "not for others",
-        "python",
+        "run.py",
         "@x",
     ] {
         assert!(!context.contains(private), "{private} is in {context}");
@@ -80,7 +80,7 @@ fn what_is_sent_is_small_and_clean() {
         "Under: Bar on two springs > Step 1: Rows",
         "$k$: stiffness of one spring",
         "Both are alike, see the other bar and Springs.",
-        "From the table:",
+        "From the table:\n\n```python\npath = ''\n```",
         r"k u_2 - k u_1 &= F",
         "$a[1](x) = 100 %% 7$ stays",
         "It is $u_2 = 4$.",
@@ -256,7 +256,7 @@ fn a_heading_is_sent_without_its_paths_and_comments() {
 }
 
 #[test]
-fn code_in_a_line_and_every_path_stay_here() {
+fn every_path_stays_here() {
     let note = "# Bar\n\nRun `/srv/code/run.py` first. From [the table][1].\n\n\
                 <iframe src=\"/srv/frame/bar.html\"></iframe>\n\n\
                 <a href=\"/srv/anchor/bar.html\">the page</a>\n\n\
@@ -322,7 +322,7 @@ fn outgoing_study_names_keep_private_words_here() {
 
 #[test]
 fn outgoing_text_keeps_private_paths_here() {
-    let note = "---\r\nkey: secret-one\r\n---\r\n\nSee ../secret-two/x.md, folder/secret-three.md and [[book/secret-four.md]].\n\n````text\n```\nsecret-five\n````\n\n$x$";
+    let note = "---\r\nkey: secret-one\r\n---\r\n\nSee ../secret-two/x.md, folder/secret-three.md and [[book/secret-four.md]].\n\n````text\n```\nshown /srv/secret-five/a\n````\n\n$x$";
     let sent = asked(note, "x$", &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
@@ -552,16 +552,17 @@ fn a_path_of_code_and_an_address_without_its_scheme_stay_here() {
 }
 
 #[test]
-fn code_in_a_sentence_is_sent_without_its_paths() {
+fn code_is_sent_without_its_paths() {
     let line = "The function `len(xs)` counts, `x % 2 == 0` tests, `a[1](x)` calls and \
                 `/srv/secret/a.py`, `cd ~/secret`, `open(\"/srv/secret/b\")` and \
                 `secret/b.py` run, `$HOME/secret/c` too, with $x$.";
-    let note = format!("{line}\n\nAs in:\n\n```python\nsecret = 1\n```\n\nThat is all.");
+    let note = format!(
+        "{line}\n\nAs in:\n\n```python\nlength = len(xs)\nopen(\"/srv/secret/d\")\n```\n\nThat is all."
+    );
     let context = asked(&note, "x$", &[]).context;
     for wanted in [
         "`len(xs)` counts, `x % 2 == 0` tests, `a[1](x)` calls",
-        // It is said that something is left out here.
-        "As in:\n\n[code]\n\nThat is all.",
+        "As in:\n\n```python\nlength = len(xs)\nopen(\"\")\n```\n\nThat is all.",
     ] {
         assert!(context.contains(wanted), "{wanted} is not in {context}");
     }

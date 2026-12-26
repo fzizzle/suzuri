@@ -109,7 +109,7 @@ pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Edi
         situation: Situation {
             on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,
-            selected: selected(editor, &changes, cx)
+            selected: selected(editor, &text, &changes, cx)
                 .filter(|selection| covered_from.is_none_or(|from| *selection.rows.end() < from)),
             covered_from,
             kept_from_view,
@@ -451,6 +451,7 @@ fn rows_on_screen(
 
 fn selected(
     editor: &Editor,
+    text: &str,
     changes: &[outgoing::Change],
     cx: &mut Context<Editor>,
 ) -> Option<Selected> {
@@ -484,12 +485,22 @@ fn selected(
     // Its own text need not contain the marks that make it private.
     let first = buffer.point_to_offset(start).0;
     let last = buffer.point_to_offset(end).0;
-    let private = changes
+    let mut private = changes
         .iter()
-        .any(|(range, _)| range.start < last && first < range.end);
+        .filter(|(range, _)| range.start < last && first < range.end)
+        .peekable();
+    let words = if private.peek().is_none() {
+        Some(buffer.text_for_range(start..end).collect())
+    } else {
+        // What lies in it as a whole is left out as in the note.
+        private
+            .all(|(range, _)| first <= range.start && range.end <= last)
+            .then(|| outgoing::written(text, changes, first..last))
+            .filter(|words| !words.trim().is_empty())
+    };
     Some(Selected {
         rows: start.row..=end.row,
-        text: (!is_whole_lines && !private).then(|| buffer.text_for_range(start..end).collect()),
+        text: words.filter(|_| !is_whole_lines),
     })
 }
 
@@ -1181,6 +1192,21 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_selected_sentence_with_a_link_is_told(cx: &mut TestAppContext) {
+        let note = b"So: see [the proof](secret.md) and `x` here %%secret%% now.";
+        let mut vault = Vault::open(cx, &[("Beam.md", note)], "Beam.md").await;
+        let mut selected = |start, end| {
+            vault.select((0, start), (0, end));
+            vault.view().situation.selected.and_then(|it| it.text)
+        };
+        assert_eq!(
+            selected(4, 43).as_deref(),
+            Some("see the proof and `x` here")
+        );
+        assert_eq!(selected(4, 25), None, "it ends inside the address");
+    }
+
+    #[gpui::test]
     async fn private_voice_file_names_stay_here(cx: &mut TestAppContext) {
         let note = b"# Beam\n\n[the proof](secret-link.md)\n\n![figure](secret-figure.png)";
         let mut vault = Vault::open(
@@ -1231,13 +1257,19 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn private_voice_indented_code_stays_here(cx: &mut TestAppContext) {
-        let note = "# Beam\n\n    secret = 5\n    print(secret)\n\n- Load\n    - A steel bar\n\n$$\n    F = k x\n$$\n\n`secret`\n\n~~~rust\nsecret\n~~~";
-        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+    async fn code_goes_along_and_opens_nothing(cx: &mut TestAppContext) {
+        let note = "# Beam\n\n    load = 5\n    [[Other]]\n\n- Load\n    - A steel bar\n\n`load`, `[[Other]]`\n\n~~~rust\nopen(load, \"/srv/secret/a\");\n![[plot.png]]\n~~~";
+        let files: [(&str, &[u8]); 3] = [
+            ("Beam.md", note.as_bytes()),
+            ("Other.md", b"secret"),
+            ("plot.png", &png(5, 5)),
+        ];
+        let mut vault = Vault::open(cx, &files, "Beam.md").await;
         let source = vault.gather().await;
-        assert!(!source.text.contains("secret"), "{source:?}");
+        let sent = note.replace("/srv/secret/a", "").replace("plot.png", "");
+        assert_eq!(source.text, sent);
         assert!(
-            source.text.contains("F = k x") && source.text.contains("A steel bar"),
+            source.linked.is_empty() && source.figures.is_empty(),
             "{source:?}"
         );
     }
