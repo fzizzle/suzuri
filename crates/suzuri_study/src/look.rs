@@ -1128,7 +1128,7 @@ impl NoteStudy {
                 }
             }),
             cx.observe(editor, |note, editor, cx| note.follow_sheet(&editor, cx)),
-            follow_folder(project, &path, cx),
+            follow_folder(project, cx),
         ];
         cx.on_release(|note, cx| note.throw_away(cx)).detach();
         Self {

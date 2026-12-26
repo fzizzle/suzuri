@@ -4615,7 +4615,7 @@ impl ProjectPanel {
             new_path.push(source_name);
 
             let new_project_path: ProjectPath = (destination_worktree_id, new_path).into();
-            let rename = (new_project_path.path.as_ref() != source_path.path.as_ref()).then(|| {
+            let rename = (new_project_path != source_path).then(|| {
                 let task = project.rename_entry(entry_to_move, new_project_path.clone(), cx);
                 (new_project_path, task)
             });

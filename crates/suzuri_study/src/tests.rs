@@ -1961,3 +1961,63 @@ $$";
     let lit = desk.lit_color();
     assert!(!desk.signs().iter().any(|(_, colour)| *colour == lit));
 }
+
+async fn rename_rod(desk: &mut Desk<'_>) {
+    let project = desk
+        .editor
+        .read_with(desk.cx, |editor, _| editor.project().unwrap().clone());
+    project
+        .update(desk.cx, |project, cx| {
+            let tree = project.worktrees(cx).next().unwrap().read(cx);
+            let id = tree
+                .entry_for_path(util::rel_path::rel_path("rod.md"))
+                .unwrap()
+                .id;
+            let to = (tree.id(), util::rel_path::rel_path("beam.md")).into();
+            project.rename_entry(id, to, cx)
+        })
+        .await
+        .unwrap();
+}
+
+#[gpui::test]
+async fn study_move_follows_the_open_page(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    rename_rod(&mut desk).await;
+    desk.draw();
+    let note = desk.note();
+    let list = Path::new(path!("/notes/beam.study"));
+    assert_eq!(note.read_with(desk.cx, |note, _| note.path.clone()), list);
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    desk.up("space");
+    desk.file_system
+        .atomic_write(list.into(), "{}".to_string())
+        .await
+        .unwrap();
+    desk.wait(300);
+    assert!(note.read_with(desk.cx, |note, _| note.study.is_none()));
+    desk.file_system
+        .atomic_write(list.into(), STUDY.to_string())
+        .await
+        .unwrap();
+    desk.wait(300);
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+}
+
+#[gpui::test]
+async fn study_move_keeps_reading_the_original_list_after_a_collision(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, &long(NOTE), Some(STUDY)).await;
+    desk.file_system
+        .atomic_write(path!("/notes/beam.study").into(), "{}".to_string())
+        .await
+        .unwrap();
+    rename_rod(&mut desk).await;
+    desk.wait(300);
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+}

@@ -14369,3 +14369,282 @@ async fn test_rename_a_file_opened_by_itself(cx: &mut gpui::TestAppContext) {
         "{shown}"
     );
 }
+
+async fn study_files(
+    tree: serde_json::Value,
+    cx: &mut TestAppContext,
+) -> (Entity<ProjectPanel>, Arc<dyn fs::Fs>, VisualTestContext) {
+    init_test_with_editor(cx);
+    let (panel, cx) = open_panel_with_tree(tree, size(px(920.), px(640.)), cx).await;
+    let fs = panel.read_with(&cx, |panel, cx| panel.project.read(cx).fs().clone());
+    (panel, fs, cx)
+}
+
+async fn name_study_note(
+    panel: &Entity<ProjectPanel>,
+    to: &str,
+    cx: &mut VisualTestContext,
+) -> anyhow::Result<()> {
+    select_path(panel, "root/Beam.md", cx);
+    panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+    cx.run_until_parked();
+    panel
+        .update_in(cx, |panel, window, cx| {
+            panel
+                .filename_editor
+                .update(cx, |editor, cx| editor.set_text(to, window, cx));
+            panel.confirm_edit(true, window, cx).expect("a new name")
+        })
+        .await
+}
+
+#[gpui::test]
+async fn study_move_rename_undo_and_redo(cx: &mut TestAppContext) {
+    let (panel, fs, mut cx) = study_files(json!({"Beam.md":"Note","Beam.study":"List"}), cx).await;
+    name_study_note(&panel, "Rod.qmd", &mut cx).await.unwrap();
+    for (step, name, old) in [(0, "Rod", "Beam"), (1, "Beam", "Rod"), (2, "Rod", "Beam")] {
+        if step == 1 {
+            panel.update(&mut cx, |panel, _| panel.undo_manager.undo().unwrap());
+        } else if step == 2 {
+            panel.update(&mut cx, |panel, _| panel.undo_manager.redo().unwrap());
+        }
+        cx.run_until_parked();
+        let folder = Path::new(path!("/root"));
+        let note = if name == "Rod" { "Rod.qmd" } else { "Beam.md" };
+        assert_eq!(fs.load(&folder.join(note)).await.unwrap(), "Note");
+        assert_eq!(
+            fs.load(&folder.join(format!("{name}.study")))
+                .await
+                .unwrap(),
+            "List"
+        );
+        assert!(!fs.is_file(&folder.join(format!("{old}.study"))).await);
+    }
+}
+
+#[gpui::test]
+async fn study_move_drag_into_a_folder(cx: &mut TestAppContext) {
+    let (panel, fs, mut cx) = study_files(
+        json!({"Beam.Markdown":"Note","Beam.study":"List","Week":{}}),
+        cx,
+    )
+    .await;
+    drag_entries_onto(&panel, &["root/Beam.Markdown"], "root/Week", false, &mut cx);
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Week/Beam.Markdown")))
+            .await
+            .unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Week/Beam.study")))
+            .await
+            .unwrap(),
+        "List"
+    );
+    assert!(!fs.is_file(Path::new(path!("/root/Beam.study"))).await);
+}
+
+#[gpui::test]
+async fn study_move_cut_and_drag_between_open_folders(cx: &mut TestAppContext) {
+    init_test_with_editor(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/course"),
+        json!({"Beam.md":"Note","Beam.study":"List"}),
+    )
+    .await;
+    fs.insert_tree(path!("/week"), json!({"Rod.md":"Other"}))
+        .await;
+    let project = Project::test(
+        fs.clone(),
+        [path!("/course").as_ref(), path!("/week").as_ref()],
+        cx,
+    )
+    .await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |root, _| root.workspace().clone())
+        .unwrap();
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+    select_path(&panel, "course/Beam.md", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.cut(&Default::default(), window, cx)
+    });
+    select_path(&panel, "week/Rod.md", cx);
+    panel.update_in(cx, |panel, window, cx| {
+        panel.paste(&Default::default(), window, cx)
+    });
+    cx.run_until_parked();
+    use fs::Fs as _;
+    assert_eq!(
+        fs.load(Path::new(path!("/week/Beam.md"))).await.unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/week/Beam.study"))).await.unwrap(),
+        "List"
+    );
+    assert!(!fs.is_file(Path::new(path!("/course/Beam.study"))).await);
+
+    // Drag it back to the other root, where its relative path is the same.
+    drag_entries_onto(&panel, &["week/Beam.md"], "course", false, cx);
+    assert_eq!(
+        fs.load(Path::new(path!("/course/Beam.md"))).await.unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/course/Beam.study")))
+            .await
+            .unwrap(),
+        "List"
+    );
+    assert!(!fs.is_file(Path::new(path!("/week/Beam.study"))).await);
+}
+
+#[gpui::test]
+async fn study_move_keeps_both_lists_and_says_where(cx: &mut TestAppContext) {
+    let (panel, fs, mut cx) = study_files(
+        json!({"Beam.md":"Note","Beam.study":"List","Rod.study":"Other"}),
+        cx,
+    )
+    .await;
+    let messages = study_messages(&panel, &mut cx);
+    name_study_note(&panel, "Rod.md", &mut cx).await.unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Rod.md"))).await.unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Beam.study"))).await.unwrap(),
+        "List"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Rod.study"))).await.unwrap(),
+        "Other"
+    );
+    let messages = messages.borrow();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("Beam.study") && messages[0].contains("Rod.study"));
+}
+
+fn study_messages(
+    panel: &Entity<ProjectPanel>,
+    cx: &mut VisualTestContext,
+) -> std::rc::Rc<std::cell::RefCell<Vec<String>>> {
+    let messages = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = messages.clone();
+    panel.update(cx, |panel, cx| {
+        cx.subscribe(&panel.project, move |_, _, event, _| {
+            if let project::Event::Toast { message, .. } = event {
+                seen.borrow_mut().push(message.clone());
+            }
+        })
+        .detach()
+    });
+    messages
+}
+
+#[gpui::test]
+async fn study_move_failure_leaves_the_note_renamed(cx: &mut TestAppContext) {
+    let (panel, fs, mut cx) = study_files(
+        json!({"Beam.md":"Note","Beam.study":"List","Rod.study":{}}),
+        cx,
+    )
+    .await;
+    let messages = study_messages(&panel, &mut cx);
+    name_study_note(&panel, "Rod.md", &mut cx).await.unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Rod.md"))).await.unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Beam.study"))).await.unwrap(),
+        "List"
+    );
+    assert!(fs.is_dir(Path::new(path!("/root/Rod.study"))).await);
+    let messages = messages.borrow();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("Beam.study"));
+}
+
+#[gpui::test]
+async fn study_move_undo_brings_back_a_list_added_after_the_rename(cx: &mut TestAppContext) {
+    let (panel, fs, mut cx) = study_files(json!({"Beam.md":"Note"}), cx).await;
+    name_study_note(&panel, "Rod.md", &mut cx).await.unwrap();
+    cx.run_until_parked();
+    fs.write(Path::new(path!("/root/Rod.study")), b"List")
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    panel.update(&mut cx, |panel, _| panel.undo_manager.undo().unwrap());
+    cx.run_until_parked();
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Beam.md"))).await.unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Beam.study"))).await.unwrap(),
+        "List"
+    );
+}
+
+#[gpui::test]
+async fn study_move_failed_note_rename_leaves_its_list_alone(cx: &mut TestAppContext) {
+    let (panel, fs, mut cx) = study_files(json!({"Beam.md":"Note","Beam.study":"List"}), cx).await;
+    let project = panel.read_with(&cx, |panel, _| panel.project.clone());
+    fs.as_fake().pause_events();
+    fs.write(Path::new(path!("/root/Rod.md")), b"Other")
+        .await
+        .unwrap();
+    let result = project
+        .update(&mut cx, |project, cx| {
+            let tree = project.worktrees(cx).next().unwrap().read(cx);
+            let id = tree.entry_for_path(rel_path("Beam.md")).unwrap().id;
+            project.rename_entry(id, (tree.id(), rel_path("Rod.md")).into(), cx)
+        })
+        .await;
+    fs.as_fake().unpause_events_and_flush();
+    assert!(result.is_err());
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Beam.md"))).await.unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Rod.md"))).await.unwrap(),
+        "Other"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Beam.study"))).await.unwrap(),
+        "List"
+    );
+    assert!(!fs.is_file(Path::new(path!("/root/Rod.study"))).await);
+}
+
+#[gpui::test]
+async fn study_move_copy_and_duplicate_leave_one_list(cx: &mut TestAppContext) {
+    let (panel, fs, mut cx) =
+        study_files(json!({"Beam.md":"Note","Beam.study":"List","Week":{}}), cx).await;
+    select_path(&panel, "root/Beam.md", &mut cx);
+    panel.update_in(&mut cx, |panel, window, cx| panel.copy(&Copy, window, cx));
+    select_path(&panel, "root/Week", &mut cx);
+    panel.update_in(&mut cx, |panel, window, cx| panel.paste(&Paste, window, cx));
+    cx.run_until_parked();
+    assert!(fs.is_file(Path::new(path!("/root/Week/Beam.md"))).await);
+    assert!(!fs.is_file(Path::new(path!("/root/Week/Beam.study"))).await);
+    select_path(&panel, "root/Beam.md", &mut cx);
+    panel.update_in(&mut cx, |panel, window, cx| {
+        panel.duplicate(&Duplicate, window, cx)
+    });
+    cx.run_until_parked();
+    assert!(fs.is_file(Path::new(path!("/root/Beam copy.md"))).await);
+    assert!(!fs.is_file(Path::new(path!("/root/Beam copy.study"))).await);
+    assert_eq!(
+        fs.load(Path::new(path!("/root/Beam.study"))).await.unwrap(),
+        "List"
+    );
+}

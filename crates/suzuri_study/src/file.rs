@@ -1,11 +1,7 @@
 //! The second file of a note, `note.study` beside `note.md`: read away from the page's thread
 //! when the note is first read, after the note has been edited, and when the file changes.
 
-use std::{
-    path::{Path, PathBuf},
-    rc::Rc,
-    time::Duration,
-};
+use std::{path::PathBuf, rc::Rc, time::Duration};
 
 use editor::Editor;
 use futures::StreamExt as _;
@@ -23,30 +19,45 @@ const WATCH_LATENCY: Duration = Duration::from_millis(100);
 pub(crate) fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
     let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-    let extension = path.extension()?.to_str()?;
-    (extension.eq_ignore_ascii_case("md")
-        || extension.eq_ignore_ascii_case("qmd")
-        || extension.eq_ignore_ascii_case("markdown"))
-    .then(|| path.with_extension("study"))
+    project::study_file_for(&path)
 }
 
 /// Tells the note when the project sees its second file come, change or go.
 pub(crate) fn follow_folder(
     project: &Entity<Project>,
-    path: &Path,
     cx: &mut Context<NoteStudy>,
 ) -> Subscription {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned());
-    cx.subscribe(project, move |note, _, event, cx| {
-        if let project::Event::WorktreeUpdatedEntries(_, changes) = event
-            && changes
-                .iter()
-                .any(|(path, _, _)| path.file_name().map(str::to_string) == name)
-        {
-            note.read_file(None, cx);
+    cx.subscribe(project, |note, _, event, cx| match event {
+        project::Event::EntryRenamed {
+            old_abs_path,
+            new_abs_path,
+            study_file_left: false,
+            ..
+        } => {
+            let next = if let Ok(inside) = note.path.strip_prefix(old_abs_path) {
+                // A whole folder moved.
+                new_abs_path.join(inside)
+            } else if project::study_file_for(old_abs_path).as_ref() == Some(&note.path) {
+                let Some(next) = project::study_file_for(new_abs_path) else {
+                    return;
+                };
+                next
+            } else {
+                return;
+            };
+            if next != note.path {
+                note.path = next;
+                note.watching = None;
+                note.read_file(None, cx);
+            }
         }
+        project::Event::WorktreeUpdatedEntries(_, changes) => {
+            let name = note.path.file_name().and_then(|name| name.to_str());
+            if changes.iter().any(|(path, _, _)| path.file_name() == name) {
+                note.read_file(None, cx);
+            }
+        }
+        _ => {}
     })
 }
 
