@@ -570,6 +570,9 @@ fn begins_name(word: &str) -> bool {
 /// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
 /// `/srv/a.pdf`, `C:\a.pdf` or `\\server\a`. What ends the sentence is not part of it.
 fn length_of_address(rest: &str) -> Option<usize> {
+    if let Some(length) = length_of_mail(rest) {
+        return Some(length);
+    }
     let first = rest.chars().next()?;
     if !first.is_alphanumeric() && !matches!(first, '/' | '\\' | '~' | '.' | '_' | '$') {
         return None;
@@ -600,6 +603,36 @@ fn length_of_address(rest: &str) -> Option<usize> {
 /// In a formula "f:\mathbb{R}" is no drive, "\\ab\beta" no server, and a last slash goes on.
 fn looks_like_tex(word: &str) -> bool {
     is_on_windows(word) || (is_folder(word) && word.ends_with('/'))
+}
+
+/// `me@example.org`, with the path behind it in `git@example.org:me/a.git`. One letter before the
+/// sign is a matrix in code, and brackets behind it are a call.
+fn length_of_mail(rest: &str) -> Option<usize> {
+    let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '.' | '-');
+    let name = rest.find(|c: char| !is_plain(c) && !matches!(c, '_' | '%' | '+'))?;
+    let place = rest[name..].strip_prefix('@')?;
+    let after = place.trim_start_matches(is_plain);
+    let host = place[..place.len() - after.len()].trim_end_matches(['.', '-']);
+    let (first, _) = host.split_once('.')?;
+    let (_, last) = host.rsplit_once('.')?;
+    let is_mail = name > 1
+        && first.chars().count() > 1
+        && last.chars().count() > 1
+        && last.chars().all(char::is_alphabetic)
+        && !after.starts_with(['(', '[']);
+    let path = after
+        .strip_prefix(':')
+        .filter(|path| begins_name(path))
+        .map_or(0, |path| {
+            let end = path.find(|c: char| c.is_whitespace() || "<>\"`|*}".contains(c));
+            1 + end.unwrap_or(path.len())
+        });
+    let length = if path > 0 {
+        rest.len() - after.len() + path
+    } else {
+        name + 1 + host.len()
+    };
+    is_mail.then_some(length)
 }
 
 fn letters(word: &str) -> usize {
@@ -1011,6 +1044,20 @@ After. %%secret%%";
         lines.retain(|line| for_talk(line).contains("secret") || asked(line).contains("secret"));
         assert_eq!(lines, Vec::<&str>::new());
         assert_eq!(for_talk("It is in /srv/b/c now."), "It is in  now.");
+    }
+
+    #[test]
+    fn mail_addresses_stay_here() {
+        let mut lines = vec![
+            "Ask me.secret@example.org, or mailto:secret@example.org.",
+            "Ask <secret@example.org> or `secret@example.org`.",
+            "`git clone git@example.org:me/secret.git`",
+        ];
+        lines.retain(|line| for_talk(line).contains("secret") || asked(line).contains("secret"));
+        assert_eq!(lines, Vec::<&str>::new());
+        assert_eq!(for_talk("Ask a.b@example.org."), "Ask .");
+        let formula = r"$\text{ask secret@example.org}$";
+        assert_eq!(asked(formula), r"$\text{ask }$");
     }
 
     #[test]
