@@ -62,6 +62,8 @@ pub enum NeedContent {
     Formula(String),
     /// Lines of Markdown.
     Lines(Vec<String>),
+    /// Rows of cells, as Markdown. The first row is the header.
+    Table(Vec<Vec<String>>),
     /// The file of a formula that the book keeps as a picture.
     Picture(PathBuf),
 }

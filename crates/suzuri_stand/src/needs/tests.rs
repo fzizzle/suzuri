@@ -575,3 +575,53 @@ fn test_a_sign_named_in_the_words_brings_its_row() {
     assert_eq!(keys(1), []);
     assert_eq!(keys(2), [NeedKey::Found(0, 0), NeedKey::Found(1, 0)]);
 }
+
+#[test]
+fn test_a_step_after_a_table_has_what_it_uses_of_it() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the pull of the springs.
+
+        ### Step 1: List the springs
+
+        They are as follows:
+
+        | Spring | $L_s$ | $k_s$ | Colour | $\phi$ |
+        | --- | --- | --- | --- | --- |
+        | 1 | $L$ | $k$ | red | $0$ |
+        | 2 | $2 L$ | $k/2$ | blue | $\pi$ |
+
+        ### Step 2: Stretch them
+
+        Each one is longer by $L_s / 10$:
+
+        $$
+        F_s = k_s L_s / 10
+        $$
+
+        ### Step 3: Think of the paint
+
+        It has no weight:
+
+        $$
+        m = 0
+        $$
+    "};
+    let exercise = exercises(note).remove(0);
+    let needs = needs(note, "", &exercise, &Default::default());
+    let rows = [
+        ["Spring", "$L_s$", "$k_s$"],
+        ["1", "$L$", "$k$"],
+        ["2", "$2 L$", "$k/2$"],
+    ];
+    let rows = rows.map(|row| row.map(str::to_string).to_vec()).to_vec();
+    let [need] = needs[1].as_slice() else {
+        panic!("one thing: {:?}", needs[1]);
+    };
+    assert_eq!(need.content, NeedContent::Table(rows));
+    assert_eq!(need.caption, "from Step 1");
+    assert!(!need.with_result);
+    assert_eq!(needs[0], []);
+    assert_eq!(needs[2], []);
+}

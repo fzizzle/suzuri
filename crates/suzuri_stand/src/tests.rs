@@ -725,6 +725,50 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
     assert!(need.top() > ledge.bottom() && need.right() < px(640.));
 }
 
+/// All of it can be read there, and nothing has to be pushed sideways.
+#[gpui::test]
+async fn test_a_table_that_a_step_goes_on_from_stands_at_the_side(cx: &mut TestAppContext) {
+    let note = indoc! {r"
+        # Springs
+
+        ## Question
+
+        Find the pull of the springs.
+
+        ### Step 1: List them
+
+        | Spring | $L_s$ | $k_s$ | Colour of the paint | Kept in |
+        | --- | --- | --- | --- | --- |
+        | 1 | $L$ | $k$ | red with a blue band | the left box |
+        | 2 | $2 L$ | $k/2$ | blue with a red band | the right box |
+
+        ### Step 2: Stretch them
+
+        Each one is longer by $L_s / 10$:
+
+        $$
+        F_s = k_s L_s / 10
+        $$
+    "};
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Springs.md", note, cx).await;
+    desk.read("Springs.md", cx).await;
+    open_stand(cx);
+    for _ in 0..4 {
+        if cx.debug_bounds("stand-step-2").is_some() {
+            break;
+        }
+        tap(cx);
+    }
+    for (width, height) in [(1280., 900.), (700., 900.)] {
+        resize(width, height, cx);
+        let need = cx.debug_bounds("stand-need-1").expect("the table");
+        assert!(need.size.height > px(60.), "three rows: {need:?}");
+        assert!(need.left() > px(0.) && need.right() < px(width));
+        assert_eq!(cx.debug_bounds("stand-sideways"), None);
+    }
+}
+
 #[gpui::test]
 async fn test_the_stand_shows_the_picture_that_the_book_keeps(cx: &mut TestAppContext) {
     const DRAWING: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="40"/>"#;

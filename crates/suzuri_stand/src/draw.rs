@@ -59,18 +59,19 @@ impl Drawn {
         match &piece.kind {
             PieceKind::Text(text) => Self::Text(FormulaText::from_markdown(text)),
             PieceKind::Formula(latex) => Self::Formula(latex.clone().into()),
-            PieceKind::Table(rows) => Self::Table(
-                rows.iter()
-                    .map(|row| {
-                        row.iter()
-                            .map(|cell| FormulaText::from_markdown(cell))
-                            .collect()
-                    })
-                    .collect(),
-            ),
+            PieceKind::Table(rows) => Self::table(rows),
             PieceKind::Code(code) => Self::Code(code.clone().into()),
             PieceKind::Figure(figure) => Self::Figure(figure.picture.clone()),
         }
+    }
+
+    fn table(rows: &[Vec<String>]) -> Self {
+        let cells = |row: &Vec<String>| {
+            row.iter()
+                .map(|cell| FormulaText::from_markdown(cell))
+                .collect()
+        };
+        Self::Table(rows.iter().map(cells).collect())
     }
 
     pub fn formulas<'a>(
@@ -152,6 +153,7 @@ impl StepTexts {
                         .iter()
                         .map(|line| Drawn::Text(FormulaText::from_markdown(line)))
                         .collect(),
+                    NeedContent::Table(rows) => vec![Drawn::table(&rows)],
                     NeedContent::Picture(file) => vec![Drawn::Picture(picture(&file))],
                 },
                 caption: FormulaText::from_markdown(&need.caption),
