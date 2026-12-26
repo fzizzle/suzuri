@@ -1353,3 +1353,164 @@ async fn two_real_pages_lose_nothing(cx: &mut TestAppContext) {
     println!("two real pages: {runs} runs from seed {first}, {tried} steps");
     assert!(tried as u64 > runs * 30);
 }
+
+/// The sync program keeps the time of the file it replaces.
+async fn replace_at_same_time(
+    fs: &FakeFs,
+    editor: &Entity<Editor>,
+    text: &str,
+    cx: &VisualTestContext,
+) {
+    let time = editor.read_with(cx, |editor, cx| {
+        let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+        buffer.read(cx).saved_mtime().unwrap().timestamp_for_user()
+    });
+    fs.set_next_mtime(time - Duration::from_nanos(100));
+    write_elsewhere(fs, text, cx).await;
+    wait(SETTLED, cx);
+}
+
+async fn assert_survives(fs: &FakeFs, editor: &Entity<Editor>, line: &str, cx: &VisualTestContext) {
+    let disk = file(fs).await;
+    let page = page(editor, cx);
+    let kept = versions(cx).await;
+    assert!(
+        [&page, &disk]
+            .into_iter()
+            .chain(&kept)
+            .any(|text| text.lines().any(|row| row == line)),
+        "missing {line:?} from page {page:?}, file {disk:?} and kept versions {kept:?}"
+    );
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: autosave of a note opened alone loses the other version"]
+async fn notes_safe_alone_with_the_same_time(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let (_workspace, editor, mut cx) = open_window(fs.clone(), PATH.as_ref(), "", cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    let theirs = NOTE.replace("Fourth.", "Winter.");
+    replace_at_same_time(&fs, &editor, &theirs, &cx).await;
+    assert_survives(&fs, &editor, "Winter.", &cx).await;
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: the new value is treated as part of the old one"]
+async fn notes_safe_a_shorter_number(cx: &mut TestAppContext) {
+    let original = NOTE.replace("Fourth.", "Turns = 10");
+    let (fs, _workspace, editor, mut cx) = open_note(&original, cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    let theirs = original.replace("Turns = 10", "Turns = 1");
+    replace_at_same_time(&fs, &editor, &theirs, &cx).await;
+    assert_survives(&fs, &editor, "Turns = 1", &cx).await;
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a change during the backup is overwritten on disks without exchange"]
+async fn notes_safe_a_change_during_the_backup(cx: &mut TestAppContext) {
+    let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    fs.set_cannot_change_places(true);
+    fs.set_flushing_takes(Duration::from_secs(2));
+    write(&editor, "First.", "Mine.", &mut cx);
+    wait(AUTOSAVE_DELAY + Duration::from_secs(1), &cx);
+    assert_eq!(file(&fs).await, NOTE);
+    fs.pause_events();
+    write_elsewhere(&fs, &NOTE.replace("Fourth.", "Winter."), &cx).await;
+    for _ in 0..10 {
+        wait(Duration::from_secs(1), &cx);
+    }
+    fs.unpause_events_and_flush();
+    wait(SETTLED, &cx);
+    assert_survives(&fs, &editor, "Winter.", &cx).await;
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a saved formula comes back as character references"]
+async fn notes_safe_a_formula_in_an_older_encoding(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let original = "La poutre est chargée et le problème reste entier après la mise à l'épreuve.\n";
+    let bytes = original
+        .chars()
+        .map(|letter| letter as u8)
+        .collect::<Vec<_>>();
+    fs.write(PATH.as_ref(), &bytes).await.unwrap();
+    let (workspace, editor, mut window) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    assert_eq!(page(&editor, &window), original);
+    write(&editor, "poutre", "poutre $θ = π$", &mut window);
+    wait(SETTLED, &window);
+    if editor.read_with(&window, |editor, cx| editor.is_dirty(cx)) {
+        assert!(is_told(&workspace, &editor, &window));
+        return;
+    }
+    let (_workspace, reopened, cx) = open_window(fs, path!("/notes").as_ref(), "note.md", cx).await;
+    assert_eq!(
+        page(&reopened, &cx),
+        original.replace("poutre", "poutre $θ = π$")
+    );
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: typing without a pause postpones autosave forever for .markdown"]
+async fn notes_safe_the_long_markdown_ending(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let path = Path::new(path!("/notes/other.markdown"));
+    fs.write(path, NOTE.as_bytes()).await.unwrap();
+    let (_workspace, editor, mut cx) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "other.markdown", cx).await;
+    type_without_a_pause(16, &mut cx);
+    assert!(page(&editor, &cx).contains("xxxxxxxxxxxxxxxx"));
+    assert_ne!(fs.load(path).await.unwrap(), NOTE);
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: a restored draft overwrites an unseen file with the same time"]
+async fn notes_safe_same_time_while_closed(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    let time = fs.metadata(PATH.as_ref()).await.unwrap().unwrap().mtime;
+    let (_workspace, editor, cx) = restart(
+        workspace,
+        editor,
+        fs.clone(),
+        &mut cx,
+        async |fs: &FakeFs, cx: &VisualTestContext| {
+            fs.set_next_mtime(time.timestamp_for_user() - Duration::from_nanos(100));
+            write_elsewhere(fs, &NOTE.replace("Fourth.", "Winter."), cx).await;
+            assert_eq!(
+                fs.metadata(PATH.as_ref()).await.unwrap().unwrap().mtime,
+                time
+            );
+        },
+    )
+    .await;
+    wait(SETTLED, &cx);
+    assert_survives(&fs, &editor, "Winter.", &cx).await;
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: closing a tab drops letters typed while the save is running"]
+async fn notes_safe_typing_during_close(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    write(&editor, "First.", "Mine.", &mut cx);
+    fs.set_flushing_takes(Duration::from_millis(800));
+    let close = close_tab(&workspace, &mut cx);
+    wait(Duration::from_millis(600), &cx);
+    assert!(has_tabs(&workspace, &cx));
+    cx.simulate_input("Last words.");
+    cx.run_until_parked();
+    assert!(page(&editor, &cx).contains("Last words."));
+    drop(editor);
+    wait(Duration::from_millis(300), &cx);
+    fs.set_flushing_takes(Duration::ZERO);
+    wait(SETTLED, &cx);
+    close.await.unwrap();
+    let text = file(&fs).await;
+    let kept = versions(&cx).await;
+    assert!(
+        has_tabs(&workspace, &cx)
+            || text.contains("Last words.")
+            || kept.iter().any(|text| text.contains("Last words.")),
+        "closed with {text:?} on disk and {kept:?} kept"
+    );
+}

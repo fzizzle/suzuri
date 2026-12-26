@@ -578,3 +578,26 @@ async fn what_the_sync_asks_is_shown(cx: &mut TestAppContext) {
     desk.settle();
     desk.assert_asks(HERE).await;
 }
+
+#[gpui::test]
+#[ignore = "shows a fault: answering one paragraph silently answers another with the same wording"]
+async fn notes_safe_two_paragraphs_with_the_same_other_version(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(START, cx).await;
+    desk.bind_keys();
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    write(
+        &desk.editor,
+        "The floor is brick.",
+        "Use stone.",
+        &mut desk.cx,
+    );
+    desk.comes_in(&with(THERE).replace("The floor is brick.", THERE))
+        .await;
+    desk.settle();
+    assert_eq!(desk.noted().await.len(), 2);
+    desk.cx.dispatch_action(Show);
+    assert!(desk.asks().look.is_some());
+    desk.press("enter");
+    desk.settle();
+    assert_eq!(desk.noted().await.len(), 1, "only one choice was made");
+}

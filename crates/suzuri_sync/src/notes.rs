@@ -278,4 +278,25 @@ mod tests {
             assert!(Versions::in_file(&changed).is_none(), "{changed}");
         }
     }
+
+    #[gpui::test]
+    #[ignore = "shows a fault: an underlined heading leaves three versions in the note after sync"]
+    async fn notes_safe_an_underlined_heading(cx: &mut gpui::TestAppContext) {
+        let base = BASE.replace("# Beam", "Beam loads\n==========");
+        let ours = base.replace("First.", "Ours.");
+        let theirs = base.replace("M / W", "50 / W");
+        let file = in_file(&ours, &base, &theirs);
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree("/notes", serde_json::json!({ "note.md": file }))
+            .await;
+        let note = Path::new("/notes/note.md");
+        let store = Store::new("/kept".into());
+        settle(fs.as_ref(), &cx.executor(), Some(&store), note, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs.load(note).await.unwrap(),
+            ours.replace("M / W", "50 / W")
+        );
+    }
 }

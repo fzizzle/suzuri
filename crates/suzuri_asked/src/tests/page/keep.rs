@@ -363,3 +363,45 @@ fn a_kept_answer_has_its_day() {
         assert_eq!(suzuri_study::kept_on(day, today), line);
     }
 }
+
+#[gpui::test]
+#[ignore = "shows a fault: retrying a failed Undo takes a footnote out of the note instead"]
+async fn notes_safe_retry_undo_after_a_full_disk(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let with_footnote = desk.file().await;
+    assert_ne!(with_footnote, NOTE);
+    desk.have_answered(&claude);
+    desk.keys("enter escape");
+    let kept = desk.second_file().await;
+    assert_ne!(kept.as_deref(), Some(NAMES));
+
+    desk.fs.set_full(true);
+    desk.undo();
+    assert_eq!(desk.second_file().await, kept);
+    assert_eq!(desk.file().await, with_footnote);
+    desk.fs.set_full(false);
+    desk.undo();
+    assert_eq!(
+        (desk.file().await, desk.second_file().await),
+        (with_footnote, Some(NAMES.into()))
+    );
+}
+
+#[gpui::test]
+#[ignore = "shows a fault: keeping an answer silently deletes the first of two lists"]
+async fn notes_safe_two_lists_in_the_second_file(cx: &mut TestAppContext) {
+    let before = r#"{"study":1,"list":["b  arm of the push"],"list":["P  push of the hand"]}"#;
+    let mut desk = Desk::open_with(cx, NOTE, before).await;
+    let claude = StandIn::new(&mut desk);
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    let after = desk.second_file().await.unwrap();
+    assert!(
+        after.contains("arm of the push") && after.contains("push of the hand"),
+        "{after}"
+    );
+}

@@ -580,3 +580,41 @@ async fn text_that_could_not_be_saved_outlives_its_window(cx: &mut TestAppContex
     program.start(Start::Both, &saved, cx).await;
     assert!(is_on_a_page(MINE, cx));
 }
+
+#[gpui::test]
+#[ignore = "shows a fault: a failed Save As removes the unsaved note already at that path"]
+async fn notes_safe_failed_save_as_over_an_open_note(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    drop(note);
+    let untitled = workspace
+        .update_in(&mut window, |workspace, window, cx| {
+            Editor::new_in_workspace(workspace, window, cx)
+        })
+        .await
+        .unwrap();
+    window.run_until_parked();
+    untitled.update_in(&mut window, |editor, window, cx| {
+        editor.insert(PAGE, window, cx)
+    });
+    assert!(is_on_a_page(MINE, cx) && is_on_a_page(PAGE, cx));
+
+    program.fs.set_full(true);
+    let save = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    window.run_until_parked();
+    window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+    window.run_until_parked();
+    assert!(save.await.is_err());
+    program.fs.set_full(false);
+    wait(SETTLED, &window);
+    assert_eq!(file(&program.fs).await, NOTE);
+    assert!(is_on_a_page(PAGE, cx));
+    assert!(
+        program.is_somewhere(MINE, cx).await,
+        "the old tab's edit is gone"
+    );
+}
