@@ -1263,7 +1263,11 @@ impl Stand {
                         area.height.min(pen.unit * 330.),
                     )
                 };
-                pen.whole_picture(path, room, cx).into_any_element()
+                let name = path.file_name().unwrap_or_default();
+                div()
+                    .debug_selector(|| format!("stand-look-at-{}", name.display()))
+                    .child(pen.whole_picture(path, room, cx))
+                    .into_any_element()
             }
             Look::Question => {
                 let pieces = self.question_pieces(pen, font_size, area.width, window, cx);

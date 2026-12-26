@@ -467,3 +467,29 @@ fn test_each_result_of_a_step_has_its_own_task() {
     }
     assert_eq!(steps[0].range.end, steps[1].range.start);
 }
+
+#[test]
+fn test_the_drawing_of_the_statement_is_there_for_every_step() {
+    let note = |above: &str| {
+        format!(
+            "# A frame\n\n{above}## 1. The force\n\nFind the force.\n\n**Step 1, cut.** Then:\n\n\
+             $$\nN = 2 F\n$$\n\n![](found.svg)\n\n## 2. The stress\n\nFind the stress.\n\n\
+             **Step 1, spread it.** Then:\n\n$$\ns = N / S\n$$\n"
+        )
+    };
+    let drawings = |above: &str| {
+        let exercises = exercises(&note(above)).into_iter();
+        let drawings = exercises.map(|exercise| exercise.question_figure?.picture);
+        drawings.collect::<Vec<_>>()
+    };
+    let frame = Some("frame.svg".to_string());
+    assert_eq!(
+        drawings("## Problem statement\n\nIt is loaded so:\n\n![](frame.svg)\n\n"),
+        [frame.clone(), frame]
+    );
+    // What a step found is no drawing of the statement, and a box can hold the solution.
+    assert_eq!(
+        drawings("> [!success] Solution\n> ![](frame.svg)\n\n"),
+        [None, None]
+    );
+}

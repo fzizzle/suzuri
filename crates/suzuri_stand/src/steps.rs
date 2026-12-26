@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use markdown_live_preview::{Question, note_questions, question_text::asks};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use suzuri_study::parts::Parts;
 
 use crate::results::{formula_tells, results, tells, without_results};
 
@@ -134,11 +135,12 @@ pub fn exercises(note: &str) -> Vec<Exercise> {
         .flatten()
         .map(|opening| opening.block)
         .collect::<Vec<_>>();
+    let parts = Parts::new(note);
     let mut before = 0;
     groups
         .iter()
         .map(|group| {
-            let exercise = read_exercise(&blocks, group, &starts, before, &questions);
+            let exercise = read_exercise(&blocks, group, &starts, before, &questions, &parts);
             before = exercise.steps.last().map_or(before, |step| step.range.end);
             exercise
         })
@@ -323,6 +325,7 @@ fn read_exercise(
     starts: &[usize],
     before: usize,
     questions: &[Question],
+    parts: &Parts,
 ) -> Exercise {
     let start = blocks[group[0].block].start();
     let asked = questions
@@ -381,7 +384,8 @@ fn read_exercise(
     let question_figure = blocks
         .iter()
         .filter(|block| (told.start..work).contains(&block.start()))
-        .find_map(|block| figure(&block.piece));
+        .find_map(|block| figure(&block.piece))
+        .or_else(|| drawing_above(&blocks[..group[0].block], start, starts, parts));
 
     let ask_here = |place: usize| {
         let entry = questions.iter().find(|question| {
@@ -457,6 +461,23 @@ fn read_exercise(
         },
         steps,
     }
+}
+
+/// The last drawing above the steps that is there for them. After the first step of the problem it
+/// can show what that finds.
+fn drawing_above(above: &[Block], start: usize, starts: &[usize], parts: &Parts) -> Option<Figure> {
+    let is_first = |step: &usize| {
+        let step = above.get(*step).map(Block::start);
+        step.is_some_and(|step| parts.is_same_problem(step, start))
+    };
+    let first = starts.iter().copied().filter(is_first).min();
+    above[..first.unwrap_or(above.len())]
+        .iter()
+        .rev()
+        .filter(|block| parts.is_about(block.start(), start))
+        // A box can hold the solution.
+        .filter(|block| block.quotes.is_empty())
+        .find_map(|block| figure(&block.piece))
 }
 
 /// A box in a step, with its kind and where it begins.

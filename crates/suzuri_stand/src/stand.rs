@@ -147,6 +147,8 @@ pub(crate) struct Stand {
     space: Space,
     /// Stays while it fades.
     pub look: Option<Look>,
+    /// Which one it is of those that Tab goes through.
+    look_turn: usize,
     pub motion: Motion,
     pub fit: Option<Fit>,
     /// Where each result was last drawn in the window, on the ledge and at the side.
@@ -371,6 +373,7 @@ impl Stand {
             sheet_was_at,
             space: Space::Free,
             look: None,
+            look_turn: 0,
             motion: Motion {
                 page: unseen,
                 ledge: unseen,
@@ -547,8 +550,9 @@ impl Stand {
             cx.background_executor().timer(HOLD).await;
             stand
                 .update_in(cx, |stand, window, cx| {
-                    if let Some(look) = stand.first_look(cx) {
+                    if let Some(look) = stand.looks(cx).into_iter().next() {
                         stand.space = Space::Looking;
+                        stand.look_turn = 0;
                         stand.show(look, window, cx);
                     }
                 })
@@ -666,16 +670,14 @@ impl Stand {
         self.turn(cx);
     }
 
-    /// Covers the result. While Space is held it goes from the figure to the
-    /// question and back.
+    /// Covers the result. While Space is held it goes from the figure of the step to that of the
+    /// question, to its words, and back.
     pub fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.space, Space::Looking) {
-            let other = match self.look {
-                Some(Look::Question) => self.figure(cx),
-                _ => (!self.question.is_empty()).then_some(Look::Question),
-            };
-            if let Some(other) = other {
-                self.show(other, window, cx);
+            let looks = self.looks(cx);
+            if looks.len() > 1 {
+                self.look_turn = (self.look_turn + 1) % looks.len();
+                self.show(looks[self.look_turn].clone(), window, cx);
             }
             return;
         }
@@ -686,17 +688,25 @@ impl Stand {
 
     // --- The look ---
 
-    fn first_look(&self, cx: &mut App) -> Option<Look> {
-        self.figure(cx)
-            .or_else(|| (!self.question.is_empty()).then_some(Look::Question))
+    /// What there is to see while Space is held, in the order in which Tab brings it.
+    fn looks(&self, cx: &mut App) -> Vec<Look> {
+        let own = self.exercise.steps[self.at.step].figure.as_ref();
+        let asked = self.exercise.question_figure.as_ref();
+        let asked = asked.filter(|asked| {
+            // The same drawing can stand in both places.
+            own.is_none_or(|own| own.picture.is_none() || own.picture != asked.picture)
+        });
+        let figures = own.into_iter().chain(asked);
+        let mut looks = figures
+            .filter_map(|figure| self.figure(figure, cx))
+            .collect::<Vec<_>>();
+        if !self.question.is_empty() {
+            looks.push(Look::Question);
+        }
+        looks
     }
 
-    fn figure(&self, cx: &mut App) -> Option<Look> {
-        let step = &self.exercise.steps[self.at.step];
-        let figure = step
-            .figure
-            .as_ref()
-            .or(self.exercise.question_figure.as_ref())?;
+    fn figure(&self, figure: &Figure, cx: &mut App) -> Option<Look> {
         let path = figure
             .picture
             .as_ref()

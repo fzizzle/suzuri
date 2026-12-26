@@ -1044,6 +1044,43 @@ async fn test_the_lamp_lights_the_pictures_of_the_stand(cx: &mut TestAppContext)
     assert!(has_card(cx), "the figure of the step");
 }
 
+/// With a drawing of its own a step does not hide that of the statement.
+#[gpui::test]
+async fn test_tab_goes_on_to_the_drawing_of_the_statement(cx: &mut TestAppContext) {
+    const NOTE: &str = "# Beam\n\n## Question\n\nFind the force.\n\n![](q.svg)\n\n\
+                        ### Step 1\n\nCut here:\n\n![](a.svg)\n\n$$\nN = F\n$$\n\n\
+                        ### Step 2\n\nDivide:\n\n$$\ns = N / S\n$$\n";
+    let (desk, cx) = Desk::new(cx).await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    let drawing = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"##;
+    for (name, text) in [("Beam.md", NOTE), ("a.svg", drawing), ("q.svg", drawing)] {
+        std::fs::write(folder.join(name), text).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), text.as_bytes().to_vec())
+            .await;
+    }
+    desk.read(folder.join("Beam.md").to_str().expect("a path"), cx)
+        .await;
+    open_stand(cx);
+    let looks_at = |cx: &mut VisualTestContext| {
+        draw(cx);
+        let names = ["stand-look-at-a.svg", "stand-look-at-q.svg"];
+        names.map(|name| cx.debug_bounds(name).is_some())
+    };
+    press(cx);
+    cx.executor().advance_clock(HOLD);
+    assert_eq!(looks_at(cx), [true, false], "that of the step");
+    key("tab", cx);
+    assert_eq!(looks_at(cx), [false, true], "that of the statement");
+    key("tab", cx);
+    assert_eq!(looks_at(cx), [false, false], "the words");
+    key("tab", cx);
+    assert_eq!(looks_at(cx), [true, false], "and the first again");
+    release(cx);
+}
+
 /// Runs what it is given as it is drawn, as a view of its own.
 struct Probe(Rc<dyn Fn(&mut Window, &mut App)>);
 
