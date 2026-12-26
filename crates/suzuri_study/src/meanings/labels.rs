@@ -46,6 +46,7 @@ const QUANTITIES: &[&[&str]] = &[
     &["slope", "pente"],
     &["flux"],
     &["voltage"],
+    &["inductance"],
 ];
 
 /// These come before the word for the quantity.

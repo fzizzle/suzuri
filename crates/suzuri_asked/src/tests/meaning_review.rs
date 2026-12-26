@@ -331,3 +331,12 @@ fn a_short_name_cannot_introduce_a_different_object() {
     );
     assert!(!answer(&note, "m", 1).contains("graph"));
 }
+
+#[test]
+fn the_coil_does_not_inherit_the_length_of_a_bar() {
+    let note = read(
+        "## Exercise 1\n\nA bar of length $L = 2$ m hangs.\n\n$$F=kL$$\n\n## Exercise 2\n\nA coil with inductance $L = 5$ turns.\n\n$$U=L i$$",
+        &["L  length of the bar"],
+    );
+    assert!(!answer(&note, "L", 3).contains("length"));
+}

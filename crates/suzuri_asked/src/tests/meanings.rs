@@ -501,8 +501,12 @@ fn a_value_is_told_with_its_name() {
                    ## Exercise 2\n\nA coil with inductance $L = 5$ turns.\n\n$$U = L i$$\n",
             list: &["L  length of the bar"],
             sign: "L",
-            // The list says it for the note, and nothing plain says otherwise.
-            told: &["length of the bar"; 4],
+            told: &[
+                "length of the bar",
+                "length of the bar",
+                "inductance, $5$",
+                "inductance, $5$",
+            ],
         },
         Note {
             text: "$b = \\{e_1, e_2\\}$ is a basis of the plane.\n\n\
