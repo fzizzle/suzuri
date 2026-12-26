@@ -47,13 +47,17 @@ impl Desk<'_> {
         self.cx.read(|cx| note.read(cx).named_in.clone())
     }
 
+    /// The colour of each hairline. Each has its own, and one that passes a line of text is drawn in
+    /// two pieces.
     fn line_colors(&mut self) -> Vec<Hsla> {
         let drawn = self.drawn().into_iter();
-        let lines = drawn.filter_map(|stroke| match stroke {
+        let pieces = drawn.filter_map(|stroke| match stroke {
             Stroke::Line { color, .. } => Some(color),
             _ => None,
         });
-        lines.collect()
+        let mut colors = pieces.collect::<Vec<_>>();
+        colors.dedup();
+        colors
     }
 
     fn page(&mut self) -> (Hsla, Hsla) {

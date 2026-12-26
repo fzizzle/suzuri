@@ -111,7 +111,7 @@ pub(super) fn has_moved(note: EntityId, cx: &App) -> bool {
 
 /// How far the words go on below the page, as far as that can be helped: the line stays in sight.
 pub(super) fn below_page(line: &Thing, place: super::paper::Placement) -> Pixels {
-    let below = place.field.bottom() + AFTER - place.page.bottom();
+    let below = place.foot() + AFTER - place.page.bottom();
     // Of a paragraph longer than the page its end is in sight, with the words.
     if line.kind == ThingKind::Text {
         below
@@ -152,7 +152,7 @@ pub(super) fn make(
         |step| step.formula,
     );
     let (holder, below) = drawn_in(note, below, cx);
-    let height = place.field.size.height + super::paper::GAP + AFTER;
+    let height = place.foot() - place.field.top() + super::paper::GAP + AFTER;
     let page_height = place.page.size.height;
     let overflow = below_page(line, place);
     let editor = holder.read(cx);

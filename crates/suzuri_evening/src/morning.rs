@@ -11,18 +11,19 @@ use std::{
 use chrono::{DateTime, Local, TimeDelta, Timelike as _};
 use editor::{Addon, Editor, EditorEvent, TextOverlayContext, display_map::ToDisplayPoint as _};
 use gpui::{
-    App, Bounds, BoxShadow, ContentMask, Context, Corners, DispatchPhase, Entity, Focusable as _,
-    IntoElement as _, MouseDownEvent, Pixels, Point, ScrollEvent, SharedString, Styled as _,
-    Subscription, Task, WeakEntity, Window, canvas, fill, point, px,
+    AnyElement, App, Bounds, BoxShadow, ContentMask, Context, Corners, DispatchPhase, Entity,
+    Focusable as _, IntoElement as _, MouseDownEvent, ParentElement as _, Pixels, Point,
+    ScrollEvent, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, canvas, fill,
+    px,
 };
 use markdown_live_preview::{
     LayerElements, LayerOwner, PageLayer, Thing, book_step, evening_line_at, evening_line_bounds,
-    is_partly_off_page, set_page_layer, text_font, tinted_boxes,
+    hint_words, is_partly_off_page, set_page_layer, text_font, tinted_boxes,
 };
 use multi_buffer::{Anchor, ToPoint as _};
 use theme::ActiveTheme as _;
 
-use super::paper::{Words, ease, night_ground, paint_band, paint_night, placement};
+use super::paper::{Hint, Words, ease, night_ground, paint_band, paint_night, placement};
 use super::room::{self, Moves};
 
 const ARRIVE: Duration = Duration::from_millis(550);
@@ -403,6 +404,21 @@ impl Morning {
         self.moves.get() != Moves::Never
     }
 
+    fn draw_hint(&self, opacity: f32, cx: &App) -> AnyElement {
+        let note = self.note.clone();
+        Hint::row(cx)
+            .opacity(opacity)
+            .text_color(cx.theme().colors().text_muted)
+            .children(self.when.clone())
+            .child(hint_words(
+                "evening-words-away",
+                way_out(cx),
+                cx,
+                move |window, cx| put_away(&note, window, cx),
+            ))
+            .into_any_element()
+    }
+
     /// Whether that is a click on the words that say how to put these away.
     fn takes(&self, position: Point<Pixels>) -> bool {
         let way_out = self.life.way_out.get();
@@ -427,6 +443,11 @@ impl Morning {
             .ok();
         });
     }
+}
+
+fn way_out(cx: &App) -> String {
+    let key = ui::text_for_keystroke(&Default::default(), "escape", cx);
+    format!("{key} puts this away.")
 }
 
 /// Takes the words off the page and out of what waits for the next opening.
@@ -553,7 +574,15 @@ impl PageLayer for Morning {
         let (font, size) = text_font(note, cx);
         let boxes = tinted_boxes(note, cx);
         let mut place = placement(page, line, step, note, &boxes, &font, size, window, cx);
-        let shown = has_words.then(|| {
+        let words = has_words.then(|| {
+            let said = [
+                self.when
+                    .as_ref()
+                    .map(SharedString::to_string)
+                    .unwrap_or_default(),
+                way_out(cx),
+            ];
+            place.hint = Some(Hint::of(said, window, cx));
             place.set_words(|place| {
                 let words = Words::shape(
                     self.words.clone(),
@@ -563,29 +592,11 @@ impl PageLayer for Morning {
                     ink.opacity(frame.words * 0.88),
                     window,
                 );
-                let way_out = format!(
-                    "{} puts this away",
-                    ui::text_for_keystroke(&Default::default(), "escape", cx)
-                );
-                let date = Some(match &self.when {
-                    Some(when) => format!("{when}  ·  {way_out}"),
-                    None => way_out,
-                });
-                let date = date.map(|date| {
-                    Words::shape(
-                        date.into(),
-                        place,
-                        font.clone(),
-                        size * 0.72,
-                        ink.opacity(frame.words * 0.58),
-                        window,
-                    )
-                });
-                let height = words.height() + date.as_ref().map_or(px(0.), Words::height);
-                ((words, date), height)
+                let height = words.height();
+                (words, height)
             })
         });
-        let (words, date) = shown.unwrap_or_default();
+        let words = words.unwrap_or_default();
         if !self.life.are_words_wanted() {
             room::give_back_soon(note, window, cx);
         } else if has_words
@@ -609,17 +620,21 @@ impl PageLayer for Morning {
             let is_wanted = move || life.upgrade().is_some_and(|life| life.are_words_wanted());
             room::make(note, line, place, moves, is_wanted, window, cx);
         }
-        let way_out = date.as_ref().filter(|_| self.life.are_words_wanted());
-        let way_out =
-            way_out.map(|date| date.bounds(place.field.origin + point(px(0.), words.height())));
-        self.life.way_out.set(way_out);
+        let is_way_out = has_words && self.life.are_words_wanted();
+        let end_of_hint = place.end_of_hint().filter(|_| is_way_out);
+        self.life.way_out.set(end_of_hint);
+        let hint = has_words.then(|| self.draw_hint(frame.words, cx));
         let morning = resting(note.read(cx));
 
         LayerElements {
             over_page: Some(
                 canvas(
-                    |_, _, _| {},
-                    move |_, _, window, cx| {
+                    move |_, window, cx| {
+                        let mut hint = hint?;
+                        place.prepaint_hint(&mut hint, window, cx);
+                        Some(hint)
+                    },
+                    move |_, hint, window, cx| {
                         let pen = place.pen();
                         let bounds = place.page.union(&pen);
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -650,33 +665,20 @@ impl PageLayer for Morning {
                             }
                             if has_words {
                                 words.paint(place.field.origin, window, cx);
-                                if let Some(date) = &date {
-                                    date.paint(
-                                        place.field.origin + point(px(0.), words.height()),
-                                        window,
-                                        cx,
-                                    );
+                                if let Some(mut hint) = hint {
+                                    hint.paint(window, cx);
                                 }
                             }
                         });
+                        let Some(morning) = morning else { return };
                         let click = morning.clone();
-                        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                            if phase != DispatchPhase::Capture {
-                                return;
-                            }
-                            let Some(morning) = &click else { return };
-                            if morning.takes(event.position) {
-                                put_away(&morning.note, window, cx);
-                                cx.stop_propagation();
-                                window.prevent_default();
-                            } else {
-                                morning.end_light(window, cx);
+                        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture {
+                                click.end_light(window, cx);
                             }
                         });
                         window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
-                            if phase == DispatchPhase::Capture
-                                && let Some(morning) = &morning
-                            {
+                            if phase == DispatchPhase::Capture {
                                 morning.end_light(window, cx);
                             }
                         });

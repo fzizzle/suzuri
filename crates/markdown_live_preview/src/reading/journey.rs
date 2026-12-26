@@ -119,6 +119,8 @@ struct Cover {
     /// Where the screen begins and ends. Nothing is before the first one and after the last.
     begins: Option<Spot>,
     ends: Option<Spot>,
+    /// The page was led to a chapter and not to a whole screen.
+    is_chapter: bool,
     /// How much of it is seen.
     share: f32,
     still: Pixels,
@@ -131,6 +133,7 @@ impl Cover {
             at: screen.spot(map),
             begins: screen.begins(map),
             ends: screen.ends(map),
+            is_chapter: false,
             share: 1.,
             still: STILL,
             open: OPEN,
@@ -347,7 +350,7 @@ pub(super) fn refresh_cover(
 ) -> Option<()> {
     let edge = &editor.addon::<LivePreviewAddon>()?.reading.edge;
     if edge.travel.journey.is_some()
-        || edge.travel.left.is_none()
+        || edge.travel.left.as_ref().is_none_or(|left| left.is_chapter)
         || edge.screens.as_ref()?.rows == map.rows_id()
     {
         return None;
@@ -438,6 +441,34 @@ pub(super) fn go_to_screen(
         let to = cover.at;
         set_out(editor, to, Some(cover), takes, pace, purpose, window, cx);
     }
+}
+
+/// To the chapter whose heading is at `y`, always at the same height in the window. Nobody turns the
+/// page with a key then, so what belongs to the next screen is not covered: that would only be a
+/// blank foot. Returns whether there is such a chapter.
+pub(super) fn go_to_chapter(
+    editor: &mut Editor,
+    y: f64,
+    takes: Duration,
+    pace: Pace,
+    purpose: Purpose,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let map = editor.display_snapshot(cx);
+    let cover = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.reading.edge.screens.as_ref()?.chapter_at(y))
+        .map(|chapter| Cover {
+            is_chapter: true,
+            ..Cover::new(chapter, &map)
+        });
+    let Some(cover) = cover else {
+        return false;
+    };
+    let to = cover.at;
+    set_out(editor, to, Some(cover), takes, pace, purpose, window, cx);
+    true
 }
 
 /// To a place that may be between two screens, where nothing is covered.

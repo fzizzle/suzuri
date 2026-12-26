@@ -1523,6 +1523,13 @@ mod tests {
         assert_eq!(chrome(&workspace, cx), Chrome::SHOWN);
     }
 
+    /// SUZURI: a reader has no use for an account with Zed.
+    #[gpui::test]
+    async fn no_account_is_offered_in_the_title_bar(cx: &mut TestAppContext) {
+        let (_, cx) = init_test(TitleBarVisibility::Always, cx).await;
+        cx.update(|_, cx| assert!(!TitleBarSettings::get_global(cx).show_sign_in));
+    }
+
     #[gpui::test]
     async fn test_window_tabs_stay_mounted_without_title_bar(cx: &mut TestAppContext) {
         let other_window = cx.add_window(|_, _| Empty);

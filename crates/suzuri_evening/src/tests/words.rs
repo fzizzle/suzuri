@@ -204,14 +204,13 @@ async fn a_click_on_the_way_out_puts_the_words_away(cx: &mut TestAppContext) {
     desk.close(cx).await;
     let note = desk.open(path!("/notes/Intervals.md"), cx).await;
     frames(cx);
-    let foot = foot_of_line(&note, 4, cx).expect("on the page");
-    let line = rows_of(&note, "Compare the two readings.", cx)[0];
+    let hint = cx.debug_bounds("evening-words-away").expect("the hint");
     // On the words themselves, and then on the small line below them.
-    for (rows, stays) in [(1.0, true), (1.75, false)] {
-        let at = point(line.left() + px(20.), foot + line.size.height * rows);
+    for (up, stays) in [(28., true), (0., false)] {
+        let at = hint.center() - point(px(0.), px(up));
         cx.simulate_click(at, Modifiers::default());
         wait(200, cx);
-        assert_eq!(has_room(&note, cx), stays, "{rows}");
+        assert_eq!(has_room(&note, cx), stays, "{up}");
     }
 }
 

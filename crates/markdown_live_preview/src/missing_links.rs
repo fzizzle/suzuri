@@ -103,10 +103,11 @@ impl MissingLinks {
                 note_files::find_note(&file, directory, Some(project), editor.clone(), cx)
             }
             LinkDestination::Wikilink(_) | LinkDestination::Markdown(_) => {
-                // From a note without a place no path leads anywhere, and a click says nothing.
-                if directory.is_none() {
-                    return leads();
-                }
+                let folder = directory
+                    .is_none()
+                    .then(|| note_files::folder_of_new_notes(project, cx))
+                    .flatten();
+                let directory = directory.or(folder.as_deref());
                 note_files::find_file(&file, directory, Some(project), editor.clone(), cx)
             }
         }

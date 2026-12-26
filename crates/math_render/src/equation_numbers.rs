@@ -23,6 +23,66 @@ pub struct NumbersPlace {
     pub baseline_em: f32,
 }
 
+/// The parser only accepts a row number in the last cell, after the formula.
+/// Move the tokens, not the source, so a click still finds the original byte.
+pub(crate) fn order_boxed_tags(source: &str, parser: &mut ratex_parser::Parser<'_>) {
+    use crate::cover_rows::{Token, Tokens, rows_of_whole};
+
+    if !source.contains(r"\boxed") || !source.contains(r"\tag") {
+        return;
+    }
+    let rows = match rows_of_whole(source) {
+        Some((_, rows)) => rows
+            .into_iter()
+            .filter_map(|row| Some(row.first()?.start..row.last()?.end))
+            .collect(),
+        None => vec![0..source.len()],
+    };
+    let mut lexed = None;
+    for row in rows {
+        let mut tokens = Tokens::new(&source[..row.end]);
+        tokens.position = row.start;
+        let mut tag = None;
+        let mut has_box = false;
+        while let Some((at, token)) = tokens.next() {
+            match token {
+                Token::Command("boxed") => {
+                    has_box = true;
+                    if let Some((_, inside)) = tokens.argument()
+                        && !source[inside.clone()].contains(r"\begin")
+                        && let Some(number) = crate::relations::number_of(&source[inside.clone()])
+                    {
+                        tag = Some(inside.start + number.start..inside.start + number.end);
+                    }
+                }
+                Token::Command("tag") if tokens.argument().is_some() => {
+                    tag = Some(at.start..tokens.position)
+                }
+                Token::Begin(_) => break,
+                Token::Open => {
+                    tokens.position = at.start;
+                    if tokens.argument().is_none() {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(tag) = tag else { continue };
+        if !has_box || source[tag.end..row.end].trim().is_empty() {
+            continue;
+        }
+        let list = lexed.get_or_insert_with(|| parser.gullet.lexer.lex_all());
+        let index = |at| list.partition_point(|token| token.loc.start < at);
+        let (start, end, last) = (index(tag.start), index(tag.end), index(row.end));
+        list[start..last].rotate_left(end - start);
+    }
+    if let Some(mut list) = lexed {
+        list.reverse();
+        parser.gullet.push_tokens(list);
+    }
+}
+
 /// Puts the number of a formula behind all of it, and a space between the two.
 pub(crate) fn set_apart(nodes: &mut Vec<Node>) {
     let is_tag = |node: &Node| matches!(node, Node::Tag { .. });
@@ -138,6 +198,37 @@ mod tests {
             r"\begin{aligned} a &= b \\ &= c \end{aligned}",
         ),
     ];
+
+    #[test]
+    fn numbered_results_keep_tags_outside_the_frame() {
+        for (source, after) in [
+            (r"\boxed{a=b\tag{3}}", r"\boxed{a=b}\tag{3}"),
+            (r"\boxed{\tag{3}a=b}", r"\boxed{a=b}\tag{3}"),
+            (
+                r"\begin{align}&\tag{1}\boxed{a=b}\\ &\boxed{c=d}\tag{2}\end{align}",
+                r"\begin{align}&\boxed{a=b}\tag{1}\\ &\boxed{c=d}\tag{2}\end{align}",
+            ),
+            (
+                r"\begin{aligned}\tag{1}&\boxed{a=b}\\ &\boxed{c=d}\tag{2}\end{aligned}",
+                r"\begin{aligned}&\boxed{a=b}\tag{1}\\ &\boxed{c=d}\tag{2}\end{aligned}",
+            ),
+        ] {
+            let (drawing, number) = numbers(source);
+            let (expected, place) = numbers(after);
+            assert_eq!(number, place, "{source}");
+            assert_eq!(drawing.svg, expected.svg, "{source}");
+            let signs = crate::sign_places(source, MathStyle::Display).expect("signs");
+            for sign in ["a", "b"] {
+                assert!(
+                    signs
+                        .iter()
+                        .any(|ink| source.get(ink.source.clone()) == Some(sign)
+                            && ink.right_em < number.left_em),
+                    "{sign} in {source}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_number_is_not_a_part_of_its_formula() {

@@ -29,6 +29,7 @@ use markdown_live_preview::{
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
+use project_panel::ProjectPanel;
 use ui::ActiveTheme as _;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
@@ -223,6 +224,35 @@ struct Drawing {
     /// Nothing is drawn outside of it.
     room: Bounds<Pixels>,
     elements: Vec<(AnyElement, Point<Pixels>)>,
+}
+
+/// Renames the open note or puts it in the trash, as the list of files does it.
+fn change_file(
+    workspace: &mut Workspace,
+    deed: Deed,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let place = workspace
+        .active_item(cx)
+        .and_then(|item| item.project_path(cx));
+    let Some((place, files)) = place.zip(workspace.panel::<ProjectPanel>(cx)) else {
+        return;
+    };
+    let is_new_name = deed == wishes::RENAME;
+    if is_new_name {
+        workspace.open_panel::<ProjectPanel>(window, cx);
+    }
+    files.update(cx, |files, cx| {
+        if !files.choose(&place, cx) {
+            return;
+        }
+        if is_new_name {
+            files.rename(&project_panel::Rename, window, cx);
+        } else {
+            files.ask_to_trash(window, cx);
+        }
+    });
 }
 
 pub fn empty_message(workspace: &Workspace, window: &Window, cx: &App) -> Option<AnyElement> {
@@ -1145,11 +1175,32 @@ impl TheLine {
         let workspace = self.workspace.clone();
         let has_page = self.page.is_some();
         self.end(window, cx);
+        if deed == Deed::Command("markdown::AskMeLater")
+            && let Some(page) = &self.page
+        {
+            // The question measures the last drawing. The first frame puts the row
+            // back where it was before the line opened. Frame callbacks run before drawing.
+            let focus = page.note.focus_handle(cx);
+            window.on_next_frame(move |window, _| {
+                window.on_next_frame(move |window, cx| {
+                    if focus.is_focused(window) {
+                        window.dispatch_action(action, cx);
+                    }
+                });
+            });
+            return;
+        }
         window.defer(cx, move |window, cx| {
             // Without a note the keys may be at the side, where nobody knows the way back.
             if !has_page && let Some(workspace) = workspace.upgrade() {
                 let pane = workspace.read(cx).active_pane().focus_handle(cx);
                 pane.focus(window, cx);
+            }
+            if deed == wishes::RENAME || deed == wishes::DELETE {
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| change_file(workspace, deed, window, cx));
+                }
+                return;
             }
             // Toggle closes only a focused chat. Do not open it or close a neighbouring panel.
             if deed == Deed::Command("agent::Toggle") {

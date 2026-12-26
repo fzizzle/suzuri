@@ -165,6 +165,25 @@ impl Line<'_> {
         (is_short_name || is_question_heading(bold)).then_some(bold)
     }
 
+    /// A question and its answer can both be in the heading.
+    fn answer_in_title(&self) -> Option<usize> {
+        let (_, title) = self.heading()?;
+        if !is_question_heading(title) || !names_solution(title) {
+            return None;
+        }
+        let answer = sentences(self.content)
+            .into_iter()
+            .skip(1)
+            .find(|range| opens_answer(&self.content[range.clone()]))?;
+        let prompt = &self.content[..answer.start];
+        asks(
+            prompt
+                .split_once(['.', ':', '?'])
+                .map_or(prompt, |(_, rest)| rest.trim()),
+        )
+        .then_some(self.start + answer.start)
+    }
+
     /// Where an answer starts in this line, when the line says so.
     fn answer_start(&self) -> Option<usize> {
         if self.is_inside {
@@ -313,7 +332,14 @@ impl AnswerName {
             }
             return Some(Self { naming, path });
         }
-        let first = title.split_whitespace().next()?;
+        let mut words = title.split_whitespace();
+        let first = words.next()?;
+        if words
+            .next()
+            .is_some_and(|word| matches!(word.trim_end_matches(['.', ':']), "step" | "etape"))
+        {
+            return None;
+        }
         let is_bare = first.bytes().all(|byte| byte.is_ascii_digit());
         let naming = if is_bare {
             Naming::BareNumber
@@ -341,6 +367,7 @@ impl AnswerName {
         let has_letter = |rest: &str| rest.starts_with(|first: char| first.is_ascii_alphabetic());
         path.first().is_some_and(|first| first == name)
             || all == name
+            || path.join(" ") == name
             || (path.len() == 1 && name.strip_prefix(&*all).is_some_and(has_letter))
     }
 }
@@ -389,7 +416,7 @@ pub fn find(text: &str) -> Vec<ExamQuestion> {
 
     let numbers: Vec<Option<String>> = found
         .iter()
-        .map(|question| first_number(&question.title))
+        .map(|question| question_number(&question.title))
         .collect();
     let is_numbered = numbers.iter().all(Option::is_some)
         && numbers.iter().collect::<HashSet<_>>().len() == numbers.len();
@@ -581,7 +608,7 @@ impl Note<'_> {
             let end = level.map_or(source.end, |level| self.end_of_work(&source, level));
             found.push(Found {
                 title: line.content.to_string(),
-                title_until: line.end,
+                title_until: line.answer_in_title().unwrap_or(line.end),
                 named_until: if level.is_some() {
                     line.end
                 } else {
@@ -619,25 +646,65 @@ impl Note<'_> {
             .collect();
         let mut section_start = 0;
         let mut section_title = "";
+        let mut section_level = 0;
+        let mut solution_level = None;
         let ends = self
             .headings_in(&(0..self.text.len()))
-            .map(|(line, _, title)| (line.start, title))
-            .chain([(self.text.len(), "")]);
-        for (section_end, next_title) in ends {
+            .map(|(line, level, title)| (line.start, level, title))
+            .chain([(self.text.len(), 0, "")]);
+        for (section_end, next_level, next_title) in ends {
             let section = section_start..section_end;
             let is_free = !taken
                 .iter()
                 .any(|taken| taken.start < section.end && section.start < taken.end);
-            if is_free && !names_solution(section_title) {
-                found.extend(self.named_in_section(&section, section_title));
+            // A heading such as Q2 under Solutions names an answer, even
+            // when the first sentence tells the student to find something.
+            if is_free && solution_level.is_none() {
+                if let Some((line, level, title)) = self.headings_in(&section).next()
+                    && let Some(until) = line.answer_in_title()
+                {
+                    found.push(Found {
+                        title: title.to_string(),
+                        title_until: until,
+                        named_until: line.end,
+                        range: section.clone(),
+                        given: self.given_above(line.start, level),
+                        numbered_level: numbered_level(Some((level, title))),
+                        level,
+                        list_until: None,
+                    });
+                } else if !names_solution(section_title) {
+                    found.extend(self.named_in_section(&section, section_title));
+                }
             }
+            solution_level = solution_level
+                .or_else(|| names_solution(section_title).then_some(section_level))
+                .filter(|level| next_level > *level);
             section_start = section_end;
+            section_level = next_level;
             section_title = next_title;
         }
     }
 
     fn named_in_section(&self, section: &Range<usize>, title: &str) -> Vec<Found> {
         let lines = self.lines_in(section);
+        if let Some((line, level, title)) = self.headings_in(section).next()
+            && title
+                .strip_prefix(['Q', 'q'])
+                .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
+            && asks(self.text_in(&(line.end..self.marked_answer(section).unwrap_or(section.end))))
+        {
+            return vec![Found {
+                title: title.to_string(),
+                title_until: line.end,
+                named_until: line.end,
+                range: line.start..self.end_of_answers(section),
+                given: self.given_above(line.start, level),
+                numbered_level: numbered_level(Some((level, title))),
+                level,
+                list_until: None,
+            }];
+        }
         let mut openings: Vec<&Line> = lines
             .iter()
             .filter(|line| line.bold_question().is_some())
@@ -700,7 +767,13 @@ impl Note<'_> {
             let until = self
                 .marked_answer(&question.range)
                 .unwrap_or(question.range.end);
-            asks(self.text_in(&(question.range.start..until)))
+            let text = self.text_in(&(question.range.start..until));
+            asks(text)
+                || (!is_list
+                    && text
+                        .strip_prefix("**")
+                        .and_then(|bold| bold.split_once("**"))
+                        .is_some_and(|(_, rest)| asks(rest.trim_start())))
         };
         // Beside a list of questions there are lists of steps, which also say "find" and "apply".
         let says_question = |question: &Found| {
@@ -873,7 +946,7 @@ impl Note<'_> {
         let lines = self.lines_in(range);
         let bold: Vec<(&Line, String)> = lines
             .iter()
-            .filter_map(|line| Some((line, first_number(line.bold_question()?)?)))
+            .filter_map(|line| Some((line, question_number(line.bold_question()?)?)))
             .collect();
         let mut lists: Vec<Vec<(&Line, String)>> = vec![bold];
         if lists.iter().flatten().count() < 2 {
@@ -1047,6 +1120,9 @@ impl Note<'_> {
             return unknown;
         }
         if named.is_empty() {
+            if let Some(boxes) = self.answers_in_boxes(names, whole.as_ref(), &answer) {
+                return boxes;
+            }
             let items = (headings.is_empty() && can_count)
                 .then(|| self.answers_in_list(names, whole.as_ref(), &answer));
             return items.flatten().unwrap_or(unknown);
@@ -1090,9 +1166,49 @@ impl Note<'_> {
                 .filter(|(_, _, name)| name.is_of(asked, whole.as_ref()))
                 .filter_map(|(index, _, _)| section(*index))
                 .collect();
-            (!sections.is_empty()).then_some(sections)
+            // A section that expressly answers another question cannot stand in for this one.
+            (is_said || !sections.is_empty()).then_some(sections)
         };
         names.iter().map(told).collect()
+    }
+
+    /// A solution box can name its question even when the boxes come in another order.
+    fn answers_in_boxes(
+        &self,
+        names: &[&str],
+        whole: Option<&AnswerName>,
+        answer: &Range<usize>,
+    ) -> Option<Vec<Told>> {
+        let lines = self.lines_in(answer);
+        let mut told = vec![Vec::new(); names.len()];
+        for (index, line) in lines.iter().enumerate() {
+            if line.depth == 0
+                || !line.content.trim_start().starts_with("[!")
+                || line.answer_start() != Some(line.start)
+            {
+                continue;
+            }
+            let (_, title) = line.content.split_once(']')?;
+            let name = AnswerName::read(title)?;
+            if !name.says_question() {
+                return None;
+            }
+            let end = lines[index + 1..]
+                .iter()
+                .find(|next| {
+                    next.depth < line.depth
+                        || next.depth == line.depth && next.content.trim_start().starts_with("[!")
+                })
+                .map_or(answer.end, |next| next.start);
+            for (asked, parts) in names.iter().zip(&mut told) {
+                if name.is_of(asked, whole) {
+                    parts.extend(self.trimmed(line.start..end));
+                }
+            }
+        }
+        told.iter()
+            .any(|parts| !parts.is_empty())
+            .then(|| told.into_iter().map(Some).collect())
     }
 
     /// The same for an answer without headings, in which a list can have the names of the
@@ -1145,7 +1261,7 @@ impl Note<'_> {
         };
         let solution = self
             .headings_in(&(last.range.start..self.text.len()))
-            .find(|(_, _, title)| names_solution(title));
+            .find(|(line, _, title)| line.start > last.range.start && names_solution(title));
         // "Solution" inside the last question is to that alone, and "Solutions" is not.
         let is_shared = last.list_until.is_some()
             || solution.as_ref().is_some_and(|(_, level, title)| {
@@ -1397,6 +1513,23 @@ fn numbered_level(heading: Option<(usize, &str)>) -> usize {
     heading
         .filter(|(_, title)| part_name(title).is_some())
         .map_or(0, |(level, _)| level)
+}
+
+fn question_number(title: &str) -> Option<String> {
+    let number = first_number(title)?;
+    if let Some(name) = AnswerName::read(title)
+        && let [first, part] = name.path.as_slice()
+        && first == &number
+        && part.starts_with(|letter: char| letter.is_ascii_alphabetic())
+    {
+        let separator = if title.contains(&format!("({part})")) {
+            " "
+        } else {
+            ""
+        };
+        return Some(format!("{number}{separator}{part}"));
+    }
+    Some(number)
 }
 
 fn first_number(title: &str) -> Option<String> {

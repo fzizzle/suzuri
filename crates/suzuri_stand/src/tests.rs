@@ -1222,44 +1222,44 @@ async fn test_a_long_result_is_turned_to_and_nothing_of_it_is_lost(cx: &mut Test
     );
 }
 
+/// One key brings one result: words that lead to another are read first, as a task.
 #[gpui::test]
-async fn test_what_leads_on_to_a_formula_is_turned_with_it(cx: &mut TestAppContext) {
-    let derivation = (1..=5)
+async fn test_a_second_result_of_a_step_is_asked_for_by_itself(cx: &mut TestAppContext) {
+    let derivation = (1..=3)
         .map(|index| {
             format!("Then comes the next line:\n\n$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\n")
         })
         .collect::<String>();
     let note = format!(
         "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\nThe girder:\n\n\
-         $$\na_0 = b\n$$\n\n{derivation}"
+         $$\na_0 = b\n$$\n\n{derivation}### Step 2\n\nThe end:\n\n$$\na = 0\n$$\n"
     );
     let (_desk, cx) = open_long(&note, cx).await;
     open_stand(cx);
-    tap(cx);
-    let mut turns = 0;
-    loop {
-        // The first formula is piece 1, then words and formulas by turns.
-        let pieces = pieces_in_sight(cx);
-        let last = *pieces.last().expect("something of the result");
-        assert_eq!(last % 2, 1, "it ends on a formula: {pieces:?}");
-        if cx.debug_bounds("stand-more").is_none() {
-            break;
-        }
+    for task in 1..=4 {
+        assert!(task == 4 || shown(cx).0 == [task]);
+        assert!(!shown(cx).2, "the words of task {task} come first");
         tap(cx);
-        turns += 1;
-        assert!(turns < 12);
+        assert_eq!(pieces_in_sight(cx), [1], "task {task}");
+        assert!(shown(cx).2);
+        tap(cx);
     }
-    assert!(turns > 0);
+    // The last one, and back through the results.
+    assert!(!shown(cx).2);
+    key("backspace", cx);
+    assert!(shown(cx).2);
+    key("backspace", cx);
+    assert!(!shown(cx).2);
 }
 
 #[gpui::test]
 async fn test_a_drawing_without_room_beside_the_step_takes_the_stand(cx: &mut TestAppContext) {
     let formulas = (1..=9)
-        .map(|index| format!("$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\nso this:\n\n"))
+        .map(|index| format!("$$\na_{index} = \\frac{{b}}{{c}}\n$$\n\n"))
         .collect::<String>();
     let note = format!(
         "# Girder\n\n## Question\n\nFind the reaction.\n\n### Step 1\n\n![A girder](girder.svg)\n\n\
-         {formulas}"
+         {formulas}and that is all of it.\n"
     );
     let (desk, cx) = Desk::new(cx).await;
     // Pictures are read from the disk, the note from the project.
@@ -1775,4 +1775,28 @@ async fn the_stand_says_when_the_next_click_will_close_it(cx: &mut TestAppContex
     click_words("stand-on", cx);
     click_words("stand-finish", cx);
     assert!(!is_open(cx));
+}
+
+#[gpui::test]
+async fn the_sheet_still_says_how_to_lift_it_after_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    resize(1280., 900., cx);
+    let note = desk.read("Rod.md", cx).await;
+    choose_text(&note, r"\sigma = \frac{F}{S}", cx);
+    key("f7 down", cx);
+    let edge = covered(&note, cx);
+    assert!(edge.is_some() && cx.debug_bounds("sheet-lift").is_some());
+    open_stand(cx);
+    assert!(is_open(cx));
+    click_words("stand-close", cx);
+    assert_eq!(covered(&note, cx), edge);
+    let lift = cx
+        .debug_bounds("sheet-lift")
+        .expect("the sheet still lies here");
+    assert!(
+        lift.bottom() <= px(900.) && lift.top() >= px(0.),
+        "{lift:?}"
+    );
+    click_words("sheet-lift", cx);
+    assert!(covered(&note, cx).is_none());
 }
