@@ -620,17 +620,11 @@ fn strip_at(
             top_row,
             y + ROWS_TO_NEXT,
         ));
-        // A jump from the line can leave the bottom of a drawing
-        // above the chosen heading. It belongs to the previous part.
+        // A drawing or a formula that has gone in part belongs to what
+        // has been read, whoever moved the page: a jump, a name at the
+        // edge or the wheel.
         if let Some(context) = context
             && let Some(row) = after_cut_block(&snapshot, top_row)
-            && editor
-                .selections
-                .newest_anchor()
-                .head()
-                .to_point(buffer)
-                .row
-                == clipped(question.scope_end, buffer).to_point(buffer).row
         {
             let height = f64::from(context.text_bounds.size.height / context.line_height);
             near.max(after_short_tail(

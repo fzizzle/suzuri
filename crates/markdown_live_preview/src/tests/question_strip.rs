@@ -2034,46 +2034,56 @@ async fn a_heading_just_below_the_tail_of_a_figure_names_the_new_part(cx: &mut T
     let work = "Working steadily.\n".repeat(48);
     let figure = super::writing_pages::drawing(250);
     cx.set_state(&format!("## Problem statement\n\n1. Find the rate.\n2. Find the time.\n\n## 1. Rate\n\n{work}\n{figure}## 2. Time\n\n{work}ˇEnd."));
-    cx.dispatch_action(crate::reading::ToggleReadingMode);
-    for _ in 0..3 {
-        draw_frame(&mut cx);
-    }
-    // The line puts the cursor at the heading and scrolls it to the
-    // place where the reader chose it, near the top of the window.
-    let at = line_height(&mut cx) * 4.6;
-    let heading = cx.update_editor(|editor, window, cx| {
-        let offset = editor.text(cx).find("## 2. Time").expect("heading");
-        let map = editor.display_snapshot(cx);
-        let heading = map
-            .buffer_snapshot()
-            .anchor_after(MultiBufferOffset(offset));
-        editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |all| {
-            all.select_anchor_ranges([heading..heading])
+    // The line puts the cursor at the heading and scrolls it to the place where the reader chose
+    // it, near the top of the window. The wheel leaves the cursor where it is.
+    for (is_read, is_jump, rows) in [
+        (true, true, 4.6),
+        (true, false, 4.6),
+        (true, false, 8.),
+        (false, false, 8.),
+    ] {
+        if cx.editor(|editor, _, _| crate::reading::is_reading(editor)) != is_read {
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+        }
+        for _ in 0..3 {
+            draw_frame(&mut cx);
+        }
+        let at = line_height(&mut cx) * rows;
+        let heading = cx.update_editor(|editor, window, cx| {
+            let offset = editor.text(cx).find("## 2. Time").expect("heading");
+            let map = editor.display_snapshot(cx);
+            let heading = map
+                .buffer_snapshot()
+                .anchor_after(MultiBufferOffset(offset));
+            let cursor = if is_jump {
+                heading
+            } else {
+                map.buffer_snapshot().anchor_after(MultiBufferOffset(0))
+            };
+            editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |all| {
+                all.select_anchor_ranges([cursor..cursor])
+            });
+            heading
         });
-        editor.scroll_text_to_window_y(heading, at, cx);
-        heading
-    });
-    for _ in 0..8 {
-        cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(heading, at, cx));
-        draw_frame(&mut cx);
+        for _ in 0..8 {
+            cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(heading, at, cx));
+            draw_frame(&mut cx);
+        }
+        let (text, drawn_at) = cx.update_editor(|editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let position = editor
+                .window_y_of_text(heading, &map, window, cx)
+                .expect("position")
+                .start;
+            let addon = editor.addon::<LivePreviewAddon>().expect("note");
+            (addon.question_strip.drawn.clone(), position)
+        });
+        assert!((drawn_at - at).abs() < gpui::px(2.), "{drawn_at:?} {at:?}");
+        assert!(cx.cx.debug_bounds(STRIP).is_some());
+        assert_eq!(
+            text.as_deref(),
+            Some("2. Find the time."),
+            "{is_read} {is_jump} {rows}"
+        );
     }
-    let (text, drawn_at) = cx.update_editor(|editor, window, cx| {
-        let map = editor.display_snapshot(cx);
-        let position = editor
-            .window_y_of_text(heading, &map, window, cx)
-            .expect("position")
-            .start;
-        (
-            editor
-                .addon::<LivePreviewAddon>()
-                .expect("note")
-                .question_strip
-                .drawn
-                .clone(),
-            position,
-        )
-    });
-    assert!((drawn_at - at).abs() < gpui::px(2.), "{drawn_at:?} {at:?}");
-    assert!(cx.cx.debug_bounds(STRIP).is_some());
-    assert_eq!(text.as_deref(), Some("2. Find the time."));
 }
