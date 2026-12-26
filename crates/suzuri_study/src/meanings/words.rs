@@ -21,6 +21,18 @@ pub(super) struct Paragraph {
     places: Vec<(usize, usize)>,
     /// The formulas between the dollars, in their order.
     pub formulas: Vec<Range<usize>>,
+    /// Where the formulas right above it begin, or where it does itself.
+    begins: usize,
+    /// It goes on with a "where" under these formulas.
+    is_led: bool,
+}
+
+/// Formulas on lines of their own, for as long as what comes next may speak of them.
+struct Above {
+    begins: usize,
+    is_led: bool,
+    /// Nothing has come after them yet.
+    is_last: bool,
 }
 
 /// A clause of the note that says what a sign is.
@@ -29,8 +41,14 @@ pub(super) struct Said {
     pub key: String,
     /// The clause, including the sign.
     pub range: Range<usize>,
+    /// From where on it surely counts: a "where" speaks of the formulas above it.
+    pub from: usize,
+    /// From where on it may count.
+    pub may_count_from: usize,
     /// The words that name the sign.
     pub words: String,
+    /// What it is set to, if that is told.
+    pub value: String,
 }
 
 /// The paragraphs of a note, and what it is divided into.
@@ -45,10 +63,22 @@ pub(super) fn split(text: &str, formulas: &[Formula]) -> Vec<Paragraph> {
         .filter(|formula| formula.display)
         .map(|formula| formula.range.start.saturating_sub(2)..formula.range.end + 2)
         .collect::<Vec<_>>();
-    let mut close = |open: &mut Vec<Range<usize>>| {
-        if !open.is_empty() {
-            paragraphs.push(Paragraph::new(text, formulas, &std::mem::take(open)));
+    let mut above: Option<Above> = None;
+    let mut is_item = false;
+    let mut close = |open: &mut Vec<Range<usize>>, above: &mut Option<Above>, is_item: bool| {
+        if open.is_empty() {
+            return;
         }
+        let paragraph = Paragraph::new(text, formulas, &std::mem::take(open), above.as_ref());
+        let lead = paragraph.flat.trim_end_matches([':', ',', ' ']);
+        let is_lead = leads_back(lead) && !lead.contains(' ');
+        // A list goes on with what is under the formula, and so does what follows "where:".
+        above.take_if(|_| !is_item && !is_lead);
+        if let Some(above) = above {
+            above.is_led |= is_lead;
+            above.is_last = false;
+        }
+        paragraphs.push(paragraph);
     };
     for line in parts::lines(text) {
         let Line::Text {
@@ -59,12 +89,13 @@ pub(super) fn split(text: &str, formulas: &[Formula]) -> Vec<Paragraph> {
             is_hidden,
         } = line
         else {
-            close(&mut open);
+            close(&mut open, &mut above, is_item);
             continue;
         };
-        let is_drawn = displays
-            .iter()
-            .any(|display| display.start < at + line.len() && at < display.end);
+        // They are in the order of the note.
+        let next = displays.partition_point(|display| display.end <= at);
+        let drawn = displays.get(next);
+        let drawn = drawn.filter(|display| display.start < at + line.len());
         let hashes = heading_hashes(written);
         if let Some(hashes) = hashes {
             is_mistaken = is_about_mistakes(written[hashes..].trim());
@@ -73,25 +104,39 @@ pub(super) fn split(text: &str, formulas: &[Formula]) -> Vec<Paragraph> {
         let ends_paragraph = written.is_empty()
             || hashes.is_some()
             || is_hidden
-            || is_drawn
+            || drawn.is_some()
             || is_mistaken
             || is_warned
             || written.starts_with('|')
             || written.starts_with("[^")
             || callout_title(written).is_some();
         if ends_paragraph {
-            close(&mut open);
+            close(&mut open, &mut above, is_item);
+            if let Some(drawn) = drawn {
+                if !above.as_ref().is_some_and(|above| above.is_last) {
+                    above = Some(Above {
+                        begins: drawn.start,
+                        is_led: false,
+                        is_last: true,
+                    });
+                }
+            } else if !written.is_empty() {
+                above = None;
+            }
             continue;
         }
         let words = without_list_mark(written);
         // An item of a list says something by itself.
         if words.len() != written.len() {
-            close(&mut open);
+            close(&mut open, &mut above, is_item);
+            is_item = true;
+        } else if open.is_empty() {
+            is_item = false;
         }
         let first = at + line.len() - words.len();
         open.push(first..at + line.len());
     }
-    close(&mut open);
+    close(&mut open, &mut above, is_item);
     paragraphs
 }
 
@@ -144,11 +189,18 @@ fn without_list_mark(line: &str) -> &str {
 }
 
 impl Paragraph {
-    fn new(text: &str, formulas: &[Formula], lines: &[Range<usize>]) -> Self {
+    fn new(
+        text: &str,
+        formulas: &[Formula],
+        lines: &[Range<usize>],
+        above: Option<&Above>,
+    ) -> Self {
         let mut paragraph = Self {
             flat: String::new(),
             places: Vec::new(),
             formulas: Vec::new(),
+            begins: above.map_or(lines[0].start, |above| above.begins),
+            is_led: above.is_some_and(|above| above.is_led),
         };
         let mut next = formulas.partition_point(|formula| formula.range.end < lines[0].start);
         let mut from = 0;
@@ -233,6 +285,26 @@ impl Paragraph {
         quote
     }
 
+    /// What a clause says, both of them in the flat text.
+    fn tells(&self, key: String, clause: Range<usize>, words: String) -> Said {
+        let sentences = self.sentences();
+        let sentence = sentences.iter().rfind(|it| it.start <= clause.start);
+        let start = sentence.map_or(0, |sentence| sentence.start);
+        let is_led = self.is_led || start == 0 && leads_back(&self.flat);
+        Said {
+            key,
+            range: self.in_note(clause),
+            from: if is_led {
+                self.begins
+            } else {
+                self.in_note(start..self.flat.len()).start
+            },
+            may_count_from: self.begins,
+            words,
+            value: String::new(),
+        }
+    }
+
     /// The sentences, without the blanks between them.
     fn sentences(&self) -> Vec<Range<usize>> {
         const SHORTENED: &[&str] = &[
@@ -284,11 +356,7 @@ impl Paragraph {
                 let start = end - FORMULA.len_utf8() - 1 - name.len();
                 let index = self.flat[..start].matches(FORMULA).count();
                 if let Some(key) = only_sign(&text[self.formulas[index].clone()]) {
-                    said.push(Said {
-                        key,
-                        range: self.in_note(start..end),
-                        words: name.to_string(),
-                    });
+                    said.push(self.tells(key, start..end, name.to_string()));
                 }
                 continue;
             }
@@ -300,11 +368,7 @@ impl Paragraph {
                     let index = self.flat[..start].matches(FORMULA).count();
                     if let Some(key) = only_sign(&text[self.formulas[index].clone()]) {
                         let end = start + FORMULA.len_utf8() + 1 + words.len();
-                        said.push(Said {
-                            key,
-                            range: self.in_note(start..end),
-                            words: words.to_string(),
-                        });
+                        said.push(self.tells(key, start..end, words.to_string()));
                     }
                 }
                 continue;
@@ -354,11 +418,7 @@ impl Paragraph {
                 };
                 let end = start + clause.len();
                 let words = self.quote(text, start + FORMULA.len_utf8()..end);
-                said.push(Said {
-                    key,
-                    range: self.in_note(start..end),
-                    words: words.trim().to_string(),
-                });
+                said.push(self.tells(key, start..end, words.trim().to_string()));
             }
         }
         said
@@ -389,15 +449,34 @@ impl Paragraph {
                     let unit = values::unit(given.value, after);
                     let end = unit.map_or(end, |unit| end + unit.end);
                     let unit = &flat[at + formula.len()..end];
+                    let words = format!("is ${}${unit}", one_line(given.value));
+                    let range = sentence.start + at..sentence.start + end;
+                    let value = given.value.to_string();
                     found.push(Said {
-                        key: given.key,
-                        range: self.in_note(sentence.start + at..sentence.start + end),
-                        words: format!("is ${}${unit}", one_line(given.value)),
+                        value,
+                        ..self.tells(given.key, range, words)
                     });
                 }
             }
         }
         found
+    }
+
+    /// The formulas that are one sign, and that are not one of several with only a comma between
+    /// them.
+    pub fn signs_alone(&self, text: &str) -> Vec<Range<usize>> {
+        let between = self.flat.split(FORMULA).collect::<Vec<_>>();
+        let is_listed =
+            |gap: usize| 0 < gap && gap < self.formulas.len() && values::goes_on(between[gap]);
+        let formulas = self.formulas.iter().enumerate();
+        formulas
+            .filter(|(index, formula)| {
+                !is_listed(*index)
+                    && !is_listed(index + 1)
+                    && only_sign(&text[(*formula).clone()]).is_some()
+            })
+            .map(|(_, formula)| formula.clone())
+            .collect()
     }
 
     /// Every place that might say what a sign is, however it is worded.
@@ -406,19 +485,42 @@ impl Paragraph {
         for (index, (at, sign)) in self.flat.match_indices(FORMULA).enumerate() {
             let after = at + sign.len();
             let Some(length) = hint_length(&self.flat[after..]) else {
+                if is_number_to_find(&self.flat[after..])
+                    && let Some(key) = only_sign(&text[self.formulas[index].clone()])
+                {
+                    hinted.push(self.tells(key, at..after, TO_FIND.to_string()));
+                }
                 continue;
             };
             let Some(key) = only_sign(&text[self.formulas[index].clone()]) else {
                 continue;
             };
-            hinted.push(Said {
+            hinted.push(self.tells(
                 key,
-                range: self.in_note(at..after + length),
-                words: self.quote(text, after..after + length),
-            });
+                at..after + length,
+                self.quote(text, after..after + length),
+            ));
         }
         hinted
     }
+}
+
+/// The values that the formulas on lines of their own give.
+pub(super) fn drawn_values(text: &str, formulas: &[Formula]) -> Vec<Said> {
+    let formulas = formulas.iter().filter(|formula| formula.display);
+    formulas
+        .flat_map(|formula| {
+            let given = values::drawn(&text[formula.range.clone()]).into_iter();
+            given.map(|(at, given)| Said {
+                key: given.key,
+                range: formula.range.start + at..formula.range.end,
+                from: formula.range.start,
+                may_count_from: formula.range.start,
+                words: format!("is ${}$", one_line(given.value)),
+                value: given.value.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// Only a direct request ending in a labelled sign, as in "Find the speed $v$."
@@ -530,6 +632,47 @@ fn only_sign(formula: &str) -> Option<String> {
     let key = signs::key(formula);
     let signs = signs::signs(formula, &[]);
     signs.iter().any(|sign| sign.key == key).then_some(key)
+}
+
+/// What a sign is of which the note only says that it is a number to be found.
+pub(super) const TO_FIND: &str = "is a constant";
+
+/// Whether the words after a sign call it one of several numbers that are still to be found: "and
+/// `$b$` are constants of integration".
+fn is_number_to_find(after: &str) -> bool {
+    const SURE: &[&str] = &[
+        "constants of ",
+        "constants to ",
+        "two constants",
+        "three constants",
+        "unknown constants",
+        "coefficients",
+        "unknowns",
+        "integers",
+        "constantes d",
+        "deux constantes",
+        "inconnues",
+        "entiers",
+    ];
+    // Over the others of the list.
+    let mut after = after;
+    while let Some((between, rest)) = after.split_once(FORMULA) {
+        if !super::values::goes_on(between) {
+            break;
+        }
+        after = rest;
+    }
+    let after = after.trim_start_matches([',', ' ']);
+    let verb = ["are the ", "are ", "sont les ", "sont des ", "sont "];
+    let rest = verb.iter().find_map(|verb| after.strip_prefix(verb));
+    rest.is_some_and(|rest| SURE.iter().any(|word| rest.starts_with(word)))
+}
+
+/// Whether a paragraph speaks of the formulas right above it.
+fn leads_back(paragraph: &str) -> bool {
+    const LEADS: &[&str] = &["where", "with", "here", "où", "avec", "ici"];
+    let word = paragraph.split([' ', ',', ':']).next().unwrap_or("");
+    LEADS.contains(&word.to_lowercase().as_str())
 }
 
 /// How long the words after a sign are that may give it a meaning.
@@ -791,4 +934,111 @@ fn is_statement(sentence: &str) -> bool {
         .any(|word| DOUBT.contains(&word))
         && !sentence.contains("n't")
         && !sentence.contains("n’t")
+}
+
+/// Whether the words name something that nobody adds or multiplies, as a basis.
+pub(super) fn is_collection(words: &str) -> bool {
+    const COLLECTIONS: &[&str] = &["basis", "frame", "set", "base", "repère", "ensemble"];
+    words.starts_with("is $\\{")
+        || head(words)
+            .iter()
+            .any(|word| COLLECTIONS.contains(&&**word))
+}
+
+/// The words that name a quantity, without those that tell of what it is.
+fn head(words: &str) -> Vec<String> {
+    const ENDS: &[&str] = &[
+        "of", "in", "on", "at", "per", "from", "to", "for", "along", "between", "that", "which",
+        "du", "de", "des", "d", "dans", "sur", "par", "au", "à", "le", "la", "les", "with", "used",
+        "acting",
+    ];
+    let words = meaning(words);
+    let words = words.split([',', '(', ';', '$']).next().unwrap_or("");
+    let words = words.split(|c: char| !c.is_alphanumeric() && c != '-');
+    let words = words.filter(|word| !word.is_empty());
+    words
+        .take_while(|word| !ENDS.contains(word))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Words for the same quantity.
+const ALIKE: &[&[&str]] = &[
+    &["length", "span", "longueur", "portée"],
+    &["height", "depth", "hauteur", "profondeur"],
+    &["width", "breadth", "largeur"],
+    &["radius", "rayon"],
+    &["diameter", "diamètre"],
+    &["thickness", "épaisseur"],
+    &["area", "section", "cross-section", "aire", "surface"],
+    &["volume"],
+    &["speed", "velocity", "vitesse"],
+    &["acceleration", "accélération"],
+    &["mass", "masse"],
+    &["density"],
+    &["displacement", "deflection", "sag", "déplacement", "flèche"],
+    &["force", "effort", "load", "pull", "thrust", "charge"],
+    &["force", "effort", "weight", "poids"],
+    &["force", "effort", "tension"],
+    &["force", "effort", "reaction", "réaction"],
+    &["force", "effort", "friction", "frottement"],
+    &["moment", "torque", "couple"],
+    &["pressure", "pression"],
+    &["temperature", "température"],
+    &["stress", "contrainte"],
+    &["strain", "déformation"],
+    &["stiffness", "raideur", "rigidity", "rigidité"],
+    &["conductivity", "conductivité"],
+    &["energy", "énergie"],
+    &["power", "puissance"],
+    &["time", "temps"],
+    &["angle"],
+];
+
+fn is_alike(one: &str, other: &str) -> bool {
+    one == other
+        || ALIKE
+            .iter()
+            .any(|words| words.contains(&one) && words.contains(&other))
+}
+
+/// Whether two ways to name a sign can be about the same quantity: "mass on the spring" and "is the
+/// mass of the cart".
+pub(super) fn is_about_same(one: &str, other: &str) -> bool {
+    // These say little without the words behind them.
+    const VAGUE: &[&str] = &[
+        "coefficient",
+        "number",
+        "nombre",
+        "module",
+        "factor",
+        "rate",
+    ];
+    if is_same(one, other) {
+        return true;
+    }
+    let (one, other) = (head(one), head(other));
+    let (few, many) = if one.len() < other.len() {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    let is_vague = matches!(few.as_slice(), [only] if VAGUE.contains(&only.as_str()));
+    !few.is_empty()
+        && !is_vague
+        && few
+            .iter()
+            .all(|word| many.iter().any(|other| is_alike(word, other)))
+}
+
+/// Whether one says the same as the other, or the same and more.
+pub(super) fn is_same(one: &str, other: &str) -> bool {
+    let (one, other) = (meaning(one), meaning(other));
+    one.starts_with(&other) || other.starts_with(&one)
+}
+
+/// Whether the words name a quantity that is known here.
+pub(super) fn names_quantity(words: &str) -> bool {
+    let is_known = |word: &String| ALIKE.iter().any(|words| words.contains(&word.as_str()));
+    words == TO_FIND || head(words).iter().any(is_known)
 }

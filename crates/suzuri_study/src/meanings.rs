@@ -12,14 +12,17 @@ use crate::{
     parts::Parts,
     read::{Formula, Name},
 };
-use words::{FORMULA, Paragraph, Said, meaning, split};
+use words::{
+    FORMULA, Paragraph, Said, TO_FIND, is_about_same, is_collection, is_same, meaning,
+    names_quantity, split,
+};
 
 /// All that a note says about its signs.
 #[derive(Debug, Default)]
 pub struct Meanings {
-    /// The signs of the list, by their keys. `None` for one that the list has
-    /// with two meanings.
-    named: HashMap<String, Option<usize>>,
+    /// The signs of the list, by their keys, each with all it means there and the line that says
+    /// so.
+    named: HashMap<String, Vec<(usize, String)>>,
     paragraphs: Vec<Paragraph>,
     said: Vec<Said>,
     /// Where a sign may get another meaning in words that are not plain enough
@@ -27,6 +30,10 @@ pub struct Meanings {
     hinted: Vec<Said>,
     /// Where a sign gets its value.
     values: Vec<Said>,
+    /// The same in formulas on lines of their own.
+    drawn: Vec<Said>,
+    /// Formulas in the text that are one sign, and that are in no list of several.
+    alone: Vec<Range<usize>>,
     pub parts: Parts,
 }
 
@@ -45,23 +52,39 @@ pub enum Meaning {
     Unsaid,
 }
 
+/// What the sentences say of a sign for one place.
+enum Nearest<'a> {
+    Said(&'a Said),
+    /// They only say it for another part of the note.
+    Elsewhere(Range<usize>),
+    /// More than one thing can be meant.
+    Unsure,
+    Unsaid,
+}
+
 impl Meanings {
     pub fn new(text: &str, names: &[Name], formulas: &[Formula]) -> Self {
-        let mut named: HashMap<String, Option<usize>> = HashMap::new();
+        let mut meanings = Self::without_values(text, names, formulas);
+        let paragraphs = meanings.paragraphs.iter();
+        meanings.values = paragraphs
+            .flat_map(|paragraph| paragraph.values(text))
+            .collect();
+        meanings.drawn = words::drawn_values(text, formulas);
+        meanings
+    }
+
+    /// What tells a name, for those who do not ask for more.
+    pub fn without_values(text: &str, names: &[Name], formulas: &[Formula]) -> Self {
+        let mut named: HashMap<String, Vec<(usize, String)>> = HashMap::new();
         for (entry, name) in names.iter().enumerate() {
             // What the agent said and was kept is among them, and is not the note's.
             if name.written.starts_with('@') || name.means.is_empty() || name.is_agents {
                 continue;
             }
-            named
-                .entry(signs::key(&name.written))
-                .and_modify(|known| {
-                    let means = known.map(|known| &names[known].means);
-                    if means != Some(&name.means) {
-                        *known = None;
-                    }
-                })
-                .or_insert(Some(entry));
+            let known = named.entry(signs::key(&name.written)).or_default();
+            if !known.iter().any(|(_, means)| *means == name.means) {
+                known.push((entry, name.means.clone()));
+            }
         }
         let paragraphs = split(text, formulas);
         let of_all = |read: fn(&Paragraph, &str) -> Vec<Said>| {
@@ -74,9 +97,13 @@ impl Meanings {
             named,
             said: of_all(Paragraph::said),
             hinted: of_all(Paragraph::hinted),
-            values: of_all(Paragraph::values),
+            alone: paragraphs
+                .iter()
+                .flat_map(|paragraph| paragraph.signs_alone(text))
+                .collect(),
             paragraphs,
             parts: Parts::new(text),
+            ..Self::default()
         }
     }
 
@@ -87,6 +114,11 @@ impl Meanings {
             .chain(self.said.iter().map(|said| &said.key))
     }
 
+    /// Whether the list has the sign with more than one meaning.
+    pub fn has_several_names(&self, key: &str) -> bool {
+        self.named.get(key).is_some_and(|named| named.len() > 1)
+    }
+
     /// Whether a sentence that ends behind `from` tells what the sign is.
     pub fn is_said_below(&self, key: &str, from: usize) -> bool {
         let mut said = self.said.iter();
@@ -95,40 +127,116 @@ impl Meanings {
 
     /// What the sign with this key means at a place. Nothing behind `end` counts, and no line of
     /// the list that is not `visible`.
+    ///
+    /// Of several meanings it is the one that was said last before the place, in the parts around
+    /// it. Where another one may have come between, nothing is told.
     pub fn at(&self, key: &str, at: usize, end: usize, visible: impl Fn(usize) -> bool) -> Meaning {
-        let of_sign = self
-            .said
+        let listed = self.named.get(key).into_iter().flatten();
+        let listed = listed
+            .filter(|(entry, _)| visible(*entry))
+            .collect::<Vec<_>>();
+        let (meaning, words) = match (self.nearest(key, at, end), listed.as_slice()) {
+            (Nearest::Said(said), listed) => {
+                let has_two = !all_same(&self.said_of(key, end));
+                let is_it = |means: &str| {
+                    is_same(means, &said.words) || !has_two && is_about_same(means, &said.words)
+                };
+                let mut fitting = listed.iter().filter(|(_, means)| is_it(means));
+                match (fitting.next(), fitting.next()) {
+                    (Some((entry, means)), None) => (Meaning::Listed(*entry), means),
+                    _ => (said.quoted(), &said.words),
+                }
+            }
+            (Nearest::Elsewhere(place), []) => return Meaning::Elsewhere(place),
+            (Nearest::Elsewhere(_) | Nearest::Unsaid, [(entry, means)])
+                if !self.means_other(key, means, at, end) =>
+            {
+                (Meaning::Listed(*entry), means)
+            }
+            _ => return Meaning::Unsaid,
+        };
+        if is_collection(words) && !self.stands_alone(at) {
+            return Meaning::Unsaid;
+        }
+        meaning
+    }
+
+    fn said_of(&self, key: &str, end: usize) -> Vec<&Said> {
+        let said = self.said.iter();
+        said.filter(|said| said.key == key && said.range.end <= end)
+            .collect()
+    }
+
+    /// What the sentences of the note say of the sign for a place.
+    fn nearest(&self, key: &str, at: usize, end: usize) -> Nearest<'_> {
+        let is_here = |said: &Said| self.parts.is_about(said.range.start, at);
+        let said = self.said_of(key, end);
+        let here = said.iter().copied().filter(|said| is_here(said));
+        let here = here.collect::<Vec<_>>();
+        let Some(first) = here.first() else {
+            return match said.first() {
+                None => Nearest::Unsaid,
+                Some(first) if all_same(&said) => Nearest::Elsewhere(first.range.clone()),
+                Some(_) => Nearest::Unsure,
+            };
+        };
+        let hints = self
+            .hinted
             .iter()
-            .filter(|said| said.key == key && said.range.end <= end);
-        let (here, elsewhere): (Vec<_>, Vec<_>) =
-            of_sign.partition(|said| self.parts.is_about(said.range.start, at));
-        let agree = |said: &[&Said]| {
-            // "Find the speed $v$" and "$v$ is the speed" agree.
-            fn name(said: &Said) -> &str {
-                said.words.strip_prefix("is the ").unwrap_or(&said.words)
+            .filter(|hint| hint.key == key && hint.range.end <= end && is_here(hint));
+        let in_exercise = said
+            .iter()
+            .copied()
+            .filter(|said| self.parts.is_same_exercise(said.range.start, at));
+        let mut others = in_exercise.chain(hints);
+        let before = here.iter().filter(|said| said.from <= at);
+        match before.max_by_key(|said| (said.from, said.range.start)) {
+            Some(last) => {
+                // One that is told in the same breath is as good.
+                let is_doubted = others.any(|other| {
+                    (other.range.start > last.range.start && other.may_count_from <= at
+                        || other.may_count_from == last.may_count_from)
+                        && !is_same(&other.words, &last.words)
+                });
+                if is_doubted {
+                    Nearest::Unsure
+                } else {
+                    Nearest::Said(last)
+                }
             }
-            said.windows(2)
-                .all(|two| name(two[0]).eq_ignore_ascii_case(name(two[1])))
-        };
-        let has_two_meanings = {
-            let all = here.iter().chain(&elsewhere).copied().collect::<Vec<_>>();
-            !agree(&all)
-        };
-        // The list knows one meaning, but the note may have more than one.
-        let named = self.named.get(key);
-        if !has_two_meanings
-            && let Some(&Some(entry)) = named
-            && visible(entry)
-        {
-            return Meaning::Listed(entry);
+            // It is told only further down.
+            None if others.all(|other| is_same(&other.words, &first.words)) => Nearest::Said(first),
+            None => Nearest::Unsure,
         }
-        match (named, here.first()) {
-            (_, Some(said)) if agree(&here) && !self.is_contested(said, at, end) => said.quoted(),
-            (None, None) if !elsewhere.is_empty() && agree(&elsewhere) => {
-                Meaning::Elsewhere(elsewhere[0].range.clone())
-            }
-            _ => Meaning::Unsaid,
-        }
+    }
+
+    /// Whether the note has used the sign for something else than the list before a place.
+    fn means_other(&self, key: &str, means: &str, at: usize, end: usize) -> bool {
+        let comes_before = |other: &&Said| {
+            other.key == key
+                && other.range.end <= end
+                && other.may_count_from <= at
+                && self.parts.is_same_exercise(other.range.start, at)
+        };
+        let mut said = self.said.iter().filter(comes_before);
+        let mut hints = self.hinted.iter().filter(comes_before);
+        said.any(|said| !is_about_same(means, &said.words))
+            || hints.any(|hint| {
+                self.parts.is_about(hint.range.start, at)
+                    && names_quantity(&hint.words)
+                    && (hint.words == TO_FIND || names_quantity(means))
+                    && !is_about_same(means, &hint.words)
+            })
+    }
+
+    /// Whether the formula at a place is one sign by itself, and not one of a list of numbers, or
+    /// is told there what it is.
+    fn stands_alone(&self, at: usize) -> bool {
+        let tells = |said: &Said| said.range.contains(&at);
+        self.alone
+            .iter()
+            .any(|formula| (formula.start..=formula.end).contains(&at))
+            || self.said.iter().chain(&self.values).any(tells)
     }
 
     /// The value that a sentence for this place gives the sign, if it is only one. Of another part
@@ -144,11 +252,13 @@ impl Meanings {
         {
             return None;
         }
-        let of_sign = self
-            .values
-            .iter()
-            .filter(|value| value.key == key && value.range.end <= end)
-            .filter(|value| self.parts.is_same_exercise(value.range.start, at))
+        let is_of_sign = |value: &&Said| {
+            value.key == key
+                && value.range.end <= end
+                && self.parts.is_same_exercise(value.range.start, at)
+        };
+        let of_sign = self.values.iter().filter(is_of_sign);
+        let of_sign = of_sign
             .map(|value| (self.parts.nearness(value.range.start, at), value))
             .collect::<Vec<_>>();
         let nearest = of_sign.iter().map(|(nearness, _)| *nearness).max()?;
@@ -160,27 +270,20 @@ impl Meanings {
         if !near.all(|value| value.words == first.words) {
             return None;
         }
+        // It may have been set again since.
+        let mut later = self.values.iter().chain(&self.drawn).filter(is_of_sign);
+        let is_set_again = later.any(|value| {
+            value.range.start > first.range.start
+                && value.may_count_from <= at
+                && !values::is_same(&value.value, &first.value)
+        });
+        if is_set_again || is_collection(&first.words) && !self.stands_alone(at) {
+            return None;
+        }
         Some(match nearest {
             Some(_) => first.quoted(),
             None => Meaning::Elsewhere(first.range.clone()),
         })
-    }
-
-    /// Whether the note seems to use the sign for something else as well, where it
-    /// speaks of `at`.
-    fn is_contested(&self, said: &Said, at: usize, end: usize) -> bool {
-        let meaning = meaning(&said.words);
-        self.hinted
-            .iter()
-            .filter(|hint| {
-                hint.key == said.key
-                    && hint.range.end <= end
-                    && self.parts.is_about(hint.range.start, at)
-            })
-            .any(|hint| {
-                let other = self::meaning(&hint.words);
-                !meaning.starts_with(&other) && !other.starts_with(&meaning)
-            })
     }
 
     /// Where the note has these words, if it has them once.
@@ -220,6 +323,11 @@ impl Meanings {
         let only = found.next()?;
         found.next().is_none().then_some(only)
     }
+}
+
+fn all_same(said: &[&Said]) -> bool {
+    said.windows(2)
+        .all(|two| is_same(&two[0].words, &two[1].words))
 }
 
 /// Whether two answers say the same, however each leads to it.

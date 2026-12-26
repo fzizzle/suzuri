@@ -1,9 +1,6 @@
 //! A note with the signs of its formulas, and what can be answered when somebody asks what one is.
 
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-};
+use std::{collections::HashSet, ops::Range};
 
 use suzuri_study::{
     KeptReason, RowAt, Study,
@@ -308,17 +305,12 @@ impl Reading {
                     || self.meanings.parts.is_about(there, at)
             }
         };
-        // What is said counts for a whole part.
-        let mut by_part = HashMap::new();
         self.rows
             .iter()
             .flat_map(|row| &row.signs)
             .filter(|other| other.key == sign.key)
             .map(|other| other.range.start)
-            .filter(|&there| {
-                let part = self.meanings.parts.path(there).last().copied();
-                *by_part.entry(part).or_insert_with(|| means_same(there))
-            })
+            .filter(|&there| means_same(there))
             .collect()
     }
 
@@ -430,9 +422,11 @@ impl Reading {
             .collect()
     }
 
-    /// Only definitions of signs visible on the page belong in the question.
+    /// Only definitions of signs visible on the page belong in the question, and only those that
+    /// hold at the place that is asked about.
     pub fn names_list(
         &self,
+        at: usize,
         covered: &[Range<usize>],
         visible: impl Fn(&Range<usize>) -> bool,
     ) -> String {
@@ -452,22 +446,29 @@ impl Reading {
                 .filter_map(|longer| longer.strip_prefix(key))
                 .any(|index| index.starts_with(['_', '^']))
         };
-        let sheet = covered
-            .iter()
-            .map(|range| range.start)
-            .min()
-            .map(|from| suzuri_study::SheetWords::new(&self.text, from));
-        let names = self.study.names.iter();
+        let from = covered.iter().map(|range| range.start).min();
+        let sheet = from.map(|from| suzuri_study::SheetWords::new(&self.text, from));
+        let end = from.unwrap_or(self.text.len());
+        let holds = |entry: usize, key: &str| match self.meanings.at(key, at, end, |_| true) {
+            Meaning::Listed(meant) => {
+                let means = |entry: usize| &self.study.names[entry].means;
+                means(meant) == means(entry)
+            }
+            // The list itself says that there are several.
+            _ => self.meanings.has_several_names(key),
+        };
+        let names = self.study.names.iter().enumerate();
         names
-            .filter(|name| !sheet.as_ref().is_some_and(|sheet| sheet.hides(&name.means)))
-            .filter(|name| {
+            .filter(|(_, name)| !sheet.as_ref().is_some_and(|sheet| sheet.hides(&name.means)))
+            .filter(|(entry, name)| {
                 let key = signs::key(&name.written);
                 !name.written.starts_with('@')
                     && !name.means.is_empty()
                     && !name.is_agents
                     && (keys.contains(&key) || (!hidden.contains(&key) && is_begun_by(&key)))
+                    && holds(*entry, &key)
             })
-            .map(|name| format!("${}$: {}", name.written, name.means))
+            .map(|(_, name)| format!("${}$: {}", name.written, name.means))
             .collect::<Vec<_>>()
             .join("\n")
     }

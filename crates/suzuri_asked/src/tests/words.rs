@@ -370,7 +370,7 @@ fn a_letter_that_is_not_explained_is_not_guessed() {
         "$P$ is the load in case A. $P$",
         "> [!warning] Mistake\n> $P$ is the load.\n\n$P$",
         "## Common mistakes\n\n$P$ is the load. $P$",
-        "$P$ is the load.\n\n$P$ is the power.",
+        "$P$ is the load. $P$ is the power. $P$",
         "`$P$ is the load`, $P$",
         "%% $P$ is the load. %%\n\nand $P$",
         "- $P$: the load",

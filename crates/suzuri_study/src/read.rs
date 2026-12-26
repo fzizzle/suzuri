@@ -20,7 +20,10 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::parts::Parts;
+use crate::{
+    meanings::{Meaning, Meanings, signs},
+    parts::Parts,
+};
 
 pub use kept::{KeptReason, kept_on, one_line, rows_with, shortened, which_of};
 use tex::{Shapes, TexRow};
@@ -427,7 +430,7 @@ fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
         }
     }
 
-    let formulas = found
+    let mut formulas = found
         .iter()
         .zip(&written)
         .enumerate()
@@ -450,25 +453,28 @@ fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
                     )
                 })
                 .collect::<Vec<_>>();
-            let mut entries = rows
-                .iter()
-                .flat_map(|row| &row.marks)
-                .filter_map(|mark| mark.entry)
-                .collect::<Vec<_>>();
-            entries.sort_unstable();
-            entries.dedup();
             let (source, skipped) = without_quote_marks(note, place.start..place.end);
             Formula {
                 range: place.start..place.end,
                 display: place.display,
                 source,
+                names: names_in(&rows),
                 rows,
-                names: entries,
                 lead: note::lead(note, &found, formula),
                 skipped,
             }
         })
         .collect::<Vec<_>>();
+
+    if !shapes.is_empty() {
+        let meanings = Meanings::without_values(note, &names, &formulas);
+        for formula in &mut formulas {
+            for row in &mut formula.rows {
+                keep_what_is_meant(row, &names[..listed], &meanings, note.len());
+            }
+            formula.names = names_in(&formula.rows);
+        }
+    }
 
     let steps = read_steps(note, &found, &formulas, &row_entries, &places);
     let leans = if uses.is_empty() {
@@ -483,6 +489,43 @@ fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
         leans,
         kept,
     }
+}
+
+/// The lines of the list that have a piece in these rows.
+fn names_in(rows: &[Row]) -> Vec<usize> {
+    let marks = rows.iter().flat_map(|row| &row.marks);
+    let mut entries = marks.filter_map(|mark| mark.entry).collect::<Vec<_>>();
+    entries.sort_unstable();
+    entries.dedup();
+    entries
+}
+
+/// The list knows a sign by its letters, and the note can use these for something else. What is
+/// marked in the file's copy of the row stays.
+fn keep_what_is_meant(row: &mut Row, listed: &[Name], meanings: &Meanings, end: usize) {
+    let mut places = Vec::new();
+    let mut kept: Vec<Mark> = Vec::new();
+    for mut mark in std::mem::take(&mut row.marks) {
+        let name = mark.entry.and_then(|entry| listed.get(entry));
+        let name = name.filter(|name| mark.found && !name.means.is_empty());
+        let meaning = name.map(|name| {
+            let key = signs::key(&name.written);
+            meanings.at(&key, mark.range.start, end, |_| true)
+        });
+        // The marks come from the outer to the inner ones.
+        mark.inside = mark.inside.and_then(|around| places[around]);
+        match meaning {
+            None => {}
+            Some(Meaning::Listed(entry)) => mark.entry = Some(entry),
+            Some(_) => {
+                places.push(mark.inside);
+                continue;
+            }
+        }
+        places.push(Some(kept.len()));
+        kept.push(mark);
+    }
+    row.marks = kept;
 }
 
 /// `q  load per metre  fig: load`: fields parted by two spaces or a tab.
