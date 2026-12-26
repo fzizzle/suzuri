@@ -1840,3 +1840,38 @@ async fn the_answer_leaves_with_its_line(cx: &mut TestAppContext) {
         }
     }
 }
+
+const BELT: &str = indoc! {r"
+    # Sand on a belt
+
+    Here $\dot n_a$ is the count of grains in a second. $U$ is the speed of the belt.
+
+    $$
+    S_x = \dot n_a\,U - \dot n_a\,W
+    $$
+"};
+
+const BELT_LIST: &str = r#"{"study": 1, "list": ["@off  what leaves", "@on  what comes"],
+    "rows": [{"row": "S_x = @off{\\dot n_a\\,U} @on{- \\dot n_a\\,W}"}]}"#;
+
+fn asked_tex(desk: &mut Desk) -> Option<String> {
+    let asked = desk.asked();
+    desk.cx.read(|cx| {
+        let sign = asked.read(cx).question.as_ref()?.asked.as_ref()?;
+        Some(sign.tex.clone())
+    })
+}
+
+/// The same as with the letter of a derivative.
+#[gpui::test]
+async fn a_click_in_a_named_piece_takes_the_sign_and_then_the_piece(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, BELT, BELT_LIST).await;
+    let speed = desk.sign("U").center();
+    desk.click_sign(speed);
+    assert_eq!(desk.answer(), answered("U", "is the speed of the belt"));
+    desk.click(speed);
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some(r"\dot n_a\,U"));
+    assert_eq!(desk.answer(), answered(r"\dot n_a\,U", "what leaves"));
+    desk.click(speed);
+    assert_eq!(asked_tex(&mut desk).as_deref(), Some("U"));
+}

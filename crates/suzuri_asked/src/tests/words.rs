@@ -188,7 +188,7 @@ fn a_derivative_says_what_it_is_in_any_note() {
     assert_eq!(reading.answer(&whole, at), Reply::General(general.into()));
     let (letter, at) = sign(&reading, "M", "$$");
     assert_eq!(reading.answer(&letter, at), Reply::Silent);
-    assert_eq!(reading.derivative_around(&letter), Some(whole));
+    assert_eq!(reading.whole_around(&letter), Some(whole));
 }
 
 #[test]
@@ -706,4 +706,43 @@ fn the_quantity_named_in_an_instruction_can_answer_for_a_function() {
         let reading = Reading::new(format!("{instruction}\n\n$$v(t) = a t$$"), None);
         assert_eq!(says(&reading, "v(t)", "$$"), None, "{instruction}");
     }
+}
+
+const BELT: &str = indoc! {r"
+    # Sand on a belt
+
+    Here $\dot n_a$ is the count of grains in a second. $U$ is the speed of the belt.
+
+    $$
+    S_x = \dot n_a\,U - \dot n_a\,W
+    $$
+"};
+
+const BELT_NAMES: &str = r#"{"study": 1, "list": ["@off  what leaves", "@on  what comes"],
+    "rows": [{"row": "S_x = @off{\\dot n_a\\,U} @on{- \\dot n_a\\,W}"}]}"#;
+
+#[test]
+fn the_signs_inside_a_named_piece_can_be_asked_too() {
+    let reading = Reading::new(BELT.into(), Some(BELT_NAMES));
+    let row = reading.rows.last().expect("the balance");
+    let texts = row.signs.iter().map(|sign| sign.tex.as_str());
+    assert_eq!(
+        texts.collect::<Vec<_>>(),
+        [
+            "S_x",
+            r"\dot n_a",
+            r"\dot n_a\,U",
+            "U",
+            r"- \dot n_a\,W",
+            r"\dot n_a",
+            "W"
+        ]
+    );
+    let said = |index: usize| match reading.answer(&row.signs[index], row.range.start) {
+        Reply::Says(answer) => answer.words,
+        reply => panic!("{reply:?}"),
+    };
+    assert_eq!(said(2), "what leaves");
+    assert_eq!(said(3), "is the speed of the belt");
+    assert_eq!(said(5), "is the count of grains in a second");
 }

@@ -1986,10 +1986,10 @@ impl NoteAsked {
             in_window(&note, cx, |note, window, cx| {
                 let picture = cut.fit(picture);
                 if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
-                    // Once more on a letter of a derivative means the whole of that.
+                    // Once more on a letter of a derivative or of a named piece means the whole.
                     let is_again = asked.is_some_and(|asked| asked.range == sign.range);
                     let sign = if is_again {
-                        let Some(whole) = reading.derivative_around(&sign) else {
+                        let Some(whole) = reading.whole_around(&sign) else {
                             return;
                         };
                         whole
