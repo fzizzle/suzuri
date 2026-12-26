@@ -20,15 +20,22 @@ pub(crate) struct Differed {
     pub due_at: i64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ExamUnderWay {
     pub started_at: i64,
     pub seconds: i64,
+    /// Which one it is, counted from nothing, where its line cannot be found again.
     pub question: i64,
+    pub asked: Option<LineMark>,
     /// How many of the answers have been on the page, or one more where questions came between
     /// them. Nothing while the questions are asked.
     pub answers: i64,
 }
+
+/// When it began, its length, the question and the answers, as the columns are.
+type Course = (i64, i64, i64, i64);
+/// The line that names the question. Nothing is there from before it was kept.
+type Asked = (Option<String>, Option<String>, Option<String>, Option<u32>);
 
 pub(crate) struct ExamsDb(ThreadSafeConnection);
 
@@ -56,6 +63,12 @@ impl Domain for ExamsDb {
         sql!(
             ALTER TABLE suzuri_exam_under_way ADD COLUMN answers INTEGER NOT NULL DEFAULT 0;
         ),
+        sql!(
+            ALTER TABLE suzuri_exam_under_way ADD COLUMN line TEXT;
+            ALTER TABLE suzuri_exam_under_way ADD COLUMN previous_line TEXT;
+            ALTER TABLE suzuri_exam_under_way ADD COLUMN heading TEXT;
+            ALTER TABLE suzuri_exam_under_way ADD COLUMN row INTEGER;
+        ),
     ];
 }
 
@@ -71,13 +84,39 @@ impl ExamsDb {
     pub(crate) fn under_way(&self, abs_path: String) -> Result<Option<ExamUnderWay>> {
         let row = self.under_way_row(abs_path)?;
         Ok(
-            row.map(|(started_at, seconds, question, answers)| ExamUnderWay {
-                started_at,
-                seconds,
-                question,
-                answers,
+            row.map(|((started_at, seconds, question, answers), asked)| {
+                let (line, before, heading, row) = asked;
+                let asked = line.zip(before).zip(heading.zip(row)).map(
+                    |((line, before), (heading, row))| LineMark {
+                        line,
+                        before,
+                        heading,
+                        row,
+                    },
+                );
+                ExamUnderWay {
+                    started_at,
+                    seconds,
+                    question,
+                    asked,
+                    answers,
+                }
             }),
         )
+    }
+
+    pub(crate) async fn save_under_way(&self, abs_path: String, exam: ExamUnderWay) -> Result<()> {
+        let course = (exam.started_at, exam.seconds, exam.question, exam.answers);
+        let asked = match exam.asked {
+            Some(asked) => (
+                Some(asked.line),
+                Some(asked.before),
+                Some(asked.heading),
+                Some(asked.row),
+            ),
+            None => (None, None, None, None),
+        };
+        self.write_under_way(abs_path, course, asked).await
     }
 
     pub(crate) fn differed(&self, abs_path: String) -> Result<Vec<Differed>> {
@@ -149,25 +188,19 @@ impl ExamsDb {
     }
 
     query! {
-        fn under_way_row(abs_path: String) -> Result<Option<(i64, i64, i64, i64)>> {
-            SELECT started_at, seconds, question, answers
+        fn under_way_row(abs_path: String) -> Result<Option<(Course, Asked)>> {
+            SELECT started_at, seconds, question, answers, line, previous_line, heading, row
             FROM suzuri_exam_under_way
             WHERE abs_path = ?
         }
     }
 
     query! {
-        pub(crate) async fn save_under_way(
-            abs_path: String,
-            started_at: i64,
-            seconds: i64,
-            question: i64,
-            answers: i64
-        ) -> Result<()> {
+        async fn write_under_way(abs_path: String, course: Course, asked: Asked) -> Result<()> {
             INSERT OR REPLACE INTO suzuri_exam_under_way(
-                abs_path, started_at, seconds, question, answers
+                abs_path, started_at, seconds, question, answers, line, previous_line, heading, row
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         }
     }
 

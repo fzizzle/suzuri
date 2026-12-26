@@ -163,6 +163,7 @@ struct Reached {
     stage: Stage,
     compared: BTreeSet<usize>,
     differed: BTreeSet<usize>,
+    is_held_back: bool,
 }
 
 /// Space, from when it goes down until it comes up.
@@ -490,7 +491,7 @@ fn take_up(
         line: None,
         compared: reached.compared,
         differed: reached.differed,
-        is_held_back: false,
+        is_held_back: reached.is_held_back,
         paper_moves: false,
         press: None,
         typed_at: None,
@@ -817,17 +818,21 @@ fn keep_under_way(editor: &Editor, cx: &App) {
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
-    let started_at = seconds(exam.timing.started_at);
-    let length = exam.timing.length.as_secs() as i64;
-    let question = exam.current as i64;
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let row = exam.question().map(|it| row_named_at(it, &snapshot));
     let answers = match exam.stage {
         Stage::Running | Stage::Over => 0,
         Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
     };
+    let under_way = ExamUnderWay {
+        started_at: seconds(exam.timing.started_at),
+        seconds: exam.timing.length.as_secs() as i64,
+        question: exam.current as i64,
+        asked: row.and_then(|row| LineMark::at(&snapshot.text(), row)),
+        answers,
+    };
     db::write_and_log(cx, move || async move {
-        database
-            .save_under_way(path, started_at, length, question, answers)
-            .await
+        database.save_under_way(path, under_way).await
     });
 }
 
@@ -924,29 +929,37 @@ fn resume(
         return false;
     }
     read(editor, window, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    // The number of a question changes with the note.
+    let index_of = |asked: &LineMark| {
+        let row = asked.find(&text)?;
+        let mut questions = questions.iter();
+        questions.position(|question| row_named_at(question, &snapshot) == row)
+    };
+    let number = under_way.question.max(0) as usize;
+    let found = under_way.asked.as_ref().map(index_of);
     let mut reached = Reached {
-        current: under_way.question.max(0) as usize,
+        current: found.flatten().unwrap_or(number).min(questions.len() - 1),
         ..Reached::default()
     };
     if shows_answers {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let answers = (under_way.answers as usize + reached.current).saturating_sub(number);
         reached.stage = Stage::Answers;
-        reached.compared = (0..under_way.answers as usize)
+        reached.compared = (0..answers.min(questions.len()))
             .filter(|index| {
                 questions
                     .get(*index)
                     .is_some_and(|it| !it.answer.is_empty())
             })
             .collect();
+        // Where another question stands now, nobody has asked for its answer yet.
+        let is_new = found == Some(None) || !reached.compared.contains(&reached.current);
+        reached.is_held_back = is_new;
         // What was marked in this exam. What is kept from another is about answers to come.
         reached.differed = kept
             .iter()
             .filter(|differed| differed.due_at > under_way.started_at)
-            .filter_map(|differed| {
-                let row = differed.asked.find(&text)?;
-                let mut questions = questions.iter();
-                questions.position(|question| row_named_at(question, &snapshot) == row)
-            })
+            .filter_map(|differed| index_of(&differed.asked))
             .filter(|index| reached.compared.contains(index))
             .collect();
     }

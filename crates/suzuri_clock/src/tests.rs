@@ -2050,29 +2050,47 @@ async fn test_what_differed_is_kept_until_it_is_compared_again(cx: &mut TestAppC
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: after a restart another question is asked when the note has changed"]
 async fn test_a_restart_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let project = desk
+        .workspace
+        .read_with(cx, |workspace, _| workspace.project().clone());
+    let file_system = project.read_with(cx, |project, _| project.fs().clone());
+    let written = async |text: &str, cx: &mut VisualTestContext| {
+        let path = Path::new(path!("/notes/note.md")).to_path_buf();
+        let written = file_system.atomic_write(path, text.to_string()).await;
+        written.expect("the note is written");
+        draw(cx);
+    };
+    let new = "## Question 9\n\nName the units.\n\n### Answer\n\nThey are namely new.\n\n";
+    let with_new = HEADINGS.replace("## Question 2", &format!("{new}## Question 2"));
+
     let note = desk.read("note.md", cx).await;
     begin(cx);
     tap("space", cx);
     assert!(page(&note, cx).contains("Compute"));
     desk.close(note, cx);
-    let new = "## Question 9\n\nName the units.\n\n### Answer\n\nThey are namely new.\n\n";
-    let with_new = HEADINGS.replace("## Question 2", &format!("{new}## Question 2"));
-    let project = desk
-        .workspace
-        .read_with(cx, |workspace, _| workspace.project().clone());
-    let file_system = project.read_with(cx, |project, _| project.fs().clone());
-    file_system
-        .atomic_write(Path::new(path!("/notes/note.md")).to_path_buf(), with_new)
-        .await
-        .expect("the note is written");
-    draw(cx);
+    written(&with_new, cx).await;
     let note = desk.open("note.md", cx).await;
     assert!(takes_exam(&note, cx));
     let shown = page(&note, cx);
     assert!(shown.contains("Compute"), "{shown}");
+
+    // Among the answers it is the same, and what stands there instead keeps its answer.
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    assert!(page(&note, cx).contains("namely new"));
+    desk.close(note, cx);
+    written(HEADINGS, cx).await;
+    let note = desk.open("note.md", cx).await;
+    let shown = page(&note, cx);
+    assert!(
+        takes_exam(&note, cx) && !shown.contains("namely"),
+        "{shown}"
+    );
+    tap("space", cx);
+    assert!(page(&note, cx).contains("namely"));
 }
 
 #[gpui::test]
