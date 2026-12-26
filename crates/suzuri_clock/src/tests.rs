@@ -361,6 +361,13 @@ impl Desk {
                 .insert_file(path, text.as_bytes().to_vec())
                 .await;
         }
+        Self::window(file_system, cx).await
+    }
+
+    async fn window(
+        file_system: Arc<dyn fs::Fs>,
+        cx: &mut TestAppContext,
+    ) -> (Self, &mut VisualTestContext) {
         let project = Project::test(file_system, [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             let formulas = LanguageConfig {
@@ -1647,4 +1654,137 @@ async fn test_a_list_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
         takes_exam(&note, cx) && others(&shown).len() <= 1,
         "{shown}"
     );
+}
+
+#[gpui::test]
+async fn test_exam_space_waits_for_its_own_release(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    tap("space", cx);
+    key_down("left", cx);
+    key_down("space", cx);
+    key_up("left", cx);
+    wait(HOLD, cx);
+    assert!(!page(&note, cx).contains("namely"));
+    assert!(is_drawn(WORDS, cx));
+    key_up("space", cx);
+    assert!(!page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_exam_when_a_marked_answer_disappears(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    tap("space", cx);
+    tap("space", cx);
+    tap("tab", cx);
+    assert!(is_drawn(PAPER, cx));
+    note.update(cx, |note, cx| {
+        let buffer = note.buffer().read(cx).as_singleton().expect("one note");
+        buffer.update(cx, |buffer, cx| {
+            buffer.set_text("Gone.", cx);
+            buffer.did_reload(buffer.version(), buffer.line_ending(), None, cx);
+        });
+    });
+    draw(cx);
+    assert!(takes_exam(&note, cx));
+    assert!(!is_drawn(PAPER, cx));
+    tap("tab", cx);
+    tap("space", cx);
+    tap("space", cx);
+    assert!(takes_exam(&note, cx));
+}
+
+#[gpui::test]
+async fn test_exam_with_an_edit_in_another_view(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    let change = |text: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one note");
+            buffer.update(cx, |buffer, cx| buffer.set_text(text, cx));
+        });
+        draw(cx);
+    };
+    change("It is namely large.", cx);
+    assert!(!page(&note, cx).contains("namely"));
+    assert!(takes_exam(&note, cx));
+    change(HEADINGS, cx);
+    let another =
+        "## Question 3\n\nWhat are the units?\n\n### Answer\n\nThey are namely metres.\n\n";
+    change(
+        &HEADINGS.replace("## Question 2", &format!("{another}## Question 2")),
+        cx,
+    );
+    assert!(page(&note, cx).contains("Compute"));
+    assert!(!page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_exam_in_another_window_outlives_the_previous_answers(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    assert!(page(&first, cx).contains("namely"));
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    set_clock(MINUTE, other);
+    let note = second.read("note.md", other).await;
+    begin(other);
+    tap("space", other);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx));
+    assert!(takes_exam(&note, other));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(takes_exam(&note, other));
+    assert!(page(&note, other).contains("Compute"));
+    assert!(!page(&note, other).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_exam_in_an_older_window_cannot_replace_the_newer_place(cx: &mut TestAppContext) {
+    separate_exams(MINUTE, cx).await;
+}
+
+#[gpui::test]
+async fn test_exams_started_in_the_same_second_are_still_separate(cx: &mut TestAppContext) {
+    separate_exams(0, cx).await;
+}
+
+async fn separate_exams(delay: u64, cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    let note = second.read("note.md", other).await;
+    begin(cx);
+    set_clock(delay, other);
+    begin(other);
+    tap("space", other);
+    tap("down", cx);
+    tap("up", cx);
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(takes_exam(&note, other));
+    assert!(page(&note, other).contains("Compute"));
+    assert!(!page(&note, other).contains("namely"));
 }

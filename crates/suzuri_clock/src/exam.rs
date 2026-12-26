@@ -13,6 +13,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use db::uuid::Uuid;
 use editor::{
     Addon, Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
     display_map::DisplayRow,
@@ -24,8 +25,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
-    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
-    lay_sheet_again, line_cut_at,
+    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, lay_sheet_again,
+    line_cut_at,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -165,6 +166,7 @@ enum Press {
 }
 
 struct Exam {
+    id: Option<Uuid>,
     questions: Vec<ExamQuestion>,
     /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
@@ -202,7 +204,7 @@ impl Exam {
     }
 
     fn has_answer_on_page(&self) -> bool {
-        self.shows_answer() && !self.is_held_back
+        self.shows_answer() && !self.is_held_back && !self.is_lost
     }
 
     /// What this question asks of its own, when what is given above that was on the page for the
@@ -438,12 +440,16 @@ pub(crate) fn begin(
     editor: &mut Editor,
     questions: Vec<ExamQuestion>,
     timing: Timing,
-    current: usize,
+    resuming: Option<ExamUnderWay>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
+    let (id, current) = match resuming {
+        Some(saved) => (saved.id, saved.question.max(0) as usize),
+        None => (Some(Uuid::now_v7()), 0),
+    };
     let current = current.min(questions.len().saturating_sub(1));
     let awake = cx.prevent_idle_sleep("A practice exam is under way");
     let awake = cx.spawn(async move |_, _| {
@@ -456,6 +462,7 @@ pub(crate) fn begin(
     };
     exams.said = None;
     exams.exam = Some(Exam {
+        id,
         questions,
         asked,
         is_lost: false,
@@ -479,7 +486,11 @@ pub(crate) fn begin(
             exam._clock = Some(clock);
         }
     }
-    keep_under_way(editor, cx);
+    if resuming.is_none()
+        && let Some(id) = id
+    {
+        save_start(editor, id, timing, cx);
+    }
     show(editor, true, window, cx);
 }
 
@@ -680,7 +691,9 @@ fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Con
 }
 
 fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(exam) = exam_mut(editor) else { return };
+    let Some(exam) = exam_mut(editor).filter(|exam| !exam.is_lost) else {
+        return;
+    };
     let next = if is_forward {
         (exam.current + 1).min(exam.questions.len().saturating_sub(1))
     } else {
@@ -695,7 +708,9 @@ fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Con
 }
 
 fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(exam) = exam_mut(editor) else { return };
+    let Some(exam) = exam_mut(editor).filter(|exam| !exam.is_lost) else {
+        return;
+    };
     let is_last = exam.current + 1 >= exam.questions.len();
     let has_answer = exam.question().is_some_and(|it| !it.answer.is_empty());
     if exam.is_held_back && has_answer {
@@ -722,7 +737,8 @@ fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     exam.stage = Stage::Answers;
     exam._clock = None;
     exam._awake = None;
-    forget_under_way(editor, cx);
+    let id = exam.id;
+    forget_under_way(editor, id, cx);
     // What differed the last time has been asked again now.
     keep_differed(editor, cx);
     go_to(editor, 0, window, cx);
@@ -756,7 +772,10 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     else {
         return;
     };
-    forget_under_way(editor, cx);
+    // Showing the answers already ended this exam. Another window may have begun a new one.
+    if !exam.shows_answer() {
+        forget_under_way(editor, exam.id, cx);
+    }
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);
@@ -767,6 +786,19 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 
 // --- What is kept ---
 
+/// Only a new exam can replace the one kept for this note.
+fn save_start(editor: &Editor, id: Uuid, timing: Timing, cx: &App) {
+    let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
+        return;
+    };
+    let started_at = seconds(timing.started_at);
+    let length = timing.length.as_secs() as i64;
+    db::write_and_log(cx, move || async move {
+        database.save_under_way(path, id, started_at, length).await
+    });
+}
+
+/// Another window may have started a later exam on the same note.
 fn keep_under_way(editor: &Editor, cx: &App) {
     let Some(exam) = exam(editor).filter(|exam| !exam.shows_answer()) else {
         return;
@@ -774,19 +806,16 @@ fn keep_under_way(editor: &Editor, cx: &App) {
     let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
         return;
     };
-    let started_at = seconds(exam.timing.started_at);
-    let length = exam.timing.length.as_secs() as i64;
+    let id = exam.id;
     let question = exam.current as i64;
     db::write_and_log(cx, move || async move {
-        database
-            .save_under_way(path, started_at, length, question)
-            .await
+        database.keep_place(question, path, id).await
     });
 }
 
-fn forget_under_way(editor: &Editor, cx: &App) {
+fn forget_under_way(editor: &Editor, id: Option<Uuid>, cx: &App) {
     if let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) {
-        db::write_and_log(cx, move || async move { database.end(path).await });
+        db::write_and_log(cx, move || async move { database.end(path, id).await });
     }
 }
 
@@ -859,12 +888,11 @@ fn resume(
     let is_of_today = seconds(now(cx)) < next_day(under_way.started_at);
     let questions = questions::find(&editor.text(cx));
     if questions.is_empty() || (timing.left(cx).is_zero() && !is_of_today) {
-        forget_under_way(editor, cx);
+        forget_under_way(editor, under_way.id, cx);
         return false;
     }
     read(editor, window, cx);
-    let current = under_way.question.max(0) as usize;
-    begin(editor, questions, timing, current, window, cx);
+    begin(editor, questions, timing, Some(under_way), window, cx);
     true
 }
 
@@ -973,12 +1001,12 @@ pub(crate) fn register(
         }),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| match event {
             editor::EditorEvent::Reparsed(_) => {
-                find_again(editor, window, cx);
+                find_again(editor, false, window, cx);
                 look_up(editor, window, cx);
             }
             // Before a frame is drawn, and not only once the text is parsed.
-            editor::EditorEvent::BufferEdited if is_text_from_elsewhere(editor, cx) => {
-                find_again(editor, window, cx);
+            editor::EditorEvent::BufferEdited => {
+                find_again(editor, true, window, cx);
             }
             _ => {}
         }),
@@ -1050,8 +1078,8 @@ pub(crate) fn register(
                 }
             });
             let weak_editor = weak_editor.clone();
-            window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble {
+            window.on_key_event(move |event: &KeyUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && event.keystroke.key == "space" {
                     weak_editor
                         .update(cx, |editor, cx| release(editor, window, cx))
                         .log_err();
@@ -1175,18 +1203,17 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     }
 }
 
-/// The note can change on disk while it is read.
-fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// The note can change on disk or in another view while it is read.
+fn find_again(editor: &mut Editor, edited: bool, window: &mut Window, cx: &mut Context<Editor>) {
     if exam(editor).is_none() {
         return;
     }
     let text = editor.text(cx);
     let questions = questions::find(&text);
-    // Not by the event: the text can be parsed before it is said to be edited.
-    let is_from_elsewhere = is_text_from_elsewhere(editor, cx);
-    let is_lost = is_from_elsewhere
-        && (questions.is_empty()
-            || exam(editor).is_some_and(|exam| shows_several(&exam.asked, &text, &questions)));
+    // This view cannot edit the note. An unsaved change in another view needs the same
+    // cover as a change on disk.
+    let is_lost = questions.is_empty()
+        || exam(editor).is_some_and(|exam| shows_several(&exam.asked, &text, &questions));
     // What came from elsewhere takes no cover away: all of it is kept off the page. What was
     // asked is remembered, to find it in the text that comes next.
     if is_lost {
@@ -1198,24 +1225,15 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
         }
         return;
     }
-    if questions.is_empty() {
-        end(editor, window, cx);
-        return;
-    }
     let asks = words_asked(&text, &questions);
     let Some(exam) = exam_mut(editor) else { return };
     // Text that was garbled for a while and is back as it was has to be put on the page again.
     let was_lost = std::mem::take(&mut exam.is_lost);
-    if exam.questions == questions && exam.asked == asks && !is_from_elsewhere && !was_lost {
+    if exam.questions == questions && exam.asked == asks && !edited && !was_lost {
         return;
     }
-    if is_from_elsewhere {
-        let asked = std::mem::take(&mut exam.asked);
-        exam.follow_text(&asked, &questions, &asks);
-    } else {
-        exam.current = exam.current.min(questions.len() - 1);
-        exam.differed.retain(|index| *index < questions.len());
-    }
+    let asked = std::mem::take(&mut exam.asked);
+    exam.follow_text(&asked, &questions, &asks);
     exam.asked = asks;
     exam.questions = questions;
     keep_under_way(editor, cx);

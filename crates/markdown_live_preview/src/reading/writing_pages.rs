@@ -127,8 +127,13 @@ fn turn_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -
     }
     let map = editor.display_snapshot(cx);
     let Some(next) = rows.iter().find(|row| is_unseen(row)) else {
-        // All of it has been seen.
-        let end = map.max_point().to_point(&map);
+        // A widget at the end has no line below it for the cursor. Moving to its source
+        // would scroll a tall table back to its first row.
+        let last = map.max_point();
+        if map.is_block_line(last.row()) {
+            return true;
+        }
+        let end = last.to_point(&map);
         editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
             selections.select_ranges([end..end]);
         });
