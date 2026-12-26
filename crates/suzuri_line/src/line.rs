@@ -1152,8 +1152,14 @@ impl TheLine {
             self.input
                 .update(cx, |input, cx| input.set_text(word, window, cx));
         } else if wishes::is_seen(deed) {
-            // Shown now, and kept by the next Enter.
+            // Keep the preview until Enter or Escape. A new command
+            // replaces the old one instead of becoming a new note name.
             self.grant(window, cx);
+            if matches!(deed, Deed::Letters(_) | Deed::Width(_)) {
+                self.input.update(cx, |input, cx| {
+                    input.select_all(&editor::actions::SelectAll, window, cx)
+                });
+            }
             self.tick_soon(window, cx);
             cx.notify();
         } else if deed == Deed::Uncover {
