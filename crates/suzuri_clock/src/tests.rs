@@ -2948,3 +2948,191 @@ async fn an_exam_whose_time_ran_out_is_over_after_every_restart(cx: &mut TestApp
         set_clock(10 * MINUTE, cx);
     }
 }
+
+/// One result or data table per problem. Count each exercise at most once.
+#[test]
+fn tables_on_engineering_sheets() {
+    enum Table {
+        GivenBefore,
+        GivenAfter,
+        Filled,
+    }
+    use Table::*;
+    let problems = [
+        (
+            "tie rods",
+            "Two tie rods carry the loads shown.",
+            "Calculate the stress in each rod.",
+            &[
+                "| Rod | Load (kN) | Area (mm²) |",
+                "| AB | 32 | 160 |",
+                "| BC | 18 | 120 |",
+            ][..],
+            GivenBefore,
+        ),
+        (
+            "beam reactions",
+            "A simply supported beam carries a central load of 18 kN.",
+            "Calculate the reactions at A and B.",
+            &["| Support | Reaction (kN) |", "| A | 9 |", "| B | 9 |"],
+            Filled,
+        ),
+        (
+            "treillis",
+            "Les barres sont articulées aux nœuds.",
+            "Calculer les efforts dans les barres et compléter le tableau.",
+            &["| Barre | Effort (kN) |", "| AB | 14 |", "| BC | −8 |"],
+            Filled,
+        ),
+        (
+            "tensile test",
+            "A round coupon is tested in tension.",
+            "Determine the Young's modulus from the table.",
+            &[
+                "| Strain | Stress (MPa) |",
+                "| 0.0005 | 100 |",
+                "| 0.001 | 200 |",
+            ],
+            GivenAfter,
+        ),
+        (
+            "torsion",
+            "The shaft transmits 450 Nm at constant speed.",
+            "Find the shear stress at the outer surface.",
+            &[
+                "| Section | Shear stress (MPa) |",
+                "| A | 57.3 |",
+                "| B | 28.6 |",
+            ],
+            Filled,
+        ),
+        (
+            "traction",
+            "La section initiale est de 80 mm².",
+            "Calculer la contrainte normale $\\sigma$ pour chaque essai.",
+            &["| Essai | $\\sigma$ [MPa] |", "| 1 | 125 |", "| 2 | 250 |"],
+            Filled,
+        ),
+        (
+            "insulation",
+            "A wall consists of two layers in series.",
+            "Determine the thermal resistance of each layer.",
+            &[
+                "| Layer | Thickness (mm) | Conductivity (W/mK) |",
+                "| Brick | 180 | 0.72 |",
+                "| Wool | 60 | 0.04 |",
+            ],
+            GivenAfter,
+        ),
+        (
+            "compressor",
+            "Air passes through a two-stage compressor.",
+            "Calculate the outlet temperature of each stage.",
+            &[
+                "| Stage | Outlet temperature (K) |",
+                "| Low pressure | 395 |",
+                "| High pressure | 448 |",
+            ],
+            Filled,
+        ),
+        (
+            "cycle",
+            "Un gaz parfait décrit un cycle fermé.",
+            "Calculer la pression à chaque état.",
+            &["| État | Pression (bar) |", "| A | 1.2 |", "| B | 4.8 |"],
+            Filled,
+        ),
+        (
+            "steam",
+            "The turbine operates at steady state.",
+            "Find the specific work of the turbine.",
+            &[
+                "| Station | Enthalpy (kJ/kg) |",
+                "| Inlet | 3210 |",
+                "| Outlet | 2680 |",
+            ],
+            GivenBefore,
+        ),
+        (
+            "pump",
+            "The pump supplies two branches in parallel.",
+            "Calculate the flow rate in each branch. Enter your results in the table.",
+            &[
+                "| Branch | Flow rate (L/s) |",
+                "| North | 12 |",
+                "| South | 8 |",
+            ],
+            Filled,
+        ),
+        (
+            "conduite",
+            "L'eau s'écoule en régime permanent.",
+            "Calculer la perte de charge entre A et B.",
+            &[
+                "| Point | Pression (kPa) | Altitude (m) |",
+                "| A | 312 | 4 |",
+                "| B | 180 | 6 |",
+            ],
+            GivenBefore,
+        ),
+        (
+            "venturi",
+            "Water flows through a horizontal Venturi.",
+            "Find the pressure at station 2.",
+            &[
+                "| Station | Pressure (kPa) | Speed (m/s) |",
+                "| 1 | 220 | 2 |",
+                "| 2 | ? | 8 |",
+            ],
+            GivenAfter,
+        ),
+        (
+            "shaft power",
+            "A motor drives a centrifugal pump.",
+            "Find the torque. Then calculate the shaft power.",
+            &[
+                "| Speed (rpm) | Torque (Nm) | Shaft power (kW) |",
+                "| 1500 | 32 | 5.03 |",
+            ],
+            Filled,
+        ),
+        (
+            "column",
+            "An aluminium column is pinned at both ends.",
+            "Find the critical load for each length.",
+            &[
+                "| Length (m) | Critical load (kN) |",
+                "| 1.5 | 24 |",
+                "| 2.0 | 13.5 |",
+            ],
+            Filled,
+        ),
+    ];
+    let mut leaked = Vec::new();
+    let mut hidden = Vec::new();
+    for (name, intro, request, rows, kind) in problems {
+        let grid = table(rows);
+        let body = if matches!(kind, GivenBefore) {
+            format!("{grid}\n\n{request}")
+        } else {
+            format!("{request}\n\n{grid}")
+        };
+        let note = format!("## Question 1\n\n{intro}\n\n{body}\n");
+        let questions = asked(&note);
+        assert!(!questions.is_empty(), "{name}");
+        let shows = |line: &str| {
+            questions
+                .iter()
+                .any(|question| question.shown.contains(line))
+        };
+        match kind {
+            GivenBefore | GivenAfter if !shows(&grid) => hidden.push(name),
+            Filled if rows[1..].iter().any(|row| shows(row)) => leaked.push(name),
+            _ => {}
+        }
+    }
+    assert!(
+        leaked.is_empty() && hidden.is_empty(),
+        "answers shown {leaked:?}, data covered {hidden:?}"
+    );
+}
