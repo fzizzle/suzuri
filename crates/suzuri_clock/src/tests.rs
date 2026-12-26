@@ -2274,3 +2274,18 @@ fn values_for_the_quantities_asked_for_stay_covered() {
         assert!(questions[0].answer.contains("35"), "{body}");
     }
 }
+
+#[test]
+fn a_new_request_after_an_answer_is_still_asked() {
+    for body in [
+        "Find the weight. It is 3 N. Compute the force. It is 4 N.",
+        "Find the weight.\n\nIt is 3 N.\n\nCompute the force.\n\nIt is 4 N.",
+    ] {
+        let questions = asked(&format!("## Question 1\n\n{body}\n"));
+        let shown = &questions[0].shown;
+        assert!(
+            shown.contains("Compute the force") && !shown.contains(" N."),
+            "{shown}"
+        );
+    }
+}

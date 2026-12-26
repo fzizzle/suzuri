@@ -786,7 +786,24 @@ impl<'a> Reader<'a> {
                 true
             } else if Self::is_question(&own) {
                 !self.has_answer || !self.repeats_covered(&own)
-            } else if asks && (!self.has_answer || is_of_list && place == 0) {
+            } else if asks
+                && (!self.has_answer
+                    || is_of_list && place == 0
+                    || opens_with(
+                        &own,
+                        &[
+                            "compute",
+                            "find",
+                            "determine",
+                            "calculate",
+                            "calculer",
+                            "calculez",
+                            "determiner",
+                            "determinez",
+                        ],
+                    ) && !self.tells(&own)
+                        && !self.repeats_covered(&own))
+            {
                 true
             } else if is_introduced && place == 0 && !self.tells(&own) {
                 !(block.is_item && !is_given && self.has_label_that_is_asked(&own))
