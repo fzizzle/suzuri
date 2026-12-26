@@ -64,6 +64,22 @@ impl NoteAsked {
         }
     }
 
+    pub(super) fn explain(&self, words: &'static str, cx: &mut App) {
+        use workspace::{Toast, notifications::NotificationId};
+        if let Some(workspace) = self
+            .editor
+            .upgrade()
+            .and_then(|editor| editor.read(cx).workspace())
+        {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_toast(
+                    Toast::new(NotificationId::unique::<Self>(), words).autohide(),
+                    cx,
+                );
+            });
+        }
+    }
+
     /// Called while the page is drawn.
     pub(crate) fn come_back_later(
         &self,
@@ -102,16 +118,9 @@ impl NoteAsked {
                 .line
                 .as_ref()
                 .is_none_or(|line| line.bounds(&editor, cx).is_none())
-            && let Some(workspace) = editor.read(cx).workspace()
         {
-            use workspace::{Toast, notifications::NotificationId};
             self.later = None;
-            workspace.update(cx, |workspace, cx| {
-                workspace.show_toast(
-                    Toast::new(NotificationId::unique::<Self>(), OLD_NOTE).autohide(),
-                    cx,
-                );
-            });
+            self.explain(OLD_NOTE, cx);
             return;
         }
         // A sheet can have been laid over its line.

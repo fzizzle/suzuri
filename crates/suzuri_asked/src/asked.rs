@@ -703,7 +703,9 @@ impl NoteAsked {
     fn open(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.going = None;
-        self.later = None;
+        if self.later.take().is_some() {
+            self.explain("This question replaces the one that was waiting.", cx);
+        }
         let mut show = Tween::still(0., now);
         show.go(1., now, lasting(COME, cx), now);
         self.question = Some(Question {

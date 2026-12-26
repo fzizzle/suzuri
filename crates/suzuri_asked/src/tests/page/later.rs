@@ -371,3 +371,36 @@ async fn the_question_stays_with_its_open_buffer(cx: &mut TestAppContext) {
         assert_eq!(claude.count(), 1);
     }
 }
+
+#[gpui::test]
+async fn a_new_question_says_when_it_replaces_a_hidden_one(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let at = text.text().find("J \\").expect("the row");
+        markdown_live_preview::lay_sheet(
+            note,
+            text.anchor_before(multi_buffer::MultiBufferOffset(at)),
+            window,
+            cx,
+        );
+        assert!(covered_from(note, cx).is_some());
+    });
+    desk.draw();
+    assert!(!desk.is_asking() && !reply.is_canceled());
+    let at = desk.words("A gate swings").center();
+    desk.point_at(at);
+    desk.keys("?");
+    assert!(desk.is_asking());
+    assert!(reply.is_canceled());
+    assert_eq!(claude.count(), 1);
+    let workspace = desk
+        .note
+        .read_with(desk.cx, |note, _| note.workspace().expect("a workspace"));
+    assert!(workspace.read_with(desk.cx, |workspace, _| {
+        workspace.has_notification(&workspace::notifications::NotificationId::unique::<NoteAsked>())
+    }));
+}
