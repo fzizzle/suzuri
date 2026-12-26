@@ -1213,3 +1213,16 @@ async fn right_clicking_a_diagram_keeps_the_picture_and_menu_in_place(cx: &mut T
         "{at:?} {first:?}"
     );
 }
+
+#[gpui::test]
+async fn a_cell_menu_that_was_open_before_the_note_was_locked(cx: &mut TestAppContext) {
+    let note = format!("topˇ\n\n{TABLE}\nend\n");
+    let mut cx = open(&note, cx).await;
+    right_click_on("mdlp-cell-0-0", &mut cx.cx);
+    let at = cx.cx.debug_bounds("MENU_ITEM-Row").expect("row").center();
+    cx.cx.simulate_mouse_move(at, None, Modifiers::none());
+    draw(&mut cx.cx);
+    cx.update_editor(|editor, _, _| editor.set_read_only(true));
+    choose("MENU_ITEM-Delete", &mut cx.cx);
+    cx.assert_editor_state(&note);
+}

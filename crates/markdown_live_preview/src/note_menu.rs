@@ -430,8 +430,7 @@ pub(crate) fn open_for_cell(
                 })
                 .flatten();
             // The only column of a table cannot be deleted.
-            let can_cut = !is_read
-                && !editor.read_only(cx)
+            let can_cut = has_table_lines
                 && (has_cells
                     || unit.is_some_and(|selected| {
                         matches!(selected.unit, TableUnit::Row(_))
@@ -662,6 +661,12 @@ fn change_table(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if !editor
+        .read_with(cx, field_source::can_write)
+        .unwrap_or(false)
+    {
+        return;
+    }
     if matches!(
         change,
         TableStructuralChange::InsertRow(_) | TableStructuralChange::InsertColumn(_)
@@ -686,7 +691,12 @@ fn lines_for_selected(menu: ContextMenu, can_cut: bool, editor: WeakEntity<Edito
     let cut_editor = editor.clone();
     menu.when(can_cut, |menu| {
         menu.entry("Cut", Some(Box::new(Cut)), move |_, cx| {
-            cut_selected_in_table(&cut_editor, cx);
+            if cut_editor
+                .read_with(cx, field_source::can_write)
+                .unwrap_or(false)
+            {
+                cut_selected_in_table(&cut_editor, cx);
+            }
         })
     })
     .entry("Copy", Some(Box::new(Copy)), move |_, cx| {
