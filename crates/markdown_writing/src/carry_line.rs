@@ -1116,4 +1116,43 @@ mod tests {
             assert_eq!(rows_now(&mut cx), "a &= 1", "{typed}: {again}");
         }
     }
+
+    #[gpui::test]
+    async fn leaving_a_row_that_was_typed_as_offered_keeps_it(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for typed in ["1", "&= 1", "a & b"] {
+            let written = rows_after("a &= 1ˇ", &format!("\n{typed}"), &mut cx);
+            cx.dispatch_action(MoveUp);
+            cx.executor().run_until_parked();
+            assert_eq!(rows_now(&mut cx), written, "{typed}");
+        }
+    }
+
+    #[gpui::test]
+    async fn undo_of_enter_cannot_take_the_signs_of_the_original_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut cx = markdown_editor(cx).await;
+        rows_after("a &= 1ˇ", "\n", &mut cx);
+        cx.dispatch_action(Undo);
+        cx.executor().run_until_parked();
+        write("&= 3", &mut cx);
+        assert_eq!(rows_now(&mut cx), "a &= 1&= 3");
+    }
+
+    #[gpui::test]
+    async fn a_saved_row_replaced_from_outside_stays_on_the_page(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        rows_after("a &= 1ˇ", "\n", &mut cx);
+        let before = cx.buffer_text();
+        cx.update_buffer(|buffer, cx| {
+            let at = before.rfind("&= 1").unwrap();
+            buffer.edit([(at..at + 4, "&= 1")], None, cx);
+            buffer.did_save(buffer.version(), None, cx);
+        });
+        cx.executor().run_until_parked();
+        cx.dispatch_action(MoveUp);
+        cx.executor().run_until_parked();
+        assert_eq!(cx.buffer_text().as_bytes(), before.as_bytes());
+    }
 }

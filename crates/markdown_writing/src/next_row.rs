@@ -178,6 +178,33 @@ impl NextRow {
         true
     }
 
+    /// Deleting the selected part leaves only letters from Enter. Writing
+    /// the very same letters again, here or on disk, makes them the reader's.
+    fn still_offered(&self, snapshot: &MultiBufferSnapshot, range: Range<usize>) -> bool {
+        let Some(buffer) = snapshot.as_singleton() else {
+            return false;
+        };
+        if range.is_empty()
+            || range.start < self.range.start.to_offset(snapshot).0
+            || range.end > self.range.end.to_offset(snapshot).0
+        {
+            return false;
+        }
+        let anchors = buffer.anchor_after(range.start)..buffer.anchor_before(range.end);
+        buffer
+            .edits_since_in_range::<usize>(&self.version, anchors)
+            .all(|edit| edit.new.is_empty())
+    }
+
+    pub fn is_unwritten(&self, snapshot: &MultiBufferSnapshot) -> bool {
+        let range = self.range.start.to_offset(snapshot)..self.range.end.to_offset(snapshot);
+        if !self.still_offered(snapshot, range.start.0..range.end.0) {
+            return false;
+        }
+        let text: String = snapshot.text_for_range(range).collect();
+        text == self.written || text == self.emptied
+    }
+
     /// Takes the row away with the signs it begins with, when what followed them was deleted.
     pub(crate) fn delete_emptied(
         &self,
@@ -188,7 +215,7 @@ impl NextRow {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let range = self.range.start.to_offset(&snapshot)..self.range.end.to_offset(&snapshot);
         let text: String = snapshot.text_for_range(range.clone()).collect();
-        if text != self.emptied {
+        if text != self.emptied || !self.is_unwritten(&snapshot) {
             return false;
         }
         let cursor = MultiBufferOffset(range.start.0 + self.replaced.len());
@@ -215,9 +242,10 @@ impl NextRow {
             return None;
         }
         let is_before = |place: usize, text: &str| {
-            place
-                .checked_sub(text.len())
-                .is_some_and(|start| snapshot.contains_str_at(MultiBufferOffset(start), text))
+            place.checked_sub(text.len()).is_some_and(|start| {
+                snapshot.contains_str_at(MultiBufferOffset(start), text)
+                    && self.still_offered(snapshot, start..place)
+            })
         };
         // They can have gone already, by another key.
         let signs = if is_before(own_start, &self.signs) {
@@ -237,7 +265,9 @@ impl NextRow {
         );
         let is_aligned = self.signs.starts_with('&');
         let line_break = Some(self.line_break).filter(|line_break| {
-            !line_break.is_empty() && snapshot.contains_str_at(MultiBufferOffset(end), line_break)
+            !line_break.is_empty()
+                && snapshot.contains_str_at(MultiBufferOffset(end), line_break)
+                && self.still_offered(snapshot, end..end + line_break.len())
         });
         let line_break = end..end + line_break.map_or(0, str::len);
 
@@ -287,8 +317,7 @@ impl NextRow {
                 let snapshot = buffer.snapshot(cx);
                 let range =
                     self.range.start.to_offset(&snapshot)..self.range.end.to_offset(&snapshot);
-                let text: String = snapshot.text_for_range(range.clone()).collect();
-                (text == self.written || text == self.emptied).then_some(range)
+                self.is_unwritten(&snapshot).then_some(range)
             };
             let Some(range) = nobody_wrote_in(buffer, cx) else {
                 return;

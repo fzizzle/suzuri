@@ -573,6 +573,9 @@ impl OpenFormula {
     /// The row Enter made, as long as nothing was written over it.
     fn unwritten_row(&self, snapshot: &MultiBufferSnapshot) -> Option<usize> {
         let carried = self.carried.as_ref()?;
+        if !carried.next_row.is_unwritten(snapshot) {
+            return None;
+        }
         let start = carried.text_start.to_offset(snapshot);
         self.rows.iter().position(|row| {
             let text = row.text.trim_end();

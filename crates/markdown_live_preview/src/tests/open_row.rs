@@ -1382,3 +1382,20 @@ async fn test_an_emptied_row_goes_away_with_the_cursor(cx: &mut TestAppContext) 
         assert_eq!(text(&mut cx), before, "{behind}");
     }
 }
+
+#[gpui::test]
+async fn leaving_a_drawn_row_typed_as_offered_keeps_it(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for formula in ["\n\\begin{aligned}\na &= 1\n\\end{aligned}\n", "a = 1"] {
+        cx.set_state(&note(formula));
+        settle(&mut cx);
+        go_behind("1", 0, &mut cx);
+        assert!(now(&mut cx).is_some());
+        act(Newline, &mut cx);
+        write("1", &mut cx);
+        let written = text(&mut cx);
+        act(Cancel, &mut cx);
+        settle(&mut cx);
+        assert_eq!(text(&mut cx), written);
+    }
+}
