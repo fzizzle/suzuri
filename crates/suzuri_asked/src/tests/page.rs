@@ -388,6 +388,8 @@ async fn a_click_a_little_off_takes_the_nearest_sign(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let formula = desk.formula();
     let [inertia, drag, equals, arm] = ["J", "c ", "=", "b"].map(|sign| desk.sign(sign));
+    // The first click only chooses the row, which stays chosen then.
+    desk.click(formula.center());
     for (at, answer) in [
         (
             point(drag.left() - px(4.), drag.center().y),
@@ -406,13 +408,11 @@ async fn a_click_a_little_off_takes_the_nearest_sign(cx: &mut TestAppContext) {
             answered("b", "arm of the push"),
         ),
     ] {
-        // The first click only chooses the row, and Escape lets go of it.
-        desk.click_sign(at);
+        desk.click(at);
         assert_eq!(desk.answer(), answer, "{at:?}");
         desk.keys("escape");
         assert!(!desk.is_shown("asked-question"));
     }
-    desk.click(formula.center());
     for at in [
         point(inertia.left() - px(9.), inertia.center().y),
         point(arm.right() + px(9.), arm.center().y),
