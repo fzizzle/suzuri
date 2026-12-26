@@ -38,6 +38,7 @@ use crate::{
     words::Words,
 };
 
+mod covers;
 mod place;
 mod privacy;
 mod sent;
@@ -1328,7 +1329,7 @@ async fn test_an_exam_keeps_the_question_from_the_partner(cx: &mut TestAppContex
     let note = desk.note.clone();
     let kept = desk.cx.update(|_, cx| {
         note.update(cx, |note, cx| {
-            crate::gather::rows_kept_from_view(note, cx.entity_id(), cx)
+            crate::covers::rows_kept_from_view(note, cx.entity_id(), cx)
         })
     });
     let is_kept = |row: u32| kept.iter().any(|kept| kept.contains(&row));
@@ -1353,8 +1354,19 @@ async fn test_an_exam_keeps_the_question_from_the_partner(cx: &mut TestAppContex
     assert_eq!(desk.questions(), 1);
 }
 
+/// Asks, and returns what was sent. Then has the line pointed at what is kept, which it must not.
+fn ask_about_what_is_kept(desk: &mut Desk, kept: &str) -> String {
+    desk.write("And now?");
+    let (_, message) = desk.asked().pop().expect("it was asked");
+    let row = row_of(kept);
+    desk.answer(&format!("@at {}\nIt is kept from you.\n", row + 1));
+    let beside = desk.beside();
+    assert!(!beside.contains(kept), "it points at {beside:?}");
+    message
+}
+
 #[gpui::test]
-async fn a_paper_cover_stops_a_follow_up(cx: &mut TestAppContext) {
+async fn test_what_the_covers_of_a_sheet_keep_is_covered_for_the_partner(cx: &mut TestAppContext) {
     let mut desk = talk_about_the_beam(cx).await;
     desk.put_cursor("Step 1");
     desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
@@ -1369,9 +1381,12 @@ async fn a_paper_cover_stops_a_follow_up(cx: &mut TestAppContext) {
         ),
         "a cover lies there"
     );
-    desk.write("And now?");
-    assert_eq!(desk.questions(), 1);
-    assert_eq!(desk.sessions(), 1);
+    let message = ask_about_what_is_kept(&mut desk, "namely-2");
+    let step = row_of("Step 1") + 1;
+    let covered = format!("Covered: lines {step} to {}.", row_of("namely-2") + 1);
+    assert!(message.contains(&covered), "{message}");
+    assert!(!message.contains("namely-2"), "{message}");
+    assert_eq!((desk.sessions(), desk.questions()), (1, 2));
 }
 
 #[gpui::test]

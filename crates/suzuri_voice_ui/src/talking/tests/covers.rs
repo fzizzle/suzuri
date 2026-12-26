@@ -1,0 +1,299 @@
+//! A student covers a step, or several, and asks for a hint.
+
+use markdown_live_preview::{
+    LayerOwner, dismiss_page_layer, is_partly_off_page, reading::ToggleReadingMode,
+};
+use pretty_assertions::assert_eq;
+
+use super::*;
+
+const STEPS: &str = "\
+# Beam
+
+A beam rests on two walls.
+
+## Question 1
+
+How long is it?
+
+**Step 1, measure it.** Take a rule.
+
+It is hidden-1 long, see [[Method]].
+
+**Step 2, weigh it.** Take a scale.
+
+It is open-2 heavy.
+
+**Step 3, say it.** In words.
+
+That is hidden-3 in all.
+
+It is hidden-4 more.
+
+## Question 2
+
+What does it cost?
+";
+
+/// It is read, and nobody has asked anything yet.
+async fn steps(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = Desk::new(cx).await;
+    desk.cx.update(|_, cx| {
+        let keys = settings::KeymapFile::load_asset_allow_partial_failure(
+            settings::DEFAULT_KEYMAP_PATH,
+            cx,
+        );
+        cx.bind_keys(keys.expect("the shipped keys are read"));
+    });
+    let method = "A linked-secret way.\n";
+    desk.desk.open_text("Method.md", method, desk.cx).await;
+    desk.note = desk.desk.open_text("Beam.md", STEPS, desk.cx).await;
+    desk.read();
+    desk
+}
+
+impl Desk<'_> {
+    fn read(&mut self) {
+        let is_read = |note: &Editor, _: &App| markdown_live_preview::reading::is_reading(note);
+        if !self.note.read_with(self.cx, is_read) {
+            self.cx.dispatch_action(ToggleReadingMode);
+        }
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..6 {
+            draw(self.cx);
+        }
+    }
+
+    fn cover(&mut self, step: &str) {
+        self.put_cursor(step);
+        self.cx.dispatch_action(suzuri_paper::CoverThisStep);
+        self.settle();
+        let is_covered = |note: &Editor, _: &App| is_partly_off_page(note);
+        assert!(self.note.read_with(self.cx, is_covered));
+    }
+
+    fn lift_covers(&mut self) {
+        let note = self.note.clone();
+        self.cx.update(|window, cx| {
+            dismiss_page_layer(&note, LayerOwner::Paper, window, cx);
+        });
+        self.settle();
+        let is_covered = |note: &Editor, _: &App| is_partly_off_page(note);
+        assert!(!self.note.read_with(self.cx, is_covered));
+    }
+
+    fn opening(&self) -> String {
+        text_of(&self.session().opening.message)
+    }
+
+    fn question(&self) -> String {
+        self.asked().pop().expect("it was asked").1
+    }
+}
+
+fn line(text: &str) -> usize {
+    let before = STEPS.split(text).next().expect("it is in the note");
+    before.matches('\n').count() + 1
+}
+
+#[gpui::test]
+async fn covered_steps_stay_out_of_the_opening(cx: &mut TestAppContext) {
+    let mut desk = steps(cx).await;
+    desk.cover("Step 1");
+    desk.cover("Step 3");
+    desk.write("Can you give me a hint?");
+    assert_eq!((desk.sessions(), desk.questions()), (1, 1));
+    let opening = desk.opening();
+    for hidden in ["hidden", "linked-secret", "Take a rule", "In words"] {
+        assert!(!opening.contains(hidden), "{opening}");
+    }
+    // What stands around it goes, each line with its own number.
+    for shown in ["Step 2", "open-2", "Question 2"] {
+        let wanted = format!("{}| ", line(shown));
+        assert!(
+            opening
+                .lines()
+                .any(|it| it.starts_with(&wanted) && it.contains(shown)),
+            "{shown} missing in {opening}"
+        );
+    }
+    // The page shows the name of a covered step too.
+    let (from, to) = (line("Step 1"), line("hidden-1"));
+    for wanted in [
+        format!("{from}| **Step 1, measure it.** [Covered]\n"),
+        format!("{to}| [Covered]\n"),
+    ] {
+        assert!(opening.contains(&wanted), "{opening}");
+    }
+    let question = desk.question();
+    let wanted = format!(
+        "Covered: lines {from} to {to}, lines {} to {}.",
+        line("Step 3"),
+        line("hidden-4")
+    );
+    assert!(question.contains(&wanted), "{question}");
+    assert!(!question.contains("hidden"), "{question}");
+
+    // The answer points at what shows, and not at what is covered.
+    desk.answer(&format!("@at {}\nLook here.\n", line("open-2")));
+    assert_eq!(desk.beside(), "It is open-2 heavy.");
+    desk.write("And there?");
+    desk.answer(&format!("@at {to}\nLook here.\n"));
+    assert!(!desk.beside().contains("hidden"));
+    assert!(desk.is_talking());
+}
+
+#[gpui::test]
+async fn a_cover_counts_from_the_next_question(cx: &mut TestAppContext) {
+    let mut desk = steps(cx).await;
+    desk.write("Why?");
+    assert!(desk.opening().contains("hidden-1"));
+    desk.answer("Because.\n");
+
+    desk.cover("Step 1");
+    desk.write("Can you give me a hint?");
+    let question = desk.question();
+    let row = line("hidden-1");
+    assert!(
+        question.contains(&format!("Covered: lines {} to {row}.", row - 2))
+            && !question.contains("hidden"),
+        "{question}"
+    );
+    assert!(!question.contains("gone"), "{question}");
+    desk.answer(&format!("@at {}\nLook here.\n", line("open-2")));
+    assert_eq!(desk.beside(), "It is open-2 heavy.");
+
+    desk.lift_covers();
+    desk.write("Was I right?");
+    let question = desk.question();
+    assert!(question.contains("It is hidden-1 long"), "{question}");
+    assert!(!question.contains("Covered"), "{question}");
+    desk.answer(&format!("@at {row}\nIt stands here.\n"));
+    assert!(desk.beside().contains("hidden-1"));
+    assert_eq!(desk.sessions(), 1);
+}
+
+#[gpui::test]
+async fn what_is_selected_or_changed_under_a_cover_stays_here(cx: &mut TestAppContext) {
+    let mut desk = steps(cx).await;
+    desk.cover("Step 1");
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    let view = desk.note.update_in(desk.cx, |note, window, cx| {
+        let text = note.text(cx);
+        let start = text.find("Take a rule").expect("above the cover");
+        let end = text.find(" long").expect("under the cover");
+        let range = multi_buffer::MultiBufferOffset(start)..multi_buffer::MultiBufferOffset(end);
+        note.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+            selections.select_ranges([range])
+        });
+        crate::gather::note_view(note, None, cx)
+    });
+    assert!(!view.text.contains("hidden-1"), "{view:?}");
+    assert!(view.situation.selected.is_none(), "{view:?}");
+
+    // As when the file changes on the disk.
+    let note = desk.note.clone();
+    desk.cx.update(|_, cx| {
+        let buffer = note.read(cx).buffer().read(cx).as_singleton();
+        let buffer = buffer.expect("a note is one file");
+        buffer.update(cx, |buffer, cx| {
+            let start = buffer.text().find("hidden-1").expect("it is in the note");
+            buffer.edit([(start..start + "hidden-1".len(), "hidden-9")], None, cx)
+        });
+    });
+    desk.settle();
+    assert!(
+        desk.note
+            .read_with(desk.cx, |note, _| is_partly_off_page(note))
+    );
+    desk.write("And now?");
+    let question = desk.question();
+    assert!(!question.contains("hidden"), "{question}");
+}
+
+/// The same note in a second column, where the cover is laid.
+#[gpui::test]
+async fn a_cover_in_another_view_is_a_cover_here(cx: &mut TestAppContext) {
+    let mut desk = steps(cx).await;
+    let left = desk.active_pane();
+    let first = desk.note.clone();
+    desk.split();
+    desk.note = desk.desk.open("Beam.md", desk.cx).await;
+    assert_ne!(desk.note, first);
+    desk.read();
+    desk.cover("Step 1");
+    desk.go_to(&left);
+    desk.note = first;
+    desk.settle();
+    desk.write("Can you give me a hint?");
+    let sent = format!("{}{}", desk.opening(), desk.question());
+    assert!(
+        !sent.contains("hidden-1") && !sent.contains("linked-secret"),
+        "{sent}"
+    );
+    let wanted = format!("to {}.", line("hidden-1"));
+    assert!(sent.contains(&wanted) && sent.contains("open-2"), "{sent}");
+}
+
+/// The note is being read for the talk when the cover comes down.
+#[gpui::test]
+async fn a_cover_laid_while_the_note_is_read_counts(cx: &mut TestAppContext) {
+    let mut desk = steps(cx).await;
+    desk.put_cursor("Step 1");
+    let (note, view) = (desk.note.clone(), desk.desk.view.clone());
+    view.update(desk.cx, |view, cx| view.write(&note, "Why?".into(), cx));
+    assert_eq!(desk.sessions(), 0, "the note is still being read");
+    desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
+    desk.settle();
+    let sent = format!("{}{}", desk.opening(), desk.question());
+    assert!(sent.contains("Covered: line"), "{sent}");
+    assert!(
+        !sent.contains("hidden-1") && !sent.contains("linked-secret"),
+        "{sent}"
+    );
+    assert_eq!((desk.sessions(), desk.questions()), (1, 1));
+}
+
+/// Another window has its own copy of the file. Its covers lie here too as long as both say the
+/// same. After that nobody knows what they cover, and nothing goes.
+#[gpui::test]
+async fn covers_on_another_copy_of_the_file(cx: &mut TestAppContext) {
+    let mut desk = steps(cx).await;
+    let (first, own) = (desk.note.clone(), desk.desk.workspace.clone());
+    desk.desk.workspace = desk.open_notes_again().await;
+    desk.note = desk.desk.open("Beam.md", desk.cx).await;
+    let buffer = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
+    assert!(
+        desk.cx
+            .read(|cx| buffer(&desk.note, cx) != buffer(&first, cx))
+    );
+    desk.read();
+    desk.cover("Step 1");
+    let other = desk.note.clone();
+    desk.show_project(&own);
+    desk.note = first.clone();
+    desk.settle();
+
+    desk.write("Can you give me a hint?");
+    let sent = format!("{}{}", desk.opening(), desk.question());
+    assert!(
+        sent.contains("Covered: line") && !sent.contains("hidden-1"),
+        "{sent}"
+    );
+    desk.answer("Because.\n");
+
+    let edited = desk.cx.read(|cx| buffer(&other, cx)).expect("one file");
+    edited.update(desk.cx, |buffer, cx| {
+        buffer.edit([(0..0, "New.\n\n")], None, cx)
+    });
+    desk.settle();
+    let is_covered = |note: &Editor, _: &App| is_partly_off_page(note);
+    assert!(other.read_with(desk.cx, is_covered));
+    desk.write("And now?");
+    assert_eq!(desk.questions(), 1);
+    assert_eq!(desk.draft(), "And now?");
+}

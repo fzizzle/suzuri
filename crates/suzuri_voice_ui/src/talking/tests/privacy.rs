@@ -91,7 +91,7 @@ async fn exam_beside_a_spoken_question(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn shared_cover_in_a_second_column_stops_speech(cx: &mut TestAppContext) {
+async fn a_question_aloud_goes_on_under_a_cover_in_a_second_column(cx: &mut TestAppContext) {
     let mut desk = listening(cx).await;
     let left = desk.active_pane();
     let first = desk.note.clone();
@@ -116,7 +116,13 @@ async fn shared_cover_in_a_second_column_stops_speech(cx: &mut TestAppContext) {
         |note, _| markdown_live_preview::is_partly_off_page(note)
     ));
     finish_speaking(&mut desk);
-    assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+    assert_eq!((desk.sessions(), desk.questions()), (1, 1));
+    let question = desk.asked().pop().expect("a question").1;
+    let sent = format!("{}{question}", text_of(&desk.session().opening.message));
+    assert!(
+        sent.contains("Covered: line") && !sent.contains("namely-2"),
+        "{sent}"
+    );
 }
 
 #[gpui::test]

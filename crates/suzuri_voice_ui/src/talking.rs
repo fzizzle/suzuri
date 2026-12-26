@@ -39,8 +39,8 @@ use util::ResultExt as _;
 use crate::{
     StartedBy, TalkView, UserRequest, VoiceSettings,
     apply::{Page, input_of, tell},
+    covers::{Covers, no_help},
     follow::{call_is_running, note_to_start_with},
-    gather::rows_kept_from_view,
     question_field, remember_quiet,
     sentences::{Condition, Readiness, next_step},
 };
@@ -182,13 +182,6 @@ struct RunningTalk {
 }
 
 impl Talking {
-    fn blocked(&self, cx: &App) -> bool {
-        self.running
-            .as_ref()
-            .and_then(|running| running.note.upgrade())
-            .is_none_or(|note| suzuri_study::help_is_blocked(&note, cx))
-    }
-
     pub(crate) fn new(
         outside: Rc<dyn Outside>,
         view: Entity<TalkView>,
@@ -250,9 +243,8 @@ impl Talking {
     }
 
     fn start(&mut self, note: &Entity<Editor>, by: StartedBy, cx: &mut Context<Self>) {
-        if suzuri_study::help_is_blocked(note, cx) {
-            self.handle(Input::End, cx);
-            self.give_up_wanted(cx);
+        if no_help(note, cx).is_some() {
+            self.refuse(cx);
             return;
         }
         // A second question can be written before the first has started the talk.
@@ -283,6 +275,21 @@ impl Talking {
         if self.running.is_none() {
             self.view.update(cx, |view, cx| view.give_question_back(cx));
         }
+    }
+
+    fn refuse(&mut self, cx: &mut Context<Self>) {
+        self.handle(Input::End, cx);
+        self.give_up_wanted(cx);
+    }
+
+    /// Whether the talk had to end because nothing of its note may be sent now.
+    fn ends_without_help(&mut self, cx: &mut Context<Self>) -> bool {
+        let note = self.running.as_ref().and_then(|talk| talk.note.upgrade());
+        if note.is_none_or(|note| no_help(&note, cx).is_none()) {
+            return false;
+        }
+        self.refuse(cx);
+        true
     }
 
     /// Whether a notice stands on the page that the student has to answer first.
@@ -402,8 +409,8 @@ impl Talking {
             self.give_up_wanted(cx);
             return;
         };
-        if suzuri_study::help_is_blocked(&note, cx) {
-            self.give_up_wanted(cx);
+        if no_help(&note, cx).is_some() {
+            self.refuse(cx);
             return;
         }
         let speech_program = self.outside.speech_program().is_some();
@@ -685,13 +692,12 @@ impl Talking {
             return;
         };
         let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
-        let edge = note.update(cx, |note, cx| crate::gather::sheet_row(note, cx));
-        let sent = crate::gather::for_talk(&snapshot.text(), edge);
+        let covers = note.update(cx, |note, cx| Covers::of(note, cx));
+        let sent = covers.for_talk(&snapshot.text());
         let Some(row) = context.row_of(at.line, &sent) else {
             return;
         };
-        let kept = rows_kept_from_view(note.read(cx), note.entity_id(), cx);
-        if edge.is_some_and(|from| from <= row) || kept.iter().any(|kept| kept.contains(&row)) {
+        if covers.touch(&(row..=row)) {
             return;
         }
         let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
