@@ -322,3 +322,10 @@ fn a_table_of_givens_cannot_tell_the_answer_in_a_split_equation() {
     let rows = side(note);
     assert!(!rows[0].contains("244"), "{rows:?}");
 }
+
+#[test]
+fn the_first_box_below_a_heading_can_also_hold_the_answer() {
+    let note = "## Question\n\n> [!solution] Solved\n> ![[key.svg]]\n\nFind the area.\n\n### Step 1: Count\n\n$$\nS=94\n$$";
+    let all = exercises(note);
+    assert!(all[0].question_figure.is_none(), "{all:?}");
+}

@@ -404,7 +404,7 @@ fn read_exercise(
     // Without a question no box is one either.
     let depth = asked
         .as_ref()
-        .and(above.first())
+        .and_then(|_| blocks.iter().find(|block| told.contains(&block.start())))
         .map_or(0, |block| block.quotes.len());
     let mut question = above
         .iter()
