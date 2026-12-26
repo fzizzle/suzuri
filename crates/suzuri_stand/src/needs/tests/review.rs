@@ -1,0 +1,51 @@
+//! Check what reaches the stand before a result has been requested.
+use super::super::*;
+
+fn side(note: &str) -> Vec<String> {
+    exercises(note)
+        .iter()
+        .flat_map(|exercise| needs(note, "", exercise, &Default::default()))
+        .map(|needs| {
+            needs
+                .iter()
+                .filter(|n| !n.with_result)
+                .map(|n| format!("{} {:?}", n.caption, n.content))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_question_can_redefine_a_sign_found_in_the_old_one() {
+    let note = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR = 71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nV = R I = 26\n$$";
+    let rows = side(note);
+    assert!(
+        rows[1].contains("13") && !rows[1].contains("71"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_correction_replaces_the_old_value_including_its_unit() {
+    for old in ["18", "32"] {
+        let note = format!(
+            "## Question\n\nInitially $L = {old}$ m.\n\nNow take $L = 32$ mm.\n\n### Step 1: Double\n\n$$\nD = 2L = 64\n$$"
+        );
+        let rows = side(&note);
+        assert!(
+            rows[0].contains("32$ mm") && !rows[0].contains("18"),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn a_later_value_at_the_same_point_replaces_the_first() {
+    let note = "## Question\n\nStart with $M(0)=13$ Nm.\n\nNow $M(0)=17$ Nm.\n\n### Step 1: Transfer\n\n$$\nM(x)=M(0)+Fx\n$$";
+    let rows = side(note);
+    assert!(
+        rows[0].contains("17") && !rows[0].contains("13"),
+        "{rows:?}"
+    );
+}

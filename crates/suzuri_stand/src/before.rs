@@ -553,10 +553,14 @@ impl<'a> Facts<'a> {
         let written = said.iter().flat_map(|said| said.sides.iter().skip(1));
         let written = written.map(|side| bare(side)).collect::<Vec<_>>();
         for (at, fact) in self.facts.iter().enumerate() {
-            let place = bare(&fact.written);
             if fact.left.place.is_some()
-                && written.iter().any(|side| side.contains(&place))
+                && written
+                    .iter()
+                    .any(|side| side.contains(&bare(&fact.written)))
                 && self.is_ready(fact, step)
+                && !self.facts[at + 1..]
+                    .iter()
+                    .any(|other| other.left.is(&fact.left) && self.is_ready(other, step))
             {
                 values.push(("", Some(at)));
             }
@@ -762,27 +766,36 @@ impl<'a> Facts<'a> {
             .enumerate()
             .filter(|(_, fact)| fact.left.is_only(sign) && self.is_ready(fact, step))
             .collect::<Vec<_>>();
-        let (found, given): (Vec<_>, Vec<_>) = ready
-            .into_iter()
-            .partition(|(_, fact)| matches!(fact.home, Home::Step(_)));
-        if let Some((last, fact)) = found.last() {
-            let is_sure = matches!(fact.said, Said::Formula(_))
-                || found.iter().all(|(_, other)| {
-                    other.said != Said::Words || is_same_value(&other.value, &fact.value)
-                });
-            return is_sure.then_some(*last);
-        }
         let start = self.steps[step].range.start;
-        let near = |fact: &Fact| self.parts.nearness(fact.range.start, start);
-        let nearest = given.iter().map(|(_, fact)| near(fact)).max()?;
+        // A new definition in this question takes precedence over an earlier step.
+        // Keep a law and its numerical value distinct. Several values in one
+        // paragraph or table are alternatives, so do not pick one by position.
+        let nearest = ready
+            .iter()
+            .rev()
+            .find(|(_, fact)| self.parts.is_same_exercise(fact.range.start, start))
+            .or_else(|| ready.last())?;
+        if matches!(nearest.1.home, Home::Step(_)) {
+            return Some(nearest.0);
+        }
+        let near = self.parts.nearness(nearest.1.range.start, start);
+        let given = ready
+            .iter()
+            .rev()
+            .take_while(|(_, fact)| matches!(fact.home, Home::Above(_)))
+            .filter(|(_, fact)| self.parts.nearness(fact.range.start, start) == near)
+            .collect::<Vec<_>>();
         let only = |is_wanted: &dyn Fn(&Fact) -> bool| {
-            let mut wanted = given
-                .iter()
-                .filter(|(_, fact)| near(fact) == nearest && is_wanted(fact));
-            let (first, fact) = wanted.next()?;
+            let mut wanted = given.iter().copied().filter(|(_, fact)| is_wanted(fact));
+            let (last, fact) = wanted.next()?;
             wanted
-                .all(|(_, other)| is_same_value(&other.value, &fact.value))
-                .then_some(*first)
+                .take_while(|(_, other)| other.range == fact.range)
+                .all(|(_, other)| {
+                    is_same_value(&other.value, &fact.value)
+                        && other.unit == fact.unit
+                        && other.cell == fact.cell
+                })
+                .then_some(*last)
         };
         let is_number = |fact: &Fact| is_number(&fact.value);
         let number = only(&is_number);
