@@ -18,7 +18,7 @@ pub use left_behind::clean_up;
 pub use own::{Own, has_to_be_told};
 pub use questions::{Asking, Question, Questions};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
-pub use store::{Kept, Store, Why};
+pub use store::{Kept, Store, Why, base_digest};
 pub use unread::Unread;
 
 use anyhow::{Error, Result};

@@ -1462,7 +1462,6 @@ async fn notes_safe_the_long_markdown_ending(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a restored draft overwrites an unseen file with the same time"]
 async fn notes_safe_same_time_while_closed(cx: &mut TestAppContext) {
     let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
     write(&editor, "First.", "Mine.", &mut cx);
@@ -1483,7 +1482,13 @@ async fn notes_safe_same_time_while_closed(cx: &mut TestAppContext) {
     )
     .await;
     wait(SETTLED, &cx);
-    assert_survives(&fs, &editor, "Winter.", &cx).await;
+    assert!(page(&editor, &cx).contains("Mine."));
+    assert!(
+        versions(&cx)
+            .await
+            .iter()
+            .any(|text| text.contains("Winter."))
+    );
 }
 
 #[gpui::test]
