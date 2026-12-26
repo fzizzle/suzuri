@@ -131,7 +131,7 @@ pub fn gather(editor: &Entity<Editor>, cx: &mut App) -> Task<NoteSource> {
     cx.spawn(async move |cx| {
         let (text, found) = cx
             .background_spawn(async move {
-                let found = scan(&text);
+                let found = scan(&outgoing::for_local_lookup(&text));
                 (outgoing::for_talk(&text), found)
             })
             .await;
@@ -1022,6 +1022,29 @@ mod tests {
             assert!(text.contains(wanted), "{wanted} missing in {text}");
         }
         assert_eq!(pictures, 1);
+    }
+
+    #[gpui::test]
+    async fn private_voice_links_are_not_followed(cx: &mut TestAppContext) {
+        let note = b"%% [[Other]] ![[hidden.png]] %%\n\nSee [[Visible]].";
+        let mut vault = Vault::open(
+            cx,
+            &[
+                ("Beam.md", note),
+                ("Other.md", b"secret"),
+                ("Visible.md", b"shown"),
+                ("hidden.png", &png(5, 5)),
+            ],
+            "Beam.md",
+        )
+        .await;
+        let source = vault.gather().await;
+        assert!(
+            source.figures.is_empty()
+                && source.linked.len() == 1
+                && source.linked[0].text.as_ref() == "shown",
+            "{source:?}"
+        );
     }
 
     #[gpui::test]

@@ -52,12 +52,22 @@ pub fn changes(text: &str, formulas: &[super::Formula], covered: &[Range<usize>]
             .iter()
             .map(|formula| (formula.range.clone(), formula.display)),
         covered,
-        true,
+        Links::Caption,
     )
 }
 
 /// Omit the same material in a talk, without moving any of the line numbers.
 pub fn talk_changes(text: &str) -> Vec<Change> {
+    changes_for_talk(text, Links::Caption)
+}
+
+/// For local file lookup only. A comment or code block must not introduce
+/// a linked note or a picture into the message.
+pub fn for_local_lookup(text: &str) -> String {
+    keeping_lines(text, &changes_for_talk(text, Links::Keep))
+}
+
+fn changes_for_talk(text: &str, links: Links) -> Vec<Change> {
     let (formulas, _) = super::note::formulas(text);
     omissions(
         text,
@@ -65,7 +75,7 @@ pub fn talk_changes(text: &str) -> Vec<Change> {
             .into_iter()
             .map(|formula| (formula.start..formula.end, formula.display)),
         &[],
-        true,
+        links,
     )
 }
 
@@ -93,16 +103,23 @@ pub fn keeping_lines(text: &str, changes: &[Change]) -> String {
 pub fn fragment(text: &str) -> String {
     written(
         text,
-        &omissions(text, std::iter::empty(), &[], false),
+        &omissions(text, std::iter::empty(), &[], Links::Omit),
         0..text.len(),
     )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Links {
+    Keep,
+    Caption,
+    Omit,
 }
 
 fn omissions(
     text: &str,
     formulas: impl Iterator<Item = (Range<usize>, bool)>,
     covered: &[Range<usize>],
-    keep_captions: bool,
+    links: Links,
 ) -> Vec<Change> {
     let mut changes = covered
         .iter()
@@ -132,6 +149,10 @@ fn omissions(
             continue;
         }
         if starts_line && let Some(length) = length_of_reference(rest) {
+            if links == Links::Keep {
+                at += length;
+                continue;
+            }
             changes.push((at..at + length, String::new()));
             at += length;
             continue;
@@ -178,6 +199,7 @@ fn omissions(
             '!' | '[' => match link(rest) {
                 Some((length, caption)) => {
                     // A comment can start in a caption and end beyond the link.
+                    let original = length;
                     let length = if caption.matches("%%").count() % 2 == 1 {
                         length_to(rest, length, "%%")
                     } else if caption
@@ -188,10 +210,14 @@ fn omissions(
                     } else {
                         length
                     };
+                    if links == Links::Keep && length == original {
+                        at += length;
+                        continue;
+                    }
                     let overlaps = covered
                         .iter()
                         .any(|range| range.start < at + length && range.end > at);
-                    let words = if keep_captions && !overlaps {
+                    let words = if links == Links::Caption && !overlaps {
                         fragment(&caption).trim().to_string()
                     } else {
                         String::new()
