@@ -22,14 +22,14 @@ use gpui::{
 };
 use language::TransactionId;
 use markdown_live_preview::{
-    FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
-    choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page, has_page_layer,
-    layer_takes_click, light_formulas, ranges_kept_from_view,
+    FormulaOnPage, FormulaText, LayerElements, LayerOwner, LitFormula, LitPart, PageLayer, RowLine,
+    TextPart, Thing, bounds_of, choose_row, chosen_row, covered_from, dismiss_page_layer,
+    formulas_on_page, has_page_layer, layer_takes_click, light_formulas, ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
 use math_render::MathStyle;
-use multi_buffer::{Anchor, ToOffset as _};
+use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _};
 use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
 use suzuri_study::{BEFORE_YES, KeptReason, hold_row, let_go_of_row, one_line};
 use util::ResultExt as _;
@@ -39,10 +39,10 @@ use crate::{
     agent::{AgentQuestion, AgentReply, answerer, trouble_now},
     footnote::{self, Spot},
     keep::{Entry, FileStep},
-    light::{Cut, cut, marks, marks_on_page},
+    light::{Cut, Meant, cut, marks, marks_on_page},
     motion::Tween,
     page::{Line, anchor, formula_in_text, line_at, line_of, lines_in_sight, thing_in},
-    read::{Answer, Reading, Reply, Sign},
+    read::{Answer, Reading, Reply, Row, Sign},
     remembered::{recall, remember},
     sent, signs,
     write::Change,
@@ -343,8 +343,8 @@ pub(crate) struct Question {
     /// Which of them Tab chose.
     turned: Option<usize>,
     pub asked: Option<Sign>,
-    /// The key of the sign that is lit on the page.
-    pub lit: Option<String>,
+    /// The sign that is lit on the page.
+    pub lit: Option<Meant>,
     pub stage: Stage,
     pub notice: Option<SharedString>,
     /// Where the answer stands in the note.
@@ -386,6 +386,34 @@ pub(crate) struct KeptLine {
     pub clear: Tween,
 }
 
+/// Where in the note a formula is that was cut, and what the page drew it from. One that reads the
+/// same can have signs that mean something else.
+pub(crate) type CutPlace = (usize, SharedString);
+
+pub(crate) fn place_of_cut(drawn: &FormulaOnPage, snapshot: &MultiBufferSnapshot) -> CutPlace {
+    (
+        drawn.range.start.to_offset(snapshot).0,
+        drawn.source.clone(),
+    )
+}
+
+/// The formulas in the text with the sign that is meant.
+fn rows_in_text<'a>(reading: &'a Reading, meant: &'a Meant) -> impl Iterator<Item = &'a Row> {
+    reading
+        .rows
+        .iter()
+        .filter(|row| !reading.study.formulas[row.formula].display)
+        .filter(|row| row.signs.iter().any(|sign| meant.is(sign)))
+}
+
+/// Whether there is nothing else in a formula than the sign that is meant.
+fn is_whole(reading: &Reading, row: &Row, meant: &Meant) -> bool {
+    let whole = signs::key(&reading.text[row.range.clone()]);
+    row.signs
+        .iter()
+        .any(|sign| meant.is(sign) && signs::key(&sign.tex) == whole)
+}
+
 /// What is asked in one note.
 pub(crate) struct NoteAsked {
     pub editor: WeakEntity<Editor>,
@@ -413,7 +441,7 @@ pub(crate) struct NoteAsked {
     is_open: Rc<Cell<bool>>,
     /// How often the agent was asked.
     number: usize,
-    pub cuts: HashMap<SharedString, Option<Arc<Cut>>>,
+    pub cuts: HashMap<CutPlace, Option<Arc<Cut>>>,
     cutting: Option<Task<()>>,
     /// The pictures of signs that the window may hold.
     pub painted: HashSet<SharedString>,
@@ -469,6 +497,7 @@ impl NoteAsked {
                     }
                 }
                 note.cuts.clear();
+                note.cutting = None;
                 note.find_kept(cx);
             }
         })];
@@ -1600,7 +1629,7 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        let lit = self.question.as_mut().and_then(|question| {
+        let is_lit = self.question.as_mut().is_some_and(|question| {
             let shown = question.asked.clone().or_else(|| question.shown());
             question.texts.sign = shown
                 .as_ref()
@@ -1608,8 +1637,18 @@ impl NoteAsked {
             // What is only offered is not lit.
             let is_lit = question.is_meant() && !question.is_aside();
             let lit = is_lit.then_some(shown).flatten();
-            question.lit = lit.as_ref().map(|sign| sign.key.clone());
-            lit
+            let places = |sign: &Sign| {
+                let line = question.line.as_ref()?;
+                let is_there = line.signs.iter().any(|other| other.key == sign.key);
+                // One that was typed can stand somewhere else.
+                let at = if is_there { line.at } else { sign.range.start };
+                Some(question.reading.as_ref()?.places_of(sign, at))
+            };
+            question.lit = lit.map(|sign| Meant {
+                places: places(&sign).unwrap_or_default(),
+                key: sign.key,
+            });
+            question.lit.is_some()
         });
         self.is_open.set(self.question.is_some());
         let shows_question = self.question.is_some() || self.going.is_some();
@@ -1620,10 +1659,6 @@ impl NoteAsked {
                 is_open: self.is_open.clone(),
             }) as Rc<dyn PageLayer>
         });
-        let starts = lit
-            .as_ref()
-            .map(|sign| self.places_in_text(sign, &editor, cx))
-            .unwrap_or_default();
         let texts = self
             .question
             .iter()
@@ -1648,12 +1683,12 @@ impl NoteAsked {
             if layer.is_some() {
                 set_page_layer(editor, LayerOwner::Asked, layer, cx);
             }
-            light_formulas(editor, starts, cx);
             let texts = texts.iter().map(Rc::as_ref).collect::<Vec<_>>();
             set_layer_formulas(editor, LayerOwner::Asked, &texts, &[], cx);
             cx.notify();
         });
-        if lit.is_some() {
+        self.light_text(cx);
+        if is_lit {
             self.cut_formulas(&editor, cx);
         } else if !shows_question {
             self.cutting = None;
@@ -1661,73 +1696,123 @@ impl NoteAsked {
         }
     }
 
-    /// The formulas in the text that are this sign and nothing else.
-    fn places_in_text(&self, sign: &Sign, editor: &Entity<Editor>, cx: &App) -> Vec<Anchor> {
-        let Some(question) = self.question.as_ref().filter(|question| !question.is_stale) else {
-            return Vec::new();
-        };
-        let Some(reading) = &question.reading else {
+    /// The formulas in the text with the sign that is meant, as far as they are cut.
+    pub(crate) fn lit_in_text(&self, editor: &Entity<Editor>, cx: &App) -> Vec<LitFormula> {
+        let Some((reading, meant)) = self.meant() else {
             return Vec::new();
         };
         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
-        reading
-            .rows
-            .iter()
-            .filter(|row| !reading.study.formulas[row.formula].display)
-            .filter(|row| {
-                let whole = signs::key(&reading.text[row.range.clone()]);
-                row.signs
-                    .iter()
-                    .any(|other| other.key == sign.key && signs::key(&other.tex) == whole)
+        rows_in_text(reading, meant)
+            .filter_map(|row| {
+                let formula = &reading.study.formulas[row.formula];
+                let start = anchor(&snapshot, formula.range.start.checked_sub(1)?);
+                if is_whole(reading, row, meant) {
+                    return Some(LitFormula { start, part: None });
+                }
+                let place = (formula.range.start, formula.source.clone().into());
+                self.cuts.get(&place)?.as_ref()?.light_in_text(meant, start)
             })
-            .filter_map(|row| Some(anchor(&snapshot, row.range.start.checked_sub(1)?)))
             .collect()
     }
 
-    /// Has the formulas in sight cut into their signs, away from the page's thread.
-    fn cut_formulas(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let Some(reading) = self
-            .question
-            .as_ref()
-            .filter(|question| !question.is_stale)
-            .and_then(|question| question.reading.clone())
-        else {
+    fn light_text(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.upgrade().filter(|_| self.is_hung) else {
             return;
         };
+        let lit = self.lit_in_text(&editor, cx);
+        let parts = lit.iter().filter_map(|lit| lit.part.as_ref());
+        self.painted.extend(parts.flat_map(LitPart::names));
+        editor.update(cx, |editor, cx| light_formulas(editor, lit, cx));
+    }
+
+    /// The sign that is lit, in the note as it still is.
+    fn meant(&self) -> Option<(&Rc<Reading>, &Meant)> {
+        let question = self.question.as_ref()?;
+        let reading = question.reading.as_ref().filter(|_| !question.is_stale)?;
+        Some((reading, question.lit.as_ref()?))
+    }
+
+    /// The formulas on lines of their own that are in sight and were not cut yet, also those that
+    /// came into sight since the question was asked.
+    pub(crate) fn uncut_on_page(
+        &self,
+        editor: &Entity<Editor>,
+        cx: &App,
+    ) -> Vec<(usize, FormulaOnPage)> {
+        let Some((reading, _)) = self.meant() else {
+            return Vec::new();
+        };
         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
-        let wanted = formulas_on_page(editor, cx)
+        formulas_on_page(editor, cx)
             .into_iter()
-            .filter(|drawn| !self.cuts.contains_key(&drawn.source))
+            .filter(|drawn| !self.cuts.contains_key(&place_of_cut(drawn, &snapshot)))
             .filter_map(|drawn| {
                 let range = drawn.range.start.to_offset(&snapshot).0
                     ..drawn.range.end.to_offset(&snapshot).0;
-                let formula = reading.formula_in(&range)?;
-                Some((formula, drawn))
+                Some((reading.formula_in(&range)?, drawn))
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    /// Has the formulas cut into their signs, away from the page's thread.
+    pub(crate) fn cut_formulas(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        if self.cutting.is_some() {
+            // It looks for more once it is done.
+            return;
+        }
+        let Some((reading, meant)) = self.meant() else {
+            return;
+        };
+        let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        let mut wanted = Vec::new();
+        for (formula, drawn) in self.uncut_on_page(editor, cx) {
+            let signs = reading.signs_of(formula);
+            let marks = marks_on_page(&reading.study.formulas[formula], &drawn, &signs);
+            wanted.push((place_of_cut(&drawn, &snapshot), MathStyle::Display, marks));
+        }
+        for row in rows_in_text(reading, meant) {
+            let formula = &reading.study.formulas[row.formula];
+            let source = SharedString::from(formula.source.clone());
+            let place = (formula.range.start, source);
+            if is_whole(reading, row, meant) || self.cuts.contains_key(&place) {
+                continue;
+            }
+            let signs = reading.signs_of(row.formula);
+            let marks = marks(formula, &place.1, &signs).zip(Some(signs));
+            wanted.push((place, MathStyle::Inline, marks));
+        }
         if wanted.is_empty() {
             return;
         }
         self.cutting = Some(cx.spawn(async move |note, cx| {
-            for (formula, drawn) in wanted {
-                let signs = reading.signs_of(formula);
-                let marks = marks_on_page(&reading.study.formulas[formula], &drawn, &signs);
-                let source = drawn.source;
-                let drawn = source.clone();
+            for (place, style, marks) in wanted {
+                let drawn = place.1.clone();
                 let cut = cx
                     .background_spawn(async move {
                         let (marks, signs) = marks?;
-                        cut(&drawn, MathStyle::Display, &marks, signs).map(Arc::new)
+                        cut(&drawn, style, &marks, signs).map(Arc::new)
                     })
                     .await;
                 let is_there = note.update(cx, |note, cx| {
-                    note.cuts.insert(source, cut);
-                    note.editor.update(cx, |_, cx| cx.notify()).ok();
+                    note.cuts.insert(place, cut);
+                    if style == MathStyle::Display {
+                        note.editor.update(cx, |_, cx| cx.notify()).ok();
+                    }
                 });
                 if is_there.is_err() {
                     return;
                 }
             }
+            note.update(cx, |note, cx| {
+                if let Some(done) = note.cutting.take() {
+                    done.detach();
+                }
+                note.light_text(cx);
+                if let Some(editor) = note.editor.upgrade() {
+                    note.cut_formulas(&editor, cx);
+                }
+            })
+            .ok();
         }));
     }
 

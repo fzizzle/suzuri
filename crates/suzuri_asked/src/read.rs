@@ -354,6 +354,37 @@ impl Reading {
             .cloned()
     }
 
+    /// Where the sign stands and does not mean something else than it does at `at`.
+    pub fn places_of(&self, sign: &Sign, at: usize) -> HashSet<usize> {
+        let end = self.text.len();
+        let here = self.says(sign, at, end);
+        let means_same = |there: usize| match (&here, self.says(sign, there, end)) {
+            (Reply::Says(here), Reply::Says(there)) => {
+                meaning(&here.words) == meaning(&there.words)
+            }
+            // The note speaks of two meanings there.
+            (Reply::Says(_), Reply::Silent) | (Reply::Silent, Reply::Says(_)) => false,
+            // Exercises have their letters for themselves.
+            _ => {
+                self.parts.is_same_exercise(at, there)
+                    || self.parts.is_about(at, there)
+                    || self.parts.is_about(there, at)
+            }
+        };
+        // What is said counts for a whole part.
+        let mut by_part = HashMap::new();
+        self.rows
+            .iter()
+            .flat_map(|row| &row.signs)
+            .filter(|other| other.key == sign.key)
+            .map(|other| other.range.start)
+            .filter(|&there| {
+                let part = self.parts.path(there).last().copied();
+                *by_part.entry(part).or_insert_with(|| means_same(there))
+            })
+            .collect()
+    }
+
     fn says(&self, sign: &Sign, at: usize, end: usize) -> Reply {
         let sheet = (end < self.text.len()).then(|| suzuri_study::SheetWords::new(&self.text, end));
         let visible = |entry: usize| {

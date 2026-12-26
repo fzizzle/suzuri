@@ -104,3 +104,50 @@ async fn test_a_formula_has_its_colors_on_every_page(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn test_a_part_of_a_formula_in_the_text_is_lit(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(
+        "ˇTop\n\nA sum $a + b$ here.\n\n> [!note] In words\n> The sum $c + d$ too.\n\nEnd\n",
+    );
+    cx.executor().run_until_parked();
+    let picture = |left: u32| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10" width="40pt" height="10pt"><path d="M{left} 1h8v8h-8z"/></svg>"#
+        )
+    };
+    let part = LitPart::new(picture(20), picture(1));
+    for is_read in [false, true] {
+        if is_read {
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+            cx.executor().run_until_parked();
+        }
+        let mut lit_signs = |formulas: &[(&str, Option<LitPart>)]| {
+            cx.update_editor(|editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let text = snapshot.text();
+                let formulas = formulas.iter().map(|(formula, part)| LitFormula {
+                    start: snapshot
+                        .anchor_after(MultiBufferOffset(text.find(formula).expect("in the note"))),
+                    part: part.clone(),
+                });
+                light_formulas(editor, formulas.collect(), cx);
+            });
+            cx.executor().run_until_parked();
+            let accent = cx.update(|_, cx| cx.theme().colors().text_accent);
+            let colors = painted(&mut cx);
+            let is_lit = |color: &&Hsla| is_painted(accent, &[**color]);
+            (colors.iter().filter(is_lit).count(), colors.len())
+        };
+        let (accents, all) = lit_signs(&[]);
+        // Two pictures instead of one, and one of them is lit.
+        let part = Some(part.clone());
+        let in_text = lit_signs(&[("$a + b$", part.clone())]);
+        assert_eq!(in_text, (accents + 1, all + 1), "is read: {is_read}");
+        let in_box = lit_signs(&[("$c + d$", part)]);
+        assert_eq!(in_box, (accents + 1, all + 1), "is read: {is_read}");
+        assert_eq!(lit_signs(&[("$c + d$", None)]), (accents + 1, all));
+        assert_eq!(lit_signs(&[]), (accents, all));
+    }
+}

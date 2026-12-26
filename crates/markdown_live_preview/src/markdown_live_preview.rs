@@ -64,6 +64,7 @@ use column::TextRoom;
 pub use display_lines::unclosed_dollars;
 use display_lines::{DisplayLine, display_line, is_list_marks, pair_signs};
 use formula_ink::FormulaInk;
+pub use formula_ink::LitPart;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
     formula_in_text, formula_sizes, set_layer_formulas,
@@ -80,9 +81,9 @@ pub use page::{
     thing_containing, thing_nearest, thing_of_attention, things_on_page, tinted_boxes,
 };
 pub use page_layer::{
-    FootHeight, LayerElements, LayerOwner, PageLayer, RowLine, TextColumn, dismiss_page_layer,
-    drawn_beside, drawn_column, empty_column, foot_below_line, formula_em, has_page_layer,
-    hide_on_page, is_note_partly_off_page, is_partly_off_page, is_wholly_off_page,
+    FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, TextColumn,
+    dismiss_page_layer, drawn_beside, drawn_column, empty_column, foot_below_line, formula_em,
+    has_page_layer, hide_on_page, is_note_partly_off_page, is_partly_off_page, is_wholly_off_page,
     layer_takes_click, light_formulas, note_editors, ranges_kept_from_view, set_page_layer,
     text_column, text_font,
 };
@@ -1186,8 +1187,8 @@ struct LivePreviewAddon {
     hidden_by_layer: Vec<Range<Anchor>>,
     /// What is off the page because another view of the note covers it.
     other_views: other_views::OtherViews,
-    /// Where the formulas in the text begin that a layer has lit.
-    lit_formulas: Vec<Anchor>,
+    /// The formulas in the text that a layer has lit.
+    lit_formulas: Vec<LitFormula>,
     /// Set on an editor that draws a callout's body: where its text really
     /// lives. See [`callout_body_editor`].
     callout: Option<CalloutParent>,
@@ -5805,7 +5806,7 @@ fn fold_placeholder(
                 let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
                 let is_quiet = is_read && reading::book::is_quiet(&editor, &range.start, cx);
-                let text_color = page_layer::formula_color(&editor, &range, is_quiet, cx);
+                let (text_color, lit) = page_layer::formula_color(&editor, &range, is_quiet, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let key = MathKey {
                         source: source.clone(),
@@ -5845,10 +5846,16 @@ fn fold_placeholder(
                                     formula.aim(&editor, &range, event, window, cx)
                                 })
                                 .child(
-                                    ink.element(text_color, cx)
-                                        .debug_selector(selector)
-                                        .h(layout.height)
-                                        .w(layout.width),
+                                    match &lit {
+                                        Some(part) => {
+                                            let lit = cx.theme().colors().text_accent;
+                                            ink.element_with(part, text_color, lit, cx)
+                                        }
+                                        None => ink.element(text_color, cx),
+                                    }
+                                    .debug_selector(selector)
+                                    .h(layout.height)
+                                    .w(layout.width),
                                 )
                                 .children(number_check::unknown_word(
                                     fold_id,

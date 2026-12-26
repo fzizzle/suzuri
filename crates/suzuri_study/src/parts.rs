@@ -159,6 +159,17 @@ impl Parts {
         path
     }
 
+    /// Whether two places are in the same exercise, or in none of several.
+    pub fn is_same_exercise(&self, one: usize, other: usize) -> bool {
+        let exercise = |at| {
+            self.path(at)
+                .into_iter()
+                .rev()
+                .find(|part| self[*part].is_exercise)
+        };
+        exercise(one) == exercise(other)
+    }
+
     /// Whether what is said at one place is said for the other: it is in the same
     /// part of the note, in one around it, or where the problem is stated.
     pub fn is_about(&self, said: usize, at: usize) -> bool {
