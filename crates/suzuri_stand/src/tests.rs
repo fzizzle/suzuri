@@ -1878,3 +1878,54 @@ async fn the_sheet_still_says_how_to_lift_it_after_the_stand(cx: &mut TestAppCon
     click_words("sheet-lift", cx);
     assert!(covered(&note, cx).is_none());
 }
+
+#[gpui::test]
+async fn holding_space_does_not_show_a_linked_drawing_under_the_sheet(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let folder = tempfile::tempdir().expect("a folder");
+    let folder = std::fs::canonicalize(folder.path()).expect("its own name");
+    desk.fs.create_dir(&folder).await.expect("a folder");
+    let drawing = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"/>"##;
+    let text = "## Question\n\nFind the load.\n\n### Step 1: Cut\n\nNow draw:\n\n![](cut.svg)\n\n$$\nF=1\n$$";
+    for (name, data) in [("Cut.md", text), ("cut.svg", drawing)] {
+        std::fs::write(folder.join(name), data).expect("a file");
+        desk.fs
+            .insert_file(folder.join(name), data.as_bytes().to_vec())
+            .await;
+    }
+    let note = desk
+        .read(folder.join("Cut.md").to_str().expect("a path"), cx)
+        .await;
+    note.update_in(cx, |editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let below = snapshot.anchor_after(MultiBufferOffset(
+            text.find("Now draw").expect("the paragraph above"),
+        ));
+        lay_sheet(editor, below, window, cx);
+    });
+    draw(cx);
+    let sheet = covered(&note, cx);
+    assert!(
+        sheet.as_deref().is_some_and(|text| text.starts_with("![]")),
+        "{sheet:?}"
+    );
+    open_stand(cx);
+    assert!(is_open(cx));
+    press(cx);
+    cx.executor().advance_clock(HOLD);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("stand-look-at-cut.svg").is_none(),
+        "covered picture"
+    );
+    assert!(
+        cx.debug_bounds("stand-look").is_some(),
+        "the question remains available"
+    );
+    release(cx);
+    key("escape", cx);
+    assert_eq!(covered(&note, cx), sheet);
+    note.update(cx, |editor, cx| {
+        assert_eq!(editor.buffer().read(cx).snapshot(cx).text(), text)
+    });
+}

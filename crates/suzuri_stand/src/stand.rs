@@ -321,7 +321,20 @@ impl Stand {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let exercise = exercises[index].clone();
+        let mut exercise = exercises[index].clone();
+        // Both linked pictures and drawings on the page obey the sheet.
+        // Leave worked figures alone: the reader asks for those explicitly.
+        if let Some(from) = note.update(cx, |editor, cx| {
+            let from = covered_from(editor, cx)?;
+            Some(from.to_offset(&editor.buffer().read(cx).snapshot(cx)).0)
+        }) {
+            exercise
+                .question_figure
+                .take_if(|figure| figure.range.end > from);
+            for step in &mut exercise.steps {
+                step.figure.take_if(|figure| figure.range.end > from);
+            }
+        }
         let now = cx.background_executor().now();
         let focus = cx.focus_handle();
         let editor_focus = note.focus_handle(cx);
