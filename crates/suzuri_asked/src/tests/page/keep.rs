@@ -553,3 +553,24 @@ async fn last_look_undo_can_pass_a_read_only_study_file(cx: &mut TestAppContext)
     assert_eq!(desk.second_file().await.as_ref(), Some(&kept));
     assert_eq!(desk.file().await, NOTE);
 }
+
+#[gpui::test]
+async fn last_look_a_shorter_study_file_stops_halfway(cx: &mut TestAppContext) {
+    let path = second_file();
+    let fake = FakeFs::new(cx.executor());
+    let file_system: Arc<dyn fs::Fs> = fake.clone();
+    fake.create_dir(path!("/notes").as_ref()).await.unwrap();
+    let old = "The first answer and a second one.";
+    fake.insert_file(path, old.into()).await;
+    fake.set_cannot_change_places(true);
+    fake.set_stops_halfway();
+    let result = replace(&file_system, path, Some(old), Some("Short.")).await;
+    assert!(result.is_err());
+    let files = fake.files();
+    assert!(
+        files
+            .iter()
+            .any(|file| fake.read_file_sync(file).unwrap() == old.as_bytes()),
+        "{files:?}"
+    );
+}

@@ -531,7 +531,19 @@ pub(crate) async fn replace(
         .await?
         .is_some();
     if !is_alike || file_system.change_places(&beside, path).await.is_err() {
-        return write_in_place(file_system, path, &beside, from, to).await;
+        // The temporary file holds the replacement. It cannot restore the original.
+        if is_alike {
+            remove(file_system, &beside).await;
+        }
+        if file_system.load(path).await? != from {
+            return Err(Problem::Changed);
+        }
+        let backup = fs::path_beside(path, LIST);
+        file_system
+            .write_beside(&backup, None, from.as_bytes())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("cannot put the second file aside"))?;
+        return write_in_place(file_system, path, &backup, from, to).await;
     }
     if file_system.load(&beside).await.is_ok_and(|old| old == from) {
         remove(file_system, &beside).await;
@@ -572,7 +584,6 @@ async fn write_in_place(
             Some(error.into())
         }
     };
-    // In a folder that cannot be written in, there is none.
     if file_system.is_file(beside).await {
         remove(file_system, beside).await;
     }
