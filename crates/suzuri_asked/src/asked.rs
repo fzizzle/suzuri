@@ -1171,22 +1171,32 @@ impl NoteAsked {
             .unwrap_or_default()
     }
 
-    /// What of the note is covered in this view of it.
+    /// What of the note is covered here or in another view.
     pub(crate) fn covered(&self, cx: &mut App) -> Vec<Range<usize>> {
         let Some(editor) = self.editor.upgrade() else {
             return Vec::new();
         };
-        editor.update(cx, |editor, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let mut covered = ranges_kept_from_view(editor)
-                .into_iter()
-                .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
-                .collect::<Vec<_>>();
-            if let Some(from) = covered_from(editor, cx) {
+        let note = editor.read(cx);
+        let buffer = note.buffer().read(cx).as_singleton();
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let mut covered = ranges_kept_from_view(note)
+            .into_iter()
+            .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
+            .collect::<Vec<_>>();
+        // A sheet may be lower in this view than in another view of the same note.
+        let mut others = markdown_live_preview::note_editors(cx);
+        others.retain(|other| other != &editor);
+        for view in std::iter::once(&editor).chain(&others) {
+            if view != &editor
+                && (buffer.is_none() || view.read(cx).buffer().read(cx).as_singleton() != buffer)
+            {
+                continue;
+            }
+            if let Some(from) = view.update(cx, |view, cx| covered_from(view, cx)) {
                 covered.push(from.to_offset(&snapshot).0..snapshot.len().0);
             }
-            covered
-        })
+        }
+        covered
     }
 
     /// Opens the page of the program in the browser, from a terminal of the app.
