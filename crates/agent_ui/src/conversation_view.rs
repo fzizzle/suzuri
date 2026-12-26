@@ -1426,15 +1426,6 @@ impl ConversationView {
         self.root_session_id = None;
         self.clear_resolved_request_elicitations(cx);
         self.loading_status = None;
-        // A recovery brings the unsent text by itself.
-        let initial_content = self
-            .last_seen
-            .as_ref()
-            .filter(|last_seen| self.recovery.is_none() && !last_seen.unsent.is_empty())
-            .map(|last_seen| AgentInitialContent::ContentBlock {
-                blocks: last_seen.unsent.clone(),
-                auto_submit: false,
-            });
         let state = Self::initial_state(
             self.agent.clone(),
             self.connection_store.clone(),
@@ -1443,7 +1434,7 @@ impl ConversationView {
             Some(work_dirs),
             None,
             self.project.clone(),
-            initial_content,
+            None,
             AgentThreadSource::AgentPanel,
             false,
             window,
@@ -1708,6 +1699,17 @@ impl ConversationView {
                             conversation
                         });
 
+                        // A new chat and a resumed one both need the words left in the
+                        // field. A recovery brings its own copy.
+                        let initial_content = initial_content.or_else(|| {
+                            let last = this.last_seen.as_ref()?;
+                            (this.recovery.is_none() && !last.unsent.is_empty()).then(|| {
+                                AgentInitialContent::ContentBlock {
+                                    blocks: last.unsent.clone(),
+                                    auto_submit: false,
+                                }
+                            })
+                        });
                         let current = this.new_thread_view(
                             thread,
                             conversation.clone(),
@@ -9553,6 +9555,26 @@ pub(crate) mod tests {
         conversation_view.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
         cx.run_until_parked();
         assert_eq!(typed(&conversation_view, cx), "");
+    }
+
+    #[gpui::test]
+    async fn retry_in_a_chat_keeps_unsent_words(cx: &mut TestAppContext) {
+        init_test(cx);
+        let connection = StubAgentConnection::new().with_supports_load_session(true);
+        let (chat, cx) = setup_conversation_view(StubAgentServer::new(connection), cx).await;
+        add_to_workspace_with_size(chat.clone(), true, cx);
+        let first = session_of(&chat, cx);
+        message_editor(&chat, cx).update_in(cx, |editor, window, cx| {
+            editor.set_text("What happens to the heat?", window, cx);
+        });
+        end_the_program(&chat, false, cx);
+        chat.update_in(cx, |view, window, cx| view.retry_connection(window, cx));
+        cx.run_until_parked();
+        assert_eq!(session_of(&chat, cx), first);
+        assert_eq!(typed(&chat, cx), "What happens to the heat?");
+        active_thread(&chat, cx).read_with(cx, |view, cx| {
+            assert!(view.thread.read(cx).entries().is_empty(), "nothing is sent");
+        });
     }
 
     #[gpui::test]
