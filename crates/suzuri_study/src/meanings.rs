@@ -198,7 +198,7 @@ impl Meanings {
                 let mut fitting = listed.iter().filter(|(_, means)| is_it(means));
                 match (fitting.next(), fitting.next()) {
                     (Some((entry, means)), None) => (Meaning::Listed(*entry), means),
-                    _ => (said.quoted(), &said.words),
+                    _ => (self.with_number(said, at, end), &said.words),
                 }
             }
             (Nearest::Elsewhere(place), []) => return Meaning::Elsewhere(place),
@@ -213,6 +213,29 @@ impl Meanings {
             return Meaning::Unsaid;
         }
         meaning
+    }
+
+    /// The words of the note, and the number that belongs to them. A bare name has it from another
+    /// sentence too.
+    fn with_number(&self, said: &Said, at: usize, end: usize) -> Meaning {
+        let number = said.number.clone().or_else(|| {
+            if !said.is_label || self.is_counted_along(&said.key) {
+                return None;
+            }
+            let (value, is_here) = self.told_value(&said.key, at, end)?;
+            if !is_here {
+                return None;
+            }
+            value.words.strip_prefix("is ").map(str::to_string)
+        });
+        let words = match number {
+            Some(number) => format!("{}, {number}", said.words),
+            None => said.words.clone(),
+        };
+        Meaning::Said {
+            words,
+            place: said.range.clone(),
+        }
     }
 
     fn said_of(&self, key: &str, end: usize) -> Vec<&Said> {
@@ -310,23 +333,47 @@ impl Meanings {
     /// The value that a sentence for this place gives the sign, if it is only one. Of another part
     /// of the same exercise only the place is told.
     pub fn value(&self, key: &str, at: usize, end: usize) -> Option<Meaning> {
-        let mut others = self.keys.iter();
-        if self.named.contains_key(key) || others.any(|other| values::is_counted_along(key, other))
-        {
+        if self.named.contains_key(key) || self.is_counted_along(key) {
             return None;
         }
-        let is_of_sign = |value: &&Said| {
-            value.key == key
-                && value.range.end <= end
-                && self.parts.is_same_exercise(value.range.start, at)
-        };
-        let of_sign = self.values.iter().filter(is_of_sign);
-        let of_sign = of_sign
+        if self.values_of(key, at, end).is_empty() {
+            return self.drawn_value(key, at, end);
+        }
+        let (value, is_here) = self.told_value(key, at, end)?;
+        Some(if is_here {
+            value.quoted()
+        } else {
+            Meaning::Elsewhere(value.range.clone())
+        })
+    }
+
+    fn is_counted_along(&self, key: &str) -> bool {
+        let mut others = self.keys.iter();
+        others.any(|other| values::is_counted_along(key, other))
+    }
+
+    /// What the sentences of the exercise set a sign to.
+    fn values_of(&self, key: &str, at: usize, end: usize) -> Vec<&Said> {
+        let values = self.values.iter();
+        values
+            .filter(|value| self.is_of_exercise(value, key, at, end))
+            .collect()
+    }
+
+    fn is_of_exercise(&self, said: &Said, key: &str, at: usize, end: usize) -> bool {
+        said.key == key
+            && said.range.end <= end
+            && self.parts.is_same_exercise(said.range.start, at)
+    }
+
+    /// The one value that sentences give, and whether they are about the place.
+    fn told_value(&self, key: &str, at: usize, end: usize) -> Option<(&Said, bool)> {
+        let of_sign = self
+            .values_of(key, at, end)
+            .into_iter()
             .map(|value| (self.parts.nearness(value.range.start, at), value))
             .collect::<Vec<_>>();
-        let Some(nearest) = of_sign.iter().map(|(nearness, _)| *nearness).max() else {
-            return self.drawn_value(key, at, end);
-        };
+        let nearest = of_sign.iter().map(|(nearness, _)| *nearness).max()?;
         let mut near = of_sign
             .iter()
             .filter(|(nearness, _)| *nearness == nearest)
@@ -337,19 +384,16 @@ impl Meanings {
         }
         // It may have been set again since.
         let drawn = self.drawn.iter().map(|drawn| &drawn.said);
-        let mut later = self.values.iter().chain(drawn).filter(is_of_sign);
-        let is_set_again = later.any(|value| {
-            value.range.start > first.range.start
+        let is_set_again = self.values.iter().chain(drawn).any(|value| {
+            self.is_of_exercise(value, key, at, end)
+                && value.range.start > first.range.start
                 && value.may_count_from <= at
                 && !values::is_same(&value.value, &first.value)
         });
         if is_set_again || is_collection(&first.words) && !self.stands_alone(at) {
             return None;
         }
-        Some(match nearest {
-            Some(_) => first.quoted(),
-            None => Meaning::Elsewhere(first.range.clone()),
-        })
+        Some((first, nearest.is_some()))
     }
 
     /// The value from a formula on lines of its own, if all of these for the place agree. Whoever

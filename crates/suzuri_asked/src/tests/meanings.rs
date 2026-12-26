@@ -460,3 +460,57 @@ fn a_formula_on_its_own_line_can_give_the_value() {
         assert_eq!(told[last], "", "{text}");
     }
 }
+
+/// "Of length `$L = 2$` m": the word belongs to the number.
+#[test]
+fn a_value_is_told_with_its_name() {
+    for (text, sign, means) in [
+        (
+            "Two bars have length $L=2.00\\ \\text{m}$ and section $S=3$ mm².",
+            "L",
+            "length, $2.00\\ \\text{m}$",
+        ),
+        (
+            "Two bars have length $L=2.00\\ \\text{m}$ and section $S=3$ mm².",
+            "S",
+            "section, $3$ mm²",
+        ),
+        ("Une masse $m = 4$ kg tombe.", "m", "masse, $4$ kg"),
+        ("The mass $m$ falls. Here $m = 4$ kg.", "m", "mass, $4$ kg"),
+        (
+            "$a = 3$ m is the arm of the force.",
+            "a",
+            "is the arm of the force, $3$ m",
+        ),
+        // No word is made up.
+        ("All of them have $n = 5$.", "n", "is $5$"),
+        ("The half length $c = 5$ m.", "c", "is $5$ m"),
+        // One is enough where there are two numbers.
+        (
+            "The mass $m = 4$ kg. The mass $m = 5$ kg.",
+            "m",
+            "mass, $5$ kg",
+        ),
+    ] {
+        let text = format!("{text}\n\n$$q = {sign} z$$\n");
+        let told = told_of(&read(&text, &[]), sign);
+        assert_eq!(told.last().map(String::as_str), Some(means), "{text}");
+    }
+    check(&[
+        Note {
+            text: "## Exercise 1\n\nA bar of length $L = 2$ m hangs.\n\n$$F = k L$$\n\n\
+                   ## Exercise 2\n\nA coil with inductance $L = 5$ turns.\n\n$$U = L i$$\n",
+            list: &["L  length of the bar"],
+            sign: "L",
+            // The list says it for the note, and nothing plain says otherwise.
+            told: &["length of the bar"; 4],
+        },
+        Note {
+            text: "$b = \\{e_1, e_2\\}$ is a basis of the plane.\n\n\
+                   ## Bar\n\nIt has the width $b = 3$ mm.\n\n$$A = b h$$\n",
+            list: &["b  basis of the plane"],
+            sign: "b",
+            told: &["basis of the plane", "width, $3$ mm", "width, $3$ mm"],
+        },
+    ]);
+}
