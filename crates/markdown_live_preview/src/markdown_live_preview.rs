@@ -5617,7 +5617,7 @@ fn fold_placeholder(
                 // border past the edge of a callout body, and draw its border
                 // in muted text colour so empty boxes remain visible on light
                 // pages where theme borders are faint.
-                let checkbox = h_flex()
+                h_flex()
                     .id(fold_id)
                     .size(Checkbox::container_size())
                     .justify_center()
@@ -5648,8 +5648,7 @@ fn fold_placeholder(
                                 )
                             }),
                     )
-                    .into_any_element();
-                reading::marks::with_visible_frame(checkbox, cx)
+                    .into_any_element()
             })
         }
         InlineKind::Link { destination, label } => {

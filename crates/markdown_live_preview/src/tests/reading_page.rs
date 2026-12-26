@@ -184,31 +184,78 @@ async fn test_an_address_looks_like_the_link_it_is(cx: &mut TestAppContext) {
     assert!(!links.iter().any(|link| link.contains("/a")), "{links:?}");
 }
 
-/// Some themes, and settings that ask for calm, have borders that are not there.
+/// Some themes, and settings that ask for calm, have borders that are not there. A box has one
+/// frame, so that nothing lies over the one that answers to the mouse.
 #[gpui::test]
-async fn test_a_task_box_is_seen_without_borders(cx: &mut TestAppContext) {
+async fn test_a_task_box_has_one_clear_frame_in_every_theme(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
-    cx.set_state("ˇtext\n\n- [ ] open");
+    cx.set_state("ˇtext\n\n- [ ] open\n- [x] done");
     cx.executor().run_until_parked();
-    assert!(cx.cx.debug_bounds("mdlp-task-frame").is_none());
-
-    cx.update(|_, cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings.theme.experimental_theme_overrides = Some(settings::ThemeStyleContent {
-                    colors: settings::ThemeColorsContent {
-                        border: Some("#00000000".to_string().into()),
-                        ..Default::default()
-                    },
-                    ..Default::default()
+    for (background, muted, border) in [
+        ("#1c1d28ff", "#b1b3b5ff", "#00000000"),
+        ("#1c1d28ff", "#b1b3b5ff", "#2f303dff"),
+        ("#fcfcfcff", "#6f6e6bff", "#00000000"),
+        ("#fcfcfcff", "#6f6e6bff", "#dcdfebff"),
+    ] {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.theme.experimental_theme_overrides =
+                        Some(settings::ThemeStyleContent {
+                            colors: settings::ThemeColorsContent {
+                                border: Some(border.to_string().into()),
+                                border_variant: Some(border.to_string().into()),
+                                text_muted: Some(muted.to_string().into()),
+                                editor_background: Some(background.to_string().into()),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        });
                 });
             });
         });
-    });
-    cx.executor().run_until_parked();
-    cx.update_editor(|_, _, cx| cx.notify());
-    cx.executor().run_until_parked();
-    assert!(cx.cx.debug_bounds("mdlp-task-frame").is_some());
+        for look in ["writing", "reading"] {
+            cx.executor().run_until_parked();
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            let (quads, scale) =
+                cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+            let paper = gpui::Hsla::from(gpui::Rgba::try_from(background).expect("a colour"));
+            let frames = quads
+                .iter()
+                .filter(|quad| {
+                    let width = quad.bounds.size.width.0 as f32 / scale;
+                    let height = quad.bounds.size.height.0 as f32 / scale;
+                    quad.border_widths.left > gpui::ScaledPixels(0.)
+                        && (12.0..=20.0).contains(&width)
+                        && (width - height).abs() < 1.
+                })
+                .collect::<Vec<_>>();
+            // A frame is painted in pieces, each with its own mask.
+            let is_twice = frames.iter().enumerate().any(|(index, quad)| {
+                frames[..index].iter().any(|other| {
+                    other.bounds == quad.bounds && other.content_mask == quad.content_mask
+                })
+            });
+            assert!(!is_twice, "{look}, {background}, {border}: twice");
+            let mut tops = frames
+                .iter()
+                .map(|quad| quad.bounds.origin.y.0 as i32)
+                .collect::<Vec<_>>();
+            tops.dedup();
+            assert_eq!(tops.len(), 2, "{look}, {background}, {border}: {tops:?}");
+            for quad in frames {
+                let contrast = super::frames_page::contrast(paper.blend(quad.border_color), paper);
+                assert!(
+                    contrast >= 2.5,
+                    "{look}, {background}, {border}: {contrast}"
+                );
+            }
+            toggle(&mut cx);
+        }
+    }
 }
 
 #[gpui::test]
