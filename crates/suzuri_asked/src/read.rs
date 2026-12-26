@@ -294,6 +294,7 @@ impl Reading {
     pub fn places_of(&self, sign: &Sign, at: usize) -> HashSet<usize> {
         let end = self.text.len();
         let here = self.says(sign, at, end);
+        let told_as = self.meanings.told_as(&sign.key);
         let means_same = |there: usize| match (&here, self.says(sign, there, end)) {
             (Reply::Says(here), Reply::Says(there)) => is_same_meaning(&here.words, &there.words),
             // The note speaks of two meanings there.
@@ -308,7 +309,7 @@ impl Reading {
         self.rows
             .iter()
             .flat_map(|row| &row.signs)
-            .filter(|other| other.key == sign.key)
+            .filter(|other| self.meanings.told_as(&other.key) == told_as)
             .map(|other| other.range.start)
             .filter(|&there| means_same(there))
             .collect()
@@ -354,9 +355,7 @@ impl Reading {
         if sign.entry.is_some() {
             return None;
         }
-        let signs = self.rows.iter().flat_map(|row| &row.signs);
-        let keys = signs.map(|sign| sign.key.as_str());
-        let value = self.meanings.value(&sign.key, at, end, keys)?;
+        let value = self.meanings.value(&sign.key, at, end)?;
         Some(self.reply(sign, value, end))
     }
 
@@ -440,11 +439,11 @@ impl Reading {
             keys.collect::<HashSet<_>>()
         };
         let (keys, hidden) = (keys_of(keys), keys_of(hidden));
-        // The list may have a sign without the index it has on the page.
+        // The list may have a sign without the index or the brackets it has on the page.
         let is_begun_by = |key: &str| {
             keys.iter()
                 .filter_map(|longer| longer.strip_prefix(key))
-                .any(|index| index.starts_with(['_', '^']))
+                .any(|more| more.starts_with(['_', '^', '(']))
         };
         let from = covered.iter().map(|range| range.start).min();
         let sheet = from.map(|from| suzuri_study::SheetWords::new(&self.text, from));

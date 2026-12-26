@@ -237,3 +237,50 @@ fn a_value_that_is_set_again_is_not_told() {
     let told = told_of(&read(text, &[]), "a");
     assert_eq!(told, ["is $6$ m", "is $6$ m", "is $6$ m"]);
 }
+
+#[test]
+fn a_function_is_what_its_letter_is() {
+    let text = "$$M(x) = R x$$\n\n$$E I w'' = -M$$\n\n$$w(x) = 0$$\n\nThen $w(L) = 1$.\n";
+    let words = "$M$ is the bending moment.\n\n$w$ is the deflection.\n\n";
+    let said = format!("{words}{text}");
+    let list = ["M  bending moment", "w  deflection"];
+    for (reading, lead) in [(read(text, &list), ""), (read(&said, &[]), "is the ")] {
+        for (sign, means) in [
+            ("M(x)", "bending moment"),
+            ("w(x)", "deflection"),
+            ("w(L)", "deflection"),
+        ] {
+            assert_eq!(told_of(&reading, sign), [format!("{lead}{means}")]);
+        }
+        // Both are lit.
+        let signs = reading.rows.iter().flat_map(|row| &row.signs);
+        let all = signs.filter(|sign| sign.key.starts_with('M'));
+        let all = all.collect::<Vec<_>>();
+        for sign in &all {
+            let lit = reading.places_of(sign, sign.range.start);
+            assert!(all.iter().all(|sign| lit.contains(&sign.range.start)));
+        }
+    }
+    // Claude reads it too.
+    let reading = read(text, &list);
+    let question = sent::question(&reading, Some("M(x)".into()), 2, &[]);
+    assert!(question.context.contains("$M$: bending moment"));
+    // The other way round.
+    let reading = read("$v(t)$ is the speed of the cart.\n\nSo $v = 3$.", &[]);
+    assert_eq!(told_of(&reading, "v"), ["is the speed of the cart"]);
+}
+
+#[test]
+fn a_function_with_a_meaning_of_its_own_is_not_its_letter() {
+    let text = "$R$ is the reaction at the wall.\n\n$$R(u) = u'' + f$$\n\n\
+                $v(0)$ is the speed at the start.\n\nLater $v = 3$ and $v(t)$ falls.\n";
+    let reading = read(text, &[]);
+    // It is made from a function.
+    assert_eq!(told_of(&reading, "R(u)"), [""]);
+    // One of its values is not the whole of it.
+    assert_eq!(told_of(&reading, "v(t)"), [""]);
+    let text =
+        "$k$ is the stiffness.\n\n$k(T)$ is the conductivity at a temperature.\n\n$$k(T) = 2$$";
+    let told = told_of(&read(text, &[]), "k(T)");
+    assert_eq!(told, ["is the conductivity at a temperature"; 2]);
+}
