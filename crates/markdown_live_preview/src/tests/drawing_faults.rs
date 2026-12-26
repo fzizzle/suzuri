@@ -221,14 +221,24 @@ async fn test_reading_shows_an_escaped_sign_without_its_backslash(cx: &mut TestA
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a link in a heading is drawn as its source"]
 async fn test_reading_shows_a_link_and_a_mark_in_a_heading(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
-    show("## The ==first== [[Other note|law]]", &mut cx);
+    show("## The ==first== [[Other note|law]] [^1]", &mut cx);
     cx.dispatch_action(crate::reading::ToggleReadingMode);
     cx.executor().run_until_parked();
     let page = cx.display_text();
     assert!(page.contains("The first law"), "{page:?}");
+    assert!(!page.contains("[^1]"), "{page:?}");
+    cx.update_editor(|editor, _, cx| {
+        let markers = extract_markers(editor, cx).expect("markers");
+        assert_eq!(markers.highlights.len(), 1);
+        assert!(
+            markers
+                .inline
+                .iter()
+                .any(|marker| matches!(marker.kind, InlineKind::Footnote { .. }))
+        );
+    });
 }
 
 #[gpui::test]

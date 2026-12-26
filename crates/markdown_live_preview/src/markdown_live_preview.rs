@@ -13126,10 +13126,17 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     extraction.scan_comments(starts_in_comment);
     extraction.scan_drawings();
     order_spans(&mut extraction.code_spans);
+    // Heading text can carry links, notes and marks too. Keep it separate
+    // for paragraph breaks and tags, where a leading # means something else.
+    let paragraphs = extraction.prose_regions.len();
+    extraction
+        .prose_regions
+        .extend_from_slice(&extraction.heading_regions);
     extraction.scan_wikilinks();
     extraction.scan_citations();
     extraction.scan_footnotes();
     extraction.scan_highlights();
+    extraction.prose_regions.truncate(paragraphs);
     extraction.scan_tags();
     // Pandoc syntax that plain notes never meant: a `:::` or `{#id}` in a
     // `.md` note stays text, as it always has.
