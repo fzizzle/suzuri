@@ -104,10 +104,24 @@ pub(crate) fn find_line(text: &str, asked: &AskedLine) -> Option<u32> {
         before,
         heading,
     };
-    find_place(text, &sought)
+    let (row, same_heading) = find_place(text, &sought)?;
+    // A copy in another exercise is weaker evidence than an edit in
+    // place under the original heading and after the original line.
+    if !same_heading
+        && !heading.is_empty()
+        && row != asked.row
+        && edited_line(text, asked) == Some(asked.row)
+        && places(text)
+            .find(|place| place.row == asked.row)
+            .is_some_and(|place| place.before == before)
+    {
+        return None;
+    }
+    Some(row)
 }
 
-fn find_place(text: &str, sought: &Place) -> Option<u32> {
+/// The row and whether it is still under the same heading.
+fn find_place(text: &str, sought: &Place) -> Option<(u32, bool)> {
     let mut found: Vec<Place> = places(text)
         .filter(|place| place.line == sought.line)
         .collect();
@@ -122,8 +136,11 @@ fn find_place(text: &str, sought: &Place) -> Option<u32> {
     let distance = |place: &Place| place.row.abs_diff(sought.row);
     let shortest = found.iter().map(distance).min()?;
     let mut nearest = found.iter().filter(|place| distance(place) == shortest);
-    let row = nearest.next()?.row;
-    nearest.next().is_none().then_some(row)
+    let place = nearest.next()?;
+    nearest
+        .next()
+        .is_none()
+        .then_some((place.row, same_heading(place)))
 }
 
 /// Where to ask a question: on the row its line is on, or on the nearest one that is still there
@@ -204,7 +221,7 @@ impl LineMark {
             before: &self.before,
             heading: &self.heading,
         };
-        find_place(text, &sought)
+        find_place(text, &sought).map(|(row, _)| row)
     }
 }
 

@@ -1164,3 +1164,10 @@ async fn test_escape_from_the_box_at_the_foot_leaves_the_page_where_it_was(
     keys(&mut vault, "escape");
     assert_eq!(position(&mut vault).1, before);
 }
+
+#[test]
+fn an_edited_line_stays_with_its_exercise_when_another_one_reads_as_it_did() {
+    let question = asked("The pressure is zero.", "Given", "## First", 2);
+    let text = "## First\nGiven\nThe pressure is low.\n\n## Second\nGiven\nThe pressure is zero.\n";
+    assert_eq!(place_of(text, &question), Some((2, true)));
+}
