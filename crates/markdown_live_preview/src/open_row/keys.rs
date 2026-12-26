@@ -673,9 +673,19 @@ fn paste_over_carried(editor: &mut Editor, window: &mut Window, cx: &mut Context
 }
 
 fn first_ampersand(text: &str) -> Option<usize> {
-    text.match_indices('&')
-        .map(|(index, _)| index)
-        .find(|index| !is_escaped(text, *index))
+    let mut depth = 0usize;
+    for (index, sign) in text.char_indices() {
+        if !matches!(sign, '{' | '}' | '&') || is_escaped(text, index) {
+            continue;
+        }
+        match sign {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether an odd number of backslashes is before `index`.

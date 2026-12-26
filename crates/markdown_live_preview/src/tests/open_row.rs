@@ -1399,3 +1399,26 @@ async fn leaving_a_drawn_row_typed_as_offered_keeps_it(cx: &mut TestAppContext) 
         assert_eq!(text(&mut cx), written);
     }
 }
+
+#[gpui::test]
+async fn a_drawn_row_keeps_its_label_and_its_text(cx: &mut TestAppContext) {
+    let mut cx = open(&note(DERIVATION), cx).await;
+    for row in [
+        r"\text{a & b} &= 1",
+        r"x &= 1 \tag{I}",
+        r"x &= 1 \label{eq:x}",
+    ] {
+        let formula = format!("\n\\begin{{aligned}}\n{row}\n\\end{{aligned}}\n");
+        cx.set_state(&note(&formula));
+        settle(&mut cx);
+        go_behind(row, 0, &mut cx);
+        let original = text(&mut cx);
+        act(Newline, &mut cx);
+        let offered = text(&mut cx);
+        if offered.contains("\n&") {
+            assert_eq!(offered, original.replace(row, &format!("{row} \\\\\n&= 1")));
+        }
+        act(Undo, &mut cx);
+        assert_eq!(text(&mut cx), original);
+    }
+}
