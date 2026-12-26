@@ -513,3 +513,14 @@ fn a_value_is_told_with_its_name() {
         },
     ]);
 }
+
+/// A line of the list can be a whole sentence of the note, with the sign in it.
+#[test]
+fn a_list_that_quotes_the_note_means_the_same() {
+    let quoted = "$I$ second moment of area.";
+    let text = "$$M = E I c$$\n\n$q$ load, $I$ second moment of area.\n";
+    let reading = read(text, &["I  $I$ second moment of area."]);
+    assert_eq!(told_of(&reading, "I"), [quoted; 2]);
+    let marks = reading.study.formulas.iter().flat_map(|it| &it.rows);
+    assert_eq!(marks.flat_map(|row| &row.marks).count(), 2, "with Space");
+}

@@ -405,7 +405,7 @@ fn a_value_in_the_note_answers() {
         ("Here $a = 3$. Again $a = 3$.\n\n$$\ns = k a\n$$", "is $3$"),
         // Neither a thin space nor a comma in brackets ends it.
         (
-            "Then $a = \\frac{1}{E}\\,b$.\n\n$$\ns = k a\n$$",
+            "Then $a = \\frac{1}{E}\\,\\beta$.\n\n$$\ns = k a\n$$",
             "is $\\frac{1}{E}\\,\\beta$",
         ),
         (

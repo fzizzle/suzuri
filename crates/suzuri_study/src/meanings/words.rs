@@ -907,6 +907,14 @@ fn hint_length(after: &str) -> Option<usize> {
 
 /// What is said of a sign without the words that lead to it.
 pub(super) fn meaning(words: &str) -> String {
+    // The list may quote the sentence with its sign.
+    let after_sign = words
+        .strip_prefix('$')
+        .and_then(|rest| rest.split_once('$'));
+    let words = after_sign
+        .map(|(_, rest)| rest)
+        .filter(|rest| rest.contains(char::is_alphabetic))
+        .unwrap_or(words);
     let words = words.trim_start_matches([' ', ',', '(']).to_lowercase();
     let mut rest = words.as_str();
     for lead in [VERBS, &["be ", "means "], ARTICLES] {
