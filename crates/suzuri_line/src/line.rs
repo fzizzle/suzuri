@@ -1137,7 +1137,10 @@ impl TheLine {
         };
         let deed = shown.wish.deed;
         if shown.nothing.is_some() {
-            self.leave(window, cx);
+            // The next words are meant for the name field, never the note.
+            if deed != wishes::RENAME {
+                self.leave(window, cx);
+            }
         } else if let Some((deed, granted)) = self.granted.take() {
             granted.keep(deed, self.fs.clone(), cx);
             if let Some(page) = &mut self.page {

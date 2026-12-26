@@ -892,6 +892,21 @@ pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static s
         _ if deed == RENAME || deed == DELETE => {
             let project = workspace.project().read(cx);
             let place = workspace.active_item(cx)?.project_path(cx);
+            if let Some(place) = &place
+                && deed == RENAME
+            {
+                let tree = project.worktree_for_id(place.worktree_id, cx)?;
+                let hidden_root = place.path.is_empty()
+                    && (cfg!(target_os = "windows")
+                        || project_panel::project_panel_settings::ProjectPanelSettings::get_global(
+                            cx,
+                        )
+                        .hide_root
+                            && project.visible_worktrees(cx).count() == 1);
+                if !tree.read(cx).is_visible() || hidden_root {
+                    return Some("Open the folder to rename this note.");
+                }
+            }
             match place.and_then(|place| project.entry_for_path(&place, cx)) {
                 None => Some("This note is not saved yet."),
                 Some(file) if deed == DELETE && project.entry_is_worktree_root(file.id, cx) => {

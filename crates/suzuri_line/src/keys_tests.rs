@@ -594,3 +594,120 @@ async fn the_open_note_is_renamed_and_deleted_from_the_line(cx: &mut TestAppCont
         assert!(is_there("Rod.md", cx) && is_there("Beams.md", cx));
     }
 }
+fn file_command(word: &str, cx: &mut VisualTestContext) {
+    key(LINUX.finds, cx);
+    cx.simulate_input(word);
+    draw(cx);
+    key("enter", cx);
+}
+
+fn rename_to(name: &str, cx: &mut VisualTestContext) {
+    file_command("rename", cx);
+    key("ctrl-a", cx);
+    cx.simulate_input(name);
+    key("enter", cx);
+}
+
+#[gpui::test]
+async fn line_file_rename_with_edit_and_case_change(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    note.update_in(cx, |note, window, cx| note.insert("New words.", window, cx));
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("kiln", cx);
+    assert!(text(&note, cx).contains("New words."));
+    assert!(fs.is_file(Path::new(path!("/folder/kiln.md"))).await);
+    assert!(!fs.is_file(Path::new(path!("/folder/Kiln.md"))).await);
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+}
+
+#[gpui::test]
+async fn line_file_rename_cannot_replace_the_other_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("Rod", cx);
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Kiln.md"))).await.unwrap(),
+        NOTE
+    );
+    assert_eq!(text(&note, cx), NOTE);
+}
+
+#[gpui::test]
+async fn line_file_rename_with_parent_components(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("../Rod.md", cx);
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Kiln.md"))).await.unwrap(),
+        NOTE
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+}
+
+#[gpui::test]
+async fn line_file_does_not_trash_the_marked_note_for_an_unsaved_one(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Rod.md", cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        Editor::new_file(workspace, &workspace::NewFile, window, cx)
+    });
+    draw(cx);
+    cx.simulate_input("New words.");
+    draw(cx);
+    file_command("delete", cx);
+    assert!(!cx.has_pending_prompt());
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Rod.md"))).await.unwrap(),
+        ROD
+    );
+}
+
+#[gpui::test]
+async fn line_file_rename_outside_the_open_folder(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    fs.as_fake()
+        .insert_tree(path!("/outside"), json!({"Bar.md": NOTE}))
+        .await;
+    let note = desk.open(path!("/outside/Bar.md"), cx).await;
+    file_command("rename", cx);
+    assert!(
+        desk.line(cx),
+        "keep the explanation and the keys in the line"
+    );
+    key("ctrl-a", cx);
+    cx.simulate_input("Bridge");
+    draw(cx);
+    assert_eq!(text(&note, cx), NOTE);
+    assert!(!fs.is_file(Path::new(path!("/folder/Bridge.md"))).await);
+    assert!(fs.is_file(Path::new(path!("/outside/Bar.md"))).await);
+}
