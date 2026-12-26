@@ -81,17 +81,27 @@ impl DrawnText {
             return None;
         }
         let first_sign = line.x_for_index(self.indent(row));
-        let row_y = |row: DisplayRow| {
-            snapshot.visual_viewport_y(row.as_f64(), map.scroll_position.y, map.line_height)
-        };
-        let space = snapshot.row_space(row);
-        let top = row_y(row) + map.line_height * space.above;
-        let bottom = row_y(row.next_row()) - map.line_height * space.below;
+        let height = self.height_of_row(row);
         let left = self.text_left() + line.alignment_offset(map.text_align, map.content_width);
         Some(Bounds::new(
-            point(left + first_sign, self.bounds().top() + top),
-            size(line.width - first_sign, bottom - top),
+            point(left + first_sign, height.start),
+            size(line.width - first_sign, height.end - height.start),
         ))
+    }
+
+    /// From where to where the text of a row goes in the window, also above and below what is
+    /// visible.
+    pub fn height_of_row(&self, row: DisplayRow) -> Range<Pixels> {
+        let map = &*self.0;
+        let snapshot = &map.snapshot;
+        let row_y = |row: DisplayRow| {
+            let y =
+                snapshot.visual_viewport_y(row.as_f64(), map.scroll_position.y, map.line_height);
+            self.bounds().top() + y
+        };
+        let space = snapshot.row_space(row);
+        row_y(row) + map.line_height * space.above
+            ..row_y(row.next_row()) - map.line_height * space.below
     }
 
     /// How many bytes of a row stand before its first sign.

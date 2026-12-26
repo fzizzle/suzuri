@@ -70,9 +70,9 @@ pub(super) fn make(
     let step = place.step;
     let below = step.map_or_else(
         || {
-            // The light follows the start even when a narrower page wraps the end onto another row.
+            // After all of the paragraph, on however many rows the page has it now.
             if line.kind == ThingKind::Text {
-                return line.range.start;
+                return line.range.end;
             }
             // Stay inside a block, even where it ends at the start of the next line.
             let text = note.read(cx).buffer().read(cx).snapshot(cx);
@@ -89,8 +89,11 @@ pub(super) fn make(
     let (holder, below) = drawn_in(note, below, cx);
     let height = place.field.size.height + super::paper::GAP + AFTER;
     let page_height = place.page.size.height;
-    let overflow = (place.field.bottom() + AFTER - place.page.bottom())
-        .min(place.lit.top() - place.page.top());
+    let mut overflow = place.field.bottom() + AFTER - place.page.bottom();
+    // Of a paragraph longer than the page its end is in sight, with the words.
+    if line.kind != ThingKind::Text {
+        overflow = overflow.min(place.lit.top() - place.page.top());
+    }
     let editor = holder.read(cx);
     let is_open = cx.try_global::<Rooms>().is_some_and(|rooms| {
         rooms.0.get(&note.entity_id()).is_some_and(|room| {
