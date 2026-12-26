@@ -12,10 +12,10 @@ use std::{
 use editor::{Editor, TextOverlayContext};
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Entity, Font, FontStyle, FontWeight, Hsla,
-    ImageSource, Img, InteractiveElement as _, IntoElement as _, ObjectFit, ParentElement as _,
-    Pixels, Point, Rgba, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Transformation, Window, canvas, div, img, point, prelude::FluentBuilder as _,
-    px, relative, size,
+    ImageSource, Img, InteractiveElement as _, IntoElement as _, MouseButton, ObjectFit,
+    ParentElement as _, Pixels, Point, Rgba, SharedString, Size, StatefulInteractiveElement as _,
+    Styled as _, StyledImage as _, Transformation, Window, canvas, div, img, point,
+    prelude::FluentBuilder as _, px, relative, size,
 };
 use markdown_live_preview::{
     AskMeLater, FormulaText, TextColumn, ToggleSheet, bounds_of, cached_display_formula,
@@ -34,7 +34,7 @@ use crate::{
     fit::{Fit, LEAST, Leaf, measure},
     motion::{Tween, UNSEEN, part},
     needs::{Need, NeedContent, NeedKey},
-    stand::{Look, Shows, Stand, UP_FROM, Walk},
+    stand::{Look, Shows, Stand, StepMotion, UP_FROM, Walk},
     steps::{Clue, Piece, PieceKind, Step},
 };
 
@@ -98,6 +98,8 @@ pub(crate) struct DrawnNeed {
     pub with_result: bool,
     content: Vec<Drawn>,
     caption: FormulaText,
+    /// What comes next has the same caption, which stands under both where one is below the other.
+    pub shares_caption: bool,
 }
 
 /// What a step says, ready to be drawn.
@@ -145,9 +147,15 @@ impl StepTexts {
     }
 
     pub fn set_needs(&mut self, needs: Vec<Need>, picture: impl Fn(&Path) -> ImageSource) {
+        let shares = |pair: &[Need]| {
+            pair[0].caption == pair[1].caption && pair[0].with_result == pair[1].with_result
+        };
+        let shares_caption = needs.windows(2).map(shares).collect::<Vec<_>>();
         self.needs = needs
             .into_iter()
-            .map(|need| DrawnNeed {
+            .zip(shares_caption.into_iter().chain([false]))
+            .map(|(need, shares_caption)| DrawnNeed {
+                shares_caption,
                 key: need.key,
                 with_result: need.with_result,
                 content: match need.content {
@@ -203,6 +211,8 @@ pub(crate) struct Pen<'a> {
     clue: Hsla,
     on_ledge: Option<Places>,
     at_side: Option<Places>,
+    /// What a step needs stands in one column.
+    pub is_wide: bool,
 }
 
 impl<'a> Pen<'a> {
@@ -232,6 +242,7 @@ impl<'a> Pen<'a> {
             clue: cx.theme().status().warning,
             on_ledge: None,
             at_side: None,
+            is_wide: false,
         }
     }
 
@@ -508,6 +519,10 @@ impl<'a> Pen<'a> {
         }
     }
 
+    pub fn shows_caption(&self, need: &DrawnNeed) -> bool {
+        !need.caption.is_empty() && !(self.is_wide && need.shares_caption)
+    }
+
     /// With `None` for its width it is as wide as it likes.
     pub fn need(
         &self,
@@ -539,7 +554,7 @@ impl<'a> Pen<'a> {
             .children(content);
         v_flex()
             .child(noted(content, need.key.clone(), self.at_side.clone()))
-            .when(!need.caption.is_empty(), |this| {
+            .when(self.shows_caption(need), |this| {
                 this.child(
                     caption
                         .opacity(caption_shows)
@@ -656,6 +671,7 @@ impl Stand {
         let mut pen = Pen::new(column, &self.pictures, editor, fit.unit, window, cx);
         pen.on_ledge = Some(self.on_ledge.clone());
         pen.at_side = Some(self.at_side.clone());
+        pen.is_wide = fit.is_wide;
 
         // How much is seen of all that is not the look. A figure on the page
         // has the page to itself.
@@ -733,9 +749,21 @@ impl Stand {
                 hint.child(hint_words("stand-back", words, cx, go_back.clone()))
             })
             .children(held.map(|held| {
+                let color = cx.theme().colors().text;
                 div()
+                    .id("stand-held")
                     .debug_selector(|| "stand-held".into())
                     .text_color(cx.theme().colors().text_muted)
+                    .hover(move |style| style.text_color(color))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|stand, _, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            stand.point_at_look(window, cx);
+                        }),
+                    )
                     .child(format!("Hold {} for {held}.", key("space")))
             }))
             .child(hint_words(
@@ -783,6 +811,14 @@ impl Stand {
             .on_key_up(cx.listener(|stand, event, window, cx| {
                 stand.key_up(event, window, cx);
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|stand, _, window, cx| stand.mouse_up(window, cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|stand, _, window, cx| stand.mouse_up(window, cx)),
+            )
             .cursor(CursorStyle::Arrow)
             .w_full()
             .h(page.text_bounds.size.height)
@@ -828,9 +864,17 @@ impl Stand {
         let (top, font_size) = (fit.ask_top(), fit.ask_size);
         let quiet =
             part(self.motion.page.at(now), 0.3, 1.) * (1. - 0.58 * self.motion.look.at(now)) * rest;
+        // The question and the count go with the heading below them. The next ones wait, as the
+        // next heading does, until the one before has gone.
+        let is_seen = |step: &StepMotion| step.head.at(now) >= UNSEEN;
+        let heads = &self.motion.steps;
+        let at = match heads.iter().position(is_seen) {
+            Some(before) if !is_seen(&heads[self.at.step]) => before,
+            _ => self.at.step,
+        };
         // As the note counts them.
         let steps = |texts: &[StepTexts]| texts.iter().filter(|step| !step.goes_on).count();
-        let step = steps(&self.texts[..=self.at.step]);
+        let step = steps(&self.texts[..=at]);
         let count = format!("Step {step} of {}", steps(&self.texts));
         let count = div()
             .debug_selector(|| "stand-count".into())
@@ -849,7 +893,7 @@ impl Stand {
             .text_color(pen.quiet)
             .opacity(quiet)
             .child(count);
-        let ask = &self.texts[self.at.step].ask;
+        let ask = &self.texts[at].ask;
         let ask = pen
             .text(ask, font_size, &pen.font, pen.quiet, window, cx)
             .debug_selector(|| "stand-ask".into())

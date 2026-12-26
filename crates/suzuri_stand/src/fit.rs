@@ -193,7 +193,8 @@ impl Stand {
             share(640., 614.).clamp(0.62, 1.4)
         });
         let left = if is_wide { unit * 92. } else { px(32.) };
-        let pen = Pen::new(column, &self.pictures, note, unit, window, cx);
+        let mut pen = Pen::new(column, &self.pictures, note, unit, window, cx);
+        pen.is_wide = is_wide;
         let mut fit = Fit {
             made_for,
             is_wide,
@@ -527,6 +528,7 @@ impl Stand {
         let mut row_begins = 0;
         let mut next = point(left, px(0.));
         let mut row_end = px(0.);
+        let mut gap_above = gap;
         for need in &self.texts[step].needs {
             let natural = measure(
                 pen.need(need, font_size, None, 1., 1., window, cx),
@@ -540,11 +542,17 @@ impl Stand {
             let height = measure(element, Some(width), window, cx).height;
             let is_new_row = is_wide || next.x + width > left + widest;
             if is_new_row && !places.is_empty() {
-                next = point(left, row_end + gap);
+                next = point(left, row_end + gap_above);
                 row_begins = places.len();
             }
             places.push((next, width));
             heights.push(height);
+            // Under one caption they are close together.
+            gap_above = if is_wide && need.shares_caption {
+                gap * 0.4
+            } else {
+                gap
+            };
             row_end = row_end.max(next.y + height);
             next.x += width + pen.unit * 36.;
             // All of a row stand on one line.

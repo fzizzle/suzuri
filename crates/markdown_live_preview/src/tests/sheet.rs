@@ -1264,3 +1264,22 @@ async fn test_a_note_emptied_for_a_moment_keeps_the_sheet(cx: &mut TestAppContex
     assert_covered(&mut cx, "two");
     assert_eq!(covered(&mut cx).map(|point| point.row), Some(6));
 }
+
+#[gpui::test]
+async fn a_sheet_keeps_the_lines_of_a_box_together(cx: &mut TestAppContext) {
+    let mut cx = open(
+        "Topˇ\n\n> [!note] Box\n> first\n> last $R=827$\n\nEnd\n",
+        cx,
+    )
+    .await;
+    press(&mut cx, ToggleSheet);
+    assert_eq!(cx.display_text(), "Top");
+    assert_eq!(applied_block_count(&mut cx), 0);
+    press(&mut cx, MoveDown);
+    let editor = cx.editor.clone();
+    let bodies = callout_body_editors(&editor, &mut cx.cx);
+    assert_eq!(bodies.len(), 1);
+    let shown = bodies[0].update(&mut cx.cx, |body, cx| body.display_text(cx));
+    assert!(shown.contains("first\nlast"), "{shown:?}");
+    assert!(!cx.display_text().contains("End"));
+}

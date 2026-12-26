@@ -766,6 +766,27 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
     assert!(need.top() > ledge.bottom() && need.right() < px(640.));
 }
 
+/// Two laws of one box have its name under them once, and at the foot each has its own.
+#[gpui::test]
+async fn things_from_one_place_share_their_caption(cx: &mut TestAppContext) {
+    let note = "# Pipe\n\n## Question\n\nFind the loss.\n\n> [!info] Formulas used\n> $$\n\
+                > v = Q / S\n> $$\n>\n> $$\n> h = k v^2\n> $$\n\n### Step 1: Put in\n\n\
+                Both laws:\n\n$$\nv = 12,\\quad h = 48\n$$\n";
+    let (desk, cx) = Desk::new(cx).await;
+    desk.write("Pipe.md", note, cx).await;
+    desk.read("Pipe.md", cx).await;
+    open_stand(cx);
+    let height = |name: &'static str, cx: &mut VisualTestContext| {
+        cx.debug_bounds(name).expect("a law").size.height
+    };
+    resize(1280., 900., cx);
+    let [first, second] = ["stand-need-1", "stand-need-2"].map(|name| height(name, cx));
+    assert!(first + px(10.) < second, "{first:?} {second:?}");
+    resize(700., 900., cx);
+    let [first, second] = ["stand-need-1", "stand-need-2"].map(|name| height(name, cx));
+    assert!(first + px(10.) > second, "{first:?} {second:?}");
+}
+
 /// All of it can be read there, and nothing has to be pushed sideways.
 #[gpui::test]
 async fn test_a_table_that_a_step_goes_on_from_stands_at_the_side(cx: &mut TestAppContext) {
@@ -1330,6 +1351,28 @@ async fn test_a_second_result_of_a_step_is_asked_for_by_itself(cx: &mut TestAppC
     assert!(!shown(cx).2);
 }
 
+/// A step in words has its line, and one without any is there once on each way.
+#[gpui::test]
+async fn every_key_shows_something_else_where_steps_have_few_words(cx: &mut TestAppContext) {
+    let note = "# Rod\n\n## Question\n\nFind the ends.\n\n### Step 1: Left end\n\n\
+                The wall holds it, so $A = 0$.\n\n### Step 2: Turn the page\n\n\
+                ### Step 3: Both\n\n$$\nu = B x,\\quad A = 0\n$$\n";
+    let (_desk, cx) = open_long(note, cx).await;
+    open_stand(cx);
+    let states = [(1, false), (1, true), (2, false), (3, false), (3, true)];
+    let state = |(step, result)| (vec![step], false, result);
+    for (taps, at) in states.into_iter().enumerate() {
+        assert_eq!(shown(cx), state(at), "after {taps} taps");
+        if taps + 1 < states.len() {
+            tap(cx);
+        }
+    }
+    for at in states.into_iter().rev().skip(1) {
+        key("left", cx);
+        assert_eq!(shown(cx), state(at), "on the way back");
+    }
+}
+
 #[gpui::test]
 async fn test_a_drawing_without_room_beside_the_step_takes_the_stand(cx: &mut TestAppContext) {
     let formulas = (1..=9)
@@ -1766,6 +1809,76 @@ async fn the_mouse_takes_one_step_at_a_time_on_the_stand(cx: &mut TestAppContext
     click_words("stand-close", cx);
     assert!(!is_open(cx));
     assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), ROD);
+}
+
+/// The words that say what Space shows while it is held do the same for the mouse.
+#[gpui::test]
+async fn the_mouse_held_on_the_words_shows_what_space_does(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    tap(cx);
+    let before = shown(cx);
+    let words = cx.debug_bounds("stand-held").expect("the words").center();
+    let none = gpui::Modifiers::none();
+    for (up_at, taps_space) in [
+        (words, false),
+        (point(px(300.), px(200.)), false),
+        (words, true),
+    ] {
+        cx.simulate_mouse_down(words, gpui::MouseButton::Left, none);
+        draw(cx);
+        assert!(cx.debug_bounds("stand-look").is_some(), "at once");
+        assert_eq!(shown(cx), before);
+        if taps_space {
+            tap(cx);
+            assert!(cx.debug_bounds("stand-look").is_some(), "still held");
+        }
+        cx.simulate_mouse_up(up_at, gpui::MouseButton::Left, none);
+        draw(cx);
+        assert_eq!(cx.debug_bounds("stand-look"), None);
+        assert_eq!(shown(cx), before, "it does not go on");
+    }
+    tap(cx);
+    assert_ne!(shown(cx), before, "the key is free again");
+}
+
+/// The question of the next step does not stand over the heading that is still going.
+#[gpui::test]
+async fn a_new_question_waits_for_the_old_step_to_go(cx: &mut TestAppContext) {
+    let long =
+        "Find the force in the rod for every one of the loads in the table above. ".repeat(3);
+    let note = format!(
+        "# Rod\n\n## Question 1\n\nFind it.\n\n### Step 1\n\nAdd:\n\n$$\nN = F\n$$\n\n\
+         ## Question 2\n\n{long}\n\n### Step 1: Divide\n\nSpread it:\n\n$$\ns = N / S\n$$\n"
+    );
+    let two = note.replace("## Question 1\n\nFind it.", "## Question\n\n1. Find it.");
+    let two = two.replace("### Step 1\n", "## 1. Force\n\n### Step 1\n");
+    let two = two.replace(&format!("## Question 2\n\n{long}"), "## 2. Stress");
+    let two = two.replace("1. Find it.", &format!("1. Find it.\n2. {long}"));
+    let (_desk, cx) = open_long(&two, cx).await;
+    open_stand(cx);
+    let height = |cx: &mut VisualTestContext| {
+        let ask = cx.debug_bounds("stand-ask").expect("the question");
+        ask.size.height
+    };
+    let short = height(cx);
+    tap(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    press(cx);
+    release(cx);
+    for _ in 0..60 {
+        frame(cx);
+        let ask = cx.debug_bounds("stand-ask").expect("the question");
+        for step in ["stand-step-1", "stand-step-2"] {
+            let step = cx.debug_bounds(step);
+            assert!(
+                step.is_none_or(|step| !step.intersects(&ask)),
+                "{step:?} {ask:?}"
+            );
+        }
+    }
+    assert!(height(cx) > short * 1.5, "it is another question");
 }
 
 #[gpui::test]

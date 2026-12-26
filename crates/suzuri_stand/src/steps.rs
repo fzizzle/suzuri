@@ -534,8 +534,40 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
         }
         if !later.is_empty() {
             step.title = without_results(&step.title, later, Wording::Title);
+            // What a step in words alone finds is its own, also when a later one says it again.
+            let mut first = None;
+            if step.worked.iter().all(is_text) {
+                if let Some(from) = step.say.iter().position(|piece| !safe(piece)) {
+                    step.worked.splice(0..0, step.say.split_off(from));
+                }
+                first = step.worked.iter().find_map(|piece| {
+                    let found = results(std::slice::from_ref(piece));
+                    Some((piece.range.clone(), found.into_iter().next()?))
+                });
+            }
             step.say.retain(safe);
-            step.worked.retain(|piece| !is_text(piece) || safe(piece));
+            step.worked.retain_mut(|piece| {
+                if !is_text(piece) || safe(piece) {
+                    return true;
+                }
+                // The same sentence or formula can also give away another step.
+                let Some((_, own)) = first.as_ref().filter(|(range, _)| *range == piece.range)
+                else {
+                    return false;
+                };
+                let others = later
+                    .iter()
+                    .filter(|answer| {
+                        !own.left.is(&answer.left)
+                            || !crate::statements::is_same_value(&own.value, &answer.value)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                if let PieceKind::Text(text) = &mut piece.kind {
+                    *text = without_results(text, &others, Wording::Title);
+                }
+                true
+            });
             step.clue
                 .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
         }

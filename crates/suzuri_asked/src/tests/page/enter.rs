@@ -497,6 +497,25 @@ async fn clicks_offer_chat_before_opening_it_and_keep_only_on_request(cx: &mut T
     assert_eq!(desk.text(), ROWS);
 }
 
+/// The offer is one thing to click, and has no holes between its words.
+#[gpui::test]
+async fn a_click_between_two_words_of_the_offer_takes_it(cx: &mut TestAppContext) {
+    for beside in [-1., 1., 2.] {
+        let mut cx = cx.clone();
+        let mut desk = Desk::open_with(&mut cx, ROWS, QUIET).await;
+        let claude = StandIn::new(&mut desk);
+        ask(&mut desk, Way::Click);
+        desk.say_yes();
+        claude.reply(says("mass", "How heavy it is."));
+        desk.wait(A_WHILE);
+        let word = desk.cx.debug_bounds("asked-keep").expect("keep it");
+        desk.click(point(word.right() + px(beside), word.center().y));
+        let saved = desk.fs.load(Path::new(path!("/notes/Swing.study"))).await;
+        let saved = saved.expect("the second file");
+        assert_eq!(crate::keep::entries(&saved).len(), 1, "{beside}");
+    }
+}
+
 #[gpui::test]
 async fn the_answer_itself_cannot_give_consent(cx: &mut TestAppContext) {
     let mut desk = Desk::open_with(cx, ROWS, QUIET).await;

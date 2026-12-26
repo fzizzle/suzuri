@@ -398,3 +398,34 @@ fn inserting_numbers_uses_the_product_already_found() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_product_uses_the_new_definition_of_its_factor() {
+    let note = "## Question 1\n\nFind the side.\n\n### Step 1: Divide\n\n$$\nR=71\n$$\n\n## Question 2\n\nGiven $R = 13$ Ω, find the voltage.\n\n### Step 1: Multiply\n\n$$\nR I = V\n$$";
+    let rows = side(note);
+    assert!(
+        rows[1].contains("13") && !rows[1].contains("71"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_caption_cannot_state_the_proof_target() {
+    let note = "## Question\n\nShow that $V = 526$.\n\n> [!note] Rule for $V = 526$\n> $$\n> V = R I\n> $$\n\n### Step 1: Multiply\n\n$$\nV = 263 \\cdot 2 = 526\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("526"), "{rows:?}");
+}
+
+#[test]
+fn a_constant_does_not_take_a_row_from_a_different_exercise() {
+    let note = "## Exercise 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Exercise 2\n\nFind the charge.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("471"), "{rows:?}");
+}
+
+#[test]
+fn an_open_letter_need_not_be_the_unknown_of_another_question() {
+    let note = "## Question 1\n\nFind the speed.\n\n### Step 1: Add\n\n$$\nv = 471 + C\n$$\n\n## Question 2\n\nFind the charge $C$.\n\n### Step 1: Charge\n\n$$\nC = 17\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("471"), "{rows:?}");
+}

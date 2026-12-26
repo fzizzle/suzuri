@@ -43,6 +43,36 @@ const UNITS: [&str; 45] = [
     "MW", "K", "°C", "°", "%", "rad", "mol", "V", "A", "Hz", "L", "l", "Ω", "rpm",
 ];
 
+/// What is done to a thing that is there already.
+const WORK: [&str; 26] = [
+    "integrate",
+    "differentiate",
+    "add",
+    "sum",
+    "subtract",
+    "multiply",
+    "divide",
+    "insert",
+    "substitute",
+    "evaluate",
+    "simplify",
+    "solve",
+    "round",
+    "convert",
+    "intégrer",
+    "dériver",
+    "additionner",
+    "sommer",
+    "soustraire",
+    "multiplier",
+    "diviser",
+    "insérer",
+    "remplacer",
+    "évaluer",
+    "simplifier",
+    "résoudre",
+];
+
 /// What a piece of the note says that a sign is.
 struct Fact {
     left: Left,
@@ -491,6 +521,12 @@ impl<'a> Facts<'a> {
                 }
                 let law = signs(&self.facts[law].value);
                 runs.push(law.iter().map(|sign| index.put_in(sign)).collect());
+            } else if let Some(row) = self.row_that_leaves_open(step, &left) {
+                works_on.push(row);
+            } else if left.signs.len() > 1 {
+                // The factors follow the same definitions as on the right.
+                runs.push(left.signs.clone());
+                works_on.extend(self.matrices_of_parts(step, &left));
             } else if is_numbers {
                 let row = self.formula_for_numbers(step, &left, sides);
                 works_on.extend(row);
@@ -597,6 +633,20 @@ impl<'a> Facts<'a> {
         let found = found.into_iter().rev().collect::<Vec<_>>();
         let mut found = self.shown(&found, step, &exercise);
         found.extend(tables);
+        // "Integrate over the ring" with a bare number as its result works on what the step before
+        // found.
+        let has_letters = |sign: &String| {
+            let name = sign.rsplit(' ').next().unwrap_or(sign);
+            name.contains(char::is_alphabetic)
+        };
+        if works_on.is_empty()
+            && found.is_empty()
+            && given.len() == 0
+            && !own.iter().any(has_letters)
+            && words_of(this).any(says_to_work_on)
+        {
+            works_on.extend(self.last_of_step_before(step, exercise.start));
+        }
         NeededHere {
             works_on: self.shown(&works_on, step, &exercise),
             found,
@@ -637,6 +687,68 @@ impl<'a> Facts<'a> {
                 && (other.place.is_none() || other.place.as_ref() == place)
                 && self.is_ready(fact, step)
         })
+    }
+
+    /// A named quantity in a new question may have a different meaning.
+    /// A bare use in a formula can still build on the preceding part.
+    fn names_another(&self, step: usize, sign: &str, fact: &Fact) -> bool {
+        !self
+            .parts
+            .is_same_exercise(fact.range.start, self.steps[step].range.start)
+            && inline_formulas(&self.steps[step].ask)
+                .iter()
+                .any(|(_, latex)| Left::new(latex).is_only(sign))
+    }
+
+    /// The last row of an earlier step with a sign in it that has no value until now, as a
+    /// constant of integration.
+    fn row_that_leaves_open(&self, step: usize, left: &Left) -> Option<usize> {
+        let sign = only_sign(left)?;
+        let mut rows =
+            self.facts.iter().enumerate().rev().filter(|(_, fact)| {
+                matches!(fact.home, Home::Step(_)) && self.is_ready(fact, step)
+            });
+        if rows.clone().any(|(_, fact)| fact.left.is_only(&sign)) {
+            return None;
+        }
+        rows.find(|(_, fact)| {
+            matches!(fact.said, Said::Formula(_))
+                && signs(&fact.value).contains(&sign)
+                && !self.names_another(step, &sign, fact)
+        })
+        .map(|(at, _)| at)
+    }
+
+    /// For a product that no step has found yet, what they found of its parts.
+    fn matrices_of_parts(&self, step: usize, left: &Left) -> Vec<usize> {
+        let row_of = |sign: &String| {
+            if self
+                .facts
+                .iter()
+                .any(|fact| fact.left.is_only(sign) && self.is_ready(fact, step))
+            {
+                return None;
+            }
+            self.facts.iter().rposition(|fact| {
+                matches!(fact.home, Home::Step(_))
+                    && matches!(fact.said, Said::Formula(_))
+                    && fact.is_matrix_of(sign)
+                    && !self.names_another(step, sign, fact)
+                    && self.is_ready(fact, step)
+            })
+        };
+        let mut rows = left.signs.iter().filter_map(row_of).collect::<Vec<_>>();
+        rows.dedup();
+        rows
+    }
+
+    /// The last thing that the step before says the value of, under the same heading.
+    fn last_of_step_before(&self, step: usize, first: usize) -> Option<usize> {
+        let before = step.checked_sub(1).filter(|before| *before >= first)?;
+        let is_near = self.above(&self.steps[before]) == self.above(&self.steps[step]);
+        let home = Home::Step(before);
+        let is_it = |fact: &Fact| is_near && fact.home == home && self.is_ready(fact, step);
+        self.facts.iter().rposition(is_it)
     }
 
     /// The equation that the step before ends with, if it is not solved yet and has one of the
@@ -793,13 +905,7 @@ impl<'a> Facts<'a> {
             .rev()
             .find(|(_, fact)| self.parts.is_same_exercise(fact.range.start, start))
             .or_else(|| ready.last())?;
-        // An explicitly named quantity in a new question may have a different
-        // meaning. A bare use in a formula can still build on the preceding part.
-        if !self.parts.is_same_exercise(nearest.1.range.start, start)
-            && inline_formulas(&self.steps[step].ask)
-                .iter()
-                .any(|(_, latex)| Left::new(latex).is_only(sign))
-        {
+        if self.names_another(step, sign, nearest.1) {
             return None;
         }
         if matches!(nearest.1.home, Home::Step(_)) {
@@ -1063,6 +1169,16 @@ impl<'a> Facts<'a> {
 }
 
 impl Fact {
+    /// Whether it is about `[s]_b`, which is `s` as a matrix in the basis `b`.
+    fn is_matrix_of(&self, sign: &str) -> bool {
+        let [matrix] = self.left.signs.as_slice() else {
+            return false;
+        };
+        let (letter, basis) = letter_and_index(matrix);
+        let is_basis = |basis: &str| basis.chars().all(char::is_alphabetic);
+        self.written.trim_start().starts_with('[') && letter == sign && basis.is_some_and(is_basis)
+    }
+
     /// Of several rows only the last value, for those above are the way to it.
     fn row(&self) -> String {
         match self.home {
@@ -1169,6 +1285,12 @@ fn said_by(step: &Step) -> Vec<Statement> {
         })
         .flat_map(|(_, latex)| statements(&latex))
         .collect()
+}
+
+/// Whether these words tell the reader to do something with what is there.
+fn says_to_work_on(words: &str) -> bool {
+    let mut words = words.split(|letter: char| !letter.is_alphabetic());
+    words.any(|word| WORK.contains(&word.to_lowercase().as_str()))
 }
 
 /// What a step says before its result, with its title at the end.

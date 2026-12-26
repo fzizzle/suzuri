@@ -19,9 +19,9 @@ use editor::{
     display_map::DisplayRow,
 };
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity,
-    Focusable as _, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString,
-    Subscription, Task, WeakEntity, Window, actions, ease_out_quint, point, px,
+    AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity, Focusable as _, KeyContext,
+    KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString, Subscription, Task, WeakEntity,
+    Window, actions, point, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
@@ -53,12 +53,13 @@ actions!(
         NextQuestion,
         /// Goes back to the question before.
         PreviousQuestion,
-        /// Lays the sheet back over an answer of the exam that was not yours, to be asked again on the next day, or lifts it.
+        /// Marks an answer of the exam that was not yours, to be asked again on the next day, or takes the mark away.
         MineWasDifferent
     ]
 );
 
-pub(crate) const PAPER: &str = "suzuri-exam-paper";
+/// The mark beside an answer that was not yours.
+pub(crate) const DIFFERED: &str = "suzuri-exam-differed";
 pub(crate) const LINE: &str = "suzuri-exam-line";
 /// The sign that what is asked goes on below the page.
 pub(crate) const MORE: &str = "suzuri-exam-more";
@@ -87,7 +88,8 @@ const FLAME_SINKS: f32 = 60.;
 /// For so long after its end an exam is there also when midnight has passed.
 const SECONDS_IT_STAYS: i64 = 4 * 60 * 60;
 const LINE_STAYS: Duration = Duration::from_secs(5);
-const AROUND_PAPER: Pixels = px(10.);
+/// From the mark beside an answer to the text.
+const MARK_TO_TEXT: Pixels = px(12.);
 const FRAMES_TO_SETTLE: usize = 4;
 /// The line that says where the statement is comes after the first of them, and takes room.
 const FRAMES_TO_BRING_QUESTION: usize = 6;
@@ -178,8 +180,6 @@ struct Exam {
     /// After the exam: the question that showed is gone from the text, and the answer of the one
     /// that stands there now stays off the page until the reader asks for it.
     is_held_back: bool,
-    /// The answer on the page was just covered or uncovered, which is seen to happen.
-    paper_moves: bool,
     /// What the foot of the last drawn page offers before the next question.
     more_below: Cell<bool>,
     press: Option<Press>,
@@ -270,7 +270,6 @@ impl Exam {
                 self.current = nearest.unwrap_or(self.current).min(last);
                 self.is_held_back = self.shows_answer();
                 self.line = None;
-                self.paper_moves = false;
             }
         }
         for questions in [&mut self.compared, &mut self.differed] {
@@ -534,7 +533,6 @@ fn take_up(
         differed: reached.differed,
         is_held_back: reached.is_held_back,
         more_below: Cell::new(false),
-        paper_moves: false,
         press: None,
         typed_at: None,
         is_on_page: true,
@@ -753,7 +751,6 @@ fn hang_layer(editor: &mut Editor, cx: &mut Context<Editor>) {
 fn go_to(editor: &mut Editor, question: usize, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(exam) = exam_mut(editor) else { return };
     exam.current = question;
-    exam.paper_moves = false;
     exam.is_held_back = false;
     say_about_answer(editor);
     note_compared(editor, cx);
@@ -858,7 +855,6 @@ fn mark_different(editor: &mut Editor, cx: &mut Context<Editor>) {
         exam.differed.remove(&exam.current);
     }
     exam.line = is_marked.then_some(Line::ComesTomorrow);
-    exam.paper_moves = true;
     keep_differed(editor, cx);
     cx.notify();
 }
@@ -1540,11 +1536,13 @@ fn press(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
     let Some(exam) = exam_mut(editor).filter(|exam| exam.press.is_none()) else {
         return;
     };
-    // The space between two words that somebody types.
-    if exam
-        .typed_at
-        .is_some_and(|typed_at| now.saturating_duration_since(typed_at) < TYPING)
-    {
+    // The space between two words that somebody types. With the answers nobody writes any more,
+    // and a letter there was a slip.
+    let is_typing = exam.stage != Stage::Answers
+        && exam
+            .typed_at
+            .is_some_and(|typed_at| now.saturating_duration_since(typed_at) < TYPING);
+    if is_typing {
         exam.press = Some(Press::Spent);
         return;
     }
@@ -1863,12 +1861,6 @@ impl ExamLayer {
     }
 }
 
-/// Where the paper lies, from the top of the page.
-struct Paper {
-    rows: Range<Pixels>,
-    is_laid: bool,
-}
-
 impl PageLayer for ExamLayer {
     fn keeps_from_view(&self, editor: &Editor) -> bool {
         exam(editor).is_some_and(|exam| exam.is_on_page)
@@ -1890,7 +1882,7 @@ impl PageLayer for ExamLayer {
         cx: &mut App,
     ) -> LayerElements {
         let column = text_column(page, editor, window, cx);
-        let paper = editor.update(cx, |editor, cx| paper(editor, page, window, cx));
+        let differed = editor.update(cx, |editor, cx| differed_rows(editor, page, window, cx));
         let end = part_asked(editor.read(cx)).and_then(|part| asked_end(editor, part, window, cx));
         let Some(exams) = editor.read(cx).addon::<Exams>() else {
             return LayerElements::default();
@@ -1926,9 +1918,17 @@ impl PageLayer for ExamLayer {
         };
 
         let mut over_page = div().size_full().relative().font(column.font(cx));
-        if let Some(paper) = paper {
-            over_page = over_page.child(draw_paper(paper, exam, column, page, is_beside, cx));
-        }
+        over_page = over_page.children(differed.map(|rows| {
+            div()
+                .debug_selector(|| DIFFERED.into())
+                .absolute()
+                .left((column.left - MARK_TO_TEXT).max(px(0.)))
+                .top(rows.start)
+                .w(px(2.))
+                .h(rows.end - rows.start)
+                .rounded_full()
+                .bg(cx.theme().colors().text_muted)
+        }));
         let number = |index| self.number(index);
         let lying = if is_beside {
             over_page = over_page.child(thread.upright(
@@ -2065,18 +2065,16 @@ fn line_at_foot(
         .into_any_element()
 }
 
-/// The paper over the answer on the page, while it lies there or is being lifted.
-fn paper(
+/// Where the answer on the page stands, from the top of the page, if it was not the reader's.
+/// It stays in sight, because it is the one to compare one's own with.
+fn differed_rows(
     editor: &mut Editor,
     page: &TextOverlayContext,
     window: &Window,
     cx: &mut Context<Editor>,
-) -> Option<Paper> {
-    let exam = exam(editor).filter(|exam| exam.has_answer_on_page())?;
-    let is_laid = exam.differed.contains(&exam.current);
-    if !is_laid && !exam.paper_moves {
-        return None;
-    }
+) -> Option<Range<Pixels>> {
+    let exam = exam(editor)
+        .filter(|exam| exam.has_answer_on_page() && exam.differed.contains(&exam.current))?;
     let answer = &exam.question()?.answer;
     let (start, end) = (answer.first()?.start, answer.last()?.end);
     let map = editor.display_snapshot(cx);
@@ -2086,56 +2084,5 @@ fn paper(
     let top = editor.window_y_of_text(start, &map, window, cx)?.start;
     let bottom = window_y_below(editor, end, &map, window, cx)?;
     let above = page.text_bounds.top();
-    Some(Paper {
-        rows: top - above - AROUND_PAPER..bottom - above + AROUND_PAPER,
-        is_laid,
-    })
-}
-
-fn draw_paper(
-    paper: Paper,
-    exam: &Exam,
-    column: TextColumn,
-    page: &TextOverlayContext,
-    is_beside: bool,
-    cx: &App,
-) -> AnyElement {
-    let colors = cx.theme().colors();
-    let Paper { rows, is_laid } = paper;
-    let (left, width) = if is_beside {
-        (column.left - AROUND_PAPER, column.width + AROUND_PAPER * 2.)
-    } else {
-        (px(0.), page.text_bounds.size.width)
-    };
-    let sheet = div()
-        .debug_selector(|| PAPER.into())
-        .absolute()
-        .top_0()
-        .w(width)
-        .h_full()
-        .bg(background(cx).blend(colors.element_background))
-        .border_t_1()
-        .border_color(colors.border);
-    let sheet = if exam.paper_moves {
-        let id = SharedString::from(format!("exam-paper-{}-{is_laid}", exam.current));
-        let time = if is_laid { 360 } else { 260 };
-        let animation = Animation::new(Duration::from_millis(time)).with_easing(ease_out_quint());
-        sheet
-            .with_animation(id, animation, move |sheet, passed| {
-                let away = if is_laid { 1. - passed } else { passed };
-                sheet.left(-width * away)
-            })
-            .into_any_element()
-    } else {
-        sheet.left_0().into_any_element()
-    };
-    div()
-        .absolute()
-        .left(left)
-        .top(rows.start)
-        .w(width)
-        .h(rows.end - rows.start)
-        .overflow_hidden()
-        .child(sheet)
-        .into_any_element()
+    Some(top - above..bottom - above)
 }

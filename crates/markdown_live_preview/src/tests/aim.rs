@@ -548,13 +548,17 @@ fn selected_in(vault: &mut Vault) -> String {
 }
 
 /// Double clicks on the first letter of the bold word `**strong**` in the drawn body of a callout
-/// or a quote, on the centred page. The body is drawn by an editor of its own, which joins its
-/// lines into one, so the word lies to the right of where the line before it ends in the note.
+/// or a quote, on the centred page. The body is drawn by an editor of its own, and has the lines
+/// of the note.
 async fn double_click_on_strong(note: &str, third_click: &str, cx: &mut TestAppContext) {
     let mut vault = column::open(cx, note).await;
     let editor = vault.editor.clone();
     // The innermost body is the one that holds the word.
-    let body = callout_body_editors(&editor, vault.cx)
+    let mut bodies = callout_body_editors(&editor, vault.cx);
+    for outer in bodies.clone() {
+        bodies.extend(callout_body_editors(&outer, vault.cx));
+    }
+    let body = bodies
         .into_iter()
         .filter(|body| body.read_with(vault.cx, |body, cx| body.text(cx).contains("**strong**")))
         .min_by_key(|body| body.read_with(vault.cx, |body, cx| body.text(cx).len()))
@@ -573,13 +577,16 @@ async fn double_click_on_strong(note: &str, third_click: &str, cx: &mut TestAppC
     let letter = drawn(word);
     let end_of_line_before = drawn(newline);
     assert!(
-        letter.left() > end_of_line_before.left() && letter.top() < end_of_line_before.bottom(),
-        "the lines are joined: {letter:?} after {end_of_line_before:?}"
+        letter.left() < end_of_line_before.left() && letter.top() >= end_of_line_before.bottom(),
+        "it is on the next line: {letter:?} after {end_of_line_before:?}"
     );
     let at = gpui::point(letter.left() + px(2.), letter.center().y);
     click_page(&mut vault, at, 1);
     click_page(&mut vault, at, 2);
     assert_eq!(selected_in(&mut vault), "strong");
+    vault.cx.dispatch_action(editor::actions::Copy);
+    let copied = vault.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("strong"));
     click_page(&mut vault, at, 3);
     assert_eq!(selected_in(&mut vault), third_click);
 }
@@ -1118,4 +1125,13 @@ async fn returning_to_the_same_cursor_after_a_table_command(cx: &mut TestAppCont
         }
     }
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[gpui::test]
+async fn click_the_third_line_of_a_nested_quote(cx: &mut TestAppContext) {
+    double_click_on_strong(
+        "before\n\n> [!note] Outer\n> > [!tip] Inner\n> > top  \n> > middle line with $x$\n> > a **strong** last line\n\nafter\n",
+        "> > a **strong** last line\n",
+        cx,
+    ).await;
 }

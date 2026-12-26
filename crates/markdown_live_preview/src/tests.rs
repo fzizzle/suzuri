@@ -5216,8 +5216,12 @@ async fn test_hard_wrapped_callouts_settle_in_one_frame(cx: &mut TestAppContext)
     cx.set_state(&format!("ˇplain line\n\n{}", callout.repeat(15)));
     cx.executor().run_until_parked();
 
-    let (block_height, line_height) = first_block_height(&mut cx);
-    assert!(block_height < line_height * 60.);
+    // Each line of the note is a line of the callout.
+    let (first, line_height) = first_block_height(&mut cx);
+    assert!(first >= line_height * 60. && first <= line_height * 63.);
+    let editor = cx.editor.clone();
+    callout_body_editors(&editor, &mut cx.cx);
+    assert_eq!(first_block_height(&mut cx).0, first);
 }
 
 #[test]
