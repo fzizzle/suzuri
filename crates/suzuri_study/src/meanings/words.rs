@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::{signs, values};
+use super::{labels, signs, values};
 use crate::{
     parts::{self, Line, callout_title, heading_hashes},
     read::{Formula, one_line},
@@ -49,6 +49,8 @@ pub(super) struct Said {
     pub words: String,
     /// What it is set to, if that is told.
     pub value: String,
+    /// It is only the name before the sign, and more may be told of it.
+    pub is_label: bool,
 }
 
 /// The paragraphs of a note, and what it is divided into.
@@ -302,6 +304,7 @@ impl Paragraph {
             may_count_from: self.begins,
             words,
             value: String::new(),
+            is_label: false,
         }
     }
 
@@ -424,6 +427,28 @@ impl Paragraph {
         said
     }
 
+    /// The names that stand right before their signs.
+    pub fn labels(&self, text: &str) -> Vec<Said> {
+        let mut found = Vec::new();
+        for (index, (at, sign)) in self.flat.match_indices(FORMULA).enumerate() {
+            let end = at + sign.len();
+            // "`$L$`-shaped" and "`$P$`/2" are something else.
+            if self.flat[end..].starts_with(['-', '/']) {
+                continue;
+            }
+            if let Some(name) = labels::name_before(&self.flat[..at])
+                && let Some(key) = only_sign(&text[self.formulas[index].clone()])
+            {
+                let words = self.flat[name.clone()].to_string();
+                found.push(Said {
+                    is_label: true,
+                    ..self.tells(key, name.start..end, words)
+                });
+            }
+        }
+        found
+    }
+
     /// The formulas that give a sign its value.
     pub(super) fn values(&self, text: &str) -> Vec<Said> {
         let mut found = Vec::new();
@@ -505,22 +530,139 @@ impl Paragraph {
     }
 }
 
-/// The values that the formulas on lines of their own give.
-pub(super) fn drawn_values(text: &str, formulas: &[Formula]) -> Vec<Said> {
-    let formulas = formulas.iter().filter(|formula| formula.display);
-    formulas
-        .flat_map(|formula| {
-            let given = values::drawn(&text[formula.range.clone()]).into_iter();
-            given.map(|(at, given)| Said {
+/// A formula on lines of its own that gives a sign its value.
+#[derive(Debug)]
+pub(super) struct Drawn {
+    pub said: Said,
+    /// The formula has the sign at another place too.
+    pub is_used: bool,
+}
+
+pub(super) fn drawn_values(text: &str, formulas: &[Formula]) -> Vec<Drawn> {
+    let mut drawn = Vec::new();
+    for formula in formulas.iter().filter(|formula| formula.display) {
+        let written = &text[formula.range.clone()];
+        let given = values::drawn(written);
+        if given.is_empty() {
+            continue;
+        }
+        let signs = signs::signs(written, &[]);
+        drawn.extend(given.into_iter().map(|(at, given)| Drawn {
+            is_used: signs.iter().filter(|sign| sign.key == given.key).count() > 1,
+            said: Said {
                 key: given.key,
                 range: formula.range.start + at..formula.range.end,
                 from: formula.range.start,
                 may_count_from: formula.range.start,
                 words: format!("is ${}$", one_line(given.value)),
                 value: given.value.to_string(),
-            })
-        })
-        .collect()
+                is_label: false,
+            },
+        }));
+    }
+    drawn
+}
+
+/// What a table tells that has a head for signs and one for what they mean.
+pub(super) fn said_in_tables(text: &str) -> Vec<Said> {
+    const SIGNS: &[&str] = &[
+        "sign", "signs", "symbol", "symbols", "letter", "notation", "signe", "symbole", "symboles",
+        "lettre",
+    ];
+    const MEANINGS: &[&str] = &[
+        "meaning",
+        "means",
+        "what it is",
+        "stands for",
+        "name",
+        "quantity",
+        "description",
+        "definition",
+        "signification",
+        "sens",
+        "nom",
+        "grandeur",
+        "désignation",
+        "définition",
+    ];
+    let mut said = Vec::new();
+    // Which cells of the open table have the signs and the meanings.
+    let mut columns: Option<Option<(usize, usize)>> = None;
+    for line in parts::lines(text) {
+        let Line::Text {
+            start,
+            line,
+            quoted: 0,
+            written,
+            is_hidden: false,
+        } = line
+        else {
+            columns = None;
+            continue;
+        };
+        if !written.starts_with('|') {
+            columns = None;
+            continue;
+        }
+        let first = start + line.len() - written.len() + 1;
+        let cells = cells(&written[1..]);
+        let cell = |index: usize| {
+            let cell: &Range<usize> = cells.get(index)?;
+            let words = &written[1..][cell.clone()];
+            let blank = words.len() - words.trim_start().len();
+            let start = first + cell.start + blank;
+            let words = words.trim();
+            (!words.is_empty()).then_some((start..start + words.len(), words))
+        };
+        let Some(known) = columns else {
+            let find = |names: &[&str]| {
+                (0..cells.len()).find(|index| {
+                    cell(*index).is_some_and(|(_, words)| {
+                        names.contains(&words.trim_matches('*').to_lowercase().as_str())
+                    })
+                })
+            };
+            columns = Some(find(SIGNS).zip(find(MEANINGS)));
+            continue;
+        };
+        let Some((sign, meaning)) = known else {
+            continue;
+        };
+        if let Some((place, written)) = cell(sign)
+            && let Some((last, words)) = cell(meaning)
+            && let Some(formula) = written
+                .strip_prefix('$')
+                .and_then(|it| it.strip_suffix('$'))
+            && !formula.contains('$')
+            && let Some(key) = only_sign(formula)
+        {
+            said.push(Said {
+                key,
+                range: place.start.min(last.start)..place.end.max(last.end),
+                from: start,
+                may_count_from: start,
+                words: one_line(&words.replace("**", "")),
+                value: String::new(),
+                is_label: false,
+            });
+        }
+    }
+    said
+}
+
+/// The cells of a row of a table, without the bars between them.
+fn cells(row: &str) -> Vec<Range<usize>> {
+    let mut cells = Vec::new();
+    let mut start = 0;
+    let mut is_escaped = false;
+    for (at, character) in row.char_indices() {
+        if character == '|' && !is_escaped {
+            cells.push(start..at);
+            start = at + 1;
+        }
+        is_escaped = character == '\\' && !is_escaped;
+    }
+    cells
 }
 
 /// Only a direct request ending in a labelled sign, as in "Find the speed $v$."
@@ -962,46 +1104,6 @@ fn head(words: &str) -> Vec<String> {
         .collect()
 }
 
-/// Words for the same quantity.
-const ALIKE: &[&[&str]] = &[
-    &["length", "span", "longueur", "portée"],
-    &["height", "depth", "hauteur", "profondeur"],
-    &["width", "breadth", "largeur"],
-    &["radius", "rayon"],
-    &["diameter", "diamètre"],
-    &["thickness", "épaisseur"],
-    &["area", "section", "cross-section", "aire", "surface"],
-    &["volume"],
-    &["speed", "velocity", "vitesse"],
-    &["acceleration", "accélération"],
-    &["mass", "masse"],
-    &["density"],
-    &["displacement", "deflection", "sag", "déplacement", "flèche"],
-    &["force", "effort", "load", "pull", "thrust", "charge"],
-    &["force", "effort", "weight", "poids"],
-    &["force", "effort", "tension"],
-    &["force", "effort", "reaction", "réaction"],
-    &["force", "effort", "friction", "frottement"],
-    &["moment", "torque", "couple"],
-    &["pressure", "pression"],
-    &["temperature", "température"],
-    &["stress", "contrainte"],
-    &["strain", "déformation"],
-    &["stiffness", "raideur", "rigidity", "rigidité"],
-    &["conductivity", "conductivité"],
-    &["energy", "énergie"],
-    &["power", "puissance"],
-    &["time", "temps"],
-    &["angle"],
-];
-
-fn is_alike(one: &str, other: &str) -> bool {
-    one == other
-        || ALIKE
-            .iter()
-            .any(|words| words.contains(&one) && words.contains(&other))
-}
-
 /// Whether two ways to name a sign can be about the same quantity: "mass on the spring" and "is the
 /// mass of the cart".
 pub(super) fn is_about_same(one: &str, other: &str) -> bool {
@@ -1028,7 +1130,16 @@ pub(super) fn is_about_same(one: &str, other: &str) -> bool {
         && !is_vague
         && few
             .iter()
-            .all(|word| many.iter().any(|other| is_alike(word, other)))
+            .all(|word| many.iter().any(|other| labels::is_alike(word, other)))
+}
+
+/// Whether two sentences tell different things of a sign.
+pub(super) fn differ(one: &Said, other: &Said) -> bool {
+    if one.is_label || other.is_label {
+        !is_about_same(&one.words, &other.words)
+    } else {
+        !is_same(&one.words, &other.words)
+    }
 }
 
 /// Whether one says the same as the other, or the same and more.
@@ -1039,6 +1150,5 @@ pub(super) fn is_same(one: &str, other: &str) -> bool {
 
 /// Whether the words name a quantity that is known here.
 pub(super) fn names_quantity(words: &str) -> bool {
-    let is_known = |word: &String| ALIKE.iter().any(|words| words.contains(&word.as_str()));
-    words == TO_FIND || head(words).iter().any(is_known)
+    words == TO_FIND || head(words).iter().any(|word| labels::is_quantity(word))
 }
