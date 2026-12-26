@@ -2443,3 +2443,23 @@ fn a_solution_in_another_section_does_not_expose_the_first_answer() {
         questions[0].shown
     );
 }
+
+#[gpui::test]
+async fn closing_a_column_releases_its_exam_even_if_history_keeps_the_editor(
+    cx: &mut TestAppContext,
+) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    draw(cx);
+    desk.close(first.clone(), cx);
+    for _ in 0..4 {
+        draw(cx);
+    }
+    assert!(page(&second, cx).contains("namely"));
+    assert!(
+        !takes_exam(&second, cx),
+        "the old view can no longer receive Escape"
+    );
+}

@@ -409,11 +409,18 @@ impl Place {
     }
 }
 
+/// Only while the owner is still open and still taking the same exam.
+struct Following {
+    life: Weak<()>,
+    _closed: Subscription,
+    _cancel: Subscription,
+}
+
 /// What a note knows of exams.
 #[derive(Default)]
 pub(crate) struct Exams {
     exam: Option<Exam>,
-    following: Option<Weak<()>>,
+    following: Option<Following>,
     /// Said at the foot of a note without an exam.
     said: Option<Said>,
     /// Each editor looks up once what is kept about its note.
@@ -460,7 +467,7 @@ pub fn is_under_way(editor: &Editor) -> bool {
         || editor
             .addon::<Exams>()
             .and_then(|exams| exams.following.as_ref())
-            .and_then(Weak::upgrade)
+            .and_then(|following| following.life.upgrade())
             .is_some()
 }
 
@@ -996,22 +1003,38 @@ fn resume(
         // same exam without starting a second clock or borrowing a later exam.
         if let Some(owned) = exam(owner.read(cx))
             && owned.window == window.window_handle()
-            && let Some(exams) = editor.addon_mut::<Exams>()
+            && let Some(workspace) = owner.read(cx).workspace()
         {
             let life = Rc::downgrade(&owned.life);
-            exams.following = Some(life.clone());
+            let owner_id = owner.entity_id();
+            let closed = cx.subscribe_in(&workspace, window, move |editor, _, event, _, cx| {
+                // History can keep the editor alive after its cover is gone.
+                if let workspace::Event::ItemRemoved { item_id } = event
+                    && *item_id == owner_id
+                    && let Some(exams) = editor.addon_mut::<Exams>()
+                {
+                    exams.following = None;
+                    cx.notify();
+                }
+            });
             let owner = owner.downgrade();
-            editor
-                .register_action::<editor::actions::Cancel>(move |_, window, cx| {
-                    if life.upgrade().is_none()
-                        || !owner
-                            .update(cx, |editor, cx| dismiss(editor, window, cx))
-                            .unwrap_or(false)
-                    {
-                        cx.propagate();
-                    }
-                })
-                .detach();
+            let active = life.clone();
+            let cancel = editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
+                if active.upgrade().is_none()
+                    || !owner
+                        .update(cx, |editor, cx| dismiss(editor, window, cx))
+                        .unwrap_or(false)
+                {
+                    cx.propagate();
+                }
+            });
+            if let Some(exams) = editor.addon_mut::<Exams>() {
+                exams.following = Some(Following {
+                    life,
+                    _closed: closed,
+                    _cancel: cancel,
+                });
+            }
         }
         return true;
     }
