@@ -706,6 +706,48 @@ mod tests {
         assert_eq!(moved(&inside, "b", false), note);
     }
 
+    #[gpui::test]
+    async fn moving_a_sublist_and_undoing_it_keeps_each_line(cx: &mut gpui::TestAppContext) {
+        use editor::actions::Redo;
+        let mut cx = markdown_editor(cx).await;
+        for (before, after) in [
+            (
+                "> [!note]\n> 3. a\n> 4. ˇb\n>    - ā\n> 5. c",
+                "> [!note]\n> 3. a\n>    1. b\n>       - ā\n> 4. c",
+            ),
+            (
+                "3. a\n4. ˇb\n   - x\n   - y\n5. c",
+                "3. a\n   1. b\n      - x\n      - y\n4. c",
+            ),
+            ("3. a\n4. «b\n5. cˇ»\n6. d", "3. a\n   1. b\n   2. c\n4. d"),
+        ] {
+            cx.set_state(before);
+            cx.executor().run_until_parked();
+            let original = cx.buffer_text();
+            for (action, expected) in [(0, after), (1, &original), (2, after)] {
+                match action {
+                    0 => cx.dispatch_action(Tab),
+                    1 => cx.dispatch_action(Undo),
+                    _ => cx.dispatch_action(Redo),
+                }
+                cx.executor().run_until_parked();
+                assert_eq!(cx.buffer_text(), expected);
+            }
+        }
+        cx.set_state("3. a\n4. ˇb\n5. ˇc\n6. d");
+        cx.executor().run_until_parked();
+        let before = cx.buffer_text();
+        cx.dispatch_action(Tab);
+        cx.executor().run_until_parked();
+        let after = cx.buffer_text();
+        for word in ["3. a", "4.", "5.", "6. d", "b", "c"] {
+            assert!(after.contains(word), "{after}");
+        }
+        cx.dispatch_action(Undo);
+        cx.executor().run_until_parked();
+        assert_eq!(cx.buffer_text(), before);
+    }
+
     #[test]
     fn a_quoted_block_moves_with_its_item() {
         for quote in ["", "> "] {
@@ -723,5 +765,38 @@ mod tests {
     fn a_moved_item_never_makes_ten_digit_markers() {
         let note = "999999999. a\n           1. b";
         assert_eq!(moved(note, "b", false), "999999999. a\n1. b");
+    }
+
+    #[test]
+    fn move_each_item_in_and_back_at_the_edge_of_a_new_digit() {
+        for first in [1, 3, 8, 9, 10, 98, 99] {
+            for quote in ["", "> "] {
+                let note = (first..first+5).map(|number|{
+                    let marker = format!("{number}. ");
+                    let spaces = " ".repeat(marker.len());
+                    format!("{quote}{marker}item {number}\n{quote}{spaces}- α{number}\n{quote}{spaces}  - β")
+                }).collect::<Vec<_>>().join("\n");
+                for number in first + 1..first + 5 {
+                    let find = format!("item {number}");
+                    let inside = moved(&note, &find, true);
+                    assert_ne!(inside, note);
+                    assert_eq!(moved(&inside, &find, false), note, "{inside}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn numbers_in_a_box_of_code_are_not_a_list(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for quote in ["", "> "] {
+            let input = format!("{quote}~~~\n{quote}3. x\n{quote}4. yˇ\n{quote}5. z\n{quote}~~~");
+            cx.set_state(&input);
+            cx.executor().run_until_parked();
+            cx.dispatch_action(Tab);
+            cx.executor().run_until_parked();
+            let after = cx.buffer_text();
+            assert!(after.contains("4. y") && after.contains("5. z"), "{after}");
+        }
     }
 }
