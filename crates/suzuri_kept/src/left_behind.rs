@@ -24,7 +24,15 @@ pub(crate) async fn clean(fs: &dyn Fs, store: &Store, is_in_use: fn(&str) -> boo
         }
     }
     for (note, aside) in store.put_aside_before(fs).await? {
-        look_at(fs, store, &aside, &note).await?;
+        // Even a part of a write can have all the paragraphs in a different order.
+        // Compare the bytes, including text in older encodings.
+        let old = fs.load_bytes(&aside).await?;
+        if !fs.is_file(&note).await || fs.load_bytes(&note).await? != old {
+            store.keep(fs, &note, &old, None, Why::LeftBehind).await?;
+        }
+        if let Err(error) = remove(fs, &aside).await {
+            log::error!("could not remove the copy at {aside:?}: {error:#}");
+        }
     }
     store.forget_folders(fs, &cleaned).await
 }

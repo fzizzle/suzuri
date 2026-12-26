@@ -1029,3 +1029,22 @@ async fn last_look_no_room_for_the_backup_leaves_the_file_alone(cx: &mut TestApp
     assert!(saved.is_err());
     assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
 }
+
+#[gpui::test]
+async fn last_look_recovery_keeps_the_exact_bytes(cx: &mut TestAppContext) {
+    let fs = disk(cx, "").await;
+    let store = Store::new(STORE.into());
+    let old = b"First.\n\nSecond.\n";
+    store
+        .put_aside(fs.as_ref(), NOTE.as_ref(), old)
+        .await
+        .unwrap();
+    // Only the prefix of the new file was written. It has both paragraphs but in the wrong order.
+    fs.write(NOTE.as_ref(), b"Second.\n\nFirst.\n")
+        .await
+        .unwrap();
+    clean(fs.as_ref(), &store, |_| false).await.unwrap();
+    let versions = store.all_untold(fs.as_ref()).await.unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(fs.load_bytes(&versions[0].path).await.unwrap(), old);
+}
