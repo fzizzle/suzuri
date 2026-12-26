@@ -14429,21 +14429,7 @@ async fn study_move_drag_into_a_folder(cx: &mut TestAppContext) {
         cx,
     )
     .await;
-    panel
-        .update(&mut cx, |panel, cx| {
-            let tree = panel
-                .project
-                .read(cx)
-                .worktrees(cx)
-                .next()
-                .unwrap()
-                .read(cx);
-            let from = tree.entry_for_path(rel_path("Beam.Markdown")).unwrap().id;
-            let to = tree.entry_for_path(rel_path("Week")).unwrap().id;
-            panel.move_worktree_entry(from, to, false, cx).unwrap().1
-        })
-        .await
-        .unwrap();
+    drag_entries_onto(&panel, &["root/Beam.Markdown"], "root/Week", false, &mut cx);
     assert_eq!(
         fs.load(Path::new(path!("/root/Week/Beam.Markdown")))
             .await
@@ -14460,7 +14446,7 @@ async fn study_move_drag_into_a_folder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn study_move_cut_between_open_folders(cx: &mut TestAppContext) {
+async fn study_move_cut_and_drag_between_open_folders(cx: &mut TestAppContext) {
     init_test_with_editor(cx);
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(
@@ -14502,6 +14488,20 @@ async fn study_move_cut_between_open_folders(cx: &mut TestAppContext) {
         "List"
     );
     assert!(!fs.is_file(Path::new(path!("/course/Beam.study"))).await);
+
+    // Drag it back to the other root, where its relative path is the same.
+    drag_entries_onto(&panel, &["week/Beam.md"], "course", false, cx);
+    assert_eq!(
+        fs.load(Path::new(path!("/course/Beam.md"))).await.unwrap(),
+        "Note"
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/course/Beam.study")))
+            .await
+            .unwrap(),
+        "List"
+    );
+    assert!(!fs.is_file(Path::new(path!("/week/Beam.study"))).await);
 }
 
 #[gpui::test]
