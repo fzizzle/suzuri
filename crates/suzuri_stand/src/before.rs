@@ -778,6 +778,15 @@ impl<'a> Facts<'a> {
             .rev()
             .find(|(_, fact)| self.parts.is_same_exercise(fact.range.start, start))
             .or_else(|| ready.last())?;
+        // An explicitly named quantity in a new question may have a different
+        // meaning. A bare use in a formula can still build on the preceding part.
+        if !self.parts.is_same_exercise(nearest.1.range.start, start)
+            && inline_formulas(&self.steps[step].ask)
+                .iter()
+                .any(|(_, latex)| Left::new(latex).is_only(sign))
+        {
+            return None;
+        }
         if matches!(nearest.1.home, Home::Step(_)) {
             return Some(nearest.0);
         }

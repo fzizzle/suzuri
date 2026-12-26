@@ -213,3 +213,10 @@ fn a_second_step_must_not_see_the_answer_in_the_first_warning() {
         "{all:?}"
     );
 }
+
+#[test]
+fn a_new_question_does_not_inherit_the_wrong_meaning() {
+    let note = "## Question 1\n\nFind the radius.\n\n### Step 1: Divide\n\n$$\nR=81\n$$\n\n## Question 2\n\nFind the voltage across the resistance $R$.\n\n### Step 1: Multiply\n\n$$\nV=R I\n$$";
+    let rows = side(note);
+    assert!(!rows[1].contains("81"), "{rows:?}");
+}
