@@ -44,6 +44,59 @@ impl Room {
     }
 }
 
+/// How the page may move to bring the words into sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Moves {
+    Freely,
+    /// Only as long as nobody has moved it since the note was opened.
+    AsOpened,
+    Never,
+}
+
+impl Moves {
+    /// Moves the page of `note` down by that many lines.
+    pub(super) fn go_down(
+        self,
+        lines: f64,
+        note: &mut Editor,
+        window: &mut Window,
+        cx: &mut gpui::Context<Editor>,
+    ) {
+        match self {
+            Self::Freely => {
+                let mut scroll = note.scroll_position(cx);
+                let map = note.display_snapshot(cx);
+                scroll.y = map.row_after_visual_offset(scroll.y, lines);
+                note.set_scroll_position(scroll, window, cx);
+            }
+            Self::AsOpened => note.open_further_down(lines, window, cx),
+            Self::Never => {}
+        }
+    }
+}
+
+/// Whether something else has the room in the page now, as a question asked again under a
+/// paragraph.
+pub(super) fn is_taken(note: &Entity<Editor>, line: &Thing, cx: &App) -> bool {
+    let room = cx
+        .try_global::<Rooms>()
+        .and_then(|rooms| rooms.0.get(&note.entity_id()));
+    let opening = match room {
+        Some(room) => {
+            let opening = room
+                .drawn_in
+                .upgrade()
+                .and_then(|editor| editor.read(cx).opening(cx));
+            opening.filter(|opening| *opening != room.ours)
+        }
+        None => {
+            let (holder, _) = drawn_in(note, line.range.end, cx);
+            holder.read(cx).opening(cx)
+        }
+    };
+    opening.is_some()
+}
+
 pub(super) fn is_made(note: &Entity<Editor>, cx: &App) -> bool {
     cx.try_global::<Rooms>()
         .is_some_and(|rooms| rooms.0.contains_key(&note.entity_id()))
@@ -56,6 +109,17 @@ pub(super) fn has_moved(note: EntityId, cx: &App) -> bool {
         .is_some_and(|room| room.has_moved)
 }
 
+/// How far the words go on below the page, as far as that can be helped: the line stays in sight.
+pub(super) fn below_page(line: &Thing, place: super::paper::Placement) -> Pixels {
+    let below = place.foot() + AFTER - place.page.bottom();
+    // Of a paragraph longer than the page its end is in sight, with the words.
+    if line.kind == ThingKind::Text {
+        below
+    } else {
+        below.min(place.lit.top() - place.page.top())
+    }
+}
+
 /// Opens the page for the words under `line`, or under all of its step on a page set
 /// like a book. It does so on the next frame, as the page is being drawn now; `is_wanted` says then
 /// whether the words are still there.
@@ -63,6 +127,7 @@ pub(super) fn make(
     note: &Entity<Editor>,
     line: &Thing,
     place: super::paper::Placement,
+    moves: Moves,
     is_wanted: impl FnOnce() -> bool + 'static,
     window: &Window,
     cx: &App,
@@ -89,11 +154,7 @@ pub(super) fn make(
     let (holder, below) = drawn_in(note, below, cx);
     let height = place.foot() - place.field.top() + super::paper::GAP + AFTER;
     let page_height = place.page.size.height;
-    let mut overflow = place.foot() + AFTER - place.page.bottom();
-    // Of a paragraph longer than the page its end is in sight, with the words.
-    if line.kind != ThingKind::Text {
-        overflow = overflow.min(place.lit.top() - place.page.top());
-    }
+    let overflow = below_page(line, place);
     let editor = holder.read(cx);
     let is_open = cx.try_global::<Rooms>().is_some_and(|rooms| {
         rooms.0.get(&note.entity_id()).is_some_and(|room| {
@@ -153,17 +214,14 @@ pub(super) fn make(
             room.ours = ours;
             room.height = height;
             room.page_height = page_height;
-            room.has_moved |= overflow > px(0.);
+            room.has_moved |= overflow > px(0.) && moves == Moves::Freely;
             editor.set_opening(Some(ours), cx);
         });
         note.update(cx, |note, cx| {
             let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
             // At the foot of the page, bring the new space into sight too.
             if overflow > px(0.) {
-                let mut scroll = note.scroll_position(cx);
-                let map = note.display_snapshot(cx);
-                scroll.y = map.row_after_visual_offset(scroll.y, f64::from(overflow / row));
-                note.set_scroll_position(scroll, window, cx);
+                moves.go_down(f64::from(overflow / row), note, window, cx);
             }
         });
     });

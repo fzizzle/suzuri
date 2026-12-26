@@ -533,10 +533,12 @@ async fn evening_place_survives_moving_and_reopening(cx: &mut TestAppContext) {
             (Some(line.clone()), Some("Continue here.".into()))
         );
         assert_eq!(
-            note.take_evening_words(window, cx).as_deref(),
+            note.put_evening_words_away(window, cx).as_deref(),
             Some("Continue here.")
         );
-        assert_eq!(note.evening_place(cx), (Some(line), None));
+        assert_eq!(note.evening_place(cx), (Some(line.clone()), None));
+        let left = note.last_left_words(cx).expect("they can be had back");
+        assert_eq!((left.at, left.words.as_str()), (line, "Continue here."));
         assert_eq!(note.text(cx), contents);
     });
 }
