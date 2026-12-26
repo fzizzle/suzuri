@@ -1804,6 +1804,7 @@ impl ContextMenu {
                             .w_full()
                             .gap_2()
                             .justify_between()
+                            .debug_selector(|| format!("MENU_ITEM-{label}"))
                             .child(
                                 h_flex()
                                     .gap_1p5()

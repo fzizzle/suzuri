@@ -9384,15 +9384,52 @@ fn render_table_block(
                     })
                 });
 
+            let menu_place = note_menu::PlaceInTable {
+                table: table_range.clone(),
+                part: note_menu::PartOfTable::Cell(position),
+            };
             if is_active && let Some(active_editor) = active_editor.clone() {
-                cell = cell.child(div().w_full().child(active_editor));
+                let menu_editor = editor.clone();
+                let menu_range = cell_range.clone();
+                cell = cell
+                    // The cell has a menu of its own as an editor, which knows of no table.
+                    .capture_any_mouse_down(move |event, window, cx| {
+                        if event.button != MouseButton::Right {
+                            return;
+                        }
+                        let place = menu_place.clone();
+                        note_menu::open_for_cell(
+                            &menu_editor,
+                            &menu_range,
+                            place,
+                            None,
+                            event,
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(div().w_full().child(active_editor));
             } else if is_sentinel {
                 // Clicking a cell the source omitted first rewrites the table
                 // in normalized form so the cell exists to edit.
                 let weak = editor.clone();
                 let normalize_range = table_range.clone();
+                let menu_editor = editor.clone();
+                let menu_range = table_range.start..table_range.start;
                 cell = cell
                     .cursor_text()
+                    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                        let place = menu_place.clone();
+                        note_menu::open_for_cell(
+                            &menu_editor,
+                            &menu_range,
+                            place,
+                            None,
+                            event,
+                            window,
+                            cx,
+                        );
+                    })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
                         if !editable {
@@ -9488,6 +9525,7 @@ fn render_table_block(
                         note_menu::open_for_cell(
                             &menu_editor,
                             &menu_range,
+                            menu_place.clone(),
                             drawn,
                             event,
                             window,
@@ -9567,6 +9605,25 @@ fn render_table_block(
                 .log_err();
             }
         };
+        let open_unit_menu = |unit: TableUnit| {
+            let weak = editor.clone();
+            let table = table_range.clone();
+            let place = match unit {
+                TableUnit::Row(row) => structure.rows.get(row).and_then(|cells| cells.first()),
+                TableUnit::Column(column) => structure.header.get(column),
+            };
+            let place = place
+                .filter(|cell| **cell != (Anchor::Min..Anchor::Min))
+                .cloned()
+                .unwrap_or(table.start..table.start);
+            move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                let part = note_menu::PlaceInTable {
+                    table: table.clone(),
+                    part: note_menu::PartOfTable::Unit(unit),
+                };
+                note_menu::open_for_cell(&weak, &place, part, None, event, window, cx);
+            }
+        };
         let handle_pill = |selected: bool| {
             div()
                 .rounded_sm()
@@ -9607,6 +9664,10 @@ fn render_table_block(
                         )
                         .on_mouse_down(MouseButton::Left, record_press.clone())
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Column(column)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            open_unit_menu(TableUnit::Column(column)),
+                        )
                         .on_drag_move::<TableColumnDrag>({
                             let weak = editor.clone();
                             let strip_table_range = table_range.clone();
@@ -9657,6 +9718,10 @@ fn render_table_block(
                         .child(handle_pill(selected).w(gpui::px(4.)).h_full())
                         .on_mouse_down(MouseButton::Left, record_press.clone())
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Row(row_index)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            open_unit_menu(TableUnit::Row(row_index)),
+                        )
                         .on_drag(
                             TableRowDrag {
                                 table_start: table_range.start,
