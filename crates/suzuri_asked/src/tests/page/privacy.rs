@@ -274,3 +274,30 @@ async fn a_sheet_over_a_separate_buffer_of_the_same_file(cx: &mut TestAppContext
     desk.ask_the_unsaid();
     assert_eq!(claude.count(), 0);
 }
+
+#[gpui::test]
+async fn a_sheet_over_another_note_in_the_chat_folder(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let chats = Chats::new(&mut desk);
+    desk.fs
+        .insert_file(Path::new(path!("/notes/Beam.md")), EXAM.as_bytes().to_vec())
+        .await;
+    let mut app = desk.cx.cx.clone();
+    let mut other = Desk::window(&mut app, desk.fs.clone(), "Beam.md").await;
+    other.cx.dispatch_action(markdown_live_preview::ToggleSheet);
+    other.draw();
+    assert!(
+        other
+            .note
+            .read_with(other.cx, |note, _| markdown_live_preview::sheet_is_laid(
+                note
+            ))
+    );
+    activate(&mut desk);
+    let at = desk.formula().center();
+    desk.point_at(at);
+    desk.keys("? enter");
+    desk.write("a");
+    desk.say_yes();
+    assert!(chats.take().is_empty());
+}

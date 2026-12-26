@@ -72,10 +72,27 @@ fn project_is_covered(editor: &Editor, cx: &App) -> bool {
         .into_iter()
         .any(|other| {
             let other = other.read(cx);
-            other.project() == editor.project()
-                && (markdown_live_preview::sheet_is_laid(other)
-                    || markdown_live_preview::is_partly_off_page(other)
-                    || markdown_live_preview::note_is_covered(other, cx))
+            if !markdown_live_preview::sheet_is_laid(other)
+                && !markdown_live_preview::is_partly_off_page(other)
+            {
+                return false;
+            }
+            if other.project() == editor.project() {
+                return true;
+            }
+            // Another window can open this folder as a separate project.
+            let Some(buffer) = other.buffer().read(cx).as_singleton() else {
+                return false;
+            };
+            let Some(file) = buffer.read(cx).file().and_then(|file| file.as_local()) else {
+                return false;
+            };
+            editor.project().is_some_and(|project| {
+                project
+                    .read(cx)
+                    .find_worktree(&file.abs_path(cx), cx)
+                    .is_some()
+            })
         })
 }
 
