@@ -1729,13 +1729,8 @@ impl<'a> Page<'a> {
         Some((body, inside))
     }
 
-    /// The next row after `position` in the note that can be chosen and is on screen, or the one
-    /// before.
-    pub(crate) fn next_row_on_screen(&self, position: &Anchor, forward: bool) -> Option<Thing> {
-        let start_of = |thing: &Thing| thing.range.start.to_offset(&self.snapshot);
-        let from = position.to_offset(&self.snapshot);
-        let rows = self
-            .things_on_screen()
+    fn rows_on_screen(&self) -> impl Iterator<Item = (Thing, Bounds<Pixels>)> {
+        self.things_on_screen()
             .into_iter()
             .flat_map(|thing| match thing.kind {
                 ThingKind::Formula => self.shown_rows_of(thing),
@@ -1749,11 +1744,36 @@ impl<'a> Page<'a> {
                 }
                 _ => Vec::new(),
             })
-            .filter(|row| self.row_line_place(row).is_some());
+            .filter_map(|row| self.row_line_place(&row).map(|place| (row, place.row)))
+    }
+
+    pub(crate) fn study_row(&self) -> Option<Thing> {
+        let middle = self.seen()?.center().y;
+        self.rows_on_screen()
+            .min_by_key(|(row, bounds)| {
+                (
+                    row.kind == ThingKind::Text,
+                    (bounds.center().y - middle).abs(),
+                )
+            })
+            .map(|(row, _)| row)
+    }
+
+    /// Without a starting point, take the first or last row in sight.
+    pub(crate) fn next_row_on_screen(
+        &self,
+        position: Option<&Anchor>,
+        forward: bool,
+    ) -> Option<Thing> {
+        let start_of = |thing: &Thing| thing.range.start.to_offset(&self.snapshot);
+        let from = position.map(|position| position.to_offset(&self.snapshot));
+        let rows = self.rows_on_screen().map(|(row, _)| row);
         if forward {
-            rows.filter(|row| start_of(row) > from).min_by_key(start_of)
+            rows.filter(|row| from.is_none_or(|from| start_of(row) > from))
+                .min_by_key(start_of)
         } else {
-            rows.filter(|row| start_of(row) < from).max_by_key(start_of)
+            rows.filter(|row| from.is_none_or(|from| start_of(row) < from))
+                .max_by_key(start_of)
         }
     }
 

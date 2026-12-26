@@ -38,7 +38,7 @@ use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, MeantBy, PageLayer,
     RowLine, RowMeant, TextColumn, TextPart, Thing, TintedBox, figures_on_page, formula_sizes,
     formulas_on_page, is_note_partly_off_page, page_colors, page_in_sight,
-    reading::{WayBack, is_reading, measures::Measures},
+    reading::{WayBack, default_study_row, is_reading, measures::Measures, row_for_study},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
 use math_render::{MathStyle, MathTheme};
@@ -166,6 +166,13 @@ fn act(
         Some(addon.note.clone())
     });
     note.is_some_and(|note| note.update(cx, action))
+}
+
+/// Where Space would find an explanation when no row has been chosen or pointed at.
+pub fn line_for_study(editor: &Entity<Editor>, window: &Window, cx: &App) -> Option<usize> {
+    let note = editor.read(cx).addon::<StudyAddon>()?.note.read(cx);
+    let moved = cx.global::<Keys>().has_pointer_moved;
+    note.line_meant(None, moved, window, cx).line
 }
 
 /// Shows at once what Space held shows, for a layer that has the keys itself and has told a tap
@@ -406,6 +413,8 @@ impl Naming {
 #[derive(PartialEq)]
 struct NamesFor {
     picture: Bounds<Pixels>,
+    seen: Bounds<Pixels>,
+    area: Bounds<Pixels>,
     scale: u32,
     formulas: FormulaSizes,
     figure: Option<Bounds<f32>>,
@@ -1257,8 +1266,12 @@ impl NoteStudy {
             Key::Waiting { .. } | Key::Looking | Key::Spent => return true,
             Key::Free => {}
         }
+        let Some(editor) = self.editor.upgrade() else {
+            return false;
+        };
         let row = self.row_meant(window, cx);
-        if (self.study.is_none() && row.is_none()) || self.is_kept_from_view(cx) {
+        let ask = row.is_none() && unknown::asks_row(editor.read(cx), cx).is_some();
+        if (self.study.is_none() && row.is_none() && !ask) || self.is_kept_from_view(cx) {
             return false;
         }
         self.window = Some(window.window_handle());
@@ -1296,6 +1309,15 @@ impl NoteStudy {
                 self.drop_look(cx);
                 let silent = self.why_silent(row.filter(|_| !is_needing), cx);
                 self.wait_for_hold(silent, window, cx);
+                return true;
+            }
+            // Where nothing is ready, a held key can still ask about the same row as ?.
+            if ask
+                && !is_needing
+                && let Some(row) = default_study_row(&editor, cx)
+            {
+                self.drop_look(cx);
+                self.wait_for_hold(Some((row, unknown::Silence::Unknown)), window, cx);
                 return true;
             }
             self.watch_keys(window, cx);
@@ -2227,6 +2249,8 @@ impl NoteStudy {
             let texts = words.values().flat_map(Words::texts).collect::<Vec<_>>();
             let names_for = NamesFor {
                 picture: target.picture,
+                seen: target.seen,
+                area: text,
                 scale: scale.to_bits(),
                 formulas: formula_sizes(&texts, &[], cx),
                 figure: figure.as_ref().map(|shown| shown.picture),

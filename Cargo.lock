@@ -19276,6 +19276,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "suzuri_asked",
  "suzuri_ink",
  "suzuri_study",
  "tempfile",

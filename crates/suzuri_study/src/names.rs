@@ -137,13 +137,22 @@ pub(crate) fn parts(side: &Side, is_given: impl Fn(usize) -> bool) -> Parts {
         })
     };
     for (index, label) in labels.iter().enumerate() {
-        if label.places.iter().all(|place| in_a_term(place)) {
+        // An occurrence inside a term belongs to that term even if the same sign stands alone
+        // elsewhere. Only the free occurrences take a turn of their own.
+        let signs = label
+            .places
+            .iter()
+            .filter(|place| !in_a_term(place))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        if signs.is_empty() {
             continue;
         }
         things.push(Thing {
             entry: label.entry,
             is_term: false,
-            signs: signs_of(label.entry),
+            signs,
             labels: vec![index],
         });
     }
@@ -719,7 +728,13 @@ fn flat_label(words: &Words, look: Look, has_value: bool, window: &Window, cx: &
         .when_some(slanted.clone(), |label, slanted| label.font(slanted))
         .text_size(size)
         .line_height(size * 1.27)
-        .children(words.means.as_ref().map(|means| text(means, look.ink)))
+        .children(
+            words
+                .means
+                .as_ref()
+                .or(words.sub.as_ref())
+                .map(|words| text(words, look.ink)),
+        )
         .children(value.map(|value| text(value, look.quiet)))
 }
 
@@ -1039,8 +1054,24 @@ impl Bench<'_> {
         let mut chosen = labels
             .iter()
             .map(|&label| {
-                let label = &self.parts.labels[label];
-                straight_of(self.side, label, is_above, self.unit).unwrap_or(0)
+                let name = &self.parts.labels[label];
+                // The lines of a term are seen together. Lay them out together too, even if
+                // one of its signs also stands alone. Its own line is then the only one lit.
+                if name.places.len() > 1 {
+                    for term in &self.parts.things {
+                        if !term.is_term || !term.labels.contains(&label) {
+                            continue;
+                        }
+                        let place = name.places.iter().position(|place| {
+                            place.iter().all(|sign| term.signs.contains(sign))
+                                && straight(self.side, place, is_above, self.unit).is_some()
+                        });
+                        if let Some(place) = place {
+                            return place;
+                        }
+                    }
+                }
+                straight_of(self.side, name, is_above, self.unit).unwrap_or(0)
             })
             .collect::<Vec<_>>();
         let find = |chosen: &[usize]| {
@@ -1152,8 +1183,39 @@ impl Bench<'_> {
                     side.filter(fits)
                 })
             });
-        let main = if other_side.is_some() { main } else { all };
-        let main_side = (!main.is_empty()).then(|| self.lay(&main, is_above, window, cx));
+        let labels = if other_side.is_some() { &main } else { &all };
+        let main_side = (!labels.is_empty()).then(|| self.lay(labels, is_above, window, cx));
+
+        // Two lines of long names can run off the page even on the deeper side. Share the
+        // names that have a straight way out on either side, leaving fractions as they are.
+        let depth = if is_above { over } else { under };
+        if main_side
+            .as_ref()
+            .is_some_and(|side| side.reach + 6. * unit > depth)
+            && other.len() < all.len() / 2
+        {
+            let initial = other.len();
+            let mut across = other;
+            let mut here = Vec::new();
+            for label in main {
+                if across.len() < all.len() / 2
+                    && straight_of(self.side, &parts.labels[label], !is_above, unit).is_some()
+                {
+                    across.push(label);
+                } else {
+                    here.push(label);
+                }
+            }
+            if across.len() > initial {
+                let second = self.lay(&across, !is_above, window, cx);
+                if fits(&second) {
+                    let first = self.lay(&here, is_above, window, cx);
+                    if first.reach + 6. * unit <= depth {
+                        return vec![first, second];
+                    }
+                }
+            }
+        }
         [main_side, other_side].into_iter().flatten().collect()
     }
 
@@ -1170,6 +1232,13 @@ impl Bench<'_> {
         if labels.is_empty() {
             return None;
         }
+        // A value on its own cannot be left out to save room.
+        for &label in labels {
+            let words = self.words.get(&self.parts.labels[label].entry)?;
+            if !has_value && words.means.is_none() && words.sub.is_none() {
+                return None;
+            }
+        }
         let entries = self.parts.labels.iter().map(|label| label.entry);
         let natural = entries
             .map(|entry| {
@@ -1179,6 +1248,13 @@ impl Bench<'_> {
                 })
             })
             .collect::<Vec<_>>();
+        // A single label also has to fit. In two lines it would still be the only one on
+        // the first line, with its words running past both ends of the slot.
+        let gaps = self.room.gap * (labels.len() - 1) as f32;
+        let width = labels.iter().map(|&label| natural[label]).sum::<f32>() + gaps;
+        if width > self.room.edges.1 - self.room.edges.0 {
+            return None;
+        }
         let bench = Bench {
             natural: &natural,
             room: Room {
@@ -1189,8 +1265,7 @@ impl Bench<'_> {
             flat: Some(has_value),
             ..*self
         };
-        let side = bench.lay(labels, is_above, window, cx);
-        (!side.has_two_lines).then_some(side)
+        Some(bench.lay(labels, is_above, window, cx))
     }
 
     /// What steps aside for these names, side by side with them: only what a name, its hairline or
@@ -1790,6 +1865,7 @@ impl Laid {
         let mut strokes = Vec::new();
         let colours = self.colours(inks.paper);
         let meant = light.lit.and_then(|lit| self.parts.things.get(lit));
+        let mut has_other_line = false;
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
             // To the place that is meant, where the sign stands more than once.
@@ -1800,7 +1876,7 @@ impl Laid {
                 }),
                 None => label.wires.first(),
             };
-            let (Some((_, wire)), Some(colour)) = (wire, colours.get(index)) else {
+            let (Some((place, wire)), Some(colour)) = (wire, colours.get(index)) else {
                 continue;
             };
             let start = WIRE + EACH * index.min(6) as f32;
@@ -1810,6 +1886,18 @@ impl Laid {
                 (cubic_in_out(ramp(t, start..start + GROWS)), shown)
             };
             if grown > 0. && shown > 0. {
+                // Only the first lines were laid out together. Another term can reverse two
+                // signs. Keep their colours but leave out a line that would cross the other.
+                let other = label.wires.first().is_some_and(|(first, _)| first != place);
+                if (other || has_other_line)
+                    && strokes.iter().any(|stroke| {
+                        matches!(stroke, Stroke::Line { points, .. }
+                        if !ways::are_apart(wire, points, ways::APART * self.unit))
+                    })
+                {
+                    continue;
+                }
+                has_other_line |= other;
                 strokes.push(Stroke::Line {
                     points: part_of(wire, grown),
                     color: colour.full.opacity(shown),

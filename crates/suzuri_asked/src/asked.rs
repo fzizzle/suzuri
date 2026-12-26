@@ -23,9 +23,10 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, PageLayer, RowLine, TextPart, Thing, bounds_of,
-    choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page,
+    choose_row, chosen_row, covered_from, dismiss_page_layer, formulas_on_page, has_page_layer,
     is_note_partly_off_page, layer_takes_click, light_formulas, ranges_kept_from_view,
-    reading::is_reading, row_meant, set_layer_formulas, set_page_layer, was_pressed_when_chosen,
+    reading::{default_study_row, is_reading, row_for_study},
+    set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, ToOffset as _};
@@ -65,7 +66,7 @@ const ELSEWHERE: &str = "This part of the note does not say it. Another one does
 pub(crate) const SILENT: &str = "The note does not plainly say what this is.";
 /// After a line, where the agent can be asked.
 const ENTER_ASKS: &str = " Enter: ask the agent.";
-const ASKING: &str = "Not in the note. Asking the agent…";
+pub(crate) const ASKING: &str = "Asking Claude…";
 const UNSURE: &str = "The agent cannot tell either.";
 /// Where a chat can be opened.
 const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A opens the chat.";
@@ -102,7 +103,7 @@ fn register(editor: &mut Editor, window: Option<&mut Window>, cx: &mut Context<E
         .register_action_renderer({
             let weak = weak.clone();
             move |editor, window, _| {
-                if is_reading(editor) {
+                if is_reading(editor) && !has_page_layer(editor, LayerOwner::Stand) {
                     listen(&weak, window);
                 }
             }
@@ -543,14 +544,18 @@ impl NoteAsked {
         let Some(bounds) = editor.read(cx).drawn_text().map(|drawn| drawn.bounds()) else {
             return;
         };
-        if let Some(meant) = row_meant(&editor, window, cx) {
-            let y = bounds_of(&editor, &meant.row, cx)
-                .unwrap_or(bounds)
-                .center()
-                .y;
+        let row = row_for_study(&editor, window, cx)
+            .map(|meant| meant.row)
+            .or_else(|| {
+                let at = suzuri_study::line_for_study(&editor, window, cx)?;
+                thing_in(&editor, &(at..at), cx)
+            })
+            .or_else(|| default_study_row(&editor, cx));
+        if let Some(row) = row {
+            let y = bounds_of(&editor, &row, cx).unwrap_or(bounds).center().y;
             self.read_note(window, cx, move |note, reading, window, cx| {
                 if let Some(editor) = note.editor.upgrade() {
-                    let line = line_of(&reading, &editor, &meant.row, cx);
+                    let line = line_of(&reading, &editor, &row, cx);
                     note.line_found(reading, Some(line), window, cx);
                 }
             });

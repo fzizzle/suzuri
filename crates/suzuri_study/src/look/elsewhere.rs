@@ -310,7 +310,7 @@ impl NoteStudy {
     /// Of a row that is meant only what is in it counts. Without one, what the note's own file has
     /// is meant from some lines away, as ever, unless the pointer is right on another line. Farther
     /// away the line itself is meant.
-    fn line_meant(
+    pub(super) fn line_meant(
         &self,
         row: Option<&RowMeant>,
         has_pointer_moved: bool,

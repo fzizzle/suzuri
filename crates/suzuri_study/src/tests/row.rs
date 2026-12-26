@@ -322,3 +322,22 @@ async fn the_words_of_a_step_say_nothing_of_a_covered_formula(cx: &mut TestAppCo
     desk.look();
     assert_eq!(desk.names(), None);
 }
+
+/// The pointer and a choice over a book's explanation lead to the same formula.
+#[gpui::test]
+async fn pointing_to_the_words_of_a_step_shows_its_names(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, names::CUT, Some(names::CUT_NAMES)).await;
+    desk.cx.simulate_resize(size(px(1000.), px(900.)));
+    desk.set_like_a_book(true);
+    desk.wait(300);
+    desk.look_at(1);
+    let formula = desk.names().expect("the second formula has names").0;
+    desk.look_away();
+    let at = desk.words("Take moments about")[0].center();
+    desk.cx.simulate_mouse_move(at, None, Modifiers::none());
+    desk.draw();
+    desk.look();
+    assert_eq!(desk.names().map(|(at, ..)| at), Some(formula));
+    desk.look_away();
+    desk.assert_chosen(None);
+}

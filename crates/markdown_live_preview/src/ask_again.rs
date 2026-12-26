@@ -5,10 +5,10 @@
 
 mod persistence;
 
-use std::any::TypeId;
+use std::{any::TypeId, time::Duration};
 
 use anyhow::Result;
-use editor::{DisplayPoint, Editor, actions::SelectAll};
+use editor::{DisplayPoint, Editor, EditorEvent, actions::SelectAll};
 use gpui::{
     App, Bounds, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
     Focusable, Subscription, Window, actions, anchored, point, size,
@@ -59,6 +59,7 @@ pub(crate) struct AskAgain {
     /// The reader has gone from the question in the strip to its line, and is
     /// thinking of the answer.
     pub(crate) is_answering: bool,
+    kept: Option<Kept>,
 }
 
 // --- Finding a line again ---
@@ -217,7 +218,7 @@ impl Note {
         let text = self.snapshot.text();
         let row = line.to_point(&self.snapshot).row;
         let Some(place) = places(&text).find(|place| place.row == row) else {
-            return Ok(());
+            anyhow::bail!("The line for this question is gone.");
         };
         self.database
             .save(
@@ -397,6 +398,16 @@ pub(crate) fn is_above_answer(editor: &Editor, sheet: &Sheet, cx: &App) -> bool 
 /// have to come second.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
     let mut subscriptions = Vec::new();
+    subscriptions.push(
+        cx.subscribe(&cx.entity(), |editor, _, event: &EditorEvent, cx| {
+            if matches!(
+                event,
+                EditorEvent::ScrollPositionChanged { .. } | EditorEvent::BufferEdited
+            ) {
+                clear_kept(editor, cx);
+            }
+        }),
+    );
 
     // Like the sheet's, these are there only while they apply, so that the
     // Document menu greys out what would do nothing.
@@ -408,7 +419,9 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
                 if phase == DispatchPhase::Bubble
                     && let Some(editor) = weak_editor.upgrade()
                 {
-                    editor.update(cx, |editor, cx| reading::settle_cursor(editor, window, cx));
+                    if reading::chosen_row(editor.read(cx)).is_none() {
+                        editor.update(cx, |editor, cx| reading::settle_cursor(editor, window, cx));
+                    }
                     QuestionBox::open(editor, window, cx);
                 }
             });
@@ -480,7 +493,9 @@ pub(crate) fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
     }
     let position = match &addon.active_cell {
         Some(cell) => cell.cell_range.start,
-        None => editor.selections.newest_anchor().head(),
+        None => reading::chosen_row(editor)
+            .map(|row| row.range.start)
+            .unwrap_or_else(|| editor.selections.newest_anchor().head()),
     };
     line_to_ask_about_at(editor, position, cx)
 }
@@ -504,7 +519,123 @@ pub(crate) fn ask_about(
     window: &mut Window,
     cx: &mut App,
 ) {
-    QuestionBox::open_at(editor, line, row, window, cx);
+    QuestionBox::open_at(editor, line, row, None, window, cx);
+}
+
+#[derive(Clone, Copy)]
+struct BoxPlace {
+    id: gpui::EntityId,
+    row: Bounds<Pixels>,
+    above: bool,
+}
+
+impl BoxPlace {
+    fn here(self) -> gpui::Anchored {
+        let (row, field) = if self.above {
+            (gpui::Anchor::TopLeft, gpui::Anchor::BottomLeft)
+        } else {
+            (gpui::Anchor::BottomLeft, gpui::Anchor::TopLeft)
+        };
+        anchored().attach(self.row, row).anchor(field)
+    }
+}
+
+/// Keep the gap until both the question and its reply have gone.
+struct Room {
+    ours: (Anchor, f32),
+    before: Option<(Anchor, f32)>,
+}
+
+impl Room {
+    fn open(
+        editor: &mut Editor,
+        below: Anchor,
+        row: &mut Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) -> Self {
+        let line = editor
+            .style(cx)
+            .text
+            .line_height_in_pixels(window.rem_size());
+        let height = line * 2. + window.rem_size();
+        let before = editor.opening(cx);
+        let ours = (below, height / line);
+        editor.set_opening(Some(ours), cx);
+        if let Some(page) = editor.drawn_text().map(|drawn| drawn.bounds()) {
+            let overflow = row.bottom() + height - page.bottom();
+            if overflow > px(0.) {
+                let map = editor.display_snapshot(cx);
+                let mut scroll = editor.scroll_position(cx);
+                let was = map.visual_y_for_row(scroll.y);
+                scroll.y = map.row_after_visual_offset(scroll.y, f64::from(overflow / line));
+                editor.set_scroll_position(scroll, window, cx);
+                let now = map.visual_y_for_row(editor.scroll_position(cx).y);
+                row.origin.y -= line * (now - was) as f32;
+            }
+        }
+        Self { ours, before }
+    }
+
+    fn close(self, editor: &mut Editor, cx: &mut Context<Editor>) {
+        if editor.opening(cx) == Some(self.ours) {
+            editor.set_opening(self.before, cx);
+        }
+    }
+}
+
+struct Kept {
+    place: BoxPlace,
+    room: Option<Room>,
+    words: Option<SharedString>,
+    _clear: Subscription,
+    timer: Option<gpui::Task<()>>,
+}
+
+fn clear_kept(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if let Some(kept) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.ask_again.kept.take())
+    {
+        if let Some(room) = kept.room {
+            room.close(editor, cx);
+        }
+        cx.notify();
+    }
+}
+
+impl AskAgain {
+    pub(super) fn kept_words(&self) -> Option<SharedString> {
+        self.kept.as_ref()?.words.clone()
+    }
+}
+
+fn kept_words(due_at: i64) -> SharedString {
+    let Some(day) = chrono::DateTime::from_timestamp(due_at, 0) else {
+        return "Kept.".into();
+    };
+    let day = day.with_timezone(&chrono::Local);
+    format!("Kept. It comes back on {}.", day.format("%A, %-d %B")).into()
+}
+
+pub(crate) fn kept(editor: &Editor, cx: &App) -> Option<AnyElement> {
+    let state = &editor.addon::<LivePreviewAddon>()?.ask_again;
+    let kept = state.kept.as_ref()?;
+    Some(
+        kept.place
+            .here()
+            .child(
+                div()
+                    .debug_selector(|| "mdlp-question-kept".into())
+                    .px_2()
+                    .py_1()
+                    .bg(cx.theme().colors().editor_background)
+                    .text_sm()
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(state.kept_words()?),
+            )
+            .into_any_element(),
+    )
 }
 
 /// A modal rather than a part of the note's editor, where keys the box has no
@@ -512,9 +643,8 @@ pub(crate) fn ask_about(
 struct QuestionBox {
     editor: Entity<Editor>,
     line: Anchor,
-    /// Where the row with the cursor is in the window.
-    row: Bounds<Pixels>,
-    has_room_above: bool,
+    place: BoxPlace,
+    room: Option<Room>,
     input: Entity<Editor>,
     /// Whether what was saved about the line is known.
     is_loaded: bool,
@@ -529,6 +659,21 @@ impl QuestionBox {
             .read(cx)
             .addon::<LivePreviewAddon>()
             .and_then(|addon| Some(addon.active_cell.as_ref()?.editor.clone()));
+        if cell.is_none()
+            && let Some(chosen) = reading::chosen_row(editor.read(cx))
+        {
+            // The chosen row can be in the middle of a formula. Leave all of it in view.
+            let Some(mut row) = crate::evening_line_bounds(&editor, chosen, cx) else {
+                return;
+            };
+            let mut below = chosen.range.start;
+            if let Some(step) = crate::book_step(&editor, chosen, cx) {
+                row = row.union(&step.bounds);
+                below = step.formula;
+            }
+            Self::open_at(editor, line, row, Some(below), window, cx);
+            return;
+        }
         let has_cell = cell.is_some();
         let row = cell
             .unwrap_or_else(|| editor.clone())
@@ -541,13 +686,14 @@ impl QuestionBox {
                 refocus_main_editor(editor, window, cx);
             });
         }
-        Self::open_at(editor, line, row, window, cx);
+        Self::open_at(editor, line, row, None, window, cx);
     }
 
     fn open_at(
         editor: Entity<Editor>,
         line: Anchor,
-        row: Bounds<Pixels>,
+        mut row: Bounds<Pixels>,
+        below: Option<Anchor>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -557,15 +703,31 @@ impl QuestionBox {
         let Some(note) = Note::new(editor.read(cx), cx) else {
             return;
         };
+        editor.update(cx, clear_kept);
         let top = editor.read(cx).last_bounds().map_or(px(0.), Bounds::top);
         workspace.update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
+                let room = below.map(|below| {
+                    editor.update(cx, |editor, cx| {
+                        Room::open(editor, below, &mut row, window, cx)
+                    })
+                });
+                cx.on_release(|this: &mut Self, cx| {
+                    if let Some(room) = this.room.take() {
+                        this.editor.update(cx, |editor, cx| room.close(editor, cx));
+                    }
+                })
+                .detach();
                 Self::load(note, line, window, cx);
                 Self {
                     editor,
                     line,
-                    row,
-                    has_room_above: row.top() - top >= row.size.height * 2.,
+                    place: BoxPlace {
+                        id: cx.entity_id(),
+                        row,
+                        above: below.is_none() && row.top() - top >= row.size.height * 2.,
+                    },
+                    room,
                     input: cx.new(|cx| {
                         let mut input = Editor::single_line(window, cx);
                         input.set_placeholder_text("What should I ask you?", window, cx);
@@ -605,8 +767,10 @@ impl QuestionBox {
         // An empty box that has not been filled in yet was not cleared.
         if self.is_loaded || !question.is_empty() {
             let line = self.line;
+            let place = self.place;
+            let room = self.room.take();
             self.editor.update(cx, |editor, cx| {
-                save(editor, line, question, window, cx);
+                save(editor, line, question, place, room, window, cx);
             });
         }
         cx.emit(DismissEvent);
@@ -621,10 +785,15 @@ fn save(
     editor: &mut Editor,
     line: Anchor,
     question: String,
+    place: BoxPlace,
+    room: Option<Room>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let Some(note) = Note::new(editor, cx) else {
+        if let Some(room) = room {
+            room.close(editor, cx);
+        }
         return;
     };
     // What the strip says about the line no longer stands.
@@ -634,7 +803,56 @@ fn save(
         put_away(editor, cx);
     }
     let due_at = now(cx) + WAIT_SECONDS;
+    let empty = question.is_empty();
     let saving = cx.background_spawn(note.save(line, question, due_at));
+    if empty {
+        if let Some(room) = room {
+            room.close(editor, cx);
+        }
+        editor.detach_and_notify_err(saving, window, cx);
+        return;
+    }
+    let id = window.window_handle();
+    let weak = cx.weak_entity();
+    let clear = cx.intercept_keystrokes(move |_, window, cx| {
+        if window.window_handle() == id {
+            weak.update(cx, clear_kept).ok();
+        }
+    });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.ask_again.kept = Some(Kept {
+            place,
+            room,
+            words: None,
+            _clear: clear,
+            timer: None,
+        });
+    }
+    let saving = cx.spawn(async move |editor, cx| {
+        let result = saving.await;
+        editor
+            .update(cx, |editor, cx| {
+                let Some(kept) = editor
+                    .addon_mut::<LivePreviewAddon>()
+                    .and_then(|addon| addon.ask_again.kept.as_mut())
+                    .filter(|kept| kept.place.id == place.id)
+                else {
+                    return;
+                };
+                if result.is_err() {
+                    clear_kept(editor, cx);
+                    return;
+                }
+                kept.words = Some(kept_words(due_at));
+                kept.timer = Some(cx.spawn(async move |editor, cx| {
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    editor.update(cx, clear_kept).ok();
+                }));
+                cx.notify();
+            })
+            .ok();
+        result
+    });
     editor.detach_and_notify_err(saving, window, cx);
 }
 
@@ -685,26 +903,18 @@ impl Focusable for QuestionBox {
 
 impl Render for QuestionBox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (row_corner, box_corner) = if self.has_room_above {
-            (gpui::Anchor::TopLeft, gpui::Anchor::BottomLeft)
-        } else {
-            (gpui::Anchor::BottomLeft, gpui::Anchor::TopLeft)
-        };
-        anchored()
-            .attach(self.row, row_corner)
-            .anchor(box_corner)
-            .child(
-                div()
-                    .debug_selector(|| "mdlp-question-box".into())
-                    .key_context("StudyDraft")
-                    .occlude()
-                    .on_action(cx.listener(Self::confirm))
-                    .on_action(cx.listener(Self::cancel))
-                    .w(rems(28.))
-                    .px_2()
-                    .py_1()
-                    .elevation_2(cx)
-                    .child(self.input.clone()),
-            )
+        self.place.here().child(
+            div()
+                .debug_selector(|| "mdlp-question-box".into())
+                .key_context("StudyDraft")
+                .occlude()
+                .on_action(cx.listener(Self::confirm))
+                .on_action(cx.listener(Self::cancel))
+                .w(rems(28.))
+                .px_2()
+                .py_1()
+                .elevation_2(cx)
+                .child(self.input.clone()),
+        )
     }
 }

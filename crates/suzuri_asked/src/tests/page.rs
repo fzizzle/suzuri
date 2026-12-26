@@ -1371,3 +1371,16 @@ async fn undo_of_the_page_works_after_a_question_in_both_columns(cx: &mut TestAp
         assert_eq!(desk.file().await, NOTE);
     }
 }
+
+#[gpui::test]
+async fn the_side_arrows_turn_between_signs(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? right right enter");
+    assert_eq!(desk.answer(), answered("c", "is the drag of the hinge"));
+    desk.keys("left shift-tab enter");
+    assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
+    desk.keys("escape");
+    assert!(desk.has_keys());
+}

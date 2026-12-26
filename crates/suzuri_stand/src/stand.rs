@@ -19,7 +19,7 @@ use gpui::{
 use language::Selection;
 use markdown_live_preview::{
     LayerElements, LayerOwner, LinkedFile, MeantBy, PageLayer, RowLine, Thing, bounds_of,
-    covered_from, find_linked_file, lay_sheet, leave_table_cell, lift_sheet, picture_source,
+    covered_from, find_linked_file, leave_table_cell, picture_source,
     reading::{is_reading, read, show_text},
     row_meant, set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
@@ -131,8 +131,6 @@ pub(crate) struct Stand {
     pub editor: WeakEntity<Editor>,
     pub focus: FocusHandle,
     exercise: Exercise,
-    /// There is no other exercise below this one.
-    is_last: bool,
     pub texts: Vec<StepTexts>,
     pub question: Vec<Drawn>,
     pub pictures: HashMap<String, PathBuf>,
@@ -197,20 +195,8 @@ pub(crate) fn open(
             return;
         }
     }
-    let is_last = index + 1 == exercises.len();
     let exercise = exercises.swap_remove(index);
-    let stand = cx.new(|cx| {
-        Stand::new(
-            note,
-            text,
-            exercise,
-            is_last,
-            step,
-            from_writing,
-            window,
-            cx,
-        )
-    });
+    let stand = cx.new(|cx| Stand::new(note, text, exercise, step, from_writing, window, cx));
     let focus = stand.read(cx).focus.clone();
     note.update(cx, |editor, cx| {
         let layer = Rc::new(StandLayer(stand.clone()));
@@ -318,7 +304,6 @@ impl Stand {
         note: &Entity<Editor>,
         text: String,
         exercise: Exercise,
-        is_last: bool,
         step: usize,
         from_writing: bool,
         window: &mut Window,
@@ -373,7 +358,6 @@ impl Stand {
         let mut stand = Self {
             editor: note.downgrade(),
             focus,
-            is_last,
             texts: exercise.steps.iter().map(StepTexts::new).collect(),
             question: exercise.question.iter().map(Drawn::new).collect(),
             pictures: HashMap::new(),
@@ -614,7 +598,7 @@ impl Stand {
                 Shows::Task
             }
             _ => {
-                self.lay_sheet_and_close(true, window, cx);
+                self.close(window, cx);
                 return;
             }
         };
@@ -983,24 +967,10 @@ impl Stand {
 
     // --- The end ---
 
-    /// Gives the page back. If something else shows than when the stand was
-    /// opened, the sheet lies after it.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.lay_sheet_and_close(false, window, cx);
-    }
-
-    fn lay_sheet_and_close(&mut self, is_done: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing.is_some() {
             return;
         }
-        let step = &self.exercise.steps[self.at.step];
-        let shows_result = self.at.shows == Shows::Result;
-        let is_unchanged = !is_done && self.at.step == self.entry.step && !shows_result;
-        let last_shown = if is_done || shows_result {
-            Some(step.worked_at)
-        } else {
-            step.said_at
-        };
         // Keys that are not the stand's own still move the cursor under it.
         self.editor
             .update(cx, |editor, cx| {
@@ -1012,17 +982,6 @@ impl Stand {
                 }
             })
             .log_err();
-        if !is_unchanged {
-            self.editor
-                .update(cx, |editor, cx| {
-                    lift_sheet(editor, window, cx);
-                    if let Some(place) = last_shown.filter(|_| !(is_done && self.is_last)) {
-                        let below = anchor(editor, place, cx);
-                        lay_sheet(editor, below, window, cx);
-                    }
-                })
-                .log_err();
-        }
         self.scroll_back(window, cx);
         // Going back to writing takes the cursor to what is in sight, so the page shows the
         // place where it was left.
@@ -1077,11 +1036,6 @@ impl Stand {
                 .log_err();
         });
     }
-}
-
-fn anchor(editor: &Editor, place: usize, cx: &App) -> Anchor {
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    snapshot.anchor_after(MultiBufferOffset(place))
 }
 
 /// No time at all when the system is asked for less movement.

@@ -236,17 +236,51 @@ impl<'a> TexRow<'a> {
         let Some(before) = first.checked_sub(1) else {
             return true;
         };
-        let differential = first >= 4
-            && [r"\mathrm", "{", "d", "}"]
-                .iter()
-                .enumerate()
-                .all(|(offset, sign)| self.text(first - 4 + offset) == *sign);
+        if self.follows_change(before) {
+            return false;
+        }
         // A bare argument, as the `2` of `x^2`, can carry no name of its own,
         // unless the file has marked it and so put it in braces.
-        let bare_argument = self.text(before) == "{"
-            && (self.tokens[before].start, self.tokens[before].end) == (token.start, token.start)
-            && !marked.contains(&first);
-        !(CHANGING.contains(&self.text(before)) || differential || bare_argument)
+        if self.text(before) == "{" && !marked.contains(&first) {
+            let open = &self.tokens[before];
+            let bare = (open.start, open.end) == (token.start, token.start);
+            // A lone T as a power is the transpose, even with braces.
+            let transpose = text == "T"
+                && before > 0
+                && self.text(before - 1) == "^"
+                && self.text(first + 1) == "}";
+            if bare || transpose {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The order of a derivative belongs to the differential. Both d^2 and d^{2} have
+    /// braces by now. Look back to the opening one at the same depth.
+    fn follows_change(&self, before: usize) -> bool {
+        let mut at = before;
+        if self.text(at) == "}"
+            && let Some(open) = self.tokens[..at]
+                .iter()
+                .rposition(|token| token.depth <= self.depth(at))
+            && open >= 2
+            && self.text(open) == "{"
+            && self.text(open - 1) == "^"
+        {
+            at = open - 2;
+        }
+        let sign = self.text(at);
+        // A text command and its power are read as one token.
+        CHANGING.contains(&sign)
+            || sign
+                .strip_prefix(r"\text")
+                .is_some_and(|body| body.trim_start().starts_with("{d}"))
+            || at >= 3
+                && self.text(at - 3) == r"\mathrm"
+                && self.text(at - 2) == "{"
+                && self.text(at - 1) == "d"
+                && sign == "}"
     }
 
     /// Whether the tokens `first..end` are a piece by themselves.

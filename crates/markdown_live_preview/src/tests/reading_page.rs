@@ -271,3 +271,249 @@ async fn test_a_rule_is_seen_in_every_theme(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn test_an_empty_task_box_is_visible_and_uncut_on_a_light_page(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let background = "#efeff7ff";
+    cx.update(|window, cx| {
+        window.set_rem_size(px(24.));
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(24.0.into());
+                settings.theme.experimental_theme_overrides = Some(settings::ThemeStyleContent {
+                    colors: settings::ThemeColorsContent {
+                        border: Some("#cdd0dcff".to_string().into()),
+                        border_variant: Some("#dcdfebff".to_string().into()),
+                        text_muted: Some("#5c5f77ff".to_string().into()),
+                        editor_background: Some(background.to_string().into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            });
+        });
+    });
+    cx.set_state("ˇtop\n\n> [!todo] Tasks\n> - [ ] review the notes\n");
+    cx.executor().run_until_parked();
+    cx.update_editor(|_, _, cx| cx.notify());
+    cx.executor().run_until_parked();
+
+    let callout = cx
+        .cx
+        .debug_bounds("mdlp-callout-Tasks")
+        .expect("the todo box is drawn");
+    let title = cx
+        .cx
+        .debug_bounds("mdlp-callout-title-Tasks")
+        .expect("the todo title is drawn");
+    let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let paper = gpui::Hsla::from(gpui::Rgba::try_from(background).expect("a colour"));
+    let box_quad = quads
+        .iter()
+        .find(|quad| {
+            let top = f32::from(quad.bounds.origin.y.0 as f32) / scale;
+            let height = f32::from(quad.bounds.size.height.0 as f32) / scale;
+            let width = f32::from(quad.bounds.size.width.0 as f32) / scale;
+            quad.border_widths.left > gpui::ScaledPixels(0.)
+                && top >= f32::from(title.bottom()) - 4.
+                && top <= f32::from(callout.bottom())
+                && (12.0..=30.0).contains(&width)
+                && (12.0..=30.0).contains(&height)
+        })
+        .expect("the task box border is painted");
+
+    let left_edge = box_quad.bounds.origin.x.0 as f32 / scale;
+    assert!(
+        left_edge >= f32::from(callout.origin.x),
+        "the task box overflows the left edge of the Todo box: {left_edge} < {:?}",
+        callout.origin.x
+    );
+    let contrast = super::frames_page::contrast(paper.blend(box_quad.border_color), paper);
+    assert!(
+        contrast >= 2.5,
+        "an empty task box on a light page needs clear contrast, got {contrast}"
+    );
+}
+
+#[gpui::test]
+async fn test_html_table_and_embed_borders_are_seen_on_dark_page(cx: &mut TestAppContext) {
+    let background = "#1c1d28ff";
+    let paper = gpui::Hsla::from(gpui::Rgba::try_from(background).expect("a colour"));
+    let apply_dark_borderless = |cx: &mut gpui::App| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.experimental_theme_overrides = Some(settings::ThemeStyleContent {
+                    colors: settings::ThemeColorsContent {
+                        border: Some("#00000000".to_string().into()),
+                        border_variant: Some("#00000000".to_string().into()),
+                        text_muted: Some("#b1b3b5ff".to_string().into()),
+                        editor_background: Some(background.to_string().into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            });
+        });
+    };
+
+    let vault = super::note_files::Vault::open(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Top\n\n<table><tr><td>first<br>second</td><td>third</td></tr></table>\n\n![[Other]]\n",
+            ),
+            ("Other.md", "Content inside.\n"),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    vault.cx.update(|_, cx| apply_dark_borderless(cx));
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.focus_handle(cx).focus(window, cx);
+    });
+    vault.cx.dispatch_action(ToggleReadingMode);
+    vault.cx.run_until_parked();
+    vault.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vault.cx.run_until_parked();
+
+    let table = vault
+        .cx
+        .debug_bounds("html_table")
+        .expect("the HTML table is drawn");
+    let header = vault
+        .cx
+        .debug_bounds("mdlp-embed-header-Other")
+        .expect("the embedded note is drawn");
+    let (quads, scale) = vault
+        .cx
+        .update(|window, _| (window.painted_quads(), window.scale_factor()));
+
+    let table_quad = quads
+        .iter()
+        .find(|quad| {
+            let place = quad.bounds.origin - table.scale(scale).origin;
+            let size = quad.bounds.size - table.size.scale(scale);
+            quad.border_widths.top > gpui::ScaledPixels(0.)
+                && [place.x, place.y, size.width, size.height]
+                    .iter()
+                    .all(|difference| difference.0.abs() <= 2.)
+        })
+        .expect("the HTML table border quad is painted");
+    let table_contrast = super::frames_page::contrast(paper.blend(table_quad.border_color), paper);
+    assert!(
+        table_contrast >= 1.25,
+        "HTML table lines cannot be seen on dark page: contrast {table_contrast}"
+    );
+
+    let scaled_header = header.scale(scale);
+    let embed_quad = quads
+        .iter()
+        .find(|quad| {
+            quad.border_widths.top > gpui::ScaledPixels(0.)
+                && quad.bounds.origin.x <= scaled_header.origin.x
+                && quad.bounds.origin.y <= scaled_header.origin.y
+                && quad.bounds.right() >= scaled_header.right()
+                && quad.bounds.bottom() >= scaled_header.bottom()
+                && quad.bounds.size.width < gpui::ScaledPixels(900. * scale)
+        })
+        .expect("the embedded note frame quad is painted");
+    let embed_contrast = super::frames_page::contrast(paper.blend(embed_quad.border_color), paper);
+    assert!(
+        embed_contrast >= 1.25,
+        "embedded note frame cannot be seen on dark page: contrast {embed_contrast}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_formula_in_a_highlight_has_highlight_behind_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇtop\n\n==marked words with $a + b$ inside.== and plain $c + d$.\n");
+    cx.executor().run_until_parked();
+
+    for look in ["writing", "reading"] {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+
+        let marked = cx
+            .cx
+            .debug_bounds("mdlp-formula-a + b")
+            .expect("the marked formula is drawn");
+        let plain = cx
+            .cx
+            .debug_bounds("mdlp-formula-c + d")
+            .expect("the plain formula is drawn");
+        let (quads, scale, mark_bg) = cx.update(|window, cx| {
+            (
+                window.painted_quads(),
+                window.scale_factor(),
+                cell_text::mark_background(cx),
+            )
+        });
+        let has_mark_behind = |bounds: gpui::Bounds<Pixels>| {
+            let center = bounds.center().scale(scale);
+            quads.iter().any(|quad| {
+                quad.background.as_solid() == Some(mark_bg) && quad.bounds.contains(&center)
+            })
+        };
+        assert!(
+            has_mark_behind(marked),
+            "{look}: formula inside ==highlight== has no highlight behind it"
+        );
+        assert!(
+            !has_mark_behind(plain),
+            "{look}: plain formula should not have a highlight behind it"
+        );
+        toggle(&mut cx);
+    }
+}
+
+/// Words and formulas of one row have a band of one height behind them, also where a fraction
+/// has made the row taller.
+#[gpui::test]
+async fn test_the_highlight_is_as_tall_behind_a_formula_as_behind_words(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(
+        "ˇtop\n\n==some $x$ words $\\frac{\\frac{a}{b}}{\\frac{c}{d}}$ end==\n\n==short $y$ row==\n",
+    );
+    cx.executor().run_until_parked();
+    for look in ["writing", "reading"] {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+        let bands = cx.update(|window, cx| {
+            let mark = cell_text::mark_background(cx);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background.as_solid() == Some(mark))
+                .map(|quad| {
+                    let top = quad.bounds.origin.y.0 as f32 / scale;
+                    (top, top + quad.bounds.size.height.0 as f32 / scale)
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(bands.len(), 8, "{look}: {bands:?}");
+        for (top, bottom) in &bands {
+            let is_like_its_row = bands
+                .iter()
+                .filter(|(other_top, other_bottom)| other_top < bottom && top < other_bottom)
+                .all(|(other_top, other_bottom)| {
+                    (top - other_top).abs() < 1. && (bottom - other_bottom).abs() < 1.
+                });
+            assert!(is_like_its_row, "{look}: {top}..{bottom} in {bands:?}");
+        }
+        toggle(&mut cx);
+    }
+}
