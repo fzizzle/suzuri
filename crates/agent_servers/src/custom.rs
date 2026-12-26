@@ -1,4 +1,7 @@
-use crate::{AgentServer, AgentServerDelegate, load_proxy_env};
+use crate::{
+    AgentServer, AgentServerDelegate, load_proxy_env,
+    suzuri_get_agent::{GETTING, get, not_fetched},
+};
 use acp_thread::AgentConnection;
 use agent_client_protocol::v2::schema as acp_v2;
 use anyhow::{Context as _, Result};
@@ -7,7 +10,7 @@ use fs::Fs;
 use gpui::{App, AppContext as _, Entity, Task};
 use language_model::{ApiKey, EnvVar, GOOGLE_AI_API_URL};
 use project::{
-    Project,
+    ExternalAgentSource, Project,
     agent_server_store::{AgentId, AllAgentServersSettings},
 };
 use settings::{AgentConfigOptionValue, SettingsStore, update_settings_file};
@@ -22,11 +25,24 @@ pub const CURSOR_ID: &str = "cursor";
 /// A generic agent server implementation for custom user-defined agents
 pub struct CustomAgentServer {
     agent_id: AgentId,
+    /// SUZURI: whether it is added to the settings when it is started and nobody has done that.
+    adds_itself: bool,
 }
 
 impl CustomAgentServer {
     pub fn new(agent_id: AgentId) -> Self {
-        Self { agent_id }
+        Self {
+            agent_id,
+            adds_itself: false,
+        }
+    }
+
+    /// SUZURI: for Claude, when a reader has asked for it by a key.
+    pub fn that_adds_itself(agent_id: AgentId) -> Self {
+        Self {
+            agent_id,
+            adds_itself: true,
+        }
     }
 }
 
@@ -197,11 +213,29 @@ impl AgentServer for CustomAgentServer {
 
     fn connect(
         &self,
-        delegate: AgentServerDelegate,
+        mut delegate: AgentServerDelegate,
         project: Entity<Project>,
         cx: &mut App,
     ) -> Task<Result<Rc<dyn AgentConnection>>> {
         let agent_id = self.agent_id();
+        // SUZURI
+        let source = delegate.store.read(cx).agent_source(&agent_id);
+        if self.adds_itself && source.is_none() {
+            return cx.spawn(async move |cx| {
+                if let Some(status) = &mut delegate.loading_status {
+                    status.send(Some(GETTING.into())).ok();
+                }
+                get(&agent_id, &delegate.store, cx).await?;
+                let server = Self::that_adds_itself(agent_id);
+                cx.update(|cx| server.connect(delegate, project, cx)).await
+            });
+        }
+        let is_fetched = self.adds_itself && source == Some(ExternalAgentSource::Registry);
+        if is_fetched {
+            delegate.loading_status = delegate
+                .loading_status
+                .map(|status| say_getting(status, cx));
+        }
         let default_mode = self.default_mode(cx);
         let is_registry_agent = is_registry_agent(agent_id.clone(), cx);
         let default_config_options = cx.read_global(|settings: &SettingsStore, _| {
@@ -270,7 +304,11 @@ impl AgentServer for CustomAgentServer {
                     }
                     anyhow::Ok(agent.get_command(vec![], extra_env, &mut cx.to_async()))
                 })??
-                .await?;
+                .await;
+            let command = match command {
+                Err(error) if is_fetched => return Err(not_fetched(&error).into()),
+                command => command?,
+            };
             let connection = crate::acp::connect(
                 agent_id,
                 project,
@@ -288,6 +326,21 @@ impl AgentServer for CustomAgentServer {
     fn into_any(self: Rc<Self>) -> Rc<dyn std::any::Any> {
         self
     }
+}
+
+/// SUZURI: whatever the agent says while it is fetched, the reader hears one thing.
+fn say_getting(
+    mut status: watch::Sender<Option<String>>,
+    cx: &mut App,
+) -> watch::Sender<Option<String>> {
+    let (own, mut heard) = watch::channel(None);
+    cx.spawn(async move |_| {
+        while let Ok(said) = heard.recv().await {
+            status.send(said.map(|_| GETTING.into())).ok();
+        }
+    })
+    .detach();
+    own
 }
 
 fn api_key_for_gemini_cli(cx: &mut App) -> Task<Result<String>> {

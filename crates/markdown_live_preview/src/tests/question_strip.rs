@@ -976,6 +976,48 @@ async fn test_the_strip_changes_when_the_next_part_reaches_the_top(cx: &mut Test
     }
 }
 
+/// After a jump to a heading the end of what is above it is still on the page. The strip does not
+/// name the question of that.
+#[gpui::test]
+async fn test_the_strip_names_no_question_that_is_nearly_gone(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let formula = "$$\n\\begin{aligned} a &= b \\\\ &= c \\\\ &= d \\\\ &= e \\end{aligned}\n$$";
+    for end in ["working\nworking\nworking", formula] {
+        let working = "working\n".repeat(40);
+        cx.set_state(&format!(
+            "## Exercise 1\n\nFind the force.\n\n### Step\n\n{working}\n{end}\n\n\
+             ## Exercise 2\n\nFind the sag.\n\n{working}ˇlast"
+        ));
+        cx.dispatch_action(crate::reading::ToggleReadingMode);
+        draw_frame(&mut cx);
+        for rows_above in [12., 10., 8., 3.5, 3., 2.5, 2.] {
+            cx.update_editor(|editor, window, cx| {
+                let offset = editor.text(cx).find("## Exercise 2").expect("the heading");
+                let map = editor.display_snapshot(cx);
+                let heading = map
+                    .buffer_snapshot()
+                    .anchor_before(MultiBufferOffset(offset));
+                let row = editor::display_map::ToDisplayPoint::to_display_point(&heading, &map);
+                let row = row.row();
+                let y = map.visual_y_for_row(f64::from(row.0))
+                    + f64::from(map.row_space(row).above)
+                    - rows_above;
+                let position = gpui::point(0., map.row_for_visual_y(y));
+                editor.set_scroll_position(position, window, cx);
+            });
+            draw_frame(&mut cx);
+            let is_near = rows_above < 4.;
+            assert_eq!(
+                cx.cx.debug_bounds(STRIP).is_some(),
+                !is_near,
+                "{rows_above} rows above, after {end:?}"
+            );
+        }
+        cx.dispatch_action(crate::reading::ToggleReadingMode);
+    }
+}
+
 #[gpui::test]
 async fn test_the_strip_is_off_by_default(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;

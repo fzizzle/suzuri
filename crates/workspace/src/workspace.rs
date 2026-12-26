@@ -22088,6 +22088,42 @@ mod tests {
         });
     }
 
+    // SUZURI
+    #[gpui::test]
+    async fn a_panel_with_nothing_in_it_is_not_opened_at_the_start(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        for (position, reopens) in [(DockPosition::Bottom, false), (DockPosition::Left, true)] {
+            workspace.update_in(cx, |workspace, window, cx| {
+                let was_open = DockData {
+                    visible: true,
+                    active_panel: Some(TestPanel::persistent_name().to_string()),
+                    zoom: false,
+                };
+                workspace.dock_at_position(position).update(cx, |dock, cx| {
+                    dock.restore_serialized_state(was_open, window, cx);
+                });
+                let panel = cx.new(|cx| {
+                    let mut panel = TestPanel::new(position, 100, cx);
+                    panel.reopens_at_start = reopens;
+                    panel
+                });
+                workspace.add_panel(panel.clone(), window, cx);
+                assert_eq!(
+                    workspace.dock_at_position(position).read(cx).is_open(),
+                    reopens
+                );
+                assert_eq!(panel.read(cx).active, reopens, "it begins nothing unseen");
+                workspace.open_panel::<TestPanel>(window, cx);
+                assert!(workspace.dock_at_position(position).read(cx).is_open());
+                workspace.remove_panel(&panel, window, cx);
+            });
+        }
+    }
+
     #[gpui::test]
     async fn test_closed_dock_not_reopened_by_late_serialized_panel(cx: &mut gpui::TestAppContext) {
         init_test(cx);

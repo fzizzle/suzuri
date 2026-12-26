@@ -9,6 +9,7 @@ use gpui::{
     RenderOnce, SharedString, Styled, TextStyle, UniformListScrollHandle, Window, point,
     uniform_list,
 };
+use project::agent_registry_store::add_registry_agent;
 use project::agent_server_store::{AllAgentServersSettings, CustomAgentServerSettings};
 use project::{AgentRegistryStore, RegistryAgent};
 use settings::{Settings, SettingsStore, update_settings_file};
@@ -537,20 +538,7 @@ impl AgentRegistryPage {
                             .color(Color::Muted),
                     )
                     .on_click(move |_, window, cx| {
-                        update_settings_file(fs.clone(), cx, {
-                            let agent_id = agent_id.clone();
-                            move |settings, _| {
-                                let agent_servers = settings.agent_servers.get_or_insert_default();
-                                agent_servers.entry(agent_id).or_insert_with(|| {
-                                    settings::CustomAgentServerSettings::Registry {
-                                        default_mode: None,
-                                        env: Default::default(),
-                                        default_config_options: HashMap::default(),
-                                        favorite_config_option_values: HashMap::default(),
-                                    }
-                                });
-                            }
-                        });
+                        drop(add_registry_agent(agent_id.clone(), fs.clone(), cx));
                         window.dispatch_action(
                             Box::new(zed_actions::agent::SelectAgent {
                                 agent: agent_id.clone(),
