@@ -327,6 +327,10 @@ impl Studio {
             })
             .expect("the window is open");
         self.go_on(40);
+        // One that is held down counts once.
+        if key == "enter" {
+            self.let_go(key);
+        }
     }
 
     fn let_go(&mut self, key: &'static str) {
@@ -747,6 +751,11 @@ fn main() -> Result<()> {
             studio.key("?");
             if *name != "unsure" {
                 studio.key("tab");
+            }
+            studio.key("enter");
+            studio.go_on(700);
+            if index == 0 {
+                both(&mut studio, "a-offers")?;
             }
             studio.key("enter");
             if index == 0 {

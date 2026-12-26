@@ -12,6 +12,8 @@ use markdown_live_preview::question_text::{
     self, asks, fence_marker, heading, is_question_heading, names_solution, part_name, unquoted,
 };
 
+use crate::sentences::{Below, Reader, opens_answer, sentences};
+
 /// Headings under which a numbered list is a list of questions.
 const LIST_TITLES: &[&str] = &[
     "questions",
@@ -24,21 +26,6 @@ const LIST_TITLES: &[&str] = &[
     "quiz",
     "test",
     "partiel",
-];
-/// What a line opens with that gives something for a question after it was asked.
-const GIVENS: &[&str] = &[
-    "given",
-    "data",
-    "take",
-    "use",
-    "assume",
-    "hint",
-    "recall",
-    "donnees",
-    "on donne",
-    "on prendra",
-    "indication",
-    "rappel",
 ];
 const MOST_STEPS: usize = 12;
 
@@ -61,9 +48,13 @@ pub struct ExamQuestion {
 }
 
 impl ExamQuestion {
-    /// The end of what shows, which nothing but the answer follows.
+    /// The end of what shows, which nothing but the answer follows. A question that goes on below
+    /// a part of its answer ends above that.
     pub fn asked_until(&self) -> usize {
-        self.shown.last().map_or(0, |range| range.end)
+        let first_answer = self.answer.first().map_or(usize::MAX, |range| range.start);
+        let mut shown = self.shown.iter();
+        let above = shown.rfind(|range| range.end <= first_answer);
+        above.or(self.shown.last()).map_or(0, |range| range.end)
     }
 
     pub fn starts_at(&self) -> usize {
@@ -167,31 +158,14 @@ impl Line<'_> {
         if text.starts_with("<details") || opens_answer(text) {
             return Some(self.start);
         }
-        let mut offset = 0;
-        for (index, span) in self.content.split("**").enumerate() {
-            if index % 2 == 1 && opens_answer(&format!("**{span}**")) {
-                return Some(content_start + offset - 2);
-            }
-            offset += span.len() + 2;
-        }
-        None
+        // Behind the question, as in "What is the load? Answer: 4 N".
+        let mut sentences = sentences(self.content).into_iter().skip(1);
+        let answer = sentences.find(|range| {
+            let sentence = self.content.get(range.clone()).unwrap_or_default();
+            opens_answer(sentence)
+        })?;
+        Some(content_start + answer.start)
     }
-}
-
-/// `**Answer**`, `*Solution.* It is` or `Answer: 4 N`, and not `The solution is unique`.
-fn opens_answer(text: &str) -> bool {
-    let text = text.trim_start_matches(['-', '+', ' ']);
-    let words = text.trim_start_matches(['*', '_']);
-    let is_marked = words.len() < text.len();
-    let mut rest = words;
-    for word in ["Model ", "Worked "] {
-        rest = rest.strip_prefix(word).unwrap_or(rest);
-    }
-    let end = rest
-        .find(|character: char| !character.is_alphabetic())
-        .unwrap_or(rest.len());
-    let (word, after) = rest.split_at(end);
-    names_solution(word) && (is_marked || after.is_empty() || after.trim_start().starts_with(':'))
 }
 
 pub fn lines(text: &str) -> Vec<Line<'_>> {
@@ -232,7 +206,9 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
 /// A question with the work on it, before its answer is told from it.
 struct Found {
     title: String,
-    /// The end of the line that names it, or of the whole callout.
+    /// The end of the line that names it.
+    title_until: usize,
+    /// The same, or the end of the whole callout.
     named_until: usize,
     /// From the line that names it to where the work on it ends.
     range: Range<usize>,
@@ -322,26 +298,83 @@ impl Note<'_> {
         self.lines_in(range).iter().find_map(Line::answer_start)
     }
 
-    /// The end of the last line in the range that says something.
+    /// The range without the blank lines and rules around it.
     fn trimmed(&self, range: Range<usize>) -> Option<Range<usize>> {
         let is_rule = |text: &str| text.len() >= 3 && text.chars().all(|mark| mark == '-');
-        let lines = self.lines_in(&range);
-        let says_something = |line: &&Line| !line.is_blank() && !is_rule(line.content.trim());
-        let last = lines.iter().rfind(says_something)?;
-        // An answer can start in the middle of a line.
-        let first = lines.iter().find(says_something)?;
-        let start = if range.start > first.start || self.starts_inside_line(range.start) {
-            range.start
-        } else {
-            first.start
-        };
-        Some(start..last.end)
+        // It can start and end in the middle of a line.
+        let first = self.lines.partition_point(|line| line.end <= range.start);
+        let lines = self.lines.get(first..).unwrap_or_default().iter();
+        let mut parts = lines
+            .take_while(|line| line.start < range.end)
+            .filter_map(|line| {
+                let start = line.start.max(range.start);
+                let end = line.end.min(range.end);
+                let text = self.text.get(start..end)?;
+                let is_whole = start == line.start;
+                let words = if is_whole {
+                    unquoted(text, usize::MAX).1
+                } else {
+                    text
+                }
+                .trim();
+                let start = if is_whole {
+                    start
+                } else {
+                    start + text.len() - text.trim_start().len()
+                };
+                let is_empty = words.is_empty() || is_rule(words);
+                (!is_empty).then(|| start..end - (text.len() - text.trim_end().len()))
+            });
+        let first = parts.next()?;
+        let end = parts.last().map_or(first.end, |last| last.end);
+        Some(first.start..end)
     }
 
-    fn starts_inside_line(&self, offset: usize) -> bool {
-        self.lines
-            .binary_search_by_key(&offset, |line| line.start)
-            .is_err()
+    /// What of a range still asks, from the first line on, which names the question.
+    fn shown_in(
+        &self,
+        range: &Range<usize>,
+        named_until: usize,
+        below: Below,
+    ) -> Vec<Range<usize>> {
+        let title = self.text_in(&(range.start..named_until));
+        let blocks = blocks(self.lines_in(&(named_until..range.end)));
+        let read = Reader::read(self.text, title, &blocks, below);
+        let title = (range.start < named_until).then_some(range.start..named_until);
+        let mut shown: Vec<Range<usize>> = Vec::new();
+        for part in title.into_iter().chain(read) {
+            let Some(part) = self.trimmed(part) else {
+                continue;
+            };
+            let between = shown.last().map(|last| last.end..part.start);
+            match (shown.last_mut(), between) {
+                (Some(last), Some(between)) if self.trimmed(between.clone()).is_none() => {
+                    last.end = part.end;
+                }
+                (Some(last), Some(between)) => {
+                    // The blank stays between two sentences on one line.
+                    let is_one_line = !self.text_in(&between).contains('\n');
+                    if is_one_line && self.text_in(&between).starts_with(' ') {
+                        last.end += 1;
+                    }
+                    shown.push(part);
+                }
+                _ => shown.push(part),
+            }
+        }
+        shown
+    }
+
+    /// What `shown` leaves out of the range.
+    fn left_out(&self, range: &Range<usize>, shown: &[Range<usize>]) -> Vec<Range<usize>> {
+        let mut from = range.start;
+        let mut left_out = Vec::new();
+        for part in shown {
+            left_out.extend(self.trimmed(from..part.start.max(from)));
+            from = from.max(part.end);
+        }
+        left_out.extend(self.trimmed(from..range.end.max(from)));
+        left_out
     }
 
     /// The text under the headings above `level` around `offset` that name a question themselves.
@@ -384,6 +417,7 @@ impl Note<'_> {
             let end = level.map_or(source.end, |level| self.end_of_work(&source, level));
             found.push(Found {
                 title: line.content.to_string(),
+                title_until: line.end,
                 named_until: if level.is_some() {
                     line.end
                 } else {
@@ -485,6 +519,7 @@ impl Note<'_> {
                     .chars()
                     .take(24)
                     .collect(),
+                title_until: line.start,
                 named_until: line.start,
                 range: line.start..end,
                 given: given.clone(),
@@ -538,82 +573,102 @@ impl Note<'_> {
                 points: None,
                 weight: 1.,
             };
-        let whole_callout = found.range.start..found.named_until;
         let marked = self
             .marked_answer(&(found.range.start..body.end))
             .filter(|start| *start > found.range.start);
+        // A solution inside a later section says nothing about whether
+        // the work before that heading is part of the question.
+        let below = match marked {
+            Some(start) if start <= first_heading => Below::Marked,
+            _ => Below::Unmarked,
+        };
 
         // Parts that are each answered right where they are asked.
         let items = self.items(&(body.start..first_heading));
-        let answered: Vec<Option<usize>> = items
-            .iter()
-            .map(|(_, item)| self.marked_answer(item))
-            .collect();
-        if items.len() > 1 && answered.iter().flatten().count() > 1 {
-            let above = items.first().map_or(body.start, |(_, item)| item.start);
-            let above = self.trimmed(found.range.start..above);
-            return items
-                .into_iter()
-                .zip(answered)
-                .map(|((name, item), answered)| {
-                    let asked_until = answered.unwrap_or(item.end);
-                    let asked = self.trimmed(item.start..asked_until);
-                    let answer = self.trimmed(asked_until..item.end);
-                    question(
-                        item.start,
-                        above.iter().cloned().chain(asked).collect(),
-                        answer.into_iter().collect(),
-                        Some(name),
-                    )
+        if let Some((_, first)) = items.first().filter(|_| items.len() > 1) {
+            let above = found.range.start..first.start;
+            // Below a question that asks by itself, numbers count the steps of the work.
+            let are_parts = marked.is_none()
+                && (first_number(&items[0].0).is_none() || !asks(self.text_in(&above)));
+            let read: Vec<(Vec<Range<usize>>, Vec<Range<usize>>, bool)> = items
+                .iter()
+                .map(|(_, item)| {
+                    let mark = self.marked_answer(item);
+                    let (until, below) = match mark {
+                        Some(mark) => (mark, Below::Marked),
+                        None => (item.end, below),
+                    };
+                    let shown = self.shown_in(&(item.start..until), item.start, below);
+                    let answer = self.left_out(item, &shown);
+                    let asks = || shown.iter().any(|range| asks(self.text_in(range)));
+                    let is_answered = mark.is_some() || (are_parts && !answer.is_empty() && asks());
+                    (shown, answer, is_answered)
                 })
                 .collect();
+            if read
+                .iter()
+                .filter(|(_, _, is_answered)| *is_answered)
+                .count()
+                > 1
+            {
+                let above = self.shown_in(&above, found.title_until, Below::Marked);
+                return items
+                    .into_iter()
+                    .zip(read)
+                    .map(|((name, item), (shown, answer, _))| {
+                        let shown = above.iter().cloned().chain(shown).collect();
+                        question(item.start, shown, answer, Some(name))
+                    })
+                    .collect();
+            }
         }
 
-        let asked_until = match marked {
-            Some(marked) if marked <= first_heading => marked,
-            _ => self
-                .asked_until(&(body.start..first_heading), self.text_in(&whole_callout))
-                .max(found.named_until),
-        };
+        let until = marked.map_or(first_heading, |marked| marked.min(first_heading));
+        let shown = self.shown_in(&(found.range.start..until), found.title_until, below);
+        let asked_until = shown.last().map_or(found.range.start, |range| range.end);
+        let left_out = self.left_out(&(found.range.start..body.end), &shown);
         let answer = self.trimmed(asked_until..body.end);
-        let asked = found.range.start..asked_until;
-        let items = self.items(&(body.start..asked_until));
+        let items = self.items(&(body.start..asked_until.max(body.start)));
         if items.len() > 1 {
             let answers: Vec<Option<Range<usize>>> = items
                 .iter()
                 .map(|(name, _)| self.answer_named(name, answer.as_ref()?))
                 .collect();
             let is_unanswered =
-                answer.is_none() && items.iter().all(|(_, item)| asks(self.text_in(item)));
+                left_out.is_empty() && items.iter().all(|(_, item)| asks(self.text_in(item)));
             if is_unanswered || answers.iter().flatten().count() > 1 {
                 return items
                     .iter()
                     .zip(answers)
                     .map(|((name, item), answer)| {
-                        let mut start = asked.start;
-                        let mut shown = Vec::new();
-                        for (_, other) in items.iter().filter(|(other, _)| other != name) {
-                            shown.extend(self.trimmed(start..other.start));
-                            start = other.end;
-                        }
-                        shown.extend(self.trimmed(start..asked.end));
+                        let others = items.iter().filter(|(other, _)| other != name);
+                        let others: Vec<_> = others.map(|(_, other)| other.clone()).collect();
+                        let shown = shown.iter().flat_map(|part| self.without(part, &others));
+                        let inside = left_out.iter().filter(|range| item.contains(&range.start));
                         question(
                             item.start,
-                            shown,
-                            answer.into_iter().collect(),
+                            shown.collect(),
+                            inside.cloned().chain(answer).collect(),
                             Some(name.clone()),
                         )
                     })
                     .collect();
             }
         }
-        let asked = self.trimmed(asked).into_iter().collect();
-        vec![question(
-            found.range.start,
-            asked,
-            answer.into_iter().collect(),
-            None,
-        )]
+        vec![question(found.range.start, shown, left_out, None)]
+    }
+
+    /// The range without the others, which are in order.
+    fn without(&self, range: &Range<usize>, others: &[Range<usize>]) -> Vec<Range<usize>> {
+        let mut from = range.start;
+        let mut parts = Vec::new();
+        for other in others {
+            let end = other.start.clamp(from, range.end.max(from));
+            parts.extend(self.trimmed(from..end));
+            from = from.max(other.end);
+        }
+        parts.extend(self.trimmed(from..range.end.max(from)));
+        parts
     }
 
     /// The parts of a question that a list or bold openings name, if there are any.
@@ -697,13 +752,6 @@ impl Note<'_> {
 
     /// Finds the answers that a section after all of the questions gives by their numbers.
     fn find_answers_at_the_end(&self, found: &[Found], questions: &mut [Vec<ExamQuestion>]) {
-        if questions
-            .iter()
-            .flatten()
-            .any(|question| !question.answer.is_empty())
-        {
-            return;
-        }
         let Some(last) = found.last() else { return };
         let Some(section) = self
             .headings_in(&(last.range.start..self.text.len()))
@@ -712,52 +760,24 @@ impl Note<'_> {
         else {
             return;
         };
+        let is_answered = |question: &ExamQuestion| !question.answer.is_empty();
+        let is_named = |question: &ExamQuestion| {
+            question.part.is_none() && self.answer_named(&question.number, &section).is_some()
+        };
+        if questions.iter().flatten().any(is_answered) && !questions.iter().flatten().all(is_named)
+        {
+            return;
+        }
         for question in questions
             .iter_mut()
             .flatten()
             .filter(|it| it.part.is_none())
         {
-            question
-                .answer
-                .extend(self.answer_named(&question.number, &section));
+            let named = self.answer_named(&question.number, &section);
+            let is_new =
+                |range: &Range<usize>| !question.answer.iter().any(|known| range.start < known.end);
+            question.answer.extend(named.filter(is_new));
         }
-    }
-
-    /// Where a question ends whose answer nothing marks: with the last thing asked or given before
-    /// some text that does neither.
-    fn asked_until(&self, range: &Range<usize>, named: &str) -> usize {
-        let mut end = range.start;
-        let mut has_asked = asks(named);
-        let mut leads_on = false;
-        for block in blocks(self.lines_in(range)) {
-            let text = self.text_in(&block.range);
-            let asks = asks(text);
-            let goes_on = match block.kind {
-                BlockKind::Figure => true,
-                BlockKind::Formula => leads_on,
-                BlockKind::Text => leads_on || asks || gives(text),
-            };
-            if has_asked && !goes_on {
-                break;
-            }
-            end = block.range.end;
-            has_asked |= asks;
-            let ends_sentence = text
-                .trim_end_matches([' ', '*', '_', '$', '\n'])
-                .ends_with(['.', '?', '!']);
-            leads_on = match block.kind {
-                // "Find:" leads to the whole of the list below it.
-                BlockKind::Text if block.is_item && leads_on => true,
-                BlockKind::Text => !ends_sentence && !block.is_item,
-                BlockKind::Formula | BlockKind::Figure => false,
-            };
-        }
-        if has_asked {
-            return end;
-        }
-        blocks(self.lines_in(range))
-            .first()
-            .map_or(range.end, |block| block.range.end)
     }
 
     /// Parts without points of their own share those of the question.
@@ -811,24 +831,42 @@ impl Note<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BlockKind {
+pub(crate) enum BlockKind {
     Text,
     Formula,
-    /// A figure, a table, code, or a callout.
-    Figure,
+    Picture,
+    Table,
+    Code,
+    Callout,
 }
 
-struct Block {
-    kind: BlockKind,
-    range: Range<usize>,
-    is_item: bool,
+pub(crate) struct Block {
+    pub kind: BlockKind,
+    pub range: Range<usize>,
+    pub is_item: bool,
+    /// How far it is moved in.
+    pub indent: usize,
+    /// Whether a letter names the item, and how far that is moved in.
+    pub label: Option<(bool, usize)>,
 }
 
 /// The paragraphs, list items, formulas and figures of these lines, without headings.
 fn blocks(lines: &[Line]) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let mut is_open = false;
+    // How deep the callout is that the lines are in.
+    let mut callout = None;
     for line in lines {
+        if let Some(depth) = callout {
+            if line.depth >= depth {
+                if let Some(last) = blocks.last_mut().filter(|_| !line.is_blank()) {
+                    last.range.end = line.end;
+                }
+                continue;
+            }
+            callout = None;
+            is_open = false;
+        }
         if line.is_blank() && !line.is_inside {
             is_open = false;
             continue;
@@ -838,17 +876,21 @@ fn blocks(lines: &[Line]) -> Vec<Block> {
             continue;
         }
         let text = line.content.trim();
-        let kind = if line.is_inside && !text.starts_with("$$") && fence_marker(text).is_none() {
+        let is_fence = fence_marker(text).is_some();
+        let kind = if line.is_inside && !text.starts_with("$$") && !is_fence {
             // It goes on with what the line above opened.
             blocks.last().map_or(BlockKind::Formula, |block| block.kind)
         } else if text.starts_with("$$") {
             BlockKind::Formula
-        } else if line.is_inside
-            || line.depth > 0
-            || text.starts_with("![")
-            || (text.len() > 1 && text.starts_with('|') && text.ends_with('|'))
-        {
-            BlockKind::Figure
+        } else if line.is_inside {
+            BlockKind::Code
+        } else if line.depth > 0 && text.starts_with("[!") {
+            callout = Some(line.depth);
+            BlockKind::Callout
+        } else if text.starts_with("![") {
+            BlockKind::Picture
+        } else if text.len() > 1 && text.starts_with('|') && text.ends_with('|') {
+            BlockKind::Table
         } else {
             BlockKind::Text
         };
@@ -860,20 +902,16 @@ fn blocks(lines: &[Line]) -> Vec<Block> {
                 kind,
                 range: line.start..line.end,
                 is_item,
+                indent: line.indent(),
+                label: line.label().filter(|_| is_item).map(|label| {
+                    let is_letter = label.starts_with(|first: char| first.is_alphabetic());
+                    (is_letter, line.indent())
+                }),
             }),
         }
         is_open = true;
     }
     blocks
-}
-
-fn gives(text: &str) -> bool {
-    let text = fold(text);
-    let text = text.trim_start_matches(['*', '_', '-', ' ']);
-    GIVENS.iter().any(|given| {
-        text.strip_prefix(given)
-            .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
-    })
 }
 
 fn first_number(title: &str) -> Option<String> {
@@ -887,7 +925,7 @@ fn first_number(title: &str) -> Option<String> {
 }
 
 /// The points printed beside a question, as in `(4 points)` or `1,5 pt`.
-fn points(text: &str) -> Option<f32> {
+pub(crate) fn points(text: &str) -> Option<f32> {
     let mut last_number = None;
     let is_apart = |character: char| character.is_whitespace() || "()[]*_/:;".contains(character);
     for word in text.split(is_apart).filter(|word| !word.is_empty()) {
@@ -920,10 +958,12 @@ pub(crate) fn fold(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Everything of `text` but `shown`, which is in order. What is hidden between two parts that show
+/// Everything of `text` but `shown`. What is hidden between two parts that show
 /// ends with its line break, so that each part starts a line, and the blank lines before it stay,
 /// for the room between them.
 pub(crate) fn all_but(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut shown = shown.to_vec();
+    shown.sort_by_key(|part| part.start);
     let mut hidden = Vec::new();
     let mut from = 0;
     for part in shown {
@@ -943,7 +983,7 @@ pub(crate) fn all_but(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
         if start < part.start {
             hidden.push(start..part.start);
         }
-        from = part.end;
+        from = from.max(part.end);
     }
     if from < text.len() {
         hidden.push(from..text.len());

@@ -245,6 +245,54 @@ fn each_trouble_has_its_line() {
 }
 
 #[test]
+fn a_heading_is_sent_without_its_paths_and_comments() {
+    let note = "# Bar, see [the table](/srv/me/table.pdf) %%mine%%\n\n\
+                ## Rows as in [[Folder/Other bar|the other bar]] <!-- later -->\n\n\
+                $$\nk u_2 = F\n$$\n";
+    let context = asked(note, "u_2", &[]).context;
+    let sent = ["/srv/me", "mine", "Folder", "later"];
+    let sent = sent.into_iter().filter(|private| context.contains(private));
+    assert_eq!(sent.collect::<Vec<_>>(), Vec::<&str>::new(), "{context}");
+}
+
+#[test]
+fn code_in_a_line_and_every_path_stay_here() {
+    let note = "# Bar\n\nRun `/srv/code/run.py` first. From [the table][1].\n\n\
+                <iframe src=\"/srv/frame/bar.html\"></iframe>\n\n\
+                <a href=\"/srv/anchor/bar.html\">the page</a>\n\n\
+                $$\nk u_2 = F\n$$\n\n[1]: /srv/reference/table.pdf\n";
+    let context = asked(note, "u_2", &[]).context;
+    let sent = ["/srv/code", "/srv/frame", "/srv/anchor", "/srv/reference"];
+    let sent = sent.into_iter().filter(|private| context.contains(private));
+    assert_eq!(sent.collect::<Vec<_>>(), Vec::<&str>::new(), "{context}");
+}
+
+#[test]
+fn what_only_looks_like_a_path_or_code_is_sent() {
+    let note = "# Bar\n\nIt moves at 3 km/h and/or stops, for x <y or y> 2, `not closed.\n\n\
+                It is <b>firm</b>.[^1] The slope is /4 or a/b. See [the\ntable](/srv/a_(1).pdf)!\n\n\
+                From https://example.org/private?key=1, ~/bars/a.md and /srv/bars/b.md.\n\n\
+                <script>\n\nlet path = 1;\n\n</script>\n\n<https://example.org/two>\n\n\
+                [Load]: The load is known.\n\n[^1]: Firm as a wall.\n\n$$\nk u_2 = F\n$$\n";
+    let context = asked(note, "u_2", &[]).context;
+    for wanted in [
+        "3 km/h and/or stops",
+        "`not closed.",
+        "It is firm.",
+        "The slope is /4 or a/b. See the\ntable!",
+        "From ,  and .",
+        "[Load]: The load is known.",
+        "[^1]: Firm as a wall.",
+        "k u_2 = F",
+    ] {
+        assert!(context.contains(wanted), "{wanted} is not in {context}");
+    }
+    for private in ["srv", "example", "bars", "path", "key"] {
+        assert!(!context.contains(private), "{private} is in {context}");
+    }
+}
+
+#[test]
 fn study_keys_keep_covered_words_out_of_the_names_and_the_row() {
     let note = "Here $k$ is given.\n\n$$\nu = 9\n$$\n\nThe stiffness of one spring.\n";
     let edge = note.find("u =").expect("the row");

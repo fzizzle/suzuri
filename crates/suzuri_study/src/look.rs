@@ -1613,6 +1613,9 @@ impl NoteStudy {
     }
 
     fn key_up(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if key == "enter" {
+            self.let_go_of_enter();
+        }
         if matches!(self.key, Key::Free) || key != self.held_key {
             return;
         }

@@ -6,7 +6,7 @@ use gpui::{AppContext as _, Context, Task};
 use multi_buffer::ToPoint as _;
 use suzuri_voice::{
     context::TalkContext,
-    partner::{Opening, Partner, PartnerEvent, PartnerEvents, Problem, Question, TurnId},
+    partner::{Opening, Partner, PartnerEvent, Problem, Question, TurnId},
     talk::{Input, State, earlier_text},
 };
 use util::ResultExt as _;
@@ -25,15 +25,20 @@ pub(super) struct Session {
     /// Outlives the partner, since what has come of an answer is still shown at
     /// its places.
     pub(super) context: Option<TalkContext>,
+    /// The note for the partner. It waits here for the first question, so that nothing of a note is
+    /// sent because a talk began.
+    opening: Option<Opening>,
     partner: Option<Box<dyn Partner>>,
-    /// It came before the partner was there.
+    /// It came before the note was read.
     waiting: Option<(TurnId, Question)>,
     /// What the partner was asked, until something comes of it or it is given up.
     on_its_way: Option<Question>,
     was_asked: bool,
     /// The newest turn, until something of its answer has come.
     unanswered: Option<TurnId>,
-    /// Opens the session, then listens to it.
+    /// Reads the note.
+    _reading: Option<Task<()>>,
+    /// Listens to the partner.
     _events: Option<Task<()>>,
 }
 
@@ -61,50 +66,60 @@ impl Talking {
         let number = self.sessions;
         let source = gather(&note, cx);
         let earlier = earlier_text(running.talk.turns());
-        let events = cx.spawn(async move |this, cx| {
+        let reading = cx.spawn(async move |this, cx| {
             let source = source.await;
             let open = async move { TalkContext::open(source, earlier.as_deref()) };
             let (context, opening) = cx.background_spawn(open).await;
-            let events = this.update(cx, |this, cx| this.note_is_read(context, opening, cx));
-            let Some(mut events) = events.log_err().flatten() else {
-                return;
-            };
-            while let Some(event) = events.next().await {
-                let goes_on = this.update(cx, |this, cx| this.partner_says(number, event, cx));
-                if !matches!(goes_on, Ok(true)) {
-                    break;
-                }
-            }
+            this.update(cx, |this, cx| this.note_is_read(context, opening, cx))
+                .log_err();
         });
         // The one before it ends here, and its question is asked anew if need be.
         running.session = Session {
             number,
-            _events: Some(events),
+            _reading: Some(reading),
             ..Session::default()
         };
     }
 
-    fn note_is_read(
-        &mut self,
-        context: TalkContext,
-        opening: Opening,
-        cx: &mut Context<Self>,
-    ) -> Option<PartnerEvents> {
-        let running = self.running.as_mut()?;
+    fn note_is_read(&mut self, context: TalkContext, opening: Opening, cx: &mut Context<Self>) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
         let started = Condition::Started(context.summary().clone());
-        let (partner, events) = self.outside.open_partner(&running.model, opening, cx);
         running.session.context = Some(context);
-        running.session.partner = Some(partner);
+        running.session.opening = Some(opening);
         if !running.page.was_used() && running.talk.state() == State::Listening {
             running.page.tell(&started, cx);
         }
         if let Some((turn, question)) = running.session.waiting.take() {
             self.ask(turn, question, cx);
         }
-        Some(events)
+    }
+
+    /// Starts the partner with the note, now that there is something to ask.
+    fn open_partner(&mut self, cx: &mut Context<Self>) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let session = &mut running.session;
+        let Some(opening) = session.opening.take() else {
+            return;
+        };
+        let (partner, mut events) = self.outside.open_partner(&running.model, opening, cx);
+        let number = session.number;
+        session.partner = Some(partner);
+        session._events = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                let goes_on = this.update(cx, |this, cx| this.partner_says(number, event, cx));
+                if !matches!(goes_on, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     pub(super) fn ask(&mut self, turn: TurnId, mut question: Question, cx: &mut Context<Self>) {
+        self.open_partner(cx);
         let Some(running) = &mut self.running else {
             return;
         };

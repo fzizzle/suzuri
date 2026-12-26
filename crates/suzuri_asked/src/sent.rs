@@ -6,7 +6,7 @@
 
 use std::{collections::VecDeque, ops::Range};
 
-use suzuri_study::one_line;
+use suzuri_study::{one_line, parts::plain};
 
 use crate::{
     agent::{About, AgentQuestion},
@@ -73,7 +73,13 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
     let own = own.saturating_sub(1);
 
     let mut top = String::new();
-    let headings = reading.titles_above(at).join(" > ");
+    let headings = reading.headings_above(at).into_iter();
+    let headings = headings
+        .map(|heading| plain(one_line(&written(text, changes, heading)).trim_end_matches('#')))
+        .map(|heading| heading.trim().to_string())
+        .filter(|heading| !heading.is_empty())
+        .collect::<Vec<_>>()
+        .join(" > ");
     if !headings.is_empty() {
         top += &format!("Under: {}\n\n", cut(&headings, MOST_HEADINGS));
     }
@@ -237,6 +243,17 @@ fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
             at += length;
             continue;
         }
+        if let Some(length) = length_of_reference(rest).filter(|_| starts_line) {
+            changes.push((at..at + length, String::new()));
+            at += length;
+            continue;
+        }
+        let starts_word = !text[..at].ends_with(|before: char| before.is_alphanumeric());
+        if let Some(length) = length_of_address(rest).filter(|_| starts_word) {
+            changes.push((at..at + length, String::new()));
+            at += length;
+            continue;
+        }
         let (length, instead) = match character {
             // What is escaped begins nothing.
             '\\' => {
@@ -246,13 +263,21 @@ fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
             }
             '`' => {
                 let run = rest.len() - rest.trim_start_matches('`').len();
-                let end = rest[run..].find(&rest[..run]).map_or(0, |end| run + end);
-                at += run + end;
-                continue;
+                let Some(end) = end_of_code(paragraph(rest), run) else {
+                    at += run;
+                    continue;
+                };
+                (end, String::new())
             }
             '%' if rest.starts_with("%%") => (length_to(rest, 2, "%%"), String::new()),
             '<' if rest.starts_with("<!--") => (length_to(rest, 4, "-->"), String::new()),
-            '<' if rest.starts_with("<img") => (length_to(rest, 4, ">"), String::new()),
+            '<' => match length_of_tag(rest) {
+                Some(length) => (length, String::new()),
+                None => {
+                    at += 1;
+                    continue;
+                }
+            },
             '!' | '[' => match link(rest) {
                 Some(link) => link,
                 None => {
@@ -308,9 +333,106 @@ fn length_of_code(rest: &str) -> Option<usize> {
     Some(length)
 }
 
+/// Up to the next blank line.
+fn paragraph(rest: &str) -> &str {
+    let mut length = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            break;
+        }
+        length += line.len();
+    }
+    &rest[..length]
+}
+
+/// The end of code inside a line that begins with `run` marks, which as many marks close.
+fn end_of_code(rest: &str, run: usize) -> Option<usize> {
+    let mut at = run;
+    loop {
+        at += rest[at..].find('`')?;
+        let marks = rest[at..].len() - rest[at..].trim_start_matches('`').len();
+        at += marks;
+        if marks == run {
+            return Some(at);
+        }
+    }
+}
+
+/// A line that says where a link of the note leads, as `[1]: /a/table.pdf "The table"`. A
+/// footnote is text.
+fn length_of_reference(rest: &str) -> Option<usize> {
+    let line = rest.split_inclusive('\n').next()?;
+    let inside = line.trim_start_matches([' ', '>']).strip_prefix('[')?;
+    let (label, target) = inside.split_once("]:")?;
+    if label.starts_with('^') || label.contains(']') {
+        return None;
+    }
+    let target = target.trim();
+    let after = match target.strip_prefix('<') {
+        Some(target) => target.split_once('>')?.1,
+        None => target
+            .split_once([' ', '\t'])
+            .map_or("", |(_, after)| after),
+    };
+    let after = after.trim();
+    let is_title = after.is_empty() || after.starts_with(['"', '\'', '(']);
+    (!target.is_empty() && is_title).then_some(line.len())
+}
+
+/// An address or a path that stands in the text as it is: `https://…`, `~/notes/a.md`,
+/// `/srv/a.pdf` or `C:\a.pdf`. What ends the sentence is not part of it.
+fn length_of_address(rest: &str) -> Option<usize> {
+    let first = rest.chars().next()?;
+    if !first.is_ascii_alphabetic() && !matches!(first, '/' | '~') {
+        return None;
+    }
+    let end = rest.find(|c: char| c.is_whitespace() || "<>\"`|*".contains(c));
+    let word = &rest[..end.unwrap_or(rest.len())];
+    let has_name = |after: &str| after.starts_with(|c: char| c.is_alphanumeric() || c == '.');
+    let scheme = word.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '+' | '-' | '.'));
+    let is_address = scheme.is_some_and(|end| word[end..].starts_with("://"))
+        || word.strip_prefix("~/").is_some_and(has_name)
+        // One slash alone may be meant as "over".
+        || word.strip_prefix('/').is_some_and(|path| {
+            path.split_once('/').is_some_and(|(folder, name)| has_name(folder) && has_name(name))
+        })
+        || (first.is_ascii_alphabetic() && word[1..].starts_with(":\\"));
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+    is_address.then_some(word.len())
+}
+
+/// An HTML tag, which can hold a path. Its words are not in it, but those of a script or a
+/// drawing are code.
+fn length_of_tag(rest: &str) -> Option<usize> {
+    let tag = paragraph(rest);
+    let inside = tag.strip_prefix('<')?;
+    let name = inside.strip_prefix('/').unwrap_or(inside);
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let end = name.find(|c: char| !c.is_ascii_alphanumeric() && c != '-')?;
+    // As in `<https://…>` too.
+    if !name[end..].starts_with(|c: char| c.is_whitespace() || matches!(c, '>' | '/' | ':')) {
+        return None;
+    }
+    let length = tag.find('>')? + 1;
+    // "x <y and z> 2" compares.
+    let has_words = name[end..length - 1 - (tag.len() - name.len())].contains(char::is_whitespace);
+    if has_words && !tag[..length].contains(['=', '/']) {
+        return None;
+    }
+    let name = name[..end].to_ascii_lowercase();
+    let is_code = ["script", "style", "svg"].contains(&name.as_str());
+    if is_code && !inside.starts_with('/') && !tag[..length].ends_with("/>") {
+        let closed = rest.to_ascii_lowercase().find(&format!("</{name}"));
+        return Some(closed.map_or(rest.len(), |at| length_to(rest, at, ">")));
+    }
+    Some(length)
+}
+
 /// How long a link or a picture is, and the words it is read as.
 fn link(rest: &str) -> Option<(usize, String)> {
-    let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+    let line = paragraph(rest);
     let is_picture = line.starts_with('!');
     let inside = line.strip_prefix('!').unwrap_or(line);
     let marks = line.len() - inside.len();
@@ -331,7 +453,30 @@ fn link(rest: &str) -> Option<(usize, String)> {
     let inside = inside.strip_prefix('[')?;
     let end = inside.find(']')?;
     let address = inside[end + 1..].strip_prefix('(')?;
-    let length = marks + 1 + end + 2 + address.find(')')? + 1;
+    let length = marks + 1 + end + 2 + end_of_address(address)?;
     let words = if is_picture { "" } else { &inside[..end] };
-    Some((length, words.to_string()))
+    Some((length, without_code(words)))
+}
+
+/// The end of the brackets around the address of a link, which can have brackets in it.
+fn end_of_address(address: &str) -> Option<usize> {
+    if let Some(inside) = address.strip_prefix('<') {
+        let end = 1 + inside.find('>')?;
+        return Some(end + address[end..].find(')')? + 1);
+    }
+    let mut depth = 0;
+    for (at, character) in address.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(at + 1),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn without_code(words: &str) -> String {
+    let words = words.split('`').step_by(2).collect::<Vec<_>>();
+    words.join("").trim().to_string()
 }

@@ -45,7 +45,8 @@ pub(crate) struct Entry {
     pub sign: Option<String>,
     /// The row of the note, on one line. The answer counts while the note has it.
     pub row: String,
-    /// Of an answer about the row: which it is of those that read the same, and how many there are.
+    /// Which row it is of those that read the same, and how many there are. With a sign it is
+    /// there only where the others stand in other exercises.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nth: Option<[usize; 2]>,
     /// A few words, for the names of the signs.
@@ -155,8 +156,11 @@ pub(crate) fn with_entry(file: Option<&str>, entry: &Entry) -> Option<String> {
             return true;
         };
         match (&key, &other.sign) {
-            (Some(key), Some(sign)) => signs::key(sign) != *key,
-            (None, None) => one_line(&other.row) != row || other.nth != entry.nth,
+            // In another exercise the letter can mean another thing.
+            (Some(key), Some(sign)) if signs::key(sign) != *key => true,
+            (Some(_), Some(_)) | (None, None) => {
+                one_line(&other.row) != row || other.nth != entry.nth
+            }
             _ => true,
         }
     });
@@ -438,7 +442,9 @@ fn is_written(
             return;
         }
         let is_kept = match question.kept_for() {
-            Some((Some(sign), ..)) => reading.kept(&signs::key(&sign)).is_some(),
+            Some((Some(sign), ..)) => question
+                .at()
+                .is_some_and(|at| reading.kept(&signs::key(&sign), at).is_some()),
             Some((None, ..)) => question
                 .at()
                 .is_some_and(|at| reading.reason_at(at).is_some()),

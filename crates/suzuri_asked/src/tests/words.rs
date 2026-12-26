@@ -486,6 +486,64 @@ fn an_answer_the_plugin_kept_is_read() {
     );
 }
 
+/// Two exercises, in which one letter stands for two things.
+const TWO_MEANINGS: &str = "# Two bars\n\n\
+    ## Exercise 1\n\n$$\nT = 2 a\n$$\n\n\
+    ## Exercise 2\n\n$$\nT = 3 b\n$$\n";
+
+fn kept_for(row: &str, says: &str) -> crate::keep::Entry {
+    crate::keep::Entry {
+        sign: Some("T".into()),
+        row: row.into(),
+        nth: None,
+        name: None,
+        says: says.into(),
+        by: "claude".into(),
+        model: None,
+        on: "2030-01-01".into(),
+    }
+}
+
+#[test]
+fn a_kept_answer_is_for_its_own_exercise() {
+    let file = crate::keep::with_entry(None, &kept_for("T = 2 a", "The pull in the bar."));
+    let reading = Reading::new(TWO_MEANINGS.into(), file.as_deref());
+    let kept = |after: &str| {
+        let (sign, at) = sign(&reading, "T", after);
+        matches!(reading.answer(&sign, at), Reply::Kept(_))
+    };
+    assert!(kept("## Exercise 1"));
+    assert!(!kept("## Exercise 2"), "there it is the warmth, say");
+}
+
+#[test]
+fn an_answer_that_is_kept_leaves_that_of_another_exercise() {
+    let first = kept_for("T = 2 a", "The pull in the bar.");
+    let second = kept_for("T = 3 b", "How warm the bar is.");
+    let file = crate::keep::with_entry(None, &first).expect("a file");
+    let file = crate::keep::with_entry(Some(&file), &second).expect("a file");
+    assert_eq!(crate::keep::entries(&file), [first, second]);
+}
+
+#[test]
+fn an_answer_is_kept_for_its_exercise_where_another_has_the_same_row() {
+    let note = TWO_MEANINGS.replace("T = 3 b", "T = 2 a");
+    let reading = Reading::new(note.clone(), None);
+    let (_, at) = sign(&reading, "T", "## Exercise 2");
+    let row = reading.row_at(at).expect("a row");
+    let mut entry = kept_for("T = 2 a", "How warm the bar is.");
+    entry.nth = reading.which_for_signs(row);
+    assert_eq!(entry.nth, Some([2, 2]));
+    let file = crate::keep::with_entry(None, &entry);
+    let reading = Reading::new(note, file.as_deref());
+    let kept = |after: &str| {
+        let (sign, at) = sign(&reading, "T", after);
+        matches!(reading.answer(&sign, at), Reply::Kept(_))
+    };
+    assert!(kept("## Exercise 2"));
+    assert!(!kept("## Exercise 1"));
+}
+
 #[test]
 fn study_keys_keep_a_visible_definition_even_when_the_list_quotes_a_hidden_one() {
     let source = "Here $J$ is the inertia of the gate.\n\n$$\nJ = 8\n$$\n\nHere $J$ is the inertia of the wheel.";

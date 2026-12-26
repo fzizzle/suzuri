@@ -17,7 +17,10 @@ use markdown_live_preview::{
     formulas_on_page, hide_on_page, is_text_from_elsewhere, lay_sheet_again, put_sheet_aside,
     reading::is_reading, set_page_layer, text_column,
 };
-use multi_buffer::{Anchor, AnchorRangeExt as _, MultiBufferOffset, ToOffset as _, ToPoint as _};
+use multi_buffer::{
+    Anchor, AnchorRangeExt as _, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _,
+    ToPoint as _,
+};
 use suzuri_clock::{background, line_of_keys, window_y_below};
 use ui::prelude::*;
 use util::ResultExt as _;
@@ -55,12 +58,81 @@ const FADE: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Cover {
+    exercise: ExerciseMark,
     named_at: Anchor,
     working: Range<Anchor>,
     is_in_quote: bool,
     is_laid: bool,
     /// It went wrong on the sheet that is being checked, so that Space goes past it.
     went_wrong: bool,
+}
+
+/// By what an exercise is found again in a text that came from elsewhere.
+#[derive(Clone, Debug, PartialEq)]
+struct ExerciseMark {
+    /// Before and after what may be written right there.
+    starts_at: [Anchor; 2],
+    /// The line that it begins with. Another one can read the same.
+    begins_with: SharedString,
+}
+
+impl ExerciseMark {
+    fn new(exercise: &Exercise, text: &str, snapshot: &MultiBufferSnapshot) -> Self {
+        let start = exercise.range.start;
+        let from_here = text.get(start..).unwrap_or_default();
+        Self {
+            starts_at: [
+                snapshot.anchor_before(MultiBufferOffset(start)),
+                snapshot.anchor_after(MultiBufferOffset(start)),
+            ],
+            begins_with: from_here
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+                .into(),
+        }
+    }
+
+    /// Where it starts now. All that it could be, when it is not where it was.
+    fn find(&self, text: &str, snapshot: &MultiBufferSnapshot) -> Vec<usize> {
+        let places = self.starts_at.map(|place| place.to_offset(snapshot).0);
+        let reads_the_same = |at: usize| {
+            text.get(at..)
+                .and_then(|from_here| from_here.lines().next())
+                .is_some_and(|line| line == self.begins_with.as_ref())
+        };
+        let is_start = |at: usize| exercise_at(text, at).range.start == at;
+        let same = places.into_iter().find(|at| reads_the_same(*at));
+        if let Some(place) = same.or_else(|| places.into_iter().find(|at| is_start(*at))) {
+            return vec![place];
+        }
+        let starts = text.match_indices('\n').map(|(at, _)| at + 1);
+        [0].into_iter()
+            .chain(starts)
+            .filter(|at| reads_the_same(*at))
+            .collect()
+    }
+}
+
+impl Cover {
+    fn new(
+        step: &steps::Step,
+        exercise: &ExerciseMark,
+        is_laid: bool,
+        went_wrong: bool,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Self {
+        Self {
+            exercise: exercise.clone(),
+            named_at: snapshot.anchor_before(MultiBufferOffset(step.named_at)),
+            working: snapshot.anchor_after(MultiBufferOffset(step.working.start))
+                ..snapshot.anchor_before(MultiBufferOffset(step.working.end)),
+            is_in_quote: step.is_in_quote,
+            is_laid,
+            went_wrong,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,9 +159,10 @@ impl Line {
 }
 
 struct Covers {
+    /// In the order of the note. They can be of several exercises.
     steps: Vec<Cover>,
-    /// The line that the exercise begins with.
-    begins_with: String,
+    /// The first one of the exercise that was covered last.
+    first: usize,
     current: Option<usize>,
     /// The one that is seen to come or go.
     moving: Option<usize>,
@@ -195,31 +268,27 @@ pub(crate) fn lay(
         put_sheet_aside(editor, window, cx);
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let steps = exercise
-        .steps
-        .iter()
-        .zip(is_covered)
-        .map(|(step, is_laid)| Cover {
-            named_at: snapshot.anchor_before(MultiBufferOffset(step.named_at)),
-            working: snapshot.anchor_after(MultiBufferOffset(step.working.start))
-                ..snapshot.anchor_before(MultiBufferOffset(step.working.end)),
-            is_in_quote: step.is_in_quote,
-            is_laid: *is_laid,
-            went_wrong: false,
-        })
-        .collect();
-    let begins_with = editor
-        .text(cx)
-        .get(exercise.range.start..)
-        .and_then(|from_here| from_here.lines().next())
-        .unwrap_or_default()
-        .to_string();
+    let mark = ExerciseMark::new(exercise, &editor.text(cx), &snapshot);
+    let steps = exercise.steps.iter().zip(is_covered);
+    let steps = steps.map(|(step, is_laid)| Cover::new(step, &mark, *is_laid, false, &snapshot));
+    // What is covered in other exercises stays so.
+    let at = |cover: &Cover| cover.named_at.to_offset(&snapshot).0;
+    let others = covers(editor).map_or(&[][..], |covers| &covers.steps);
+    let others = others
+        .chunk_by(|a, b| a.exercise == b.exercise)
+        .filter(|steps| steps.iter().any(|step| step.is_laid))
+        .flatten()
+        .filter(|step| !exercise.range.contains(&at(step)))
+        .cloned();
+    let mut steps: Vec<Cover> = steps.chain(others).collect();
+    steps.sort_by_key(at);
+    let first = steps.partition_point(|step| at(step) < exercise.range.start);
     let Some(sheets) = editor.addon_mut::<Sheets>() else {
         return;
     };
     sheets.covers = Some(Covers {
         steps,
-        begins_with,
+        first,
         current: None,
         moving: None,
         line: is_for_checking.then_some(Line::HowToCheck),
@@ -239,47 +308,44 @@ fn cover_anew(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
     let Some(first_laid) = covers.steps.iter().find(|step| step.is_laid) else {
         return;
     };
+    let mark = first_laid.exercise.clone();
     let first_laid = first_laid.named_at.to_offset(&snapshot).0;
     let text = editor.text(cx);
-    let heading = text
-        .match_indices(covers.begins_with.as_str())
-        .map(|(at, _)| at)
-        .find(|at| *at == 0 || text[..*at].ends_with('\n'));
-    let exercise = exercise_at(&text, heading.unwrap_or(first_laid));
-    let is_same_steps = exercise.steps.len() == covers.steps.len()
-        && exercise
-            .steps
-            .iter()
-            .zip(&covers.steps)
-            .all(|(now, before)| {
-                // The line that names it is where it was.
-                now.named_at == before.named_at.to_offset(&snapshot).0
-            });
-    let cover = |step: &steps::Step, is_laid, went_wrong| Cover {
-        named_at: snapshot.anchor_before(MultiBufferOffset(step.named_at)),
-        working: snapshot.anchor_after(MultiBufferOffset(step.working.start))
-            ..snapshot.anchor_before(MultiBufferOffset(step.working.end)),
-        is_in_quote: step.is_in_quote,
-        is_laid,
-        went_wrong,
-    };
-    let mut steps = exercise
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(index, step)| {
-            let before = covers.steps.get(index).filter(|_| is_same_steps);
-            cover(
-                step,
-                before.is_none_or(|before| before.is_laid),
-                before.is_some_and(|before| before.went_wrong),
-            )
-        })
-        .collect::<Vec<_>>();
+    let mut are_all_same = true;
+    let mut steps: Vec<Cover> = Vec::new();
+    for before in covers.steps.chunk_by(|a, b| a.exercise == b.exercise) {
+        let Some(laid) = before.iter().find(|step| step.is_laid) else {
+            are_all_same = false;
+            continue;
+        };
+        let mut starts = laid.exercise.find(&text, &snapshot);
+        if starts.is_empty() {
+            starts.push(laid.named_at.to_offset(&snapshot).0);
+        }
+        for start in starts {
+            let exercise = exercise_at(&text, start);
+            let is_same_steps = exercise.steps.len() == before.len()
+                && exercise.steps.iter().zip(before).all(|(now, before)| {
+                    // The line that names it is where it was.
+                    now.named_at == before.named_at.to_offset(&snapshot).0
+                });
+            are_all_same &= is_same_steps;
+            let mark = ExerciseMark::new(&exercise, &text, &snapshot);
+            for (index, step) in exercise.steps.iter().enumerate() {
+                let before = before.get(index).filter(|_| is_same_steps);
+                let is_laid = before.is_none_or(|before| before.is_laid);
+                let went_wrong = before.is_some_and(|before| before.went_wrong);
+                steps.push(Cover::new(step, &mark, is_laid, went_wrong, &snapshot));
+            }
+        }
+    }
+    steps.sort_by_key(|step| step.named_at.to_offset(&snapshot).0);
+    steps.dedup_by(|a, b| a.named_at == b.named_at);
     if steps.is_empty() {
         // Nothing says where the working is now.
         let start = MultiBufferOffset(first_laid);
         steps.push(Cover {
+            exercise: mark,
             named_at: snapshot.anchor_before(start),
             working: snapshot.anchor_before(start)..snapshot.anchor_after(snapshot.len()),
             is_in_quote: true,
@@ -288,7 +354,8 @@ fn cover_anew(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
         });
     }
     if let Some(covers) = covers_mut(editor) {
-        covers.current = covers.current.filter(|_| is_same_steps);
+        covers.current = covers.current.filter(|_| are_all_same);
+        covers.first = covers.first.min(steps.len().saturating_sub(1));
         covers.moving = None;
         covers.steps = steps;
     }
@@ -317,6 +384,7 @@ pub(crate) fn cover_this_step(editor: &mut Editor, window: &mut Window, cx: &mut
             .steps
             .iter()
             .map(|step| step.named_at.to_offset(snapshot).0);
+        let named_at = named_at.filter(|at| exercise.range.contains(at));
         named_at.eq(exercise.steps.iter().map(|step| step.named_at))
     });
     if !is_of_this_exercise {
@@ -393,7 +461,7 @@ fn uncover_next(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
         return;
     };
     let is_next = |step: &Cover| step.is_laid && !step.went_wrong;
-    let below = covers.current.map_or(0, |current| current + 1);
+    let below = covers.current.map_or(covers.first, |current| current + 1);
     let mut from_here = (below..covers.steps.len()).chain(0..below);
     let Some(next) = from_here.find(|index| covers.steps.get(*index).is_some_and(is_next)) else {
         let has_kept = covers.steps.iter().any(|step| step.went_wrong);
@@ -543,7 +611,9 @@ pub(crate) fn register(
         }),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
-                if is_text_from_elsewhere(editor, cx) {
+                // An edit in a second view is not yet a change on disk.
+                // This view cannot write while it is reading.
+                if is_reading(editor) || is_text_from_elsewhere(editor, cx) {
                     cover_anew(editor, window, cx);
                 } else {
                     give_page_back(editor, window, cx);

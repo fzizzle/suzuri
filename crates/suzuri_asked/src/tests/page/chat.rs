@@ -10,13 +10,7 @@ use super::{
     agent::{StandIn, agent, says},
     *,
 };
-use crate::{
-    ChatAbout,
-    agent::AgentReply,
-    asked::{AGENT_AFTER, OLD_NOTE},
-    chat::NO_FOLDER,
-    on_open_chat,
-};
+use crate::{ChatAbout, agent::AgentReply, asked::OLD_NOTE, chat::NO_FOLDER, on_open_chat};
 
 const ROW: &str = r"$$J \ddot{\theta} + c \dot{\theta} = P b$$";
 
@@ -92,7 +86,6 @@ async fn an_a_can_still_be_asked(cx: &mut TestAppContext) {
     assert_eq!(chats.take(), []);
 
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     claude.reply(says("swing", "How fast it swings."));
     desk.draw();
     assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
@@ -131,14 +124,12 @@ async fn a_chat_opens_from_every_answer(cx: &mut TestAppContext) {
     assert_eq!(chats.take(), about("J", None));
 
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     claude.reply(Err(Problem::Offline));
     desk.draw();
     desk.write("a");
     assert_eq!(chats.take(), about(r"\ddot{\theta}", None));
 
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     claude.reply(Ok(AgentReply::Unsure));
     desk.draw();
     desk.write("a");

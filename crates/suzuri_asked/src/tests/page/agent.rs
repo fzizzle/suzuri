@@ -6,11 +6,12 @@ use futures::channel::oneshot;
 use gpui::{App, Task, UpdateGlobal as _};
 use pretty_assertions::assert_eq;
 use suzuri_claude::{INSTALL_PAGE, Problem};
+use suzuri_study::BEFORE_YES;
 
 use super::*;
 use crate::{
     About, AgentQuestion, AgentReply, Answerer,
-    asked::{AGENT_AFTER, AgentAnswer, SILENT},
+    asked::{AgentAnswer, ENTER_ASKS, OLD_NOTE, SILENT},
     set_answerer,
 };
 
@@ -71,10 +72,24 @@ impl Desk<'_> {
     }
 
     /// Asks about the second sign of the row, of which the note says nothing.
-    pub(super) fn ask_the_unsaid(&mut self) {
+    pub(super) fn ask_the_note(&mut self) {
         let formula = self.formula();
         self.point_at(formula.center());
         self.keys("? tab enter");
+    }
+
+    /// The same, and says yes to asking Claude if that is offered.
+    pub(super) fn ask_the_unsaid(&mut self) {
+        self.ask_the_note();
+        if self.stage() == Some(Stage::Offered) {
+            self.say_yes();
+        }
+    }
+
+    /// Enter, once the offer has stood.
+    pub(super) fn say_yes(&mut self) {
+        self.wait(BEFORE_YES);
+        self.keys("enter");
     }
 
     fn words_shown(&mut self) -> usize {
@@ -103,12 +118,12 @@ async fn the_note_answers_before_the_agent(cx: &mut TestAppContext) {
     let formula = desk.formula();
     desk.point_at(formula.center());
     desk.keys("? enter");
-    desk.wait(AGENT_AFTER * 3);
+    desk.wait(BEFORE_YES * 3);
     assert_eq!(desk.answer(), answered("J", "is the inertia of the gate"));
     // The names that are kept with the note.
     desk.write("P");
     desk.keys("enter");
-    desk.wait(AGENT_AFTER * 3);
+    desk.wait(BEFORE_YES * 3);
     assert_eq!(desk.answer(), answered("P", "push of the hand"));
     assert_eq!(claude.count(), 0);
     assert!(!desk.is_shown("asked-by-agent"));
@@ -118,12 +133,15 @@ async fn the_note_answers_before_the_agent(cx: &mut TestAppContext) {
 async fn the_agent_answers_when_the_note_is_silent(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
-    desk.ask_the_unsaid();
-    assert_eq!(desk.stage(), Some(Stage::Waiting));
+    desk.ask_the_note();
+    assert_eq!(desk.stage(), Some(Stage::Offered));
     assert!(desk.is_shown("asked-silent"));
-    desk.wait(AGENT_AFTER - Duration::from_millis(1));
+    assert_eq!(ENTER_ASKS, "Enter asks Claude.");
+    assert_eq!(desk.words_shown(), 3);
+    desk.wait(BEFORE_YES);
     assert_eq!(claude.count(), 0);
-    desk.wait(Duration::from_millis(1));
+    desk.keys("enter");
+    assert_eq!(desk.stage(), Some(Stage::Waiting));
     assert_eq!(claude.count(), 1);
     let (question, reply) = claude.waiting();
     let tex = r"\ddot{\theta}".to_string();
@@ -134,7 +152,7 @@ async fn the_agent_answers_when_the_note_is_silent(cx: &mut TestAppContext) {
 
     // Enter does not ask twice.
     desk.keys("enter");
-    desk.wait(AGENT_AFTER * 2);
+    desk.wait(BEFORE_YES * 2);
     assert_eq!(claude.count(), 1);
     let answer = says("angular acceleration", "How fast the swing gets faster.");
     reply.send(answer).expect("the page waits");
@@ -151,20 +169,12 @@ async fn the_agent_answers_when_the_note_is_silent(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_quick_escape_asks_nobody(cx: &mut TestAppContext) {
+async fn whatever_ends_the_question_stops_the_program(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
-    desk.ask_the_unsaid();
-    desk.wait(Duration::from_millis(300));
-    desk.keys("escape");
-    desk.wait(AGENT_AFTER * 3);
-    assert_eq!(claude.count(), 0);
-
-    // Later the program is stopped, whichever way the question ends.
     for ends in ["escape", "tab", "?", "x", "backspace", "leave"] {
         let before = claude.count();
         desk.ask_the_unsaid();
-        desk.wait(AGENT_AFTER);
         assert_eq!(claude.count(), before + 1, "{ends}");
         let (_, reply) = claude.waiting();
         assert!(!reply.is_canceled());
@@ -186,10 +196,9 @@ async fn an_answer_that_comes_late_is_dropped(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     let (_, late) = claude.waiting();
     desk.keys("tab tab enter");
-    desk.wait(AGENT_AFTER);
+    desk.say_yes();
     assert_eq!(claude.count(), 2);
     late.send(says("old", "The old one.")).ok();
     desk.draw();
@@ -216,9 +225,10 @@ async fn nothing_covered_is_sent_or_shown(cx: &mut TestAppContext) {
     let claude = StandIn::new(&mut desk);
 
     // Before it was sent.
-    desk.ask_the_unsaid();
+    desk.ask_the_note();
+    desk.wait(BEFORE_YES);
     desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
-    desk.wait(AGENT_AFTER * 2);
+    desk.keys("enter");
     assert_eq!(claude.count(), 0);
     assert!(!desk.is_asking());
     desk.keys("?");
@@ -233,7 +243,6 @@ async fn what_is_remembered_stays_hidden_too(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, &note).await;
     let claude = StandIn::new(&mut desk);
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     claude.reply(says("swing", "How fast it swings."));
     desk.draw();
     assert!(desk.is_shown("asked-answer"));
@@ -253,7 +262,6 @@ async fn an_answer_does_not_come_into_an_exam(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, &note).await;
     let claude = StandIn::new(&mut desk);
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     let (_, reply) = claude.waiting();
     desk.cx.dispatch_action(suzuri_clock::AnExam);
     desk.draw();
@@ -269,13 +277,12 @@ async fn trouble_stands_in_the_answers_place(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     claude.reply(Err(Problem::Offline));
     desk.draw();
     assert_eq!(desk.stage(), Some(Stage::Trouble(Problem::Offline)));
     assert!(desk.is_shown("asked-silent") && !desk.is_shown("asked-by-agent"));
-    // Enter tries again, and at once.
-    desk.keys("enter");
+    // Enter tries again.
+    desk.say_yes();
     assert_eq!((desk.stage(), claude.count()), (Some(Stage::Waiting), 2));
     claude.reply(Ok(AgentReply::Unsure));
     desk.draw();
@@ -285,11 +292,11 @@ async fn trouble_stands_in_the_answers_place(cx: &mut TestAppContext) {
 
     // That it cannot tell is remembered, so this is about another sign.
     desk.keys("? tab tab tab enter");
-    desk.wait(AGENT_AFTER);
+    desk.say_yes();
     claude.reply(Err(Problem::NotInstalled));
     desk.draw();
     assert_eq!(desk.cx.opened_url(), None);
-    desk.keys("enter");
+    desk.say_yes();
     assert_eq!(desk.cx.opened_url().as_deref(), Some(INSTALL_PAGE));
 }
 
@@ -317,7 +324,7 @@ async fn enter_asks_where_the_note_has_only_half_an_answer(cx: &mut TestAppConte
     desk.point_at(formula.center());
     desk.keys("? enter");
     assert!(matches!(desk.stage(), Some(Stage::Elsewhere(_))));
-    desk.wait(AGENT_AFTER * 2);
+    desk.wait(BEFORE_YES * 2);
     assert_eq!(claude.count(), 0, "nobody asked for it");
     desk.keys("enter");
     assert_eq!(claude.count(), 1);
@@ -327,7 +334,7 @@ async fn enter_asks_where_the_note_has_only_half_an_answer(cx: &mut TestAppConte
 
     desk.keys("tab tab enter");
     assert_eq!(desk.stage(), Some(Stage::General));
-    desk.wait(AGENT_AFTER * 2);
+    desk.wait(BEFORE_YES * 2);
     desk.keys("enter");
     assert_eq!(claude.count(), 2);
     let (question, _reply) = claude.waiting();
@@ -338,8 +345,8 @@ async fn enter_asks_where_the_note_has_only_half_an_answer(cx: &mut TestAppConte
     desk.keys("?");
     desk.write("Q");
     desk.keys("enter");
-    desk.wait(AGENT_AFTER * 2);
-    assert_eq!((desk.stage(), claude.count()), (Some(Stage::Silent), 2));
+    desk.wait(BEFORE_YES * 2);
+    assert_eq!((desk.stage(), claude.count()), (Some(Stage::Offered), 2));
     desk.keys("enter");
     let about = claude.waiting().0.about;
     assert_eq!(about, About::Sign { tex: "Q".into() });
@@ -350,7 +357,6 @@ async fn an_edit_stops_the_question(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
     desk.ask_the_unsaid();
-    desk.wait(AGENT_AFTER);
     let (_, reply) = claude.waiting();
     let path = Path::new(path!("/notes/Swing.md"));
     let other = NOTE.replace("Balance", "Weigh");
@@ -361,10 +367,10 @@ async fn an_edit_stops_the_question(cx: &mut TestAppContext) {
     assert_eq!(desk.stage(), Some(Stage::Silent));
     // The old text is not sent, and a new question reads the new one.
     desk.keys("enter");
-    desk.wait(AGENT_AFTER);
+    desk.wait(BEFORE_YES);
     assert_eq!(claude.count(), 1);
     desk.keys("? tab enter");
-    desk.wait(AGENT_AFTER);
+    desk.say_yes();
     assert!(claude.waiting().0.context.contains("Weigh the moments"));
 }
 
@@ -376,7 +382,7 @@ async fn without_an_answerer_all_is_as_before(cx: &mut TestAppContext) {
     assert_eq!(desk.stage(), Some(Stage::Silent));
     assert_eq!(desk.words_shown(), old_words);
     desk.keys("enter");
-    desk.wait(AGENT_AFTER * 2);
+    desk.wait(BEFORE_YES * 2);
     assert_eq!(desk.stage(), Some(Stage::Silent));
     desk.keys("escape");
 
@@ -391,9 +397,33 @@ async fn without_an_answerer_all_is_as_before(cx: &mut TestAppContext) {
     });
     desk.ask_the_unsaid();
     desk.keys("enter");
-    desk.wait(AGENT_AFTER * 2);
+    desk.wait(BEFORE_YES * 2);
     assert_eq!(desk.stage(), Some(Stage::Silent));
     assert_eq!((desk.words_shown(), claude.count()), (old_words, 0));
+}
+
+#[gpui::test]
+async fn a_changed_note_does_not_answer_with_its_old_words(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("?");
+    let changed = NOTE.replace("is the inertia of the gate", "is the weight of the hand");
+    let path = Path::new(path!("/notes/Swing.md"));
+    desk.fs
+        .insert_file(path, changed.clone().into_bytes())
+        .await;
+    desk.draw();
+    assert_eq!(desk.text(), changed);
+    assert!(desk.is_asking(), "the question is still open");
+    desk.keys("enter");
+    let old = answered("J", "is the inertia of the gate");
+    assert_ne!(desk.answer(), old, "the note no longer says this");
+    assert_eq!(desk.stage(), Some(Stage::Silent));
+    assert_eq!(desk.words_shown(), OLD_NOTE.split(' ').count());
+    desk.keys("escape ? enter");
+    let new = answered("J", "is the weight of the hand");
+    assert_eq!(desk.answer(), new, "asked again, it is read anew");
 }
 
 #[gpui::test]
@@ -403,6 +433,8 @@ async fn asking_does_not_deny_a_sign_in_the_next_row(cx: &mut TestAppContext) {
     let formula = desk.formula();
     desk.point_at(formula.center());
     desk.keys("? enter");
+    assert_eq!(desk.stage(), Some(Stage::Offered));
+    desk.say_yes();
     assert_eq!(desk.stage(), Some(Stage::Waiting));
     assert_eq!(crate::asked::ASKING, "Asking Claude…");
     assert_eq!(desk.words_shown(), 2);

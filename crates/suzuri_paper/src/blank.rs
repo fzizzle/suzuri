@@ -10,6 +10,7 @@ use math_render::{MathStyle, MathTheme, render_to_svg};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde::Deserialize;
 use suzuri_clock::questions::lines;
+use suzuri_study::entries_of;
 
 use crate::steps::{Exercise, Step};
 
@@ -37,14 +38,17 @@ pub struct Answer {
     pub bare: bool,
 }
 
-/// The answers that the second file of a note lists. An error when the file cannot be read.
-pub fn answers_in(second_file: &str) -> serde_json::Result<Vec<Answer>> {
-    #[derive(Deserialize)]
-    struct SecondFile {
-        #[serde(default)]
-        answers: Vec<Answer>,
-    }
-    serde_json::from_str::<SecondFile>(second_file).map(|file| file.answers)
+/// The answers that the second file of a note lists, and whether each of them could be read. An
+/// error when the file itself cannot be.
+pub fn answers_in(second_file: &str) -> serde_json::Result<(Vec<Answer>, bool)> {
+    let second_file = second_file.strip_prefix('\u{feff}').unwrap_or(second_file);
+    let mut second_file = serde_json::from_str::<serde_json::Map<_, _>>(second_file)?;
+    let is_list = second_file
+        .get("answers")
+        .is_none_or(|list| list.is_array());
+    let answers = entries_of::<Answer>(&mut second_file, "answers");
+    let is_read = is_list && answers.iter().all(Option::is_some);
+    Ok((answers.into_iter().flatten().collect(), is_read))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
