@@ -373,8 +373,26 @@ impl Keeper {
         }
     }
 
-    /// The page is all that is left of a note that was deleted somewhere else, and it closes without
-    /// a question if nothing on it was unsaved.
+    /// After a restart a missing file is called new, but a new note
+    /// has never had a time on disk.
+    pub(super) fn deleted_elsewhere(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        let Some(buffer) = note_buffer(item, cx) else {
+            return false;
+        };
+        let Some(note) = self.notes.get(&buffer.entity_id()) else {
+            return false;
+        };
+        let buffer = buffer.read(cx);
+        !note.is_deleted_here
+            && note.path.as_deref().is_some_and(suzuri_kept::is_note)
+            && buffer.file().is_some_and(|file| match file.disk_state() {
+                DiskState::Deleted => true,
+                DiskState::New => buffer.saved_mtime().is_some(),
+                _ => false,
+            })
+    }
+
+    /// Keep a copy even if the tab closes before the change settles.
     pub(super) fn look_for_deletion(
         &mut self,
         key: EntityId,
@@ -457,7 +475,14 @@ impl Keeper {
             let name = first.note.file_stem().unwrap_or_default();
             format!("“{}”", name.to_string_lossy())
         };
+        let deleted = self
+            .item_in_front(cx)
+            .is_some_and(|item| self.deleted_elsewhere(item.as_ref(), cx))
+            && in_front.as_ref() == Some(&first.note);
         let message = match (kept.len(), first.why()) {
+            _ if deleted => {
+                "This note was deleted somewhere else. Its text is still on this page.".to_string()
+            }
             (1, Some(why)) => message(why, &name),
             (1, None) => format!("Another version of {name} is kept."),
             (count, _) => format!("{count} versions of {name} are kept that are not on the page."),
@@ -493,11 +518,17 @@ impl Keeper {
                 .border_color(colors.border_variant)
                 .bg(colors.status_bar_background)
                 .child(
-                    div().flex_1().min_w_0().child(
-                        Label::new(message)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(deleted, |this| {
+                            this.debug_selector(|| "deleted-elsewhere".into())
+                        })
+                        .child(
+                            Label::new(message)
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
                 )
                 .child(
                     div().flex_none().child(
