@@ -180,6 +180,9 @@ pub fn set_page_layer(
         addon.layer_formulas.retain(|(of, _)| *of != owner);
     }
     addon.page_layer.0[owner as usize] = layer;
+    if owner == LayerOwner::Exam {
+        limit_selections(editor, cx);
+    }
     cx.notify();
 }
 
@@ -397,8 +400,13 @@ pub fn hide_on_page(
     off_page_changed(editor, window, cx);
 }
 
+fn limit_selections(editor: &mut Editor, cx: &mut Context<Editor>) {
+    editor.set_excluded_ranges(ranges_kept_from_view(editor), cx);
+}
+
 /// Draws the page anew once something else of it is off the page.
 pub(crate) fn off_page_changed(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    limit_selections(editor, cx);
     let markers = sheet::markers(editor);
     reading::forget_screens(editor);
     sheet::put_sheet_aside(editor, window, cx);
