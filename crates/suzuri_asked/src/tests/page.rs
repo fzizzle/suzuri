@@ -253,6 +253,22 @@ impl<'a> Desk<'a> {
         })
     }
 
+    fn is_read(&mut self) -> bool {
+        self.note.read_with(self.cx, |note, _| {
+            markdown_live_preview::reading::is_reading(note)
+        })
+    }
+
+    /// The note in the column that has the keys.
+    fn focused_note(&mut self) -> Entity<Editor> {
+        self.cx.update(|window, cx| {
+            let root = window.root::<MultiWorkspace>().flatten().expect("a window");
+            let workspace = root.read(cx).workspace().clone();
+            let item = workspace.read(cx).active_item(cx).expect("a note");
+            item.downcast::<Editor>().expect("an editor")
+        })
+    }
+
     fn has_keys(&mut self) -> bool {
         let note = self.note.clone();
         self.cx
@@ -1300,4 +1316,58 @@ async fn an_answer_that_is_read_holds_no_key_back(cx: &mut TestAppContext) {
     desk.keys("? J");
     desk.keys(read);
     assert!(desk.is_asking() && is_reading(&desk));
+}
+
+/// The same note beside itself: what was kept in one column is taken back there and brought again,
+/// right after a question was closed, whatever was typed in that.
+#[gpui::test]
+async fn undo_of_the_page_works_after_a_question_in_both_columns(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    let left = desk.note.clone();
+    let left_pane = desk.cx.update(|window, cx| window.focused(cx));
+    desk.cx.dispatch_action(workspace::SplitRight::default());
+    desk.wait(Duration::from_secs(1));
+    let right = desk.focused_note();
+    assert_ne!(left, right);
+    desk.note = right.clone();
+    if !desk.is_read() {
+        desk.cx.dispatch_action(ToggleReadingMode);
+        desk.draw();
+    }
+    for note in [&right, &left] {
+        desk.note = note.clone();
+        if *note == left {
+            let left_pane = left_pane.clone().expect("the first column has the keys");
+            desk.cx.update(|window, cx| window.focus(&left_pane, cx));
+            desk.draw();
+        }
+        assert!(desk.is_read() && desk.has_keys());
+        let formula = desk.formula();
+        desk.point_at(formula.center());
+        desk.keys("? enter enter");
+        let kept = desk.file().await;
+        assert!(kept.contains("[^sz-ask-1]"));
+        for close in ["escape", "enter escape"] {
+            desk.keys("?");
+            desk.write("Pb");
+            desk.keys(undo);
+            desk.keys(close);
+            assert!(!desk.is_asking() && desk.has_keys());
+            assert_eq!(desk.file().await, kept);
+            desk.keys(undo);
+            assert_eq!(desk.file().await, NOTE, "{close}");
+            desk.keys("?");
+            desk.write("b");
+            desk.keys(close);
+            desk.keys(redo);
+            assert_eq!(desk.file().await, kept, "{close}");
+        }
+        desk.keys(undo);
+        assert_eq!(desk.file().await, NOTE);
+    }
 }
