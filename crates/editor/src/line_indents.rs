@@ -2,14 +2,17 @@
 //! reason that is set beside its formula. All the rows of such a line are wrapped under each other,
 //! as those of an indented line are.
 
+use std::ops::Range;
+
 use gpui::Context;
-use multi_buffer::Anchor;
+use multi_buffer::{Anchor, MultiBufferRow, ToPoint as _};
 use project::InlayId;
 use text::{Bias, Point, Rope};
 use util::post_inc;
 
 use crate::{
-    DisplayPoint, DisplaySnapshot, Editor,
+    DisplayPoint, DisplayRow, DisplaySnapshot, Editor, RowExt as _,
+    display_map::ToDisplayPoint as _,
     inlays::{Inlay, InlayContent},
 };
 
@@ -18,6 +21,16 @@ pub(crate) struct LineIndents {
     lines: Vec<(InlayId, Anchor, u32)>,
     /// See [`Editor::set_rows_drawn_below`].
     pub(crate) rows_below: u32,
+}
+
+/// Lines that stand in, and the block below them that is drawn up beside them.
+#[derive(Debug)]
+pub(crate) struct LinesBesideBlock {
+    pub(crate) lines: Range<DisplayRow>,
+    pub(crate) spaces: u32,
+    pub(crate) block: Range<DisplayRow>,
+    /// Nothing is written between these lines and the block before them in the list.
+    pub(crate) follows: bool,
 }
 
 impl DisplaySnapshot {
@@ -69,6 +82,60 @@ impl Editor {
             })
             .collect();
         self.splice_inlays(&old, new, cx);
+    }
+
+    /// Those with a row in `rows`, and the one before them.
+    pub(crate) fn lines_beside_blocks(
+        &self,
+        rows: Range<DisplayRow>,
+        map: &DisplaySnapshot,
+    ) -> Vec<LinesBesideBlock> {
+        let buffer = map.buffer_snapshot();
+        let mut found: Vec<LinesBesideBlock> = Vec::new();
+        for (_, line, spaces) in &self.line_indents.lines {
+            let start = line.to_point(buffer);
+            let end = Point::new(start.row, buffer.line_len(MultiBufferRow(start.row)));
+            let start = start.to_display_point(map).row();
+            if start >= rows.end {
+                break;
+            }
+            let end = end.to_display_point(map).row().next_row();
+            match found.last_mut() {
+                // The next line of the same reason.
+                Some(last) if last.lines.end == start => last.lines.end = end,
+                _ => found.push(LinesBesideBlock {
+                    lines: start..end,
+                    spaces: *spaces,
+                    block: end..end,
+                    follows: false,
+                }),
+            }
+        }
+        let in_view = found.iter().position(|step| step.lines.end > rows.start);
+        found.drain(..in_view.unwrap_or(found.len()).saturating_sub(2));
+        let is_blank = |row: u32| map.line_len(DisplayRow(row)) == 0;
+        found.retain_mut(|step| {
+            let after = step.lines.end;
+            // One blank line can be between them, or a few.
+            let below = map
+                .blocks_in_range(after..DisplayRow(after.0 + 8))
+                .find(|(start, block)| *start >= after && block.is_replacement());
+            let Some((start, block)) = below else {
+                return false;
+            };
+            step.block = start..DisplayRow(start.0 + block.height());
+            (after.0..start.0).all(is_blank)
+        });
+        for index in 1..found.len() {
+            let between = found[index - 1].block.end.0..found[index].lines.start.0;
+            found[index].follows = between.len() < 8 && between.into_iter().all(is_blank);
+        }
+        let first = found
+            .iter()
+            .position(|step| step.block.end > rows.start)
+            .unwrap_or(found.len());
+        found.drain(..first.saturating_sub(1));
+        found
     }
 
     /// Lays out this many rows below the last one in view as well, for a block that is drawn beside
