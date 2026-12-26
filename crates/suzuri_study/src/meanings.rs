@@ -187,6 +187,10 @@ impl Meanings {
         said.any(|said| said.key == key && said.range.end > from)
     }
 
+    pub fn is_unit(&self, at: usize) -> bool {
+        self.units.contains(&at)
+    }
+
     /// What the sign with this key means at a place. Nothing behind `end` counts, and no line of
     /// the list that is not `visible`.
     ///

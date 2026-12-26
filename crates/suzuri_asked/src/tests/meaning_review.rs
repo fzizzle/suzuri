@@ -307,3 +307,11 @@ fn spacing_in_a_covered_result_cannot_uncover_it() {
     assert!(!question.context.contains("r+z"), "{}", question.context);
     assert!(!matches!(shown,Some(Reply::Says(answer)) if answer.words.contains("r+z")));
 }
+
+#[test]
+fn a_unit_is_not_sent_as_a_variable() {
+    let text = r"$$L=2\,m$$";
+    let note = read(text, &["m  mass"]);
+    let question = sent::question(&note, None, text.find("L=").unwrap(), &[]);
+    assert!(!question.context.contains("mass"), "{}", question.context);
+}
