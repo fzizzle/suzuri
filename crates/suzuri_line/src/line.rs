@@ -34,7 +34,7 @@ use ui::ActiveTheme as _;
 use util::{ResultExt as _, rel_path::RelPath};
 use workspace::{
     DismissDecision, ItemHandle, ModalView, OpenOptions, Workspace,
-    notifications::NotifyResultExt as _,
+    notifications::{NotifyResultExt as _, NotifyTaskExt as _},
 };
 use zed_actions::editor::{MoveDown, MoveUp};
 
@@ -233,10 +233,35 @@ fn change_file(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let place = workspace
-        .active_item(cx)
-        .and_then(|item| item.project_path(cx));
-    let Some((place, files)) = place.zip(workspace.panel::<ProjectPanel>(cx)) else {
+    let Some(item) = workspace.active_item(cx) else {
+        return;
+    };
+    let Some(place) = item.project_path(cx) else {
+        return;
+    };
+    // The file list can only rename a file that already exists.
+    if deed == wishes::RENAME && item.is_new_note(cx) && item.is_dirty(cx) {
+        let save = workspace.save_active_item(workspace::SaveIntent::Save, window, cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            save.await?;
+            workspace.update_in(cx, |workspace, window, cx| {
+                if workspace
+                    .active_item(cx)
+                    .is_some_and(|active| active.item_id() == item.item_id())
+                    && item.project_path(cx).as_ref() == Some(&place)
+                    && !item.is_new_note(cx)
+                    && !item.has_conflict(cx)
+                    && !item.is_dirty(cx)
+                {
+                    change_file(workspace, deed, window, cx);
+                }
+            })?;
+            anyhow::Ok(())
+        })
+        .detach_and_notify_err(cx.weak_entity(), window, cx);
+        return;
+    }
+    let Some(files) = workspace.panel::<ProjectPanel>(cx) else {
         return;
     };
     let is_new_name = deed == wishes::RENAME;

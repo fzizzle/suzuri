@@ -941,3 +941,34 @@ async fn restoring_tabs_is_not_a_visit(cx: &mut TestAppContext) {
     desk.open("Beams.md", cx).await;
     assert_eq!(reader.read_with(cx, |reader, _| reader.visited().len()), 1);
 }
+
+#[gpui::test]
+async fn first_save_when_renaming_from_the_line(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    let note = desk.open("Pond.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    note.update_in(cx, |note, window, cx| note.insert("An island.", window, cx));
+    assert!(!fs.is_file(Path::new(path!("/folder/Pond.md"))).await);
+    fs.write(Path::new(path!("/folder/Pond.study")), b"{}")
+        .await
+        .unwrap();
+    draw(cx);
+    rename_to("Island", cx);
+    assert!(text(&note, cx).contains("An island."));
+    let saved = fs
+        .load(Path::new(path!("/folder/Island.md")))
+        .await
+        .unwrap();
+    assert_eq!(saved.trim_end(), "An island.");
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Island.study")))
+            .await
+            .unwrap(),
+        "{}"
+    );
+    assert!(!fs.is_file(Path::new(path!("/folder/Pond.md"))).await);
+    assert!(!fs.is_file(Path::new(path!("/folder/Pond.study"))).await);
+}

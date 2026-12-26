@@ -900,7 +900,8 @@ pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static s
             if workspace.panel::<project_panel::ProjectPanel>(cx).is_none() {
                 return Some("The file list is not ready yet.");
             }
-            let place = workspace.active_item(cx)?.project_path(cx);
+            let item = workspace.active_item(cx)?;
+            let place = item.project_path(cx);
             if let Some(place) = &place
                 && deed == RENAME
             {
@@ -917,6 +918,7 @@ pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static s
                 }
             }
             match place.and_then(|place| project.entry_for_path(&place, cx)) {
+                None if deed == RENAME && item.is_new_note(cx) && item.can_autosave(cx) => None,
                 None => Some("This note is not saved yet."),
                 Some(file) if deed == DELETE && project.entry_is_worktree_root(file.id, cx) => {
                     Some("This note is not in the open folder.")
