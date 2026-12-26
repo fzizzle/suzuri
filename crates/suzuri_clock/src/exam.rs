@@ -968,8 +968,8 @@ pub(crate) fn register(
                 }
             });
             let weak_editor = weak_editor.clone();
-            window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
-                if phase == DispatchPhase::Bubble {
+            window.on_key_event(move |event: &KeyUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && event.keystroke.key == "space" {
                     weak_editor
                         .update(cx, |editor, cx| release(editor, window, cx))
                         .log_err();

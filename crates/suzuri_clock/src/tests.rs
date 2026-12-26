@@ -1565,3 +1565,20 @@ async fn test_a_list_keeps_the_question_that_is_asked(cx: &mut TestAppContext) {
         "{shown}"
     );
 }
+
+#[gpui::test]
+async fn test_exam_space_waits_for_its_own_release(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    tap("space", cx);
+    key_down("left", cx);
+    key_down("space", cx);
+    key_up("left", cx);
+    wait(HOLD, cx);
+    assert!(!page(&note, cx).contains("namely"));
+    assert!(is_drawn(WORDS, cx));
+    key_up("space", cx);
+    assert!(!page(&note, cx).contains("namely"));
+}
