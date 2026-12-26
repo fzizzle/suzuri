@@ -2348,3 +2348,22 @@ async fn an_older_window_cannot_mark_the_new_exam(cx: &mut TestAppContext) {
     assert!(page(&note, other).contains("second zero"));
     assert!(!is_drawn(PAPER, other), "only the first exam was marked");
 }
+
+#[gpui::test]
+async fn putting_the_clock_back_cannot_restart_a_finished_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    set_clock(46 * MINUTE, cx);
+    wait(Duration::from_secs(30), cx);
+    assert!(is_drawn(LINE, cx));
+    desk.close(note, cx);
+    set_clock(10 * MINUTE, cx);
+    let note = desk.open("note.md", cx).await;
+    assert!(
+        takes_exam(&note, cx) && is_drawn(LINE, cx),
+        "time was already up"
+    );
+    tap("space", cx);
+    assert!(page(&note, cx).contains("namely"));
+}

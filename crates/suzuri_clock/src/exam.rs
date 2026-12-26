@@ -580,7 +580,7 @@ fn tick(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
         exam.line = None;
         exam._awake = None;
     }
-    if gone > by_clock + SHORTEST_STEP {
+    if is_over || gone > by_clock + SHORTEST_STEP {
         // For a restart, which has nothing but the clock.
         keep_under_way(editor, cx);
     }
@@ -876,7 +876,8 @@ fn save_exam(editor: &Editor, starting: bool, cx: &App) {
         .filter(|_| !exam.is_lost)
         .map(|it| row_named_at(it, &snapshot));
     let answers = match exam.stage {
-        Stage::Running | Stage::Over => 0,
+        Stage::Running => 0,
+        Stage::Over => -1,
         Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
     };
     let gone = exam.gone(cx).as_secs() as i64;
@@ -1023,7 +1024,7 @@ fn resume(
     let ends_at = under_way.started_at + under_way.seconds;
     let is_of_today = seconds(now(cx)) < next_day(ends_at).max(ends_at + SECONDS_IT_STAYS);
     let shows_answers = under_way.answers > 0;
-    let is_asked = !shows_answers && timing.gone(cx) < timing.length;
+    let is_asked = under_way.answers == 0 && timing.gone(cx) < timing.length;
     let text = editor.text(cx);
     let questions = questions::find(&text);
     if questions.is_empty() || (!is_asked && !is_of_today) {
@@ -1044,6 +1045,9 @@ fn resume(
         current: found.flatten().unwrap_or(number).min(questions.len() - 1),
         ..Reached::default()
     };
+    if !is_asked {
+        reached.stage = Stage::Over;
+    }
     if shows_answers {
         let answers = (under_way.answers as usize + reached.current).saturating_sub(number);
         reached.stage = Stage::Answers;

@@ -31,7 +31,7 @@ pub(crate) struct ExamUnderWay {
     pub question: i64,
     pub asked: Option<LineMark>,
     /// How many of the answers have been on the page, or one more where questions came between
-    /// them. Nothing while the questions are asked.
+    /// them. Zero while the questions are asked, -1 when time ran out before comparison.
     pub answers: i64,
     /// What was on the page with its answer. Empty while the answer is held back.
     pub shown: Option<String>,
