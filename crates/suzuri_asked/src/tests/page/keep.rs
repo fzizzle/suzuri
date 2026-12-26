@@ -439,6 +439,33 @@ async fn an_answer_is_kept_where_files_cannot_change_places(cx: &mut TestAppCont
     assert_eq!(desk.second_file().await.as_deref(), Some(NAMES));
 }
 
+/// Otherwise nothing before it in the note could be taken back any more.
+#[gpui::test]
+async fn undo_goes_on_when_the_second_file_was_changed_elsewhere(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let with_footnote = desk.file().await;
+    assert_ne!(with_footnote, NOTE);
+    desk.have_answered(&claude);
+    desk.keys("enter escape");
+    let kept = desk.second_file().await.expect("the second file");
+    let other = kept.replace(r#""study": 1"#, r#""study": 1, "later": "c  drag""#);
+    assert_ne!(kept, other);
+    desk.fs
+        .insert_file(second_file(), other.clone().into())
+        .await;
+
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&other));
+    assert_eq!(desk.file().await, with_footnote);
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&other));
+    assert_eq!(desk.file().await, NOTE);
+}
+
 /// Whatever else is there beside the note.
 #[gpui::test]
 async fn a_second_file_that_was_made_can_be_taken_back(cx: &mut TestAppContext) {

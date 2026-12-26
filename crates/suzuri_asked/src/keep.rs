@@ -356,6 +356,7 @@ impl NoteAsked {
             };
             let written = replace(&file_system, &step.path, from.as_deref(), to.as_deref()).await;
             if let Err(problem) = written {
+                let can_be_tried_again = matches!(problem, Problem::Cannot(_));
                 let words = match problem {
                     Problem::Changed => FILE_CHANGED,
                     Problem::Aside => "Another version was left beside the note. Check both files.",
@@ -367,6 +368,12 @@ impl NoteAsked {
                 };
                 in_window(&note, cx, |note, _, cx| {
                     note.writing = None;
+                    if !can_be_tried_again {
+                        // It has something else now. What is older in the note can be taken back.
+                        let is_other = |other: &FileStep| other.path != step.path;
+                        note.kept_files.retain(is_other);
+                        note.undone_files.retain(is_other);
+                    }
                     if let Some(question) = &mut note.question {
                         // The next question reads the file anew.
                         question.is_stale = true;
