@@ -313,7 +313,8 @@ impl Lines {
         self.redraw(cx);
     }
 
-    // Switching formulas must never put the other attempt on this one's undo stack.
+    /// The line of a formula, with an undo history of its own: another attempt must never come
+    /// back in this one.
     fn line_for(
         &mut self,
         formula: &CoveredFormula,
@@ -328,6 +329,8 @@ impl Lines {
                 return line.clone();
             }
         }
+        // Each line is an editor, so one that nobody wrote in is not kept.
+        self.kept.retain(|(_, line)| has_been_written_in(line, cx));
         let line = cx.new(|cx| {
             let mut line = Editor::single_line(window, cx);
             line.set_use_autoclose(false);
@@ -617,6 +620,16 @@ impl Lines {
         self.leaving = None;
         self.show_layer(cx);
     }
+}
+
+/// Whether there is something in the line, or was and can be brought back.
+fn has_been_written_in(line: &Entity<Editor>, cx: &App) -> bool {
+    let line = line.read(cx);
+    !line.is_empty(cx)
+        || line.buffer().read(cx).as_singleton().is_some_and(|buffer| {
+            let buffer = buffer.read(cx);
+            buffer.peek_undo_stack().is_some() || buffer.peek_redo_stack().is_some()
+        })
 }
 
 /// Where the worked line is written.

@@ -626,3 +626,30 @@ async fn a_worked_line_lets_the_page_be_written(cx: &mut TestAppContext) {
         assert_eq!(desk.typed().as_deref(), Some("w = g"));
     }
 }
+
+/// A long session goes past hundreds of rows. Only those where something was typed need a line.
+#[gpui::test]
+async fn a_row_without_an_attempt_keeps_no_line(cx: &mut TestAppContext) {
+    let formulas = (0..40).map(|at| format!("$$\nx_{{{at}}} = {at}\n$$\n\nAnd on.\n\n"));
+    let note = format!(
+        "# Rows\n\nThe first line.\n\n{}",
+        formulas.collect::<String>()
+    );
+    let mut desk = Desk::open(cx, &note).await;
+    desk.press("f7");
+    desk.type_line("a");
+    for _ in 0..30 {
+        desk.press("enter");
+    }
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    let kept = desk.lines.read_with(desk.cx, |lines, _| lines.kept.len());
+    assert!(kept <= 2, "{kept} lines are kept");
+    let far = desk.typed();
+    for _ in 0..60 {
+        desk.press("up");
+    }
+    assert_eq!(
+        (far.as_deref(), desk.typed().as_deref()),
+        (Some(""), Some("a"))
+    );
+}
