@@ -630,13 +630,19 @@ struct BoxPlace {
 }
 
 impl BoxPlace {
+    /// Between the row and the box. A formula is drawn down to the edge of its row.
+    const GAP: Pixels = px(8.);
+
     fn here(self) -> gpui::Anchored {
         let (row, field) = if self.above {
             (gpui::Anchor::TopLeft, gpui::Anchor::BottomLeft)
         } else {
             (gpui::Anchor::BottomLeft, gpui::Anchor::TopLeft)
         };
-        anchored().attach(self.row, row).anchor(field)
+        let mut beside = self.row;
+        beside.origin.y -= Self::GAP;
+        beside.size.height += Self::GAP * 2.;
+        anchored().attach(beside, row).anchor(field)
     }
 }
 

@@ -1209,3 +1209,23 @@ fn an_edited_line_stays_with_its_exercise_when_another_one_reads_as_it_did() {
     let below = format!("A word before.\n\n{text}");
     assert_eq!(place_of(&below, &question), Some((4, true)));
 }
+
+/// A picture of a formula ends right where its lowest sign does.
+#[gpui::test]
+async fn the_box_keeps_away_from_the_foot_of_a_formula(cx: &mut TestAppContext) {
+    let note = "Above it.\n\n$$y = \\frac{4}{5}$$\n\nBelow it.\n";
+    let mut vault = open_reading(note, cx).await;
+    choose("frac", &mut vault);
+    super::reading_behaviour::press(&mut vault, "shift-f7");
+    let field = vault.cx.debug_bounds(BOX).expect("a box");
+    let editor = vault.editor.clone();
+    let formula = vault
+        .cx
+        .update(|_, cx| crate::formulas_on_page(&editor, cx)[0].picture);
+    assert!(
+        field.top() >= formula.bottom() + px(6.),
+        "{field:?} under {formula:?}"
+    );
+    let next = drawn_line("Below it", &mut vault);
+    assert!(field.bottom() < next.start);
+}
