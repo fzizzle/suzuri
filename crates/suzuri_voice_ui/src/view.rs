@@ -21,9 +21,9 @@ use ui::{ActiveTheme as _, v_flex};
 use util::ResultExt as _;
 
 use crate::{
+    covers::rows_kept_from_view,
     drafts::{Drafts, NoteKey},
     follow::is_same_note,
-    gather::rows_kept_from_view,
     line::{Line, LineDrawing, LineLook, LinePlace},
     question_field::{self, FieldPlace},
     sentences::{NoticeAction, StripNotice},

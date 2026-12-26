@@ -13,7 +13,8 @@ use util::ResultExt as _;
 
 use super::Talking;
 use crate::{
-    gather::{gather, note_view},
+    covers::Covers,
+    gather::{covered_paths, gather, note_view},
     sentences::Condition,
 };
 
@@ -91,8 +92,8 @@ impl Talking {
         self.sessions += 1;
         let number = self.sessions;
         let edits = note.read(cx).buffer().read(cx).snapshot(cx).edit_count();
-        let covers = crate::gather::covered_paths(cx);
-        let edge = note.update(cx, |note, cx| crate::gather::sheet_row(note, cx));
+        let covered_notes = covered_paths(cx);
+        let covers = note.update(cx, |note, cx| Covers::of(note, cx));
         let source = gather(&note, cx);
         let note = note.downgrade();
         let earlier = earlier_text(running.talk.turns());
@@ -101,8 +102,7 @@ impl Talking {
             let open = async move { TalkContext::open(source, earlier.as_deref()) };
             let (context, opening) = cx.background_spawn(open).await;
             this.update(cx, |this, cx| {
-                if this.blocked(cx) {
-                    this.handle(Input::End, cx);
+                if this.ends_without_help(cx) {
                     return;
                 }
                 let Some(running) = &mut this.running else {
@@ -120,8 +120,8 @@ impl Talking {
                     return;
                 };
                 if current.downgrade() != note
-                    || crate::gather::covered_paths(cx) != covers
-                    || current.update(cx, |note, cx| crate::gather::sheet_row(note, cx)) != edge
+                    || covered_paths(cx) != covered_notes
+                    || current.update(cx, |note, cx| Covers::of(note, cx)) != covers
                     || current.read(cx).buffer().read(cx).snapshot(cx).edit_count() != edits
                 {
                     this.read_for_talk(turn, question, cx);
@@ -160,8 +160,7 @@ impl Talking {
     }
 
     pub(super) fn ask(&mut self, turn: TurnId, mut question: Question, cx: &mut Context<Self>) {
-        if self.blocked(cx) {
-            self.handle(Input::End, cx);
+        if self.ends_without_help(cx) {
             return;
         }
         let Some(running) = &mut self.running else {
@@ -208,8 +207,7 @@ impl Talking {
     /// Returns whether there is more to listen to. Events that were sent before
     /// the session was given up can come after that.
     fn partner_says(&mut self, number: usize, event: PartnerEvent, cx: &mut Context<Self>) -> bool {
-        if self.blocked(cx) {
-            self.handle(Input::End, cx);
+        if self.ends_without_help(cx) {
             return false;
         }
         let session = self.running.as_mut().map(|running| &mut running.session);

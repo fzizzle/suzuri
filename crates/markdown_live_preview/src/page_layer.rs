@@ -182,6 +182,15 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
     })
 }
 
+/// Whether a layer keeps the page from the reader without a word about which part of it, as Good
+/// Night does with all of it.
+pub fn is_wholly_off_page(editor: &Editor) -> bool {
+    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        let mut layers = addon.page_layer.lowest_first();
+        layers.any(|layer| layer.keeps_from_view(editor) && layer.covered_ranges(editor).is_empty())
+    })
+}
+
 /// See [`PageLayer::keeps_reading`].
 pub(crate) fn keeps_reading(addon: &LivePreviewAddon) -> bool {
     let mut layers = addon.page_layer.lowest_first();

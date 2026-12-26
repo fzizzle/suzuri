@@ -163,6 +163,29 @@ impl Desk<'_> {
         workspace
     }
 
+    /// The same folder once more, as another window has it.
+    pub(super) async fn open_notes_again(&mut self) -> Entity<Workspace> {
+        let file_system = self.desk.file_system.clone();
+        let project = Project::test(file_system, [path!("/notes").as_ref()], self.cx).await;
+        project.read_with(self.cx, |project, _| {
+            project.languages().add(language::markdown_lang());
+        });
+        let projects = self.projects();
+        let workspace = projects.update_in(self.cx, |projects, window, cx| {
+            projects.test_add_workspace(project, window, cx)
+        });
+        draw(self.cx);
+        workspace
+    }
+
+    pub(super) fn show_project(&mut self, workspace: &Entity<Workspace>) {
+        let (projects, workspace) = (self.projects(), workspace.clone());
+        projects.update_in(self.cx, |projects, window, cx| {
+            projects.activate(workspace, None, window, cx)
+        });
+        draw(self.cx);
+    }
+
     fn projects(&mut self) -> Entity<MultiWorkspace> {
         self.cx.update(|window, _| {
             let projects = window.root::<MultiWorkspace>().flatten();
@@ -247,18 +270,10 @@ async fn test_another_project_in_the_window_pauses(cx: &mut TestAppContext) {
     let own = desk.desk.workspace.clone();
     let other = desk.open_project().await;
     desk.is_paused();
-    let show = |desk: &mut Desk, workspace: &Entity<Workspace>| {
-        let workspace = workspace.clone();
-        let projects = desk.projects();
-        projects.update_in(desk.cx, |projects, window, cx| {
-            projects.activate(workspace, None, window, cx)
-        });
-        draw(desk.cx);
-    };
-    show(&mut desk, &own);
+    desk.show_project(&own);
     desk.is_listening();
 
-    show(&mut desk, &other);
+    desk.show_project(&other);
     let projects = desk.projects();
     let close = projects.update_in(desk.cx, |projects, window, cx| {
         projects.remove([own], RemovalIntent::CloseProject, window, cx)

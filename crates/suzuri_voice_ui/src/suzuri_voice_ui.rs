@@ -2,6 +2,7 @@
 //! what is drawn on the page.
 
 pub mod apply;
+pub mod covers;
 pub mod drafts;
 pub mod follow;
 pub mod gather;
