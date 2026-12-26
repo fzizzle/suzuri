@@ -516,7 +516,6 @@ async fn test_there_is_room_for_the_line(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: undo on a blank sheet brings back another formula's attempt"]
 async fn undo_on_the_next_formula_stays_with_that_formula(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     desk.press("f7");
@@ -525,10 +524,27 @@ async fn undo_on_the_next_formula_stays_with_that_formula(cx: &mut TestAppContex
     desk.press("enter");
     desk.press("enter");
     assert_eq!(desk.typed().as_deref(), Some(""));
-    desk.press(if cfg!(target_os = "macos") {
-        "cmd-z"
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
     } else {
-        "ctrl-z"
-    });
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    desk.press(undo);
     assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.type_line("T");
+    desk.press("enter");
+    desk.press("enter");
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.type_line("r");
+    desk.press("up");
+    assert_eq!(desk.typed().as_deref(), Some("T"));
+    desk.press(undo);
+    assert_eq!(desk.typed().as_deref(), Some(""));
+    desk.press("enter");
+    desk.press("enter");
+    assert_eq!(desk.typed().as_deref(), Some("r"));
+    desk.press("up");
+    desk.press(redo);
+    assert_eq!(desk.typed().as_deref(), Some("T"));
 }
