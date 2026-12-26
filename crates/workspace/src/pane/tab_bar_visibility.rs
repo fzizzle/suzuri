@@ -123,8 +123,8 @@ mod tests {
     use super::*;
     use crate::{SplitDirection, item::test::TestItem, pane::TogglePinTab};
     use gpui::{
-        AppContext as _, Entity, ExternalPaths, FileDropEvent, Pixels, Point, TestAppContext,
-        VisualTestContext, point, px, size,
+        Entity, ExternalPaths, FileDropEvent, Pixels, Point, TestAppContext, VisualTestContext,
+        point, px, size,
     };
     use project::{FakeFs, Project};
     use settings::SettingsStore;

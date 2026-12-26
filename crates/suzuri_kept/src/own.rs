@@ -53,6 +53,9 @@ fn of(block: &str) -> String {
 /// Whether the student has to be told that `gone`, which was in `old`, is not in `new`. `known` is
 /// what was noted down of the note: what is one's own, and the text last seen in the file.
 pub fn has_to_be_told(known: Option<(&Own, &str)>, old: &str, new: &str, gone: &[String]) -> bool {
+    if join::only_extended(old, new, gone) {
+        return false;
+    }
     let Some((own, seen)) = known else {
         return true;
     };

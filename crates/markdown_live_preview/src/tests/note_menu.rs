@@ -353,9 +353,18 @@ async fn test_the_question_box_opens_at_the_line_of_a_page(cx: &mut TestAppConte
         (f32::from(question.left()) - left).abs() < 2.,
         "{question:?}"
     );
+    // The page opens below the line, so that the box covers neither it nor the next one.
+    frames(&mut vault);
+    let question = vault
+        .cx
+        .debug_bounds("mdlp-question-box")
+        .expect("the box is open");
+    let line = y_of(&mut vault, "para006");
+    let next = y_of(&mut vault, "para007");
+    let (top, bottom) = (f32::from(question.top()), f32::from(question.bottom()));
     assert!(
-        (f32::from(question.bottom()) - line).abs() < 2.,
-        "{question:?}"
+        line + 16. < top && bottom <= next,
+        "{question:?} between {line} and {next}"
     );
 }
 

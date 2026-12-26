@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     agent::{About, AgentQuestion, AgentReply},
-    keep::{Entry, entries, with_entry},
+    keep::{Entry, entries, replace, with_entry},
     remembered::{PER_NOTE, recall, remember},
 };
 
@@ -279,10 +279,13 @@ async fn a_second_file_is_made_and_a_broken_one_left_alone(cx: &mut TestAppConte
         made.starts_with("{\"study\": 1,\n\"asked\": [\n {\"sign\": "),
         "{made}"
     );
-    // With the answer still open.
+    // The question has no edits of its own. Only the page can undo the save.
+    desk.undo();
+    assert_eq!(desk.second_file().await, Some(made));
+    assert_eq!(desk.is_kept(), (false, true));
+    desk.keys("escape");
     desk.undo();
     assert_eq!(desk.second_file().await, None);
-    assert_eq!(desk.is_kept(), (false, false));
     let files = desk.fs.files();
     assert!(
         files.iter().all(|path| !path.ends_with(".suzuri.tmp")),
@@ -350,7 +353,13 @@ fn a_sign_stands_once_in_the_list() {
     let file = format!("{{{lists}}}");
     let file = with_entry(Some(&file), &entry("k", "Stiff.")).expect("a file");
     assert!(file.contains(lists), "{file}");
-    for broken in ["[]", "{", "{\"asked\": 3}", ""] {
+    for broken in [
+        "[]",
+        "{",
+        "{\"asked\": 3}",
+        "",
+        r#"{"notes":[{"x":1,"\u0078":2}]}"#,
+    ] {
         assert_eq!(with_entry(Some(broken), &entry("k", "x")), None, "{broken}");
     }
 }
@@ -365,4 +374,240 @@ fn a_kept_answer_has_its_day() {
     ] {
         assert_eq!(suzuri_study::kept_on(day, today), line);
     }
+}
+
+#[gpui::test]
+async fn notes_safe_retry_undo_after_a_full_disk(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let with_footnote = desk.file().await;
+    assert_ne!(with_footnote, NOTE);
+    desk.have_answered(&claude);
+    desk.keys("enter escape");
+    let kept = desk.second_file().await;
+    assert_ne!(kept.as_deref(), Some(NAMES));
+
+    desk.fs.set_full(true);
+    desk.undo();
+    assert_eq!(desk.second_file().await, kept);
+    assert_eq!(desk.file().await, with_footnote);
+    desk.fs.set_full(false);
+    desk.undo();
+    assert_eq!(
+        (desk.file().await, desk.second_file().await),
+        (with_footnote, Some(NAMES.into()))
+    );
+}
+
+#[gpui::test]
+async fn notes_safe_a_change_while_keeping_an_answer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.have_answered(&claude);
+    desk.fs.set_flushing_takes(Duration::from_secs(2));
+    desk.keys("enter");
+    desk.fs.set_cannot_change_places(true);
+    let other = r#"{"study":1,"list":["c  drag"]}"#;
+    desk.fs
+        .insert_file(second_file(), other.as_bytes().to_vec())
+        .await;
+    desk.wait(Duration::from_secs(3));
+    assert_eq!(desk.second_file().await.as_deref(), Some(other));
+    assert!(desk.is_shown("asked-notice"));
+}
+
+#[gpui::test]
+async fn notes_safe_two_lists_in_the_second_file(cx: &mut TestAppContext) {
+    let before = r#"{"study":1,"list":["b  arm of the push"],"list":["P  push of the hand"]}"#;
+    let mut desk = Desk::open_with(cx, NOTE, before).await;
+    let claude = StandIn::new(&mut desk);
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert_eq!(desk.second_file().await.as_deref(), Some(before));
+    assert!(desk.is_shown("asked-notice"));
+}
+
+/// As on a network disk or a stick.
+#[gpui::test]
+async fn an_answer_is_kept_where_files_cannot_change_places(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.fs.set_cannot_change_places(true);
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert_eq!(desk.is_kept(), (false, true));
+    let file = desk.second_file().await.expect("the second file");
+    assert_eq!(entries(&file).len(), 1);
+    desk.keys("escape");
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_deref(), Some(NAMES));
+}
+
+/// Otherwise nothing before it in the note could be taken back any more.
+#[gpui::test]
+async fn undo_goes_on_when_the_second_file_was_changed_elsewhere(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let with_footnote = desk.file().await;
+    assert_ne!(with_footnote, NOTE);
+    desk.have_answered(&claude);
+    desk.keys("enter escape");
+    let kept = desk.second_file().await.expect("the second file");
+    let other = kept.replace(r#""study": 1"#, r#""study": 1, "later": "c  drag""#);
+    assert_ne!(kept, other);
+    desk.fs
+        .insert_file(second_file(), other.clone().into())
+        .await;
+
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&other));
+    assert_eq!(desk.file().await, with_footnote);
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&other));
+    assert_eq!(desk.file().await, NOTE);
+}
+
+/// Whatever else is there beside the note.
+#[gpui::test]
+async fn a_second_file_that_was_made_can_be_taken_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.fs
+        .remove_file(second_file(), Default::default())
+        .await
+        .expect("it goes");
+    let saved = second_file().with_added_extension("saved");
+    desk.fs.insert_file(&saved, b"Of another".to_vec()).await;
+    desk.have_answered(&claude);
+    desk.keys("enter");
+    assert!(desk.second_file().await.is_some());
+    desk.keys("escape");
+    desk.undo();
+    assert_eq!(desk.second_file().await, None);
+    assert_eq!(desk.fs.load(&saved).await.expect("it stays"), "Of another");
+}
+
+/// Another program writes the file at every moment there is. Its text is never written over.
+#[gpui::test]
+async fn a_change_at_any_moment_is_not_written_over(cx: &mut TestAppContext) {
+    const OTHER: &str = "Of another program";
+    let path = Path::new(path!("/notes/Swing.study"));
+    for cannot_change_places in [false, true] {
+        for (from, to) in [
+            (None, Some("One")),
+            (Some("One"), Some("Two")),
+            (Some("One"), None),
+        ] {
+            let mut is_over = false;
+            for steps in 0..100 {
+                let fake = FakeFs::new(cx.executor());
+                fake.create_dir(path!("/notes").as_ref()).await.unwrap();
+                fake.set_cannot_change_places(cannot_change_places);
+                if let Some(from) = from {
+                    fake.insert_file(path, from.into()).await;
+                }
+                let file_system: Arc<dyn fs::Fs> = fake.clone();
+                let mut writing = Box::pin(replace(&file_system, path, from, to, None));
+                for _ in 0..steps {
+                    is_over |= futures::poll!(writing.as_mut()).is_ready();
+                    if is_over {
+                        break;
+                    }
+                }
+                if is_over {
+                    break;
+                }
+                // As a sync does it, which lays a new file in its place.
+                fake.insert_file(path, OTHER.into()).await;
+                let written = writing.await;
+                let mut texts = Vec::new();
+                for path in fake.files() {
+                    texts.push(fake.load(&path).await.unwrap());
+                }
+                assert!(
+                    texts.iter().any(|text| text == OTHER),
+                    "{from:?} to {to:?}, after {steps} steps: {written:?}, {texts:?}"
+                );
+            }
+            assert!(is_over, "more steps are needed");
+        }
+    }
+}
+
+#[gpui::test]
+async fn last_look_undo_can_pass_a_read_only_study_file(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let with_footnote = desk.file().await;
+    assert_ne!(with_footnote, NOTE);
+    desk.have_answered(&claude);
+    desk.keys("enter escape");
+    let kept = desk.second_file().await.expect("the second file");
+    desk.fs.set_read_only_path(second_file());
+
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&kept));
+    assert_eq!(desk.file().await, with_footnote);
+    desk.undo();
+    assert_eq!(desk.second_file().await.as_ref(), Some(&kept));
+    assert_eq!(desk.file().await, NOTE);
+}
+
+#[gpui::test]
+async fn last_look_a_shorter_study_file_stops_halfway(cx: &mut TestAppContext) {
+    let path = second_file();
+    let fake = FakeFs::new(cx.executor());
+    let file_system: Arc<dyn fs::Fs> = fake.clone();
+    fake.create_dir(path!("/notes").as_ref()).await.unwrap();
+    let old = "The first answer and a second one.";
+    fake.insert_file(path, old.into()).await;
+    fake.set_cannot_change_places(true);
+    fake.set_stops_halfway();
+    let result = replace(&file_system, path, Some(old), Some("Short."), None).await;
+    assert!(result.is_err());
+    let files = fake.files();
+    assert!(
+        files
+            .iter()
+            .any(|file| fake.read_file_sync(file).unwrap() == old.as_bytes()),
+        "{files:?}"
+    );
+}
+
+#[gpui::test]
+async fn last_look_a_study_file_interrupted_before_the_warning(cx: &mut TestAppContext) {
+    let path = second_file();
+    let fake = FakeFs::new(cx.executor());
+    let file_system: Arc<dyn fs::Fs> = fake.clone();
+    fake.create_dir(path!("/notes").as_ref()).await.unwrap();
+    let old = "The first answer and a second one.";
+    fake.insert_file(path, old.into()).await;
+    fake.set_cannot_change_places(true);
+    fake.set_stops_halfway();
+    let store = suzuri_kept::Store::new(path!("/kept").into());
+    let mut writing = Box::pin(replace(
+        &file_system,
+        path,
+        Some(old),
+        Some("Short."),
+        Some(&store),
+    ));
+    while fake.read_file_sync(path).unwrap() == old.as_bytes() {
+        assert!(futures::poll!(writing.as_mut()).is_pending());
+    }
+    drop(writing);
+    suzuri_kept::clean_up(fake.as_ref(), &store).await.unwrap();
+    let recovered = store.all_untold(fake.as_ref()).await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].note, path);
+    assert_eq!(fake.load(&recovered[0].path).await.unwrap(), old);
 }

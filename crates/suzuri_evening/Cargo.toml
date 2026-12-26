@@ -24,6 +24,7 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+file_finder.workspace = true
 anyhow.workspace = true
 assets.workspace = true
 db = { workspace = true, features = ["test-support"] }

@@ -43,6 +43,18 @@ const SETTINGS: &str = r#"{
     }
 }"#;
 
+fn add_languages(project: &Project) {
+    project.languages().add(language::markdown_lang());
+    project.languages().add(Arc::new(Language::new(
+        LanguageConfig {
+            name: "Markdown-Inline".into(),
+            hidden: true,
+            ..LanguageConfig::default()
+        },
+        Some(tree_sitter_md::INLINE_LANGUAGE.into()),
+    )));
+}
+
 struct Desk {
     workspace: Entity<Workspace>,
     file_system: Arc<FakeFs>,
@@ -64,6 +76,15 @@ impl Desk {
     /// The window has `opened`, the folder with the notes or one of them by itself.
     async fn with_opened<'a>(
         opened: &str,
+        cx: &'a mut TestAppContext,
+        begin: impl FnOnce(&mut App),
+    ) -> (Self, &'a mut VisualTestContext) {
+        Self::with_files(opened, true, cx, begin).await
+    }
+
+    async fn with_files<'a>(
+        opened: &str,
+        case_sensitive: bool,
         cx: &'a mut TestAppContext,
         begin: impl FnOnce(&mut App),
     ) -> (Self, &'a mut VisualTestContext) {
@@ -93,6 +114,7 @@ impl Desk {
             state
         });
         let file_system = app_state.fs.as_fake();
+        file_system.set_case_sensitive(case_sensitive);
         file_system
             .insert_tree(path!("/course"), serde_json::json!({ "Kiln.md": NOTE }))
             .await;
@@ -109,17 +131,7 @@ impl Desk {
                 .await;
         }
         let project = Project::test(file_system.clone(), [opened.as_ref()], cx).await;
-        project.read_with(cx, |project, _| {
-            project.languages().add(language::markdown_lang());
-            project.languages().add(Arc::new(Language::new(
-                LanguageConfig {
-                    name: "Markdown-Inline".into(),
-                    hidden: true,
-                    ..LanguageConfig::default()
-                },
-                Some(tree_sitter_md::INLINE_LANGUAGE.into()),
-            )));
-        });
+        project.read_with(cx, |project, _| add_languages(project));
         let (root, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
         let workspace = root.read_with(cx, |root, _| root.workspace().clone());

@@ -63,6 +63,7 @@ smallvec.workspace = true
 sqlez.workspace = true
 strum.workspace = true
 # SUZURI: see src/note_ending.rs.
+suzuri_kept.workspace = true
 suzuri_notes.workspace = true
 task.workspace = true
 telemetry.workspace = true

@@ -661,3 +661,17 @@ async fn test_a_double_click_on_selected_text_selects_the_word(cx: &mut TestAppC
     click_again(at, 2, &mut cx);
     cx.assert_editor_state("top\n\nsome **work** here and *«thereˇ»*\n");
 }
+
+#[gpui::test]
+async fn test_a_click_and_an_edit_after_an_escaped_bar(cx: &mut TestAppContext) {
+    let table = "| a | b |\n| - | - |\n| one | ==$P(A\\|B)+x$== |\n";
+    let mut cx = open(&format!("ˇtop\n\n{table}"), cx).await;
+    click("P(A|B)+x", MathStyle::Inline, 6, Right, &mut cx);
+    cx.cx.simulate_input("2");
+    cx.executor().run_until_parked();
+    cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
+    assert_eq!(
+        cx.buffer_text(),
+        format!("top\n\n{}", table.replace("+x", "+2x"))
+    );
+}

@@ -27,7 +27,7 @@ const WHEN: &str = "%Y-%m-%d %H.%M.%S%.3f";
 const KEPT_FOR: TimeDelta = TimeDelta::days(90);
 /// In bytes, all notes together.
 const KEPT_AT_MOST: u64 = 200 * 1024 * 1024;
-/// After so long without its page, it is not known any more what a note had.
+/// How long to keep marks about a note that has not been opened.
 const SEEN_FOR: TimeDelta = TimeDelta::days(365);
 /// Has the folders in which a file can be left behind, a line each.
 const FOLDERS: &str = ".folders";
@@ -111,7 +111,30 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// Hold this as long as a comparison is open. Other windows can read it too.
+    pub async fn while_reading(&self, fs: &dyn Fs) -> Result<Option<fs::FileLock>> {
+        // Cleanup ignores hidden backups. Opening one on a full disk must create no files.
+        if self.is_backup() {
+            return Ok(None);
+        }
+        fs.lock_file(
+            &self.path.with_file_name(".reading"),
+            fs::FileLockKind::Shared,
+        )
+        .await
+        .map(Some)
+    }
+
+    fn is_backup(&self) -> bool {
+        self.path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(WRITTEN_OVER))
+    }
+
     pub fn why(&self) -> Option<Why> {
+        if self.is_backup() {
+            return Some(Why::LeftBehind);
+        }
         Why::of(&self.path)
     }
 
@@ -175,6 +198,11 @@ impl LastSaved {
     pub(crate) fn is(&self, page: u64, text: &str) -> bool {
         self.page == page && self.text == hash(text.as_bytes())
     }
+}
+
+/// Tells one text from another, whatever the time of its file says.
+pub fn base_digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
 pub(crate) fn hash(bytes: &[u8]) -> String {
@@ -283,13 +311,19 @@ impl Store {
         why: Why,
         is_told: bool,
     ) -> Result<Kept> {
+        let folder = self.make_folder(fs, note).await?;
+        let _reading = fs
+            .lock_file(&folder.join(".reading"), fs::FileLockKind::Shared)
+            .await?;
         let versions = self.versions(fs, note).await?;
         for kept in versions.iter().take(LOOKED_THROUGH) {
             let there = fs.load_bytes(&kept.path).await?;
             let has_it = there == text
                 || missing.is_some_and(|missing| {
-                    let there = String::from_utf8_lossy(&there);
-                    missing.iter().all(|paragraph| there.contains(paragraph))
+                    std::str::from_utf8(&there).is_ok_and(|there| {
+                        let blocks = join::blocks(there);
+                        missing.iter().all(|paragraph| blocks.contains(paragraph))
+                    })
                 });
             if has_it {
                 if is_told {
@@ -298,7 +332,6 @@ impl Store {
                 return Ok(kept.clone());
             }
         }
-        let folder = self.make_folder(fs, note).await?;
         let name = note.file_stem().unwrap_or_default().to_string_lossy();
         // In front, where a tab shows it. With a dot there the file would be hidden.
         let name = name.trim_start_matches('.').chars().take(60);
@@ -406,6 +439,19 @@ impl Store {
     ) -> Result<Option<Kept>> {
         let missing = join::gives_way(old, new);
         if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
+            return Ok(None);
+        }
+        // A page can follow an agent word by word. Only skip copies after the first
+        // change to what was typed here. An unsaved page can differ from the last file.
+        if why == Why::GaveWay
+            && join::only_extended(old, new, &missing)
+            && let Ok(file) = where_it_leads(fs, note).await
+            && self.last_saved(&file).await.lock().await.text != hash(old.as_bytes())
+            && self
+                .seen(fs, note, "file")
+                .await?
+                .is_none_or(|seen| seen == old)
+        {
             return Ok(None);
         }
         let texts = [old, new];
@@ -567,6 +613,15 @@ impl Store {
     /// not count at all until it is answered.
     pub(crate) async fn tidy(&self, fs: &dyn Fs, now: DateTime<Local>) -> Result<()> {
         let _change = self.changes.lock().await;
+        if !fs.is_dir(&self.folder).await {
+            return Ok(());
+        }
+        let Some(_tidying) = fs
+            .try_lock_file(&self.folder.join(".tidying"), fs::FileLockKind::Exclusive)
+            .await?
+        else {
+            return Ok(());
+        };
         let mut all = Vec::new();
         let mut size = 0;
         let asked_about = self.asked_about(fs).await?;
@@ -594,6 +649,30 @@ impl Store {
             if !is_old && size <= KEPT_AT_MOST {
                 break;
             }
+            // Another program can have opened a comparison or asked about it since the scan.
+            let Some(_unused) = fs
+                .try_lock_file(
+                    &kept.path.with_file_name(".reading"),
+                    fs::FileLockKind::Exclusive,
+                )
+                .await?
+            else {
+                continue;
+            };
+            if fs.is_file(&Self::untold_mark(&kept)).await
+                || self
+                    .questions(fs, &kept.note)
+                    .await?
+                    .open
+                    .iter()
+                    .any(|question| {
+                        kept.path
+                            .file_name()
+                            .is_some_and(|name| name == question.kept.as_str())
+                    })
+            {
+                continue;
+            }
             remove(fs, &kept.path).await?;
             size -= length;
         }
@@ -601,7 +680,13 @@ impl Store {
         let seen = self.folder_of_seen();
         for name in names_in(fs, &seen).await? {
             let path = seen.join(name);
-            if is_of_questions(&path) {
+            // The last file and an unanswered change can each be the only copy.
+            if is_of_questions(&path)
+                || matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("file" | "asked")
+                )
+            {
                 continue;
             }
             let written = fs.metadata(&path).await?.map(|file| file.mtime);
@@ -635,14 +720,33 @@ impl Store {
     }
 
     /// Puts what a file has aside while the file is being written over, which can be interrupted.
-    pub(crate) async fn put_aside(&self, fs: &dyn Fs, note: &Path, text: &[u8]) -> Result<PathBuf> {
-        let _change = self.changes.lock().await;
+    /// Hold the lock until the write ends. Remove the copy only when the file is safe.
+    pub async fn put_aside(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        text: &[u8],
+    ) -> Result<(PathBuf, fs::FileLock)> {
         let folder = self.make_folder(fs, note).await?;
+        // A second program can start before the first byte changes. Hold this until
+        // the file is safe again. The system releases it if the program stops.
+        let writing = fs
+            .lock_file(&self.writing(note), fs::FileLockKind::Exclusive)
+            .await?;
         let path = folder.join(format!("{WRITTEN_OVER}{}", hash(text)));
         if !fs.is_file(&path).await {
             write_new(fs, &path, text).await?;
+        } else {
+            anyhow::ensure!(
+                fs.load_bytes(&path).await? == text,
+                "The backup has changed."
+            );
         }
-        Ok(path)
+        Ok((path, writing))
+    }
+
+    pub(crate) fn writing(&self, note: &Path) -> PathBuf {
+        self.folder_of(note).join(".writing")
     }
 
     /// The notes that were being written over when the program ended, and what was in their files.

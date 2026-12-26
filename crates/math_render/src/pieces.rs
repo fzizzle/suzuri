@@ -165,7 +165,12 @@ pub fn cut(
         let (_, coloured) = lay_out(&nodes, style, theme);
         let drift = DRIFT_EM * (parts.len() + 1) as f64;
         is_same_drawing(&plain, &coloured, drift).then_some(coloured)
-    })?;
+    });
+    let by_place = if coloured.is_none() {
+        marks_in_quantity(source, style, &plain, &parts)?
+    } else {
+        Vec::new()
+    };
     // The numbers are not pieces of the formula. The engine draws them last.
     if let MathStyle::Display = style
         && let Some((width, _)) = equation_numbers::split(&nodes, &root)
@@ -193,7 +198,7 @@ pub fn cut(
         height: plain.height,
         depth: plain.depth,
     };
-    for (item, marked) in plain.items.iter().zip(&coloured.items) {
+    for (index, item) in plain.items.iter().enumerate() {
         one.items.clear();
         one.items.push(item.clone());
         let document = svg_of(&one, theme, GLYPH_WEIGHT_EM);
@@ -202,10 +207,14 @@ pub fn cut(
         let Some(area) = ink(element, size, units_per_em) else {
             continue;
         };
-        let color = color_number(marked);
-        let mark = color
-            .checked_sub(MARK_COLOR)
-            .filter(|mark| *mark < marks.len() && color != color_number(item));
+        let mark = if let Some(coloured) = &coloured {
+            let color = color_number(&coloured.items[index]);
+            color
+                .checked_sub(MARK_COLOR)
+                .filter(|mark| *mark < marks.len() && color != color_number(item))
+        } else {
+            by_place[index]
+        };
         signs.push(Sign {
             element: element.to_string(),
             area,
@@ -221,6 +230,49 @@ pub fn cut(
         signs,
         units_per_em,
     })
+}
+
+/// Inserting colour into a number or a unit can stop the command from
+/// recognising it. Use the same places as a click if every sign is known.
+fn marks_in_quantity(
+    source: &str,
+    style: MathStyle,
+    plain: &DisplayList,
+    parts: &[(Range<usize>, usize)],
+) -> Option<Vec<Option<usize>>> {
+    use crate::cover_rows::{Token, Tokens};
+    let has_quantity = Tokens::new(source).any(|(_, token)| {
+        matches!(
+            token,
+            Token::Command(
+                "num" | "numrange" | "SI" | "SIrange" | "si" | "unit" | "qty" | "qtyrange"
+            )
+        )
+    });
+    if !has_quantity {
+        return None;
+    }
+    // A name cannot take half a command, even when all its letters have places.
+    for (part, _) in parts {
+        literal_text::parse(&source[part.clone()]).ok()?;
+    }
+    let drawn = crate::sign_places::draw_signs(source, style)?;
+    if !drawn.is_all_known || !is_same_drawing(plain, &drawn.list, 0.) {
+        return None;
+    }
+    let mut marks = vec![None; plain.items.len()];
+    for sign in drawn.signs {
+        let mark = parts
+            .iter()
+            .rev()
+            .find(|(part, _)| part.start <= sign.source.start && sign.source.end <= part.end);
+        if let Some((_, mark)) = mark {
+            for item in sign.items {
+                marks[item] = Some(*mark);
+            }
+        }
+    }
+    Some(marks)
 }
 
 /// The marks in the order in which they open, the outer before the inner.
@@ -926,6 +978,11 @@ pub(crate) mod tests {
             r"⟨M_{max}⟩ = \frac{⟨⟨q⟩ L^2⟩}{8}",
             &[("M_{max}", 4), ("q L^2", 2), ("q", 1)],
         );
+        count(
+            r"\SI{⟨3⟩e5}{\square ⟨m⟩} = ⟨y⟩",
+            &[("3", 1), ("m", 1), ("y", 1)],
+        );
+        count(r"\numrange{⟨3⟩e2}{5e7}", &[("3", 1)]);
         // The bar of a fraction and a root sign are in the mark around them.
         count(r"⟨\frac{1}{2}⟩", &[(r"\frac{1}{2}", 3)]);
         count(r"x + ⟨\sqrt{y}⟩", &[(r"\sqrt{y}", 3)]);
@@ -967,6 +1024,8 @@ pub(crate) mod tests {
             ("a+b", &[1..1]),
             ("é+b", &[1..2]),
             // Half a fraction is no piece.
+            (r"\frac{a}{b} + \num{3e5}", &[0..8]),
+            (r"\num{3e5}", &[0..6]),
             (r"\frac{a}{b}", &[0..8]),
             (r"\frac{a}{", &[]),
         ];

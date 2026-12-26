@@ -9,7 +9,10 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use theme::ActiveTheme as _;
 use ui::prelude::*;
 
-use crate::{at_editor_font_size, cell_math_ranges, line_break, open_rendered_link};
+use crate::{
+    at_editor_font_size, callout_title::as_paragraph, cell_math_ranges, line_break,
+    open_rendered_link,
+};
 use editor::Editor;
 
 const OPEN_MARK: &str = "<mark>";
@@ -217,6 +220,17 @@ fn push_text<'a>(
         from = range.start + mark.end;
     }
     push_run(segments, text, from..range.end, spans);
+}
+
+/// The text of a cell as one line of words, except a tag of HTML that stands alone, such as a
+/// `<br>` or a picture, which is drawn as what it is.
+pub(crate) fn as_cell_text(text: &str) -> Cow<'_, str> {
+    match Parser::new(text).next() {
+        None | Some(Event::Start(Tag::HtmlBlock)) if !text.trim_start().starts_with('[') => {
+            Cow::Borrowed(text)
+        }
+        _ => as_paragraph(text),
+    }
 }
 
 /// Whether nothing but brackets and signs is in `text`, which stay with the formula they touch.

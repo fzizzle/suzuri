@@ -266,6 +266,21 @@ pub fn evening_line_bounds(
     })
 }
 
+/// The editor that draws what is at `at`, and that place in it. What is written in a callout has an
+/// editor of its own, and only there the lines below a place can be moved.
+pub fn drawn_in(editor: &Entity<Editor>, at: Anchor, cx: &App) -> (Entity<Editor>, Anchor) {
+    let inside = Page::new(editor, cx).and_then(|page| {
+        let offset = at.to_offset(&page.snapshot).0;
+        let place = page.thing(offset..offset, ThingKind::Text);
+        let (body, inside) = page.in_body(&place)?;
+        Some((body.page.drawn_by?.upgrade()?, inside.range.start))
+    });
+    match inside {
+        Some((body, at)) => drawn_in(&body, at, cx),
+        None => (editor.clone(), at),
+    }
+}
+
 /// A step of a derivation set like a book, as it was drawn last.
 #[derive(Clone, Copy, Debug)]
 pub struct BookStep {

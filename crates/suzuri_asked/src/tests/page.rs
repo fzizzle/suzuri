@@ -267,6 +267,35 @@ impl<'a> Desk<'a> {
             .update(self.cx, |note, cx| note.scroll_position(cx).y)
     }
 
+    /// Where a piece of the text stands on the page.
+    fn words(&mut self, words: &str) -> Bounds<Pixels> {
+        let at = self.text().find(words).expect("in the note");
+        let note = self.note.clone();
+        self.cx.update(|_, cx| {
+            let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+            let at = snapshot.anchor_before(multi_buffer::MultiBufferOffset(at));
+            let thing = markdown_live_preview::thing_containing(&note, at..at, cx);
+            let thing = thing.expect("something on the page");
+            markdown_live_preview::bounds_of(&note, &thing, cx).expect("in sight")
+        })
+    }
+
+    fn is_read(&mut self) -> bool {
+        self.note.read_with(self.cx, |note, _| {
+            markdown_live_preview::reading::is_reading(note)
+        })
+    }
+
+    /// The note in the column that has the keys.
+    fn focused_note(&mut self) -> Entity<Editor> {
+        self.cx.update(|window, cx| {
+            let root = window.root::<MultiWorkspace>().flatten().expect("a window");
+            let workspace = root.read(cx).workspace().clone();
+            let item = workspace.read(cx).active_item(cx).expect("a note");
+            item.downcast::<Editor>().expect("an editor")
+        })
+    }
+
     fn has_keys(&mut self) -> bool {
         let note = self.note.clone();
         self.cx
@@ -1154,6 +1183,220 @@ async fn the_whole_derivative_is_lit_with_its_letters(cx: &mut TestAppContext) {
         "{whole:?}"
     );
     assert_eq!(letter.iter().filter(|is_lit| **is_lit).count(), 1);
+}
+
+#[gpui::test]
+async fn undo_in_a_question_leaves_the_previous_answer_in_the_note(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter enter");
+    let kept = desk.file().await;
+    assert!(kept.contains("[^sz-ask-1]"));
+
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    desk.keys("?");
+    let asked = desk.asked();
+    let typed = |desk: &Desk| {
+        asked.read_with(desk.cx, |asked, _| {
+            asked.question.as_ref().expect("still open").typed.clone()
+        })
+    };
+    desk.write("n");
+    assert!(desk.is_shown("asked-question"));
+    desk.keys(undo);
+    assert_eq!(desk.file().await, kept);
+    assert_eq!(typed(&desk), "");
+    desk.keys(undo);
+    desk.keys(redo);
+    assert_eq!(typed(&desk), "n");
+    desk.keys("space backspace");
+    desk.keys(undo);
+    assert_eq!(typed(&desk), "n ");
+    desk.write("x");
+    desk.keys(redo);
+    assert_eq!(typed(&desk), "n x");
+    assert_eq!(desk.text(), kept);
+    desk.keys("escape");
+    desk.keys(undo);
+    assert_eq!(desk.file().await, NOTE);
+    desk.keys("?");
+    desk.keys(redo);
+    assert_eq!(desk.file().await, NOTE);
+    desk.keys("escape");
+    desk.keys(redo);
+    assert_eq!(desk.file().await, kept);
+}
+
+#[gpui::test]
+async fn a_question_does_not_quote_what_the_sheet_covers(cx: &mut TestAppContext) {
+    let note = indoc! {r"
+        # Pebble
+
+        What does $J$ mean here?
+
+        $$
+        J = m r^2
+        $$
+
+        The answer is below.
+
+        Here $J$ is the inertia of the silver wheel.
+    "};
+    let mut desk = Desk::open_with(cx, note, "{}").await;
+    let agent = agent::StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.click(formula.center());
+    desk.keys("f7");
+    let editor = desk.note.clone();
+    let covered = editor.update(desk.cx, |editor, cx| covered_from(editor, cx));
+    assert!(covered.is_some_and(|from| from.row <= 10));
+    desk.keys("? enter");
+    assert_eq!(desk.stage(), Some(Stage::UnderSheet));
+    desk.wait(Duration::from_secs(2));
+    assert_eq!(agent.count(), 0);
+    desk.keys("escape f7");
+    desk.click(formula.center());
+    desk.keys("? enter");
+    assert_eq!(
+        desk.answer(),
+        answered("J", "is the inertia of the silver wheel")
+    );
+    desk.keys("f7");
+    assert_eq!(desk.stage(), Some(Stage::UnderSheet));
+    desk.keys("f7");
+    assert_eq!(desk.stage(), Some(Stage::Asking));
+    desk.keys("enter");
+    assert_eq!(
+        desk.answer(),
+        answered("J", "is the inertia of the silver wheel")
+    );
+    assert_eq!(agent.count(), 0);
+}
+
+/// It was read already, and its row is still there. That it is written at the end of the note, like
+/// every footnote, is nothing the sheet hides.
+#[gpui::test]
+async fn a_kept_answer_stays_beside_its_row_when_the_sheet_is_laid(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    desk.click(formula.center());
+    desk.keys("? enter enter");
+    let asked = desk.asked();
+    let kept = |desk: &Desk| asked.read_with(desk.cx, |asked, _| asked.kept.len());
+    assert_eq!(kept(&desk), 1);
+    desk.click(formula.center());
+    desk.keys("f7");
+    let editor = desk.note.clone();
+    let covered = |desk: &mut Desk| {
+        editor
+            .update(desk.cx, |editor, cx| covered_from(editor, cx))
+            .is_some()
+    };
+    assert!(covered(&mut desk));
+    assert_eq!(kept(&desk), 1);
+    assert!(desk.is_shown("asked-kept"));
+    desk.keys("f7");
+    assert!(!covered(&mut desk));
+    assert_eq!(kept(&desk), 1);
+
+    // One that belongs to a covered row does wait under the sheet.
+    let heading = desk.words("Question");
+    desk.click(heading.center());
+    desk.keys("f7");
+    assert!(covered(&mut desk));
+    assert_eq!(kept(&desk), 0);
+    desk.keys("f7");
+    assert_eq!(kept(&desk), 1);
+}
+
+/// Only what is being typed would be lost.
+#[gpui::test]
+async fn an_answer_that_is_read_holds_no_key_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let formula = desk.formula();
+    let read = if cfg!(target_os = "macos") {
+        "cmd-e"
+    } else {
+        "ctrl-e"
+    };
+    let note = desk.note.clone();
+    let is_reading = |desk: &Desk| {
+        note.read_with(desk.cx, |note, _| {
+            markdown_live_preview::reading::is_reading(note)
+        })
+    };
+    for keys in ["?", "? enter", "? J enter"] {
+        desk.click(formula.center());
+        desk.keys(keys);
+        assert!(desk.is_asking() && is_reading(&desk), "{keys}");
+        desk.keys(read);
+        assert!(!is_reading(&desk), "{keys}");
+        desk.keys(read);
+        assert!(is_reading(&desk), "{keys}");
+    }
+    desk.click(formula.center());
+    desk.keys("? J");
+    desk.keys(read);
+    assert!(desk.is_asking() && is_reading(&desk));
+}
+
+/// The same note beside itself: what was kept in one column is taken back there and brought again,
+/// right after a question was closed, whatever was typed in that.
+#[gpui::test]
+async fn undo_of_the_page_works_after_a_question_in_both_columns(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let (undo, redo) = if cfg!(target_os = "macos") {
+        ("cmd-z", "cmd-shift-z")
+    } else {
+        ("ctrl-z", "ctrl-shift-z")
+    };
+    let left = desk.note.clone();
+    let left_pane = desk.cx.update(|window, cx| window.focused(cx));
+    desk.cx.dispatch_action(workspace::SplitRight::default());
+    desk.wait(Duration::from_secs(1));
+    let right = desk.focused_note();
+    assert_ne!(left, right);
+    desk.note = right.clone();
+    if !desk.is_read() {
+        desk.cx.dispatch_action(ToggleReadingMode);
+        desk.draw();
+    }
+    for note in [&right, &left] {
+        desk.note = note.clone();
+        if *note == left {
+            let left_pane = left_pane.clone().expect("the first column has the keys");
+            desk.cx.update(|window, cx| window.focus(&left_pane, cx));
+            desk.draw();
+        }
+        assert!(desk.is_read() && desk.has_keys());
+        let formula = desk.formula();
+        desk.point_at(formula.center());
+        desk.keys("? enter enter");
+        let kept = desk.file().await;
+        assert!(kept.contains("[^sz-ask-1]"));
+        for close in ["escape", "enter escape"] {
+            desk.keys("?");
+            desk.write("Pb");
+            desk.keys(undo);
+            desk.keys(close);
+            assert!(!desk.is_asking() && desk.has_keys());
+            assert_eq!(desk.file().await, kept);
+            desk.keys(undo);
+            assert_eq!(desk.file().await, NOTE, "{close}");
+            desk.keys("?");
+            desk.write("b");
+            desk.keys(close);
+            desk.keys(redo);
+            assert_eq!(desk.file().await, kept, "{close}");
+        }
+        desk.keys(undo);
+        assert_eq!(desk.file().await, NOTE);
+    }
 }
 
 #[gpui::test]

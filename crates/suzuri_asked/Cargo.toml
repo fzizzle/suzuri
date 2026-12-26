@@ -29,6 +29,7 @@ project.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 suzuri_claude.workspace = true
+suzuri_kept.workspace = true
 suzuri_study.workspace = true
 text.workspace = true
 theme.workspace = true

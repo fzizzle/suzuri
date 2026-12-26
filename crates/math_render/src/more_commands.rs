@@ -9,7 +9,7 @@
 //! that this one does not depend on, so each is a copy of the token that comes next. It is placed
 //! at the very start of the source, which no sign is taken to be written at (see `sign_places`).
 
-use ratex_parser::macro_expander::MacroDefinition;
+use ratex_parser::macro_expander::{ConsumedArg, MacroDefinition};
 
 /// The parser's words for an environment that it does not have.
 const UNKNOWN_ENVIRONMENT: &str = "No such environment: ";
@@ -29,10 +29,18 @@ pub(crate) fn definition(name: &str) -> Option<MacroDefinition> {
         "num" => Some(quantity::<true, false>()),
         "si" | "unit" => Some(quantity::<false, true>()),
         "SI" => Some(quantity::<true, true>()),
+        "numrange" => Some(range::<false>()),
+        "SIrange" | "qtyrange" => Some(range::<true>()),
         "qty" => Some(amount()),
         "dv" => Some(derivative::<false>()),
         "pdv" => Some(derivative::<true>()),
         "dd" => Some(differential()),
+        "abs" => Some(starred::<STARRED_ABS>()),
+        "norm" => Some(starred::<STARRED_NORM>()),
+        "eval" => Some(starred::<STARRED_EVAL>()),
+        "vb" => Some(starred::<STARRED_VB>()),
+        "va" => Some(starred::<STARRED_VA>()),
+        "vu" => Some(starred::<STARRED_VU>()),
         "bbox" => Some(MacroDefinition::Function(|expander| {
             if expander.future().text == "[" {
                 expander.pop_token();
@@ -93,12 +101,6 @@ fn text(word: &str) -> Option<&'static str> {
         "cubed" => "^{3}",
         "ang" => r"{#1^{\circ}}",
         // Sizes and vectors.
-        "abs" => r"\left\lvert #1\right\rvert",
-        "norm" => r"\left\lVert #1\right\rVert",
-        "eval" => r"\left. #1\right\rvert",
-        "vb" => r"\mathbf{#1}",
-        "va" => r"\vec{\mathbf{#1}}",
-        "vu" => r"\hat{\mathbf{#1}}",
         "grad" => r"\nabla",
         "curl" => r"\nabla\times",
         "laplacian" => r"\nabla^{2}",
@@ -121,6 +123,297 @@ fn text(word: &str) -> Option<&'static str> {
     })
 }
 
+/// A piece of a rewritten `siunitx` argument: either a token taken from the
+/// original argument (keeping its source place) or a synthesized token.
+enum Piece {
+    Original(usize),
+    Word(&'static str),
+    /// The word is drawn in place of these tokens, from first through last.
+    Replacement(&'static str, usize, usize),
+}
+
+/// Reads a `siunitx` number such as `1.5e-3`, `-1.5E+3`, `12 345` or `10 +- 0.5`.
+/// Returns `None` if anything else is in it, so the caller leaves it as written.
+fn read_number(texts: &[&str]) -> Option<Vec<Piece>> {
+    let mut index = 0;
+    let mut pieces = Vec::new();
+    read_number_part(texts, &mut index, &mut pieces)?;
+    skip_spaces(texts, &mut index);
+    if index == texts.len() {
+        return Some(pieces);
+    }
+    if texts.get(index) == Some(&"+") && texts.get(index + 1) == Some(&"-") {
+        pieces.push(Piece::Replacement(r"\pm", index, index + 1));
+        index += 2;
+    } else if texts.get(index) == Some(&r"\pm") {
+        pieces.push(Piece::Original(index));
+        index += 1;
+    } else {
+        return None;
+    }
+    read_number_part(texts, &mut index, &mut pieces)?;
+    skip_spaces(texts, &mut index);
+    (index == texts.len()).then_some(pieces)
+}
+
+fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) -> Option<()> {
+    skip_spaces(texts, index);
+    if texts.get(*index) == Some(&"+") && texts.get(*index + 1) == Some(&"-") {
+        pieces.push(Piece::Replacement(r"\pm", *index, *index + 1));
+        *index += 2;
+    } else if matches!(texts.get(*index), Some(&"+" | &"-")) {
+        pieces.push(Piece::Original(*index));
+        *index += 1;
+    }
+
+    let mut has_digits = false;
+    let mut has_decimal = false;
+    while let Some(&text) = texts.get(*index) {
+        if is_digits(text) {
+            pieces.push(Piece::Original(*index));
+            has_digits = true;
+            *index += 1;
+        } else if matches!(text, "." | ",") {
+            if has_decimal {
+                return None;
+            }
+            // A decimal comma has no space after it.
+            if text == "," {
+                pieces.extend([Piece::Word("{"), Piece::Original(*index), Piece::Word("}")]);
+            } else {
+                pieces.push(Piece::Original(*index));
+            }
+            has_decimal = true;
+            *index += 1;
+        } else if text == " " {
+            if *index > 0
+                && is_digits(texts[*index - 1])
+                && texts.get(*index + 1).is_some_and(|text| is_digits(text))
+            {
+                pieces.push(Piece::Word(r"\,"));
+            }
+            *index += 1;
+        } else {
+            break;
+        }
+    }
+    if has_decimal && !has_digits {
+        return None;
+    }
+
+    // Digits in parentheses give the uncertainty in the last places.
+    if has_digits && texts.get(*index) == Some(&"(") {
+        let start = *index;
+        *index += 1;
+        while texts.get(*index).is_some_and(|text| is_digits(text)) {
+            *index += 1;
+        }
+        if *index == start + 1 || texts.get(*index) != Some(&")") {
+            return None;
+        }
+        pieces.extend((start..=*index).map(Piece::Original));
+        *index += 1;
+        skip_spaces(texts, index);
+    }
+
+    if matches!(texts.get(*index), Some(&"e" | &"E")) {
+        let power = *index;
+        *index += 1;
+        let exponent_sign = match texts.get(*index) {
+            Some(&"+") => {
+                *index += 1;
+                None
+            }
+            Some(&"-") => {
+                let sign = *index;
+                *index += 1;
+                Some(sign)
+            }
+            _ => None,
+        };
+        let exponent_start = *index;
+        while texts.get(*index).is_some_and(|text| is_digits(text)) {
+            *index += 1;
+        }
+        if *index == exponent_start {
+            return None;
+        }
+        if has_digits {
+            pieces.push(Piece::Replacement(r"\times", power, power));
+        }
+        pieces.extend([
+            Piece::Replacement("1", power, power),
+            Piece::Replacement("0", power, power),
+            Piece::Word("^"),
+            Piece::Word("{"),
+        ]);
+        if let Some(sign) = exponent_sign {
+            pieces.push(Piece::Original(sign));
+        }
+        for digit in exponent_start..*index {
+            pieces.push(Piece::Original(digit));
+        }
+        pieces.push(Piece::Word("}"));
+    } else if !has_digits {
+        return None;
+    }
+
+    Some(())
+}
+
+/// Rewrites prefix `\square` and `\cubic` inside a unit argument to `^{2}` and
+/// `^{3}` after the next unit, keeping any SI prefix macro with its unit.
+fn read_unit(texts: &[&str]) -> Vec<Piece> {
+    let mut pieces = Vec::with_capacity(texts.len());
+    let mut index = 0;
+    while index < texts.len() {
+        let power = match texts[index] {
+            r"\square" => "2",
+            r"\cubic" => "3",
+            _ => {
+                pieces.push(Piece::Original(index));
+                index += 1;
+                continue;
+            }
+        };
+        let mut next = index + 1;
+        skip_spaces(texts, &mut next);
+        let prefix = texts
+            .get(next)
+            .is_some_and(|text| is_unit_prefix(text))
+            .then(|| {
+                let at = next;
+                next += 1;
+                skip_spaces(texts, &mut next);
+                at
+            });
+        let Some(unit_end) = unit_atom_end(texts, next) else {
+            pieces.push(Piece::Original(index));
+            index += 1;
+            continue;
+        };
+        if let Some(prefix) = prefix {
+            pieces.push(Piece::Original(prefix));
+        }
+        for token in next..unit_end {
+            pieces.push(Piece::Original(token));
+        }
+        pieces.extend([
+            Piece::Word("^"),
+            Piece::Word("{"),
+            Piece::Replacement(power, index, index),
+            Piece::Word("}"),
+        ]);
+        index = unit_end;
+    }
+    pieces
+}
+
+fn is_unit_prefix(text: &str) -> bool {
+    matches!(
+        text,
+        r"\milli" | r"\centi" | r"\kilo" | r"\mega" | r"\giga" | r"\micro"
+    )
+}
+
+/// End index (exclusive) of one unit after `\square` or `\cubic`.
+fn unit_atom_end(texts: &[&str], start: usize) -> Option<usize> {
+    let &first = texts.get(start)?;
+    // A font command belongs with the group it sets.
+    let mut group = start;
+    if matches!(
+        first,
+        r"\mathrm" | r"\text" | r"\textrm" | r"\mathbf" | r"\mathsf" | r"\mathit"
+    ) {
+        group += 1;
+        skip_spaces(texts, &mut group);
+        if texts.get(group) != Some(&"{") {
+            return None;
+        }
+    }
+    if texts[group] == "{" {
+        let mut depth = 0usize;
+        for (offset, &text) in texts[group..].iter().enumerate() {
+            if text == "{" {
+                depth += 1;
+            } else if text == "}" {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(group + offset + 1);
+                }
+            }
+        }
+        return None;
+    }
+    if first.starts_with('\\') {
+        if matches!(
+            first,
+            r"\per" | r"\square" | r"\cubic" | r"\squared" | r"\cubed"
+        ) {
+            return None;
+        }
+        return Some(start + 1);
+    }
+    if !first.is_empty() && first.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        let mut end = start + 1;
+        while texts.get(end).is_some_and(|text| {
+            !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_alphabetic())
+        }) {
+            end += 1;
+        }
+        return Some(end);
+    }
+    None
+}
+
+fn skip_spaces(texts: &[&str], index: &mut usize) {
+    while texts.get(*index) == Some(&" ") {
+        *index += 1;
+    }
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Put an argument in reading order. Give a replacement the place of the
+/// original sign so a click on the new ink leads back to it.
+fn rewritten(mut argument: ConsumedArg, unit: bool) -> ConsumedArg {
+    let tokens = &mut argument.tokens;
+    tokens.reverse();
+    let texts = tokens
+        .iter()
+        .map(|token| token.text.as_str())
+        .collect::<Vec<_>>();
+    let pieces = if unit {
+        Some(read_unit(&texts))
+    } else {
+        read_number(&texts)
+    };
+    if let Some(pieces) = pieces {
+        *tokens = pieces
+            .into_iter()
+            .map(|piece| match piece {
+                Piece::Original(index) => tokens[index].clone(),
+                Piece::Word(text) => {
+                    let mut word = argument.start.clone();
+                    word.text = text.to_string();
+                    word.loc.start = 0;
+                    word.loc.end = 0;
+                    word
+                }
+                Piece::Replacement(text, first, last) => {
+                    let mut word = tokens[first].clone();
+                    word.text = text.to_string();
+                    word.loc.end = tokens[last].loc.end;
+                    word
+                }
+            })
+            .collect();
+    }
+    argument
+}
+
 /// `\num{…}`, `\si{…}` and `\SI{…}{…}`: a number, a unit in upright letters, or both with a thin
 /// space between them. Options in brackets are left out.
 fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
@@ -130,12 +423,12 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
             expander.consume_arg(Some(&["]"]))?;
         }
         let number = if NUMBER {
-            Some(expander.consume_arg(None)?.tokens)
+            Some(expander.consume_arg(None)?)
         } else {
             None
         };
         let unit = if UNIT {
-            Some(expander.consume_arg(None)?.tokens)
+            Some(expander.consume_arg(None)?)
         } else {
             None
         };
@@ -151,7 +444,7 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
         let mut written = Vec::new();
         if let Some(number) = number {
             written.push(word("{"));
-            written.extend(number.into_iter().rev());
+            written.extend(rewritten(number, false).tokens);
             written.push(word("}"));
         }
         if let Some(unit) = unit {
@@ -159,7 +452,69 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
                 written.push(word(r"\,"));
             }
             written.extend([word(r"\mathrm"), word("{")]);
-            written.extend(unit.into_iter().rev());
+            written.extend(rewritten(unit, true).tokens);
+            written.push(word("}"));
+        }
+        written.reverse();
+        Ok(written)
+    })
+}
+
+/// `\numrange{1}{5}`, `\SIrange{10}{20}{\celsius}` and `\qtyrange{10}{20}{\celsius}`:
+/// two numbers joined by "to", with an optional upright unit at the end.
+fn range<const UNIT: bool>() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        if expander.future().text == "[" {
+            expander.pop_token();
+            expander.consume_arg(Some(&["]"]))?;
+        }
+        let first = expander.consume_arg(None)?;
+        let second = expander.consume_arg(None)?;
+        let unit = if UNIT {
+            Some(expander.consume_arg(None)?)
+        } else {
+            None
+        };
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        let mut written = Vec::new();
+        // A click on "to" goes between the two numbers.
+        let mut between = token.clone();
+        between.loc.start = if first.end.text == "}" {
+            first.end.loc.start
+        } else {
+            first.end.loc.end
+        };
+        between.loc.end = if second.start.text == "{" {
+            second.start.loc.end
+        } else {
+            second.start.loc.start
+        };
+        for (index, number) in [first, second].into_iter().enumerate() {
+            if index == 1 {
+                written.extend([
+                    word(r"\text"),
+                    word("{"),
+                    word(" "),
+                    between.range(&between, "t"),
+                    between.range(&between, "o"),
+                    word(" "),
+                    word("}"),
+                ]);
+            }
+            written.push(word("{"));
+            written.extend(rewritten(number, false).tokens);
+            written.push(word("}"));
+        }
+        if let Some(unit) = unit {
+            written.extend([word(r"\,"), word(r"\mathrm"), word("{")]);
+            written.extend(rewritten(unit, true).tokens);
             written.push(word("}"));
         }
         written.reverse();
@@ -171,12 +526,47 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
 /// `\qty(x)` leaves the brackets as they are written.
 fn amount() -> MacroDefinition {
     MacroDefinition::Function(|expander| {
-        if expander.future().text != "{" {
+        if expander.future().text == "[" {
+            // In physics notation the brackets themselves are on the page.
+            // Only take them as options in front of a quantity.
+            let mut bracket = vec![expander.pop_token()];
+            let mut depth = 0;
+            let mut has_key = false;
+            let is_option = loop {
+                match expander.future().text.as_str() {
+                    "EOF" => break false,
+                    "}" if depth == 0 => break false,
+                    "=" if depth == 0 => has_key = true,
+                    "]" if depth == 0 => {
+                        bracket.push(expander.pop_token());
+                        expander.consume_spaces();
+                        break has_key && expander.future().text == "{";
+                    }
+                    text if !has_key
+                        && !text.bytes().all(|byte| {
+                            byte.is_ascii_alphabetic() || matches!(byte, b'-' | b' ')
+                        }) =>
+                    {
+                        break false;
+                    }
+                    "{" => depth += 1,
+                    "}" => depth -= 1,
+                    _ => {}
+                }
+                bracket.push(expander.pop_token());
+            };
+            if !is_option {
+                bracket.reverse();
+                return Ok(bracket);
+            }
+        }
+        if !matches!(expander.future().text.as_str(), "{" | "}" | "EOF") {
             return Ok(Vec::new());
         }
-        let first = expander.consume_arg(None)?.tokens;
+        let first = expander.consume_arg(None)?;
+        expander.consume_spaces();
         let unit = if expander.future().text == "{" {
-            Some(expander.consume_arg(None)?.tokens)
+            Some(expander.consume_arg(None)?)
         } else {
             None
         };
@@ -192,17 +582,58 @@ fn amount() -> MacroDefinition {
         match unit {
             Some(unit) => {
                 written.push(word("{"));
-                written.extend(first.into_iter().rev());
+                written.extend(rewritten(first, false).tokens);
                 written.extend([word("}"), word(r"\,"), word(r"\mathrm"), word("{")]);
-                written.extend(unit.into_iter().rev());
+                written.extend(rewritten(unit, true).tokens);
                 written.push(word("}"));
             }
             None => {
                 written.extend([word(r"\left"), word(r"\{")]);
-                written.extend(first.into_iter().rev());
+                written.extend(first.tokens.into_iter().rev());
                 written.extend([word(r"\right"), word(r"\}")]);
             }
         }
+        written.reverse();
+        Ok(written)
+    })
+}
+
+const STARRED_ABS: u8 = 0;
+const STARRED_NORM: u8 = 1;
+const STARRED_EVAL: u8 = 2;
+const STARRED_VB: u8 = 3;
+const STARRED_VA: u8 = 4;
+const STARRED_VU: u8 = 5;
+
+/// A one-argument command that may carry a `*` before its argument (as `\vb*{a}` or `\norm*{x}`),
+/// while keeping a `*` written inside braces (as `\vb{*}`).
+fn starred<const KIND: u8>() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        if expander.future().text == "*" {
+            expander.pop_token();
+        }
+        let argument = expander.consume_arg(None)?.tokens;
+        let (before, after): (&[&str], &[&str]) = match KIND {
+            STARRED_ABS => (&[r"\left", r"\lvert"], &[r"\right", r"\rvert"]),
+            STARRED_NORM => (&[r"\left", r"\lVert"], &[r"\right", r"\rVert"]),
+            STARRED_EVAL => (&[r"\left", "."], &[r"\right", r"\rvert"]),
+            STARRED_VB => (&[r"\mathbf", "{"], &["}"]),
+            STARRED_VA => (&[r"\vec", "{", r"\mathbf", "{"], &["}", "}"]),
+            STARRED_VU => (&[r"\hat", "{", r"\mathbf", "{"], &["}", "}"]),
+            _ => (&[], &[]),
+        };
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        let mut written = Vec::with_capacity(before.len() + argument.len() + after.len());
+        written.extend(before.iter().map(|text| word(text)));
+        written.extend(argument.into_iter().rev());
+        written.extend(after.iter().map(|text| word(text)));
         written.reverse();
         Ok(written)
     })

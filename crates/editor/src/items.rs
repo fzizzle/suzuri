@@ -1426,6 +1426,7 @@ impl SerializableItem for Editor {
                         contents: None,
                         language: None,
                         mtime: None,
+                        base_digest: None,
                     }
                 }
             }
@@ -1500,6 +1501,7 @@ impl SerializableItem for Editor {
                 abs_path: Some(abs_path),
                 contents,
                 mtime,
+                base_digest,
                 ..
             } => {
                 // SUZURI: a file blamed for two consecutive crashes on launch is
@@ -1534,9 +1536,8 @@ impl SerializableItem for Editor {
                             .context("Failed to open path in project")?;
 
                         if let Some(contents) = contents {
-                            buffer.update(cx, |buffer, cx| {
-                                restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                            });
+                            restore_draft(&buffer, &abs_path, contents, mtime, base_digest, cx)
+                                .await?;
                         }
 
                         cx.update(|window, cx| {
@@ -1564,9 +1565,8 @@ impl SerializableItem for Editor {
                                 })?;
 
                             if let Some(contents) = contents {
-                                buffer.update(cx, |buffer, cx| {
-                                    restore_serialized_buffer_contents(buffer, contents, mtime, cx);
-                                });
+                                restore_draft(&buffer, &abs_path, contents, mtime, base_digest, cx)
+                                    .await?;
                             }
 
                             cx.update(|window, cx| {
@@ -1653,6 +1653,13 @@ impl SerializableItem for Editor {
         let is_given_up = crate::unsaved::is_given_up(cx.entity_id(), &buffer, cx);
         let is_dirty = buffer.read(cx).is_dirty() && !is_given_up;
         let mtime = buffer.read(cx).saved_mtime();
+        let has_base = serialize_dirty_buffers
+            && is_dirty
+            && mtime.is_some()
+            && abs_path.as_deref().is_some_and(suzuri_kept::is_note);
+        // Another restart must not turn a still disputed base into a known one.
+        let base =
+            (!buffer.read(cx).has_conflict()).then(|| buffer.read(cx).saved_version().clone());
         let content_language_detection_enabled =
             buffer.read(cx).content_language_detection_enabled();
 
@@ -1682,11 +1689,16 @@ impl SerializableItem for Editor {
                 (None, None)
             };
 
+            let base_digest = contents.as_deref().filter(|_| has_base).map(|contents| {
+                let base = base.map(|version| snapshot.rope_for_version(&version).to_string());
+                crate::unsaved::note_base(base.as_deref(), contents)
+            });
             let editor = SerializedEditor {
                 abs_path,
                 contents,
                 language,
                 mtime,
+                base_digest,
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
             let written = editor.contents.clone(); // SUZURI
@@ -2555,6 +2567,61 @@ fn has_newer_file(buffer: &Buffer) -> bool {
                 .mtime()
                 .is_some_and(|mtime| buffer.saved_mtime() != Some(mtime))
     })
+}
+
+/// The time of a file does not say enough, as a sync can preserve it. So a note is compared with
+/// the one that the draft was written for. If it is another one it is kept, and asked about.
+async fn restore_draft(
+    buffer: &Entity<Buffer>,
+    path: &std::path::Path,
+    contents: String,
+    mut mtime: Option<MTime>,
+    base_digest: Option<String>,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    let mut disputed = false;
+    if suzuri_kept::is_note(path) {
+        let (version, disk, disk_mtime, store) = buffer.read_with(cx, |buffer, cx| {
+            (
+                buffer.version(),
+                buffer.text(),
+                buffer.saved_mtime(),
+                suzuri_kept::KeptVersions::store(cx),
+            )
+        });
+        if disk == contents {
+            return Ok(());
+        }
+        let why = suzuri_kept::Why::WhileClosed;
+        let has_base = crate::unsaved::has_base(base_digest.as_deref(), &contents, &disk);
+        if disk_mtime.is_some() && has_base == Some(true) {
+            // It can have been written again as it was.
+            mtime = disk_mtime;
+        } else if disk_mtime.is_some() {
+            // A sync can preserve the time. Without a verified base keep the whole file
+            // and say so, even when the clock gives no reason to interrupt the draft.
+            disputed = has_base == Some(false) || mtime != disk_mtime;
+            let (store, fs) = store.context("The other version could not be kept.")?;
+            let kept = store
+                .keep(fs.as_ref(), path, disk.as_bytes(), None, why)
+                .await?;
+            cx.update(|_, cx| suzuri_kept::KeptVersions::tell(kept, cx))?;
+        }
+        // On error the caller keeps the draft separately, including when
+        // another tab was edited while the copy was being written.
+        anyhow::ensure!(
+            buffer.read_with(cx, |buffer, _| buffer.version() == version
+                && !buffer.is_dirty()),
+            "The open note changed while the draft was being restored."
+        );
+    }
+    buffer.update(cx, |buffer, cx| {
+        restore_serialized_buffer_contents(buffer, contents, mtime, cx);
+        if disputed {
+            buffer.set_conflict();
+        }
+    });
+    Ok(())
 }
 
 /// Restores serialized buffer contents by overwriting the buffer with saved text.
@@ -3549,6 +3616,7 @@ mod tests {
                 contents: Some("fn main() {}".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
+                base_digest: None,
             };
 
             editor_db
@@ -3586,6 +3654,7 @@ mod tests {
                 contents: None,
                 language: None,
                 mtime: None,
+                base_digest: None,
             };
 
             editor_db
@@ -3629,6 +3698,7 @@ mod tests {
                 contents: Some("hello".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: None,
+                base_digest: None,
             };
 
             editor_db
@@ -3672,6 +3742,7 @@ mod tests {
                 contents: Some("fn main() {}".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(old_mtime),
+                base_digest: None,
             };
 
             editor_db
@@ -3706,6 +3777,7 @@ mod tests {
                 contents: None,
                 language: None,
                 mtime: None,
+                base_digest: None,
             };
 
             editor_db
@@ -3760,6 +3832,7 @@ mod tests {
                 contents: Some("modified content".to_string()),
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
+                base_digest: None,
             };
 
             editor_db
@@ -3886,6 +3959,7 @@ mod tests {
             contents: None,
             language: None,
             mtime: None,
+            base_digest: None,
         };
 
         editor_db

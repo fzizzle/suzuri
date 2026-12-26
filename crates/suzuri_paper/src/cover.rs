@@ -611,7 +611,9 @@ pub(crate) fn register(
         }),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| {
             if matches!(event, EditorEvent::BufferEdited) {
-                if is_text_from_elsewhere(editor, cx) {
+                // An edit in a second view is not yet a change on disk.
+                // This view cannot write while it is reading.
+                if is_reading(editor) || is_text_from_elsewhere(editor, cx) {
                     cover_anew(editor, window, cx);
                 } else {
                     give_page_back(editor, window, cx);

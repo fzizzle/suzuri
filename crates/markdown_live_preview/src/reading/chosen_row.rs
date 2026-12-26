@@ -84,7 +84,7 @@ impl MeantBy {
 pub(crate) struct ChosenRow {
     chosen: Option<Chosen>,
     /// Esc lets go of the row. It can still be asked about until the page moves.
-    last: Option<(Thing, f64)>,
+    last: Option<Thing>,
     press: Option<Press>,
     /// Stays until the next press, for what listens to the button being let go.
     was_pressed_when_chosen: bool,
@@ -329,7 +329,7 @@ pub fn row_for_study(editor: &Entity<Editor>, window: &Window, cx: &App) -> Opti
         if !is_reading(note) || is_partly_off_page(note) {
             return None;
         }
-        let (row, _) = note
+        let row = note
             .addon::<LivePreviewAddon>()?
             .reading
             .chosen_row
@@ -401,7 +401,12 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> [Subscr
     [
         cx.subscribe(&this, |editor, _, event: &EditorEvent, cx| match event {
             EditorEvent::BufferEdited => text_changed(editor, cx),
-            EditorEvent::ScrollPositionChanged { .. } => forget_pointed(editor, cx),
+            EditorEvent::ScrollPositionChanged { .. } => {
+                if let Some(state) = state(editor) {
+                    state.last = None;
+                }
+                forget_pointed(editor, cx);
+            }
             _ => {}
         }),
         editor.register_action_renderer(move |editor, window, _| {
@@ -828,14 +833,10 @@ impl PageLayer for RowLayer {
     fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
         self.0
             .update(cx, |editor, cx| {
-                if crate::sheet::is_laid(editor) {
-                    return false;
-                }
                 let last = chosen_row(editor).cloned();
                 let was_shown = last.is_some();
-                let scrolled = editor.scroll_position(cx).y;
                 if let Some(state) = state(editor) {
-                    state.last = last.map(|row| (row, scrolled));
+                    state.last = last;
                 }
                 let_go_of_row(editor, cx);
                 was_shown
@@ -916,14 +917,6 @@ fn lines(
 fn see(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let is_off_page = is_partly_off_page(editor);
     let scrolled = editor.scroll_position(cx).y;
-    if let Some(state) = state(editor)
-        && state
-            .last
-            .as_ref()
-            .is_some_and(|(_, before)| *before != scrolled)
-    {
-        state.last = None;
-    }
     let Some((row, sight)) = state(editor)
         .and_then(|state| state.chosen.as_ref())
         .map(|chosen| (chosen.row.clone(), chosen.sight))

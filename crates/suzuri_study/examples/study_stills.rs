@@ -529,6 +529,38 @@ $$
         "I  second moment of area of the section"
     ], "rows": []}"#;
 
+    /// Many names, a diameter, a long name near the top, and two products of the same signs.
+    const CROWDED: &str = r"## Pipes
+
+$$
+Q = \frac{\pi d^2 L}{4}
+$$
+
+Water fills them all:
+
+$$
+a + b + c + d + e + f = g + h + i + j + k + l
+$$
+
+The two sides are the same:
+
+$$
+x\,z + y = z\,x
+$$
+";
+
+    const CROWDED_NAMES: &str = r#"{"study": 1, "list": [
+        "Q  water in the pipe",
+        "L  length of the pipe from the tank to the last tap in the house  value: 12.0 m",
+        "a  first pipe  sub: at the door  value: 1.0 m", "b  second pipe  value: 2.0 m",
+        "c  third pipe  sub: under the stairs  value: 3.0 m", "d  inner width  value: 0.1 m",
+        "e  fifth pipe  value: 5.0 m", "f  sixth pipe  sub: at the wall  value: 6.0 m",
+        "g  seventh pipe  value: 7.0 m", "h  eighth pipe  sub: in the yard  value: 8.0 m",
+        "i  ninth pipe  value: 9.0 m", "j  tenth pipe  sub: by the gate  value: 1.5 m",
+        "k  eleventh pipe  value: 2.5 m", "l  twelfth pipe  sub: at the road  value: 3.5 m",
+        "x  length", "z  height", "y  what is left", "@left  first area", "@right  second area"
+    ], "rows": [{"row": "@left{x\\,z} + y = @right{z\\,x}"}]}"#;
+
     /// A row near the top of the page, under a heading.
     const HEADED: &str = r"## 1. What the brackets carry
 
@@ -832,6 +864,11 @@ $$
             ),
             (HEADED, EXERCISE_NAMES, &[(0, "near-the-top")]),
             (SOLVED, SOLVED_STUDY, &[(2, "one-sentence")]),
+            (
+                CROWDED,
+                CROWDED_NAMES,
+                &[(0, "diameter"), (1, "crowd"), (2, "products")],
+            ),
         ] {
             let mut desk = Desk::open(theme, width, note, study, folder)?;
             for &(formula, name) in looks {
@@ -847,6 +884,16 @@ $$
                     desk.wait(16)?;
                 }
                 let held = desk.shot()?;
+                if name == "products" {
+                    for turn in 0..3 {
+                        desk.tab()?;
+                        for _ in 0..40 {
+                            desk.wait(16)?;
+                        }
+                        let turned = desk.shot()?;
+                        turned.save(folder.join(format!("case-{name}-{file}-tab-{turn}.png")))?;
+                    }
+                }
                 desk.space(false)?;
                 for _ in 0..40 {
                     desk.wait(16)?;
