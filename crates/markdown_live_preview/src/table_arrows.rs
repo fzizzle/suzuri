@@ -55,6 +55,9 @@ fn on<A: Action>(
     field.register_action::<A>(move |_, window, cx| {
         let at_edge = weak
             .update(cx, |field, cx| {
+                if field.selections.count() != 1 {
+                    return false;
+                }
                 let map = field.display_snapshot(cx);
                 let selection = field.selections.newest_anchor();
                 let at = selection.head().to_point(map.buffer_snapshot());

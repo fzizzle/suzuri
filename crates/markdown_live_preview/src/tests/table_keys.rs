@@ -815,3 +815,23 @@ async fn clicking_a_table_closes_the_open_formula(cx: &mut TestAppContext) {
     );
     assert!(!card_is_open(&mut vault));
 }
+
+#[gpui::test]
+async fn an_arrow_stays_in_a_field_with_more_than_one_cursor(cx: &mut TestAppContext) {
+    let source = NOTE.replace(" 1 |", " ABC |");
+    let mut vault = open(cx, &source).await;
+    click(&mut vault, "mdlp-cell-0-0");
+    let field = cell_editor(&mut vault);
+    field.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([
+                MultiBufferOffset(0)..MultiBufferOffset(0),
+                MultiBufferOffset(3)..MultiBufferOffset(3),
+            ]);
+        });
+    });
+    vault.cx.dispatch_action(MoveRight);
+    draw(&mut vault);
+    type_text(&mut vault, "z");
+    assert_eq!(finished_note(&mut vault), source.replace("ABC", "AzBCz"));
+}
