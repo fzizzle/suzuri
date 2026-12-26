@@ -1038,6 +1038,12 @@ impl TheLine {
     }
 
     fn end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The modal would otherwise give the keys back to the side pane it came from.
+        if self.input.focus_handle(cx).is_focused(window)
+            && let Some(page) = &self.page
+        {
+            page.focus(window, cx);
+        }
         self.put_back(window, cx);
         cx.emit(DismissEvent);
     }
@@ -1187,6 +1193,7 @@ impl TheLine {
                     this.leave(window, cx);
                     return;
                 };
+                item.item_focus_handle(cx).focus(window, cx);
                 match (item.downcast::<Editor>(), target) {
                     (Some(note), Target::Place { source, start, .. }) => {
                         return this.arrive(note, index, &source, start, y, window, cx);
