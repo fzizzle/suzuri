@@ -40,8 +40,14 @@ const AWAY: Option<State> = Some(State::Away);
 impl Desk<'_> {
     #[track_caller]
     fn is_paused(&mut self) {
-        assert_eq!(self.talk_state(), AWAY);
-        assert_eq!((look(self), self.words()), (None, None));
+        assert_eq!(self.words(), None);
+        self.is_away();
+    }
+
+    /// Like that after a question, whose words wait for the student.
+    #[track_caller]
+    fn is_away(&mut self) {
+        assert_eq!((self.talk_state(), look(self)), (AWAY, None));
         self.until("the devices are closed", |desk| desk.devices().are_closed());
         assert!(self.is_talking());
     }
@@ -175,9 +181,10 @@ async fn test_another_note_pauses_and_coming_back_resumes(cx: &mut TestAppContex
         desk.desk.open("Cooling.md", desk.cx).await;
         desk.is_listening();
     }
-    assert_eq!((desk.programs(), desk.sessions()), (1, 1));
+    assert_eq!((desk.programs(), desk.sessions()), (1, 0));
     assert_eq!(desk.devices().openings(), 3);
     desk.ask_aloud();
+    assert_eq!(desk.sessions(), 1);
 }
 
 #[gpui::test]
@@ -345,10 +352,11 @@ async fn test_a_panel_or_the_terminal_does_not_pause(cx: &mut TestAppContext) {
 async fn test_starting_in_another_note_ends_the_first(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     desk.start_aloud();
+    desk.ask_aloud();
     desk.note = desk.desk.open("Other.md", desk.cx).await;
-    desk.is_paused();
+    desk.is_away();
     desk.start_aloud();
-    assert_eq!((desk.programs(), desk.sessions()), (2, 2));
+    assert_eq!((desk.programs(), desk.sessions()), (2, 1));
     assert!(desk.is_dropped(0));
     let programs_left = {
         let outside = desk.outside.borrow();
@@ -540,10 +548,11 @@ async fn test_a_note_saved_during_the_talk_is_kept_from_then_on(cx: &mut TestApp
 async fn test_the_microphone_is_closed_while_away(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     desk.start_aloud();
+    desk.ask_aloud();
     desk.desk.open("Other.md", desk.cx).await;
-    desk.is_paused();
+    desk.is_away();
     desk.wait(599);
-    desk.is_paused();
+    desk.is_away();
     assert!(!desk.outside.borrow().speech.programs[0].has_ended());
     assert!(!desk.is_dropped(0));
     desk.wait(1);
@@ -924,6 +933,7 @@ async fn test_a_question_is_not_lost_when_a_call_begins(cx: &mut TestAppContext)
     desk.listen_until_shown("It leaves there.");
 
     // What was answered or given up is not asked once more.
+    let questions = desk.questions();
     desk.be_quiet_until("the turn is over", |desk| {
         look(desk) == Some(LineLook::Listening)
     });
@@ -933,7 +943,7 @@ async fn test_a_question_is_not_lost_when_a_call_begins(cx: &mut TestAppContext)
     call.set(false);
     desk.wait(1);
     desk.is_listening();
-    assert_eq!(desk.asked().len(), 0);
+    assert_eq!(desk.questions(), questions);
     desk.write("Why?");
     desk.fail(Problem::Busy);
     call.set(true);
@@ -942,7 +952,7 @@ async fn test_a_question_is_not_lost_when_a_call_begins(cx: &mut TestAppContext)
     call.set(false);
     desk.wait(1);
     desk.is_listening();
-    assert_eq!(desk.asked().len(), 0);
+    assert_eq!(desk.questions(), questions + 1);
 
     // A written one is not kept waiting by a call.
     desk.write("Does it stop?");
@@ -1327,7 +1337,7 @@ async fn test_without_ai_nothing_is_open(cx: &mut TestAppContext) {
         desk.cx,
     );
     desk.is_listening();
-    assert_eq!(desk.sessions(), 1);
+    assert_eq!(desk.sessions(), 0);
     set_user_settings(json!({ "disable_ai": true }), desk.cx);
     desk.has_ended();
     assert_eq!(desk.notice(), None);
