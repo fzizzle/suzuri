@@ -39,6 +39,7 @@ use crate::{
 };
 
 mod place;
+mod sent;
 mod speech;
 
 use speech::SpeechStandIn;

@@ -58,7 +58,7 @@ pub fn changes(text: &str, formulas: &[super::Formula], covered: &[Range<usize>]
     )
 }
 
-/// Omit the same material in a talk, without moving any of the line numbers.
+/// Omit the same material in a talk, all but code, without moving any of the line numbers.
 pub fn talk_changes(text: &str) -> Vec<Change> {
     changes_for_talk(text, Links::Talk)
 }
@@ -157,11 +157,14 @@ fn omissions(
     while let Some(character) = text[at..].chars().next() {
         // What a comment or a formula hides begins no code after it.
         while code
-            .next_if(|(range, is_indented)| range.end <= at || range.start < at && !is_indented)
+            .next_if(|(range, is_indented)| {
+                let may_begin_before = *is_indented && links != Links::Talk;
+                range.end <= at || range.start < at && !may_begin_before
+            })
             .is_some()
         {}
         if let Some((range, _)) = code.next_if(|(range, _)| range.start <= at) {
-            changes.push((at..range.end, String::new()));
+            omit_code(text, at..range.end, links, &mut changes);
             at = range.end;
             continue;
         }
@@ -201,7 +204,9 @@ fn omissions(
             }
             '`' => {
                 let run = rest.len() - rest.trim_start_matches('`').len();
-                let Some(end) = end_of_code(paragraph(rest), run) else {
+                // The reader has not found it to be code, which alone goes with a talk.
+                let end = end_of_code(paragraph(rest), run).filter(|_| links != Links::Talk);
+                let Some(end) = end else {
                     at += run;
                     continue;
                 };
@@ -268,6 +273,36 @@ fn omissions(
     }
     changes.sort_by_key(|(range, _)| range.start);
     changes
+}
+
+/// Code shows on the page, so a talk has it too, without its addresses. Nothing in it is a mark of
+/// the note. Elsewhere it is left out.
+fn omit_code(text: &str, range: Range<usize>, links: Links, changes: &mut Vec<Change>) {
+    if links != Links::Talk {
+        changes.push((range, String::new()));
+        return;
+    }
+    let code = &text[range.clone()];
+    // The comments of a diagram do not show in it.
+    let is_diagram = code.lines().next().is_some_and(|line| {
+        line.trim_start_matches([' ', '>', '`', '~'])
+            .starts_with("mermaid")
+    });
+    let mut at = range.start;
+    while let Some(ch) = text[at..range.end].chars().next() {
+        let rest = &text[at..range.end];
+        let length = if is_diagram && rest.starts_with("%%") {
+            rest.find('\n').or(Some(rest.len()))
+        } else if at == range.start || may_begin_address(text, at) {
+            length_of_address(rest)
+        } else {
+            None
+        };
+        if let Some(length) = length {
+            changes.push((at..at + length, String::new()));
+        }
+        at += length.unwrap_or(ch.len_utf8());
+    }
 }
 
 /// Brackets and backticks mean something else in maths. A percent sign
@@ -661,6 +696,47 @@ Is 1 < 2 and 3 > 2, a ~ b, f[a], 7 % 3 and *so* on?
                 assert!(!sent.contains("secret"), "{note}\n=>\n{sent}");
             }
         }
+    }
+
+    #[test]
+    fn code_goes_with_a_talk() {
+        let note = "\
+Call `solve(a)` twice.
+
+```python
+def solve(a):
+    return a % 2  # %% not hidden [[a]]
+
+# <b>
+```
+
+    x = 1 %% 2
+
+After. %%secret%%";
+        assert_eq!(for_talk(note), note.replace("%%secret%%", ""));
+
+        // Nor does a comment that ends in it make code of what comes after.
+        let hidden = "%%\n\n    a %%\n    b %%secret%%\n\n`a %% b` %% ` secret %% c `";
+        assert!(!for_talk(hidden).contains("secret"));
+
+        let paths = "`/srv/secret/a`\n\n~~~\nopen(\"/srv/secret/b\")\n~~~\n\n    see secret.csv\n";
+        let sent = for_talk(paths);
+        assert!(!sent.contains("secret"), "{sent}");
+        assert!(sent.contains("open(\"\")"), "{sent}");
+
+        let diagram = "```mermaid\ngraph TD\n  %% secret\n  A --> B\n```";
+        assert_eq!(
+            for_talk(diagram),
+            "```mermaid\ngraph TD\n  \n  A --> B\n```"
+        );
+
+        // A question that is written has no room for it.
+        assert_eq!(
+            asked("Call `solve(a)`.\n\n    x = 1\n\nEnd."),
+            "Call .\n\nEnd."
+        );
+        let looked_up = for_local_lookup("`[[a]]`\n\n```\n![[b.png]]\n```\n\n    [[c]]\n");
+        assert!(!looked_up.contains("[["), "{looked_up}");
     }
 
     #[test]

@@ -1154,13 +1154,19 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn private_voice_indented_code_stays_here(cx: &mut TestAppContext) {
-        let note = "# Beam\n\n    secret = 5\n    print(secret)\n\n- Load\n    - A steel bar\n\n$$\n    F = k x\n$$\n\n`secret`\n\n~~~rust\nsecret\n~~~";
-        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+    async fn code_goes_along_and_opens_nothing(cx: &mut TestAppContext) {
+        let note = "# Beam\n\n    load = 5\n    [[Other]]\n\n- Load\n    - A steel bar\n\n`load`, `[[Other]]`\n\n~~~rust\nopen(load, \"/srv/secret/a\");\n![[plot.png]]\n~~~";
+        let files: [(&str, &[u8]); 3] = [
+            ("Beam.md", note.as_bytes()),
+            ("Other.md", b"secret"),
+            ("plot.png", &png(5, 5)),
+        ];
+        let mut vault = Vault::open(cx, &files, "Beam.md").await;
         let source = vault.gather().await;
-        assert!(!source.text.contains("secret"), "{source:?}");
+        let sent = note.replace("/srv/secret/a", "").replace("plot.png", "");
+        assert_eq!(source.text, sent);
         assert!(
-            source.text.contains("F = k x") && source.text.contains("A steel bar"),
+            source.linked.is_empty() && source.figures.is_empty(),
             "{source:?}"
         );
     }
