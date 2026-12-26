@@ -950,7 +950,8 @@ async fn first_save_when_renaming_from_the_line(cx: &mut TestAppContext) {
     let fs = desk.workspace.read_with(cx, |workspace, cx| {
         workspace.project().read(cx).fs().clone()
     });
-    note.update_in(cx, |note, window, cx| note.insert("An island.", window, cx));
+    let words = "An island.  \nOne tree.";
+    note.update_in(cx, |note, window, cx| note.insert(words, window, cx));
     assert!(!fs.is_file(Path::new(path!("/folder/Pond.md"))).await);
     fs.write(Path::new(path!("/folder/Pond.study")), b"{}")
         .await
@@ -962,7 +963,8 @@ async fn first_save_when_renaming_from_the_line(cx: &mut TestAppContext) {
         .load(Path::new(path!("/folder/Island.md")))
         .await
         .unwrap();
-    assert_eq!(saved.trim_end(), "An island.");
+    assert_eq!(saved, words);
+    assert_eq!(text(&note, cx), words);
     assert_eq!(
         fs.load(Path::new(path!("/folder/Island.study")))
             .await

@@ -816,10 +816,7 @@ async fn first_words(
 async fn first_save_on_a_pause(cx: &mut TestAppContext) {
     let (program, _workspace, window, _note) = first_words(cx, true).await;
     wait(SETTLED, &window);
-    assert_eq!(
-        program.fs.load(NEW_NOTE.as_ref()).await.unwrap().trim_end(),
-        MINE
-    );
+    assert_eq!(program.fs.load(NEW_NOTE.as_ref()).await.unwrap(), MINE);
 }
 
 #[gpui::test]
@@ -841,10 +838,7 @@ async fn close_new_note(cx: &mut TestAppContext, auto: bool) {
     wait(Duration::from_millis(100), &window);
     assert!(!window.has_pending_prompt(), "autosave {auto}");
     closed.await.unwrap();
-    assert_eq!(
-        program.fs.load(NEW_NOTE.as_ref()).await.unwrap().trim_end(),
-        MINE
-    );
+    assert_eq!(program.fs.load(NEW_NOTE.as_ref()).await.unwrap(), MINE);
 }
 
 async fn first_save_on_leaving(cx: &mut TestAppContext, intent: CloseIntent, auto: bool) {
@@ -855,10 +849,7 @@ async fn first_save_on_leaving(cx: &mut TestAppContext, intent: CloseIntent, aut
     wait(Duration::from_millis(100), &window);
     assert!(!window.has_pending_prompt());
     assert!(ready.await.unwrap());
-    assert_eq!(
-        program.fs.load(NEW_NOTE.as_ref()).await.unwrap().trim_end(),
-        MINE
-    );
+    assert_eq!(program.fs.load(NEW_NOTE.as_ref()).await.unwrap(), MINE);
 }
 
 #[gpui::test]
@@ -916,10 +907,7 @@ async fn first_save_on_closing_two_tabs(cx: &mut TestAppContext) {
     assert!(!window.has_pending_prompt());
     closed.await.unwrap();
     for (name, words) in [(NEW_NOTE, MINE), (second, OTHER)] {
-        assert_eq!(
-            program.fs.load(name.as_ref()).await.unwrap().trim_end(),
-            words
-        );
+        assert_eq!(program.fs.load(name.as_ref()).await.unwrap(), words);
     }
 }
 
@@ -964,6 +952,25 @@ async fn first_save_of_two_different_drafts_with_the_same_path(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn first_save_on_quit_with_a_full_disk(cx: &mut TestAppContext) {
+    let (program, workspace, mut window, note) = first_words(cx, false).await;
+    program.fs.set_full(true);
+    let ready = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+    });
+    wait(SETTLED, &window);
+    assert!(!window.has_pending_prompt());
+    let may_quit = ready.await.unwrap();
+    assert_eq!(page(&note, &window), MINE);
+    assert!(may_quit);
+    let saved = quit(&workspace, &mut window).await;
+    drop((workspace, window, note));
+    program.fs.set_full(false);
+    program.start(Start::Nothing, &saved, cx).await;
+    assert!(is_on_a_page(MINE, cx));
+}
+
+#[gpui::test]
 async fn first_save_on_quit_before_the_file_watcher_speaks(cx: &mut TestAppContext) {
     let (program, workspace, mut window, note) = first_words(cx, true).await;
     program.fs.pause_events();
@@ -989,4 +996,31 @@ async fn first_save_on_quit_before_the_file_watcher_speaks(cx: &mut TestAppConte
             "{words}"
         );
     }
+}
+
+#[gpui::test]
+async fn first_save_on_close_keeps_markdown_line_breaks(cx: &mut TestAppContext) {
+    let (program, workspace, mut window, note) = first_words(cx, false).await;
+    let typed = "One  \nTwo  \nThree\n";
+    write(&note, MINE, typed, &mut window);
+    let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+    let closed = pane.update_in(&mut window, |pane, window, cx| {
+        pane.close_item_by_id(note.entity_id(), SaveIntent::Close, window, cx)
+    });
+    wait(SETTLED, &window);
+    assert!(!window.has_pending_prompt());
+    closed.await.unwrap();
+    assert_eq!(program.fs.load(NEW_NOTE.as_ref()).await.unwrap(), typed);
+}
+
+#[gpui::test]
+async fn first_save_by_hand_keeps_markdown_line_breaks(cx: &mut TestAppContext) {
+    let (program, workspace, mut window, note) = first_words(cx, false).await;
+    let typed = "North  \nSouth";
+    write(&note, MINE, typed, &mut window);
+    let save = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    save.await.unwrap();
+    assert_eq!(program.fs.load(NEW_NOTE.as_ref()).await.unwrap(), typed);
 }

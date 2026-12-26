@@ -2460,8 +2460,11 @@ impl Pane {
             has_conflict = false;
         }
 
-        let should_format = save_intent != SaveIntent::SaveWithoutFormat;
         let force_format = save_intent == SaveIntent::FormatAndSave;
+        // SUZURI: The first save can come before the Markdown settings.
+        // Plain text formatting would strip hard line breaks.
+        let should_format = save_intent != SaveIntent::SaveWithoutFormat
+            && (force_format || !cx.update(|_, cx| item.is_new_note(cx))?);
 
         // SUZURI: Ordinary deletion does not count as a conflict in a clean buffer.
         let missing_note = !is_dirty
@@ -2771,10 +2774,11 @@ impl Pane {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<()>> {
-        let format = !matches!(
-            item.workspace_settings(cx).autosave,
-            AutosaveSetting::AfterDelay { .. }
-        );
+        let format = !item.is_new_note(cx)
+            && !matches!(
+                item.workspace_settings(cx).autosave,
+                AutosaveSetting::AfterDelay { .. }
+            );
         if item.can_autosave(cx) {
             item.save(
                 SaveOptions {
