@@ -14315,3 +14315,57 @@ fn entry_row_bounds(panel: &ProjectPanel, entry_id: ProjectEntryId) -> Bounds<Pi
         size(viewport.size.width, row_height),
     )
 }
+
+/// A file that was opened by itself stands in the list with a name, but has no path there.
+#[gpui::test]
+#[cfg_attr(target_os = "windows", ignore)]
+async fn test_rename_a_file_opened_by_itself(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/course", json!({ "Beams.md": "# Beams" }))
+        .await;
+    fs.insert_tree("/else", json!({ "Loose.md": "# Loose" }))
+        .await;
+    let project = Project::test(
+        fs.clone(),
+        ["/course".as_ref(), "/else/Loose.md".as_ref()],
+        cx,
+    )
+    .await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |root, _| root.workspace().clone())
+        .expect("the window is there");
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    select_path(&panel, "Loose.md", cx);
+    panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+    cx.run_until_parked();
+    let (name, chosen) = panel.update(cx, |panel, cx| {
+        panel.filename_editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let chosen = editor.selections.newest::<MultiBufferOffset>(&snapshot);
+            (editor.text(cx), chosen.start.0..chosen.end.0)
+        })
+    });
+    assert_eq!((name.as_str(), chosen), ("Loose.md", 0..5));
+
+    let renamed = panel.update_in(cx, |panel, window, cx| {
+        panel
+            .filename_editor
+            .update(cx, |editor, cx| editor.insert("Tight", window, cx));
+        panel.confirm_edit(true, window, cx).expect("a new name")
+    });
+    renamed.await.expect("it is renamed");
+    cx.run_until_parked();
+    assert!(fs.is_file("/else/Tight.md".as_ref()).await);
+    assert!(!fs.is_file("/else/Loose.md".as_ref()).await);
+    assert!(fs.is_file("/course/Beams.md".as_ref()).await);
+    let shown = visible_entries_as_strings(&panel, 0..10, cx).join(" ");
+    assert!(
+        shown.contains("Tight.md") && !shown.contains("Loose.md"),
+        "{shown}"
+    );
+}

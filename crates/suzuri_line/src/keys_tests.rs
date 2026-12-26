@@ -152,6 +152,13 @@ impl Desk {
         });
     }
 
+    fn go_to_the_file_list_again(&self, cx: &mut VisualTestContext) {
+        self.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.focus_panel::<ProjectPanel>(window, cx);
+        });
+        draw(cx);
+    }
+
     fn line(&self, cx: &mut VisualTestContext) -> bool {
         self.workspace.read_with(cx, |workspace, cx| {
             workspace.active_modal::<TheLine>(cx).is_some()
@@ -537,5 +544,53 @@ async fn study_keys_keep_a_query_until_it_is_dismissed(cx: &mut TestAppContext) 
         );
         key("escape", cx);
         assert!(!desk.line(cx));
+    }
+}
+
+/// They are done to the note that is open, whatever is chosen in the list of files.
+#[gpui::test]
+async fn the_open_note_is_renamed_and_deleted_from_the_line(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    desk.go_to_the_file_list_again(cx);
+    key("end", cx);
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.active_pane().clone();
+        window.focus(&pane.focus_handle(cx), cx);
+    });
+    draw(cx);
+    let is_there = |name: &str, cx: &mut VisualTestContext| {
+        desk.workspace.read_with(cx, |workspace, cx| {
+            let project = workspace.project().read(cx);
+            let folder = project.worktrees(cx).next().expect("the folder").read(cx);
+            let name = util::rel_path::rel_path(name);
+            folder.entry_for_path(name).is_some()
+        })
+    };
+    let ask = |word: &str, cx: &mut VisualTestContext| {
+        key(LINUX.finds, cx);
+        cx.simulate_input(word);
+        draw(cx);
+        key("enter", cx);
+        assert!(!desk.line(cx), "{word}");
+    };
+
+    ask("rename", cx);
+    cx.simulate_input("Oven");
+    key("enter", cx);
+    assert!(is_there("Oven.md", cx) && !is_there("Kiln.md", cx));
+    assert!(is_there("Rod.md", cx) && is_there("Beams.md", cx));
+
+    desk.open("Oven.md", cx).await;
+    for (answer, is_kept) in [("Cancel", true), ("Trash", false)] {
+        ask("delete", cx);
+        let (question, _) = cx.pending_prompt().expect("it is asked first");
+        assert!(question.contains("Oven.md"), "{question}");
+        assert!(is_there("Oven.md", cx));
+        cx.simulate_prompt_answer(answer);
+        draw(cx);
+        assert_eq!(is_there("Oven.md", cx), is_kept, "{answer}");
+        assert!(is_there("Rod.md", cx) && is_there("Beams.md", cx));
     }
 }

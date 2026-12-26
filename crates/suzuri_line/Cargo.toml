@@ -27,6 +27,7 @@ multi_buffer.workspace = true
 paths.workspace = true
 pdf_viewer.workspace = true
 project.workspace = true
+project_panel.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -55,7 +56,6 @@ grammars.workspace = true
 image_viewer.workspace = true
 language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
-project_panel.workspace = true
 settings = { workspace = true, features = ["test-support"] }
 suzuri_clock.workspace = true
 suzuri_lines.workspace = true

@@ -2,6 +2,7 @@
 //! else those that stand by the row, or else what the agent said and was kept.
 
 use chrono::Local;
+use markdown_live_preview::without_block_ids;
 
 use super::*;
 use crate::kept_on;
@@ -80,7 +81,7 @@ pub(super) fn reason_of(
 
 /// Words of the note as they are read, on one line and without the marks around them.
 fn plain(words: &str) -> String {
-    let words = words
+    let words = without_block_ids(words)
         .lines()
         .map(|line| line.trim_start_matches([' ', '\t', '>']))
         .collect::<Vec<_>>()
@@ -91,4 +92,15 @@ fn plain(words: &str) -> String {
         _ => piece.to_string(),
     });
     crate::one_line(&pieces.collect::<Vec<_>>().join("$"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_the_mark_of_a_block_is_no_reason() {
+        assert_eq!(plain("> The load is **even**: ^even"), "The load is even:");
+        assert_eq!(plain("With $a ^2$ in\nit ^b1"), "With $a ^2$ in it");
+    }
 }

@@ -100,6 +100,7 @@ use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
+pub use sections::without_block_ids;
 pub use sheet::{
     CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
     is_laid as sheet_is_laid, is_text_from_elsewhere, keep_drawn_at_cursor, lay_sheet,
@@ -10956,6 +10957,8 @@ fn open_markdown_link_from(
             } else {
                 buffer_base_directory(editor, cx)
             };
+            let source_directory =
+                source_directory.or_else(|| note_files::folder_of_new_notes(&project, cx));
             Some((editor.workspace()?, project, source_directory))
         })
         .ok()
@@ -10970,6 +10973,7 @@ fn open_markdown_link_from(
     let path_style = project.read(cx).path_style(cx);
     let named_file = (!decoded.is_empty() && !path_style.is_absolute(Path::new(&decoded)))
         .then(|| (decoded.clone(), source_directory.clone(), editor.clone()));
+    let mut has_place = true;
     let mut path = if decoded.is_empty() {
         // `[text](#heading)` stays in the current note, or opens the embedded
         // note at that heading when clicked inside a transclusion.
@@ -10989,14 +10993,14 @@ fn open_markdown_link_from(
         if path_style.is_absolute(path) {
             path.to_path_buf()
         } else {
-            let Some(source_directory) = source_directory else {
-                return;
-            };
-            path_style.join(source_directory, path)
+            // Nothing is there for a note that was never saved, with no folder open. That is said.
+            has_place = source_directory.is_some();
+            path_style.join(source_directory.unwrap_or_default(), path)
         }
     };
     let fs = project.read(cx).fs().clone();
-    let resolve_remote = project.read(cx).is_via_remote_server().then(|| {
+    let is_remote = project.read(cx).is_via_remote_server();
+    let resolve_remote = (has_place && is_remote).then(|| {
         project.update(cx, |project, cx| {
             project.resolve_abs_file_link(&path.to_string_lossy(), cx)
         })
@@ -11020,7 +11024,7 @@ fn open_markdown_link_from(
                     }
                 }
             } else {
-                (fs.is_file(&path).await, None)
+                (has_place && fs.is_file(&path).await, None)
             };
             let found_by_name = if !is_file && let Some((name, directory, editor)) = named_file {
                 let project = project.clone();

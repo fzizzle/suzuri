@@ -2783,14 +2783,20 @@ impl ProjectPanel {
                     validation_state: ValidationState::None,
                     temporarily_unfolded: None,
                 });
-                let file_name = entry.path.file_name().unwrap_or_default().to_string();
+                // SUZURI: a file that was opened by itself has no path in its worktree.
+                let path = if entry.path.is_empty() {
+                    worktree.read(cx).root_name()
+                } else {
+                    &entry.path
+                };
+                let file_name = path.file_name().unwrap_or_default().to_string();
                 let selection = selection.unwrap_or_else(|| {
                     // Folders have no extension, so select the whole name. Only
                     // files keep their extension unselected for quick renames.
                     let selection_end = if entry.is_dir() {
                         file_name.len()
                     } else {
-                        let file_stem = entry.path.file_stem();
+                        let file_stem = path.file_stem();
                         file_stem.map_or(file_name.len(), |file_stem| file_stem.len())
                     };
                     0..selection_end
@@ -2809,8 +2815,30 @@ impl ProjectPanel {
         }
     }
 
-    fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
+    /// SUZURI: Makes the file at `path` the only one that is chosen. False when it is not there.
+    pub fn choose(&mut self, path: &ProjectPath, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.project.read(cx).entry_for_path(path, cx) else {
+            return false;
+        };
+        let file = SelectedEntry {
+            worktree_id: path.worktree_id,
+            entry_id: entry.id,
+        };
+        self.expand_entry(file.worktree_id, file.entry_id, cx);
+        self.marked_entries.clear();
+        self.marked_entries.push(file);
+        self.selection = Some(file);
+        cx.notify();
+        true
+    }
+
+    pub fn rename(&mut self, _: &Rename, window: &mut Window, cx: &mut Context<Self>) {
         self.rename_impl(None, window, cx);
+    }
+
+    /// SUZURI: Asks whether the chosen files should go to the trash.
+    pub fn ask_to_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove(true, false, window, cx);
     }
 
     fn trash(&mut self, action: &Trash, window: &mut Window, cx: &mut Context<Self>) {

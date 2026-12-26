@@ -7,7 +7,7 @@ mod tests;
 
 use std::ops::Range;
 
-use markdown_live_preview::{Question, note_questions, question_text::asks};
+use markdown_live_preview::{Question, note_questions, question_text::asks, without_block_ids};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::results::{formula_tells, results, tells, without_results};
@@ -675,6 +675,11 @@ pub(crate) fn blocks(note: &str) -> Vec<Block> {
                         _ => {}
                     }
                 }
+                // The mark that names the table stands right under it, where a row would.
+                rows.pop_if(|row| {
+                    let row = row.join("");
+                    !row.is_empty() && without_block_ids(&row).is_empty()
+                });
                 writer.push(range, PieceKind::Table(rows));
             }
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -745,6 +750,7 @@ impl Writer<'_> {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let text = without_block_ids(&text);
         // The full stop after a formula is not worth a line.
         if text.contains(char::is_alphanumeric) {
             let end = start + source.trim_matches(marks).len();

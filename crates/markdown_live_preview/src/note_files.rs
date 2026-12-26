@@ -665,6 +665,16 @@ fn find_first(
     outcome
 }
 
+/// The folder that a note would be saved in that has no place yet. Its links begin there.
+pub(crate) fn folder_of_new_notes(project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
+    let project = project.read(cx);
+    let mut folders = project
+        .visible_worktrees(cx)
+        .map(|worktree| worktree.read(cx))
+        .filter(|worktree| !worktree.is_single_file());
+    folders.next().map(|folder| folder.abs_path().to_path_buf())
+}
+
 /// `find_file` for a click, which has nothing to redraw and so waits for the
 /// folder to be read. The first of `targets` with a file wins.
 pub(crate) fn find_file_for_click(

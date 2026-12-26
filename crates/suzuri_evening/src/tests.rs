@@ -47,6 +47,7 @@ impl Desk {
             editor::init(cx);
             file_finder::init(cx);
             markdown_live_preview::init(cx);
+            suzuri_line::init(cx);
             init(cx);
         });
         let fs = FakeFs::new(cx.executor());
@@ -955,7 +956,8 @@ async fn study_keys_leave_the_evening_draft_in_place(cx: &mut TestAppContext) {
         draw(cx);
         cx.simulate_keystrokes("a b");
         let evening = desk.evening(cx).expect("the words are open");
-        for key in workspace_keys(path) {
+        let [keys @ .., the_line] = workspace_keys(path);
+        for key in keys {
             cx.simulate_keystrokes(key);
             draw(cx);
             assert_eq!(desk.evening(cx), Some(evening.clone()), "{path} {key}");
@@ -967,6 +969,38 @@ async fn study_keys_leave_the_evening_draft_in_place(cx: &mut TestAppContext) {
                 "{path} {key}"
             );
         }
+
+        // That key is for the line, and what was written is there when one comes back.
+        drop(evening);
+        cx.simulate_keystrokes(the_line);
+        draw(cx);
+        assert_eq!(desk.evening(cx), None, "{path}");
+        assert!(cx.debug_bounds("the-line-foot").is_some(), "{path}");
+        assert_eq!(desk.words(cx), None);
+        cx.simulate_keystrokes("escape");
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(50));
+            draw(cx);
+        }
+        let is_left = desk.workspace.update_in(cx, |workspace, window, cx| {
+            !workspace.has_active_modal(window, cx)
+        });
+        assert!(is_left, "{path}");
+        cx.dispatch_action(GoodNight);
+        draw(cx);
+        cx.simulate_keystrokes("c");
+        let written = |cx: &mut VisualTestContext| {
+            let evening = desk.evening(cx).expect("the words are open again");
+            evening.read_with(cx, |evening, cx| evening.input.read(cx).text(cx))
+        };
+        assert_eq!(written(cx), "abc", "{path}");
+
+        // Who leaves with Escape has given them up.
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.dispatch_action(GoodNight);
+        draw(cx);
+        assert_eq!(written(cx), "", "{path}");
         cx.simulate_keystrokes("escape");
         draw(cx);
     }
