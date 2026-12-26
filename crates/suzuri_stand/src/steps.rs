@@ -437,7 +437,7 @@ fn read_exercise(
         }
     };
 
-    let steps: Vec<Step> = group
+    let mut steps: Vec<Step> = group
         .iter()
         .flat_map(|opening| {
             let first = &blocks[opening.block];
@@ -465,6 +465,26 @@ fn read_exercise(
             )
         })
         .collect();
+    // A title can be shared by several tasks. An early hint or sentence can also
+    // give away what the student is still to find in a later step.
+    let mut later = Vec::new();
+    for step in steps.iter_mut().rev() {
+        let own = results(&step.worked);
+        later.retain(|result| !own.contains(result));
+        if !later.is_empty() {
+            step.title = without_results(&step.title, &later);
+            let safe = |piece: &Piece| match &piece.kind {
+                PieceKind::Text(text) => !tells(text, &later),
+                PieceKind::Formula(latex) => !formula_tells(latex, &later),
+                _ => true,
+            };
+            step.say.retain(safe);
+            step.worked.retain(|piece| !is_text(piece) || safe(piece));
+            step.clue
+                .take_if(|clue| tells(&clue.title, &later) || !clue.body.iter().all(safe));
+        }
+        later.extend(own);
+    }
     // A question may say what is to be shown, and other words above the steps may not.
     if asked.is_none() && task.is_none() {
         let found = steps.iter().flat_map(|step| results(&step.worked));

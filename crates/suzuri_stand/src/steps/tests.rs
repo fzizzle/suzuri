@@ -549,3 +549,22 @@ fn an_answer_on_the_same_line_is_not_the_question() {
         assert!(!exercise.steps[0].ask.contains("17"), "{exercise:?}");
     }
 }
+
+#[test]
+fn a_second_task_does_not_name_its_result_on_the_first() {
+    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Balance, $B = 19$\n\nTake moments.\n\n$$\nA = 13\n$$\n\nThen use force balance.\n\n$$\nB = 19\n$$";
+    let exercise = &exercises(note)[0];
+    assert_eq!(exercise.steps.len(), 2);
+    for step in &exercise.steps {
+        assert!(!step.title.contains("19"), "{step:?}");
+    }
+}
+
+#[test]
+fn the_early_lines_do_not_repeat_a_later_result() {
+    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Left\n\nAfterwards $B = 19$ kN.\n\n$$\nA = 13\n$$\n\n### Step 2: Right\n\n$$\nA+B=32 \\implies \\boxed{B = 19}\n$$";
+    let exercise = &exercises(note)[0];
+    let step = &exercise.steps[0];
+    assert!(!texts(&step.say).join(" ").contains("19"), "{step:?}");
+    assert!(!texts(&step.worked).join(" ").contains("19"), "{step:?}");
+}
