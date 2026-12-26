@@ -53,7 +53,7 @@ pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Edi
         situation: Situation {
             on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,
-            selected: selected(editor, &changes, cx),
+            selected: selected(editor, &text, &changes, cx),
             covered_from,
             kept_from_view,
         },
@@ -374,6 +374,7 @@ fn rows_on_screen(
 
 fn selected(
     editor: &Editor,
+    text: &str,
     changes: &[outgoing::Change],
     cx: &mut Context<Editor>,
 ) -> Option<Selected> {
@@ -407,12 +408,22 @@ fn selected(
     // Its own text need not contain the marks that make it private.
     let first = buffer.point_to_offset(start).0;
     let last = buffer.point_to_offset(end).0;
-    let private = changes
+    let mut private = changes
         .iter()
-        .any(|(range, _)| range.start < last && first < range.end);
+        .filter(|(range, _)| range.start < last && first < range.end)
+        .peekable();
+    let words = if private.peek().is_none() {
+        Some(buffer.text_for_range(start..end).collect())
+    } else {
+        // What lies in it as a whole is left out as in the note.
+        private
+            .all(|(range, _)| first <= range.start && range.end <= last)
+            .then(|| outgoing::written(text, changes, first..last))
+            .filter(|words| !words.trim().is_empty())
+    };
     Some(Selected {
         rows: start.row..=end.row,
-        text: (!is_whole_lines && !private).then(|| buffer.text_for_range(start..end).collect()),
+        text: words.filter(|_| !is_whole_lines),
     })
 }
 
@@ -1101,6 +1112,21 @@ mod tests {
                 .and_then(|selected| selected.text)
                 .is_none()
         );
+    }
+
+    #[gpui::test]
+    async fn a_selected_sentence_with_a_link_is_told(cx: &mut TestAppContext) {
+        let note = b"So: see [the proof](secret.md) and `x` here %%secret%% now.";
+        let mut vault = Vault::open(cx, &[("Beam.md", note)], "Beam.md").await;
+        let mut selected = |start, end| {
+            vault.select((0, start), (0, end));
+            vault.view().situation.selected.and_then(|it| it.text)
+        };
+        assert_eq!(
+            selected(4, 43).as_deref(),
+            Some("see the proof and `x` here")
+        );
+        assert_eq!(selected(4, 25), None, "it ends inside the address");
     }
 
     #[gpui::test]
