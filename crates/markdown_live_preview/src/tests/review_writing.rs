@@ -310,7 +310,6 @@ async fn a_second_cursor_can_erase_a_plain_letter(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: Enter splits both automatic picture links"]
 async fn two_links_leave_their_automatic_brackets(cx: &mut TestAppContext) {
     let mut vault = open(cx, "\n\n\n\nEnd\n").await;
     select(&mut vault, &[0..0, 2..2]);
@@ -555,4 +554,17 @@ async fn only_new_norms_are_spelled_out(cx: &mut TestAppContext) {
     assert_eq!(saved(&mut vault).await, expected);
     key(&mut vault, "undo");
     assert_eq!(saved(&mut vault).await, source);
+}
+
+#[gpui::test]
+async fn enter_leaves_only_the_link_among_two_automatic_pairs(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "[a]\nB\n").await;
+    select(&mut vault, &[3..3, 5..5]);
+    for letter in "(x".chars() {
+        type_text(&mut vault, &letter.to_string());
+    }
+    assert_eq!(text(&mut vault), "[a](x)\nB(x)\n");
+    key(&mut vault, "enter");
+    key(&mut vault, "Q");
+    assert_eq!(saved(&mut vault).await, "[a](x)\nQ\nB(x\nQ)\n");
 }

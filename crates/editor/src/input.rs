@@ -22,14 +22,14 @@ impl Editor {
     /// The place just inside the opening bracket if the editor supplied the closer at `at`.
     pub fn auto_close_start(
         &self,
+        selection_id: usize,
         at: MultiBufferOffset,
         buffer: &MultiBufferSnapshot,
     ) -> Option<MultiBufferOffset> {
-        let selection = self.selections.newest_anchor();
         self.autoclose_regions
             .iter()
             .find(|region| {
-                region.selection_id == selection.id
+                region.selection_id == selection_id
                     && region.range.end.to_offset(buffer) == at
                     && buffer.contains_str_at(at, &region.pair.end)
             })

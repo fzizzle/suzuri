@@ -556,31 +556,43 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Enter at the end of a link just typed starts the next line outside it.
 /// Leave hand-written closers and ordinary brackets to the editor.
 fn leave_finished_link(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    if editor.selections.count() != 1 {
+    if editor.selections.pending_anchor().is_some() {
         return;
     }
-    let selection = editor.selections.newest_anchor();
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let at = selection.head().to_offset(&snapshot);
-    let Some(inside) = editor.auto_close_start(at, &snapshot) else {
-        return;
-    };
-    if selection.tail().to_offset(&snapshot) != at || inside.0 < 2 || inside >= at {
-        return;
+    let mut selections = editor
+        .selections
+        .disjoint_anchors()
+        .iter()
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&snapshot)))
+        .collect::<Vec<_>>();
+    let mut moved = false;
+    for selection in &mut selections {
+        if !selection.is_empty() {
+            continue;
+        }
+        let at = selection.head();
+        let Some(inside) = editor.auto_close_start(selection.id, at, &snapshot) else {
+            continue;
+        };
+        if inside.0 < 2 || inside >= at {
+            continue;
+        }
+        let row = at.to_point(&snapshot).row;
+        let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(&snapshot);
+        let wiki = end == at + 2usize
+            && snapshot.contains_str_at(inside - 2, "[[")
+            && snapshot.contains_str_at(at, "]]")
+            && editor.auto_close_start(selection.id, at + 1usize, &snapshot) == Some(inside - 1);
+        let link = end == at + 1usize
+            && snapshot.contains_str_at(inside - 2, "](")
+            && snapshot.contains_str_at(at, ")");
+        if wiki || link {
+            selection.collapse_to(end, language::SelectionGoal::None);
+            moved = true;
+        }
     }
-    let row = at.to_point(&snapshot).row;
-    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(&snapshot);
-    let wiki = end == at + 2usize
-        && snapshot.contains_str_at(inside - 2, "[[")
-        && snapshot.contains_str_at(at, "]]")
-        && editor.auto_close_start(at + 1usize, &snapshot) == Some(inside - 1);
-    let link = end == at + 1usize
-        && snapshot.contains_str_at(inside - 2, "](")
-        && snapshot.contains_str_at(at, ")");
-    if !wiki && !link {
-        return;
+    if moved {
+        editor.change_selections(Default::default(), window, cx, |s| s.select(selections));
     }
-    editor.change_selections(Default::default(), window, cx, |selections| {
-        selections.select_ranges([end..end]);
-    });
 }
