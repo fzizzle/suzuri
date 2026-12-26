@@ -319,15 +319,27 @@ fn is_unit_prefix(text: &str) -> bool {
 /// End index (exclusive) of one unit after `\square` or `\cubic`.
 fn unit_atom_end(texts: &[&str], start: usize) -> Option<usize> {
     let &first = texts.get(start)?;
-    if first == "{" {
+    // A font command belongs with the group it sets.
+    let mut group = start;
+    if matches!(
+        first,
+        r"\mathrm" | r"\text" | r"\textrm" | r"\mathbf" | r"\mathsf" | r"\mathit"
+    ) {
+        group += 1;
+        skip_spaces(texts, &mut group);
+        if texts.get(group) != Some(&"{") {
+            return None;
+        }
+    }
+    if texts[group] == "{" {
         let mut depth = 0usize;
-        for (offset, &text) in texts[start..].iter().enumerate() {
+        for (offset, &text) in texts[group..].iter().enumerate() {
             if text == "{" {
                 depth += 1;
             } else if text == "}" {
                 depth -= 1;
                 if depth == 0 {
-                    return Some(start + offset + 1);
+                    return Some(group + offset + 1);
                 }
             }
         }

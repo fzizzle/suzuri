@@ -675,6 +675,15 @@ mod tests {
     #[test]
     fn a_square_unit_is_a_power() {
         let formulas = [
+            (r"\si{\square\mathrm{m}}", r"\mathrm{\mathrm{m}^{2}}"),
+            (r"\si{\cubic\text{cm}}", r"\mathrm{\text{cm}^{3}}"),
+            (r"\si{\square{\metre}}", r"\mathrm{{\metre}^{2}}"),
+            (r"\si{\square}", r"\mathrm{\Box}"),
+            (r"\si{\square\per\metre}", r"\mathrm{\Box/\metre}"),
+            (
+                r"\SI{1e-3}{\kilo\gram\per\square\metre}",
+                r"{1\times 10^{-3}}\,\mathrm{\kilo\gram/\metre^{2}}",
+            ),
             (r"\si{\square\metre}", r"\si{\metre\squared}"),
             (r"\si{\cubic\metre}", r"\si{\metre\cubed}"),
             (r"\si{\square\centi\metre}", r"\si{\centi\metre\squared}"),
