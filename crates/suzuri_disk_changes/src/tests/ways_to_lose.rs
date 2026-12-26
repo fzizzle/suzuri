@@ -1404,7 +1404,6 @@ async fn notes_safe_a_shorter_number(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a change during the backup is overwritten on disks without exchange"]
 async fn notes_safe_a_change_during_the_backup(cx: &mut TestAppContext) {
     let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
     fs.set_cannot_change_places(true);
@@ -1420,6 +1419,13 @@ async fn notes_safe_a_change_during_the_backup(cx: &mut TestAppContext) {
     fs.unpause_events_and_flush();
     wait(SETTLED, &cx);
     assert_survives(&fs, &editor, "Winter.", &cx).await;
+    assert!(file(&fs).await.contains("Mine."));
+    assert!(
+        versions(&cx)
+            .await
+            .iter()
+            .any(|text| text.contains("Winter."))
+    );
 }
 
 #[gpui::test]

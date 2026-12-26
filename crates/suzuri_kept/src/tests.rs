@@ -128,6 +128,32 @@ async fn what_the_page_knows_is_not_kept(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn without_exchange_even_a_deletion_is_kept(cx: &mut TestAppContext) {
+    let fs = disk(cx, "").await;
+    fs.set_cannot_change_places(true);
+    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await.unwrap();
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+    assert_eq!(text_of(&fs, &saved.kept.unwrap().path), "");
+}
+
+#[gpui::test]
+async fn a_move_that_fails_does_not_replace_another_file(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let aside = Path::new("/notes/aside");
+    let missing = Path::new("/notes/missing");
+    assert!(
+        fs.move_aside(NOTE.as_ref(), aside, Some(missing))
+            .await
+            .is_err()
+    );
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+    fs.write(aside, THEIRS.as_bytes()).await.unwrap();
+    assert!(fs.move_aside(NOTE.as_ref(), aside, None).await.is_err());
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+    assert_eq!(text_of(&fs, aside), THEIRS);
+}
+
+#[gpui::test]
 async fn bytes_that_are_no_text_are_kept_as_they_are(cx: &mut TestAppContext) {
     let fs = disk(cx, OLD).await;
     let there = b"\x00\x01\x02\x00\xff\xfe\x00\x03".repeat(40);
@@ -548,9 +574,15 @@ mod on_disk {
         let disk = Disk::new(cx);
         let other = disk.folder.path().join("other.md");
         std::fs::hard_link(disk.note(), &other).unwrap();
-        disk.save(&disk.note(), OURS, OLD).await.unwrap();
-        assert_eq!(read(disk.note()), OURS);
-        assert_eq!(read(other), OURS);
+        assert!(disk.save(&disk.note(), OURS, OLD).await.is_err());
+        assert_eq!(read(disk.note()), OLD);
+        assert_eq!(read(other), OLD);
+        let kept = disk
+            .store
+            .versions(disk.fs.as_ref(), &disk.note())
+            .await
+            .unwrap();
+        assert_eq!(read(&kept[0].path), OURS);
     }
 
     #[gpui::test]
@@ -576,10 +608,26 @@ mod on_disk {
         };
         std::fs::write(disk.note(), THEIRS).unwrap();
         set_mode(0o555);
+        let restricted = rustix::fs::access(&folder, rustix::fs::Access::WRITE_OK).is_err();
         let saved = disk.save(&disk.note(), OURS, OLD).await;
         set_mode(0o755);
-        assert_eq!(read(disk.note()), OURS);
-        assert_eq!(read(saved.unwrap().kept.unwrap().path), THEIRS);
+        if restricted {
+            assert!(saved.is_err());
+            assert_eq!(read(disk.note()), THEIRS);
+            let kept = disk
+                .store
+                .versions(disk.fs.as_ref(), &disk.note())
+                .await
+                .unwrap();
+            let texts = kept
+                .iter()
+                .map(|version| read(&version.path))
+                .collect::<Vec<_>>();
+            assert!(texts.contains(&OURS.to_owned()) && texts.contains(&THEIRS.to_owned()));
+        } else {
+            assert_eq!(read(disk.note()), OURS);
+            assert_eq!(read(saved.unwrap().kept.unwrap().path), THEIRS);
+        }
         assert_eq!(disk.names(), ["note.md"]);
     }
 

@@ -257,16 +257,16 @@ impl Saving<'_> {
             .write_beside(&beside, Some(self.note), self.bytes)
             .await;
         let Some(mtime) = written.map_err(say_gone)? else {
-            return self.write_over().await;
+            return self.keep_both().await;
         };
         match self.fs.change_places(&beside, self.note).await {
             Ok(()) => self.look_at_old(&beside, mtime).await,
             Err(error) => {
-                remove(self.fs, &beside).await?;
                 if error.kind() == io::ErrorKind::NotFound {
+                    remove(self.fs, &beside).await?;
                     return Err(say_gone(error));
                 }
-                self.write_over().await
+                self.move_into_place(&beside, mtime).await
             }
         }
     }
@@ -286,7 +286,7 @@ impl Saving<'_> {
     async fn make(&self, beside: &Path) -> Result<Saved> {
         let mtime = self.fs.write_beside(beside, None, self.bytes).await?;
         let mtime = mtime.context("The file could not be made")?;
-        match self.fs.rename(beside, self.note, Default::default()).await {
+        match self.fs.move_aside(beside, self.note, None).await {
             Ok(()) => Ok(Saved { mtime, kept: None }),
             Err(error) => {
                 // Somebody else made one at this very moment.
@@ -351,34 +351,63 @@ impl Saving<'_> {
         Ok(())
     }
 
-    /// Where two files cannot change places, or the note would not be the same file afterwards.
-    async fn write_over(&self) -> Result<Saved> {
-        let (old, _) = self.fs.read_with_mtime(self.note).await.map_err(say_gone)?;
-        let unseen = self.unseen_in(&old);
-        let kept = if unseen.is_nothing() {
-            None
-        } else {
-            Some(self.keep(&old, &unseen).await?)
-        };
-        let aside = self.store.put_aside(self.fs, self.name, &old).await?;
-        match self.fs.overwrite(self.note, self.bytes).await {
-            Ok(mtime) => {
-                remove(self.fs, &aside).await?;
-                Ok(Saved { mtime, kept })
+    /// The disk can move files but cannot exchange them. Only move to vacant
+    /// names, so a third writer can win the race without losing their text.
+    async fn move_into_place(&self, beside: &Path, mtime: MTime) -> Result<Saved> {
+        let name = self.note.file_name().unwrap_or_default();
+        // The backup must still be found if the process stops between moves.
+        self.store
+            .note_folder(
+                self.fs,
+                self.note.parent().context("The note has no folder")?,
+            )
+            .await?;
+        let label = format!("{}-backup", hash(name.as_encoded_bytes()));
+        let backup = fs::path_beside(self.note, &label);
+        let moved = self.fs.move_aside(self.note, &backup, Some(beside)).await;
+        if let Err(error) = moved {
+            remove(self.fs, beside).await?;
+            // If another file took the name before the old one could
+            // return, keep the old one too. Otherwise it is found at start.
+            if self.fs.is_file(&backup).await {
+                let old = self.fs.load_bytes(&backup).await?;
+                self.store
+                    .keep(self.fs, self.name, &old, None, Why::CameWhileSaving)
+                    .await?;
             }
-            Err(error) => {
-                let is_as_before = match self.fs.load_bytes(self.note).await {
-                    Ok(now) if now == old => true,
-                    Ok(_) => self.fs.overwrite(self.note, &old).await.is_ok(),
-                    Err(_) => false,
-                };
-                // Else it is found at the next start.
-                if is_as_before {
-                    remove(self.fs, &aside).await?;
-                }
-                Err(say_gone(error))
+            if self.fs.is_file(self.note).await {
+                return self.keep_both().await;
             }
+            return Err(error);
         }
+        let old = self.fs.load_bytes(&backup).await?;
+        let kept = if old != self.bytes && old != self.new.format.write(self.new.expected_text())? {
+            // A deletion or a change of encoding can be the whole edit.
+            Some(
+                self.store
+                    .keep(self.fs, self.name, &old, None, Why::CameWhileSaving)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        remove(self.fs, &backup).await?;
+        Ok(Saved { mtime, kept })
+    }
+
+    /// A file with two names, for instance, cannot be replaced without
+    /// separating them. An in-place write could erase a concurrent edit.
+    async fn keep_both(&self) -> Result<Saved> {
+        let old = self.fs.load_bytes(self.note).await?;
+        if old != self.bytes && old != self.new.format.write(self.new.expected_text())? {
+            self.store
+                .keep(self.fs, self.name, &old, None, Why::CameWhileSaving)
+                .await?;
+        }
+        self.store
+            .keep(self.fs, self.name, self.bytes, None, Why::NotOpened)
+            .await?;
+        bail!("Your edits are kept separately. Save this note under another name.")
     }
 }
 
