@@ -2253,6 +2253,18 @@ impl ProjectPanel {
                 cx.notify();
                 return;
             }
+            if !edit_state.is_new_entry()
+                && self
+                    .project
+                    .read(cx)
+                    .path_style(cx)
+                    .has_root(Path::new(trimmed_filename))
+            {
+                edit_state.validation_state =
+                    ValidationState::Error("Use a name or a path inside this folder.".to_string());
+                cx.notify();
+                return;
+            }
             let trimmed_filename = trimmed_filename.trim_start_matches('/');
 
             let Ok(filename) = RelPath::from_unix_str(trimmed_filename) else {
@@ -2331,7 +2343,9 @@ impl ProjectPanel {
             // while the actual one without the dot gets populated by the file watcher
             filename.truncate(filename.trim_end_matches('.').len());
         }
-        if filename.trim().is_empty() {
+        if filename.trim().is_empty()
+            || (!is_new_entry && path_style.has_root(Path::new(filename.trim())))
+        {
             return None;
         }
 

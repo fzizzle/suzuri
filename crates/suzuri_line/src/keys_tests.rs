@@ -711,3 +711,23 @@ async fn line_file_rename_outside_the_open_folder(cx: &mut TestAppContext) {
     assert!(!fs.is_file(Path::new(path!("/folder/Bridge.md"))).await);
     assert!(fs.is_file(Path::new(path!("/outside/Bar.md"))).await);
 }
+#[gpui::test]
+async fn line_file_rename_never_turns_an_absolute_path_into_a_relative_one(
+    cx: &mut TestAppContext,
+) {
+    let (desk, cx) = Desk::new(LINUX, None, notes(), cx).await;
+    desk.go_to_the_file_list(cx).await;
+    desk.open("Kiln.md", cx).await;
+    let fs = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    rename_to("/elsewhere/Oven.md", cx);
+    assert!(
+        !fs.is_file(Path::new(path!("/folder/elsewhere/Oven.md")))
+            .await
+    );
+    assert_eq!(
+        fs.load(Path::new(path!("/folder/Kiln.md"))).await.unwrap(),
+        NOTE
+    );
+}
