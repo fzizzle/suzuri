@@ -156,11 +156,6 @@ impl Meanings {
         }
     }
 
-    /// Whether the list has the sign with more than one meaning.
-    pub fn has_several_names(&self, key: &str) -> bool {
-        self.named.get(key).is_some_and(|named| named.len() > 1)
-    }
-
     /// Whether a sentence that ends behind `from` tells what the sign is.
     pub fn is_said_below(&self, key: &str, from: usize) -> bool {
         let key = self.told_as(key);

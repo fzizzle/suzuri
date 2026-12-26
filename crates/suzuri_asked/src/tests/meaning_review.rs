@@ -48,3 +48,13 @@ fn an_object_replacement_in_the_text_is_not_a_formula() {
     );
     assert_eq!(answer(&note, "z", 1), "is the depth");
 }
+
+#[test]
+fn a_disputed_name_is_not_sent_as_two_answers() {
+    let text = "$$s = h t$$";
+    let note = read(text, &["h  height of the object", "h  heat flux"]);
+    let sign = at(&note, "h", 0);
+    assert_eq!(answer(&note, "h", 0), "");
+    let question = sent::question(&note, Some("h".into()), sign.range.start, &[]);
+    assert!(!question.context.contains("$h$:"), "{}", question.context);
+}

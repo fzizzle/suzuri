@@ -67,9 +67,8 @@ fn check(notes: &[Note]) {
             let names = names
                 .filter_map(|line| line.strip_prefix(&start))
                 .collect::<Vec<_>>();
-            let has_both = note.list.len() > 1 && told.is_empty();
             assert!(
-                names.is_empty() || names == [told.as_str()] || has_both,
+                names.is_empty() || names == [told.as_str()],
                 "Claude reads {names:?} and not {told:?} in {text}"
             );
         }

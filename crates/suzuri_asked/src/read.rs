@@ -453,8 +453,8 @@ impl Reading {
                 let means = |entry: usize| &self.study.names[entry].means;
                 means(meant) == means(entry)
             }
-            // The list itself says that there are several.
-            _ => self.meanings.has_several_names(key),
+            // An unanswered question is no reason to send conflicting names.
+            _ => false,
         };
         let names = self.study.names.iter().enumerate();
         names
