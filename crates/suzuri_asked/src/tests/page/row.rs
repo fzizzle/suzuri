@@ -277,3 +277,26 @@ async fn a_kept_sign_is_never_quoted_as_the_notes(cx: &mut TestAppContext) {
         .read_with(desk.cx, |note, _| has_page_layer(note, LayerOwner::Study));
     assert!(is_open && !desk.is_shown("study-nothing"));
 }
+
+#[gpui::test]
+async fn space_and_question_mark_mean_the_same_row_without_a_choice(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, NOTHING).await;
+    let claude = StandIn::new(&mut desk);
+    assert_eq!(desk.chosen(), None);
+    desk.space(true);
+    desk.wait(Duration::from_secs(1));
+    assert!(desk.is_shown("study-ask"));
+    desk.keys("enter");
+    desk.space(false);
+    let (question, _reply) = claude.waiting();
+    desk.keys("escape");
+    if desk.chosen().is_some() {
+        desk.keys("escape");
+    }
+    assert_eq!(desk.chosen(), None);
+    desk.keys("?");
+    assert_eq!(
+        desk.chosen().as_deref(),
+        Some(question.row.trim_matches('$'))
+    );
+}

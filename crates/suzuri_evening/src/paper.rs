@@ -54,8 +54,7 @@ pub(super) struct Placement {
     pub(super) lit: Bounds<Pixels>,
     /// Set for a line of such a step, of which the words cover nothing.
     pub(super) step: Option<BookStep>,
-    is_left_out: bool,
-    /// There was no room for what is being typed, so it lies on what is dimmed below the step.
+    /// The page must open below the step for the words.
     is_over_the_page: bool,
     em: Pixels,
 }
@@ -64,7 +63,7 @@ impl Placement {
     /// Whether the page is to be opened for the words. On a page set like a book they stand in a
     /// free place if there is one.
     pub(super) fn wants_room(self) -> bool {
-        !self.is_left_out && (self.step.is_none() || self.is_over_the_page || self.has_room)
+        self.step.is_none() || self.is_over_the_page || self.has_room
     }
 
     pub(super) fn pen(self) -> Bounds<Pixels> {
@@ -100,26 +99,20 @@ impl Placement {
         hole
     }
 
-    /// Puts the field for words as high as `shape` finds them in it. On a step of a book they
-    /// stand below it if there is room up to what is next, else beside the column, else nowhere.
-    /// What is being typed is never out of sight: without room it stands below the step all the
-    /// same.
-    pub(super) fn set_words<T>(
-        &mut self,
-        is_typed: bool,
-        mut shape: impl FnMut(&Self) -> (T, Pixels),
-    ) -> Option<T> {
+    /// A step can leave room below or beside it. Otherwise open the page below it,
+    /// both while typing and when the same words are shown again.
+    pub(super) fn set_words<T>(&mut self, mut shape: impl FnMut(&Self) -> (T, Pixels)) -> T {
         let Some(step) = self.step else {
             let (words, height) = shape(self);
             self.field.size.height = height;
-            return Some(words);
+            return words;
         };
         self.field.origin.y = self.lit.bottom() + GAP;
         let below = self.field;
         let (words, height) = shape(self);
         self.field.size.height = height;
         if self.field.bottom() <= step.next_top.unwrap_or(self.page.bottom()) {
-            return Some(words);
+            return words;
         }
         let left = self.column_right + GAP;
         let width = self.page.right() - INSET - left;
@@ -128,22 +121,13 @@ impl Placement {
             let (words, height) = shape(self);
             self.field.size.height = height;
             if self.field.bottom() <= self.page.bottom() {
-                return Some(words);
+                return words;
             }
         }
-        if is_typed {
-            self.field = below;
-            let (words, height) = shape(self);
-            self.field.size.height = height;
-            let lowest = self.page.bottom() - height - GAP;
-            self.field.origin.y = self.field.origin.y.min(lowest).max(self.page.top());
-            self.is_over_the_page = true;
-            return Some(words);
-        }
-        self.field.origin = point(self.lit.left(), self.lit.bottom());
-        self.field.size.height = px(0.);
-        self.is_left_out = true;
-        None
+        self.field = below;
+        self.field.size.height = height;
+        self.is_over_the_page = true;
+        words
     }
 }
 
@@ -271,7 +255,7 @@ impl Paper {
                 } else {
                     written.into()
                 };
-                place.set_words(true, |place| {
+                place.set_words(|place| {
                     let words =
                         Words::shape(shown.clone(), place, font.clone(), font_size, ink, window);
                     ((), words.height().max(font_size * 1.28))
@@ -300,9 +284,8 @@ impl Paper {
                     && place.wants_room()
                 {
                     let active = self.active.clone();
-                    let height = place.field.size.height;
                     let is_wanted = move || active.get();
-                    room::make(&note, &self.line, place.step, height, is_wanted, window, cx);
+                    room::make(&note, &self.line, place, is_wanted, window, cx);
                 }
                 if let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
@@ -317,20 +300,12 @@ impl Paper {
                 }
                 frame.field = Some(field);
             } else {
-                frame.words = place
-                    .set_words(false, |place| {
-                        let words = Words::shape(
-                            words.clone(),
-                            place,
-                            font.clone(),
-                            font_size,
-                            ink,
-                            window,
-                        );
-                        let height = words.height();
-                        (words, height)
-                    })
-                    .unwrap_or_default();
+                frame.words = place.set_words(|place| {
+                    let words =
+                        Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
+                    let height = words.height();
+                    (words, height)
+                });
             }
             frame.place = Some(place);
         }
@@ -345,10 +320,8 @@ impl Paper {
         window: &Window,
     ) {
         if self.line_removed.get()
-            || line.is_some_and(|line| {
-                line.top() > page.text_bounds.top()
-                    && line.bottom() + GAP + page.line_height * 3 <= page.text_bounds.bottom()
-            })
+            // Once it is drawn, the room for the words takes care of the lower edge.
+            || line.is_some_and(|line| line.top() > page.text_bounds.top())
             || self.tried_scroll.get() == Some(page.text_bounds.size)
         {
             return;
@@ -407,14 +380,11 @@ impl PageLayer for Paper {
             return LayerElements::default();
         };
         let ink = cx.theme().colors().editor_foreground;
-        let layout = place
-            .set_words(false, |place| {
-                let layout =
-                    Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
-                let height = layout.height();
-                (layout, height)
-            })
-            .unwrap_or_default();
+        let layout = place.set_words(|place| {
+            let layout = Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
+            let height = layout.height();
+            (layout, height)
+        });
         if place.wants_room() {
             let resting = Rc::downgrade(&self.resting_words);
             let is_wanted = move || {
@@ -422,8 +392,7 @@ impl PageLayer for Paper {
                     .upgrade()
                     .is_some_and(|words| words.borrow().is_some())
             };
-            let height = place.field.size.height;
-            room::make(note, &self.line, place.step, height, is_wanted, window, cx);
+            room::make(note, &self.line, place, is_wanted, window, cx);
         }
         let words = self.resting_words.clone();
         LayerElements {
@@ -490,7 +459,6 @@ pub(super) fn placement(
             .map_or(line, |step| line.union(&step.bounds))
             .intersect(&bounds),
         step,
-        is_left_out: false,
         is_over_the_page: false,
         em,
         ground: tint.map_or_else(|| cx.theme().colors().editor_background, |tint| tint.color),
@@ -701,7 +669,7 @@ pub(super) fn night_ground(ground: Hsla, ink: Hsla) -> Hsla {
 
 pub(super) fn paint_band(place: Placement, opacity: f32, window: &mut Window) {
     // With room of their own the words need nothing dimmed under them.
-    if place.is_left_out || place.has_room && place.step.is_none() {
+    if place.has_room && place.step.is_none() {
         return;
     }
     let (top, bottom, right) = match place.step {

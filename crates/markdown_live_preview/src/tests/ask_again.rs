@@ -900,3 +900,80 @@ async fn test_the_menu_covers_below_the_line_that_was_clicked(cx: &mut TestAppCo
     assert!(!display_text(&mut vault).contains("So the flux goes to 0."));
     assert_eq!(position(&mut vault).0.row, 0);
 }
+
+#[gpui::test]
+async fn ask_me_later_stays_with_the_chosen_row(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{frames, press as keys, read, switch};
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        cx.set_global(TestClock(START));
+    });
+    let text = NOTE.replace("End.", "$$\ny = 6\n$$\n\nEnd.");
+    let mut vault = read(cx, &[("Note.md", &text)], "Note.md").await;
+    switch(&mut vault);
+    let note = vault.editor.clone();
+    vault.cx.update(|window, cx| {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let at = snapshot.anchor_after(Point::new(SECOND_STEP_ROW, 2));
+        assert!(crate::choose_row(&note, at..at, window, cx));
+    });
+    frames(&mut vault);
+    let before = position(&mut vault).0;
+    keys(&mut vault, "shift-f7");
+    let field = vault.cx.debug_bounds(BOX).expect("a question");
+    let formulas = vault.cx.read(|cx| crate::formulas_on_page(&note, cx));
+    assert!(
+        field.top() >= formulas[0].picture.bottom(),
+        "{field:?} below {:?}",
+        formulas[0].picture
+    );
+    assert!(
+        formulas
+            .iter()
+            .all(|formula| !formula.picture.intersects(&field))
+    );
+    let row = note.read_with(vault.cx, |note, cx| {
+        let line = crate::ask_again::line_to_ask_about(note, cx).expect("the chosen row");
+        line.to_point(&note.buffer().read(cx).snapshot(cx)).row
+    });
+    assert_eq!(row, SECOND_STEP_ROW);
+    vault.cx.simulate_input("What changed here?");
+    keys(&mut vault, "enter");
+    let kept = vault
+        .cx
+        .debug_bounds("mdlp-question-kept")
+        .expect("the day is shown");
+    assert!(field.intersects(&kept));
+    let due = chrono::DateTime::from_timestamp(START + WAIT_SECONDS, 0)
+        .expect("a day")
+        .with_timezone(&chrono::Local);
+    assert_eq!(
+        note.read_with(vault.cx, |note, _| note
+            .addon::<LivePreviewAddon>()
+            .expect("a note")
+            .ask_again
+            .kept_words()
+            .expect("a date"))
+            .as_ref(),
+        format!("Kept. It comes back on {}.", due.format("%A, %-d %B"))
+    );
+    assert_eq!(position(&mut vault).0, before);
+    keys(&mut vault, "shift-f7");
+    assert!(vault.cx.debug_bounds("mdlp-question-kept").is_none());
+    assert!(vault.cx.debug_bounds(BOX).is_some());
+    // Confirm without typing. An empty box would delete the question.
+    keys(&mut vault, "enter");
+    vault
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    frames(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-question-kept").is_none());
+    assert!(note.read_with(vault.cx, |note, cx| note.opening(cx).is_none()));
+    keys(&mut vault, "shift-f7 escape");
+    assert!(vault.cx.debug_bounds(BOX).is_none());
+    assert!(vault.cx.debug_bounds("mdlp-question-kept").is_none());
+    assert!(note.read_with(vault.cx, |note, cx| note.opening(cx).is_none()));
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    assert_eq!(question(&mut vault).as_deref(), Some("What changed here?"));
+}

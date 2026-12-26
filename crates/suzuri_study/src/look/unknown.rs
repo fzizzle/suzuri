@@ -30,7 +30,7 @@ pub fn on_ask_row(cx: &mut App, ask: AskRow) {
     cx.set_global(AsksRow(ask));
 }
 
-fn asks_row(editor: &Editor, cx: &App) -> Option<AskRow> {
+pub(super) fn asks_row(editor: &Editor, cx: &App) -> Option<AskRow> {
     let ask = cx.try_global::<AsksRow>()?.0.clone();
     let buffer = editor.buffer().read(cx).as_singleton();
     let is_off = DisableAiSettings::is_ai_disabled_for_buffer(buffer.as_ref(), cx);
