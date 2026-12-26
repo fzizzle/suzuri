@@ -718,3 +718,21 @@ fn test_all_that_a_row_finds_is_a_result() {
     let step = &exercises(&note)[0].steps[0];
     assert_eq!(step.say.len(), 1);
 }
+
+#[test]
+fn a_caption_cannot_give_away_the_result_in_a_picture() {
+    let note = "## Question\n\nFind the heat flux.\n\n### Step 1: Conduction\n\nUse the wall.\n\n$$\nq = 23\n$$";
+    let book = "Walls#Flux $q = 23$";
+    let file = json!({"beside": [{"at": "Use the wall.", "book": book, "formula": "q = k T / L"}]});
+    let pictures = [(book.to_string(), "wall.svg".into())]
+        .into_iter()
+        .collect();
+    let exercise = &exercises(note)[0];
+    let found = needs(note, &file.to_string(), exercise, &pictures);
+    assert!(
+        found[0]
+            .iter()
+            .all(|need| need.with_result || !need.caption.contains("23")),
+        "{found:?}"
+    );
+}

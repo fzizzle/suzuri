@@ -206,6 +206,9 @@ impl<'a> Answers<'a> {
         let step = self.first + step;
         need.with_result |= self.results.get(step).is_some_and(|found| need.says(found));
         let later = self.later(step);
+        if tells(&need.caption, &later) {
+            return None;
+        }
         if let NeedContent::Lines(lines) = &mut need.content {
             lines.retain(|line| !tells(line, &later));
             return (!lines.is_empty()).then_some(need);
@@ -266,16 +269,17 @@ impl<'a> Answers<'a> {
 
 impl Need {
     fn says(&self, results: &[Found]) -> bool {
-        match &self.content {
-            NeedContent::Formula(latex) => formula_tells(latex, results),
-            NeedContent::Lines(lines) => lines.iter().any(|line| tells(line, results)),
-            NeedContent::Table(rows) => rows.iter().flatten().any(|cell| tells(cell, results)),
-            // The file can say which formula the picture shows.
-            NeedContent::Picture(_) => match &self.key {
-                NeedKey::Formula(latex) => formula_tells(latex, results),
-                _ => false,
-            },
-        }
+        tells(&self.caption, results)
+            || match &self.content {
+                NeedContent::Formula(latex) => formula_tells(latex, results),
+                NeedContent::Lines(lines) => lines.iter().any(|line| tells(line, results)),
+                NeedContent::Table(rows) => rows.iter().flatten().any(|cell| tells(cell, results)),
+                // The file can say which formula the picture shows.
+                NeedContent::Picture(_) => match &self.key {
+                    NeedKey::Formula(latex) => formula_tells(latex, results),
+                    _ => false,
+                },
+            }
     }
 }
 
