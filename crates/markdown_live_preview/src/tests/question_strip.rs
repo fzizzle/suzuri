@@ -2251,3 +2251,28 @@ async fn test_clicking_a_pinned_question_just_after_typing_above_it(cx: &mut Tes
     assert_eq!(cx.buffer_text(), note.replace('ˇ', "é雨"));
     assert_eq!(cursor, Point::new(2, 0));
 }
+
+#[gpui::test]
+async fn test_ask_again_leaves_as_soon_as_its_line_changes(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("The value is 1ˇ0.\n\nA second line.");
+    draw_frame(&mut cx);
+    cx.update_editor(|editor, _, cx| {
+        let strip = Strip::AskedAgain {
+            question: "Why is it ten?".into(),
+            line: editor
+                .buffer()
+                .read(cx)
+                .snapshot(cx)
+                .anchor_before(Point::new(0, 0)),
+            line_text: "The value is 10.".into(),
+        };
+        show_asked_again(editor, Some(strip), cx);
+    });
+    draw_frame(&mut cx);
+    assert!(cx.cx.debug_bounds(STRIP).is_some());
+    cx.cx.simulate_input("2");
+    draw_frame(&mut cx);
+    assert_eq!(cx.buffer_text(), "The value is 120.\n\nA second line.");
+    assert!(cx.cx.debug_bounds(STRIP).is_none());
+}

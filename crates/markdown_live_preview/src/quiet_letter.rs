@@ -57,6 +57,10 @@ pub(crate) fn can_wait(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
     });
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.quiet_letters.rest = Some(rest);
+        if addon.question_strip.asked_again.is_some() {
+            // The question belongs to its original line only while the words still match.
+            crate::ask_again::refresh(editor, cx);
+        }
     }
     true
 }
