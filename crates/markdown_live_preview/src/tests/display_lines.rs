@@ -132,3 +132,29 @@ async fn a_table_right_below_a_formula_is_a_table(cx: &mut TestAppContext) {
     assert_eq!(blocks(&mut cx).len(), 1);
 }
 
+#[gpui::test]
+async fn a_marked_run_of_words_may_hold_a_formula(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for note in [
+        "It is ==the $x$ rule== here.",
+        r"It is ==the \(x\) rule== here.",
+        "I paid $5 for ==the $x$ rule== here.",
+        r"It is ==the \(a==b\) rule== here.",
+    ] {
+        show(note, &mut cx);
+        let marked = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            extract_markers(editor, cx)
+                .expect("markers")
+                .highlights
+                .iter()
+                .map(|range| snapshot.text_for_range(range.clone()).collect::<String>())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(marked.len(), 1, "{note}");
+        assert!(
+            marked[0].starts_with("the") && marked[0].ends_with("rule"),
+            "{marked:?}"
+        );
+    }
+}

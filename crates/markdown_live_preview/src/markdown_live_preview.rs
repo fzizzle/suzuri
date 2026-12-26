@@ -15097,6 +15097,12 @@ impl Extraction<'_> {
                         .get(index)
                         .is_none_or(|range| range.start >= start + 2)
                         .then_some(offset)
+                        .filter(|_| {
+                            matches!(
+                                self.bracket_math_overlap(start..start + 2),
+                                BracketMathOverlap::Clear
+                            )
+                        })
                 })
                 .collect();
             let mut signs = signs.into_iter().peekable();
@@ -15113,7 +15119,18 @@ impl Extraction<'_> {
                 }
                 let start = region.start + open;
                 let end = region.start + close + 2;
-                if self.overlaps_code(start..end) {
+                // A whole formula in it is marked with the words around it.
+                let first = self.code_spans.partition_point(|span| span.end <= start);
+                let holds_code = self.code_spans[first..]
+                    .iter()
+                    .take_while(|span| span.start < end)
+                    .any(|span| {
+                        !self
+                            .bracket_math
+                            .binary_search_by_key(&span.start, |math| math.start)
+                            .is_ok_and(|index| self.bracket_math[index] == *span)
+                    });
+                if holds_code {
                     continue;
                 }
                 signs.next();
