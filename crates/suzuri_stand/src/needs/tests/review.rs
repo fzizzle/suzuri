@@ -180,3 +180,16 @@ fn a_warning_after_the_fact_is_not_a_given() {
     let rows = side(note);
     assert!(!rows[0].contains("759"), "{rows:?}");
 }
+
+#[test]
+fn a_table_and_a_label_from_the_file_cannot_reveal_the_same_result() {
+    let note = "## Question\n\nFind the area.\n\n### Step 1: Begin\n\n$$\nx=2S=1518\n$$\n\n### Step 2: Count\n\n| Sign | Value |\n| --- | --- |\n| $S$ | 759 |";
+    let file = serde_json::json!({"list":["S  area  value: 759"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(!format!("{:?}", rows[0]).contains("759"), "{rows:?}");
+}

@@ -148,6 +148,7 @@ pub(crate) fn finds(worked: &[Piece]) -> Vec<Left> {
             ),
             PieceKind::Table(rows) => {
                 // What the columns are found for, and what the cells say themselves.
+                finds.extend(table_results(rows).into_iter().map(|found| found.left));
                 let head = rows.first().into_iter().flatten();
                 let head = head.flat_map(|cell| inline_formulas(cell));
                 finds.extend(head.map(|(_, latex)| Left::new(&latex)));
