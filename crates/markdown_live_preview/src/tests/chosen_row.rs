@@ -1285,3 +1285,27 @@ async fn test_the_words_of_the_sheet_name_the_plain_key(cx: &mut TestAppContext)
         "{words:?}"
     );
 }
+
+#[gpui::test]
+async fn a_click_on_the_sheet_only_uncovers_one_piece(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, "So $x");
+    press(&mut vault, "f7");
+    let page = page_seen(&mut vault);
+    let at = point(page.center().x, page.bottom() - px(50.));
+    let shown =
+        |vault: &mut Vault| active(vault).update(vault.cx, |note, cx| note.display_text(cx));
+    assert!(!shown(&mut vault).contains("Plain words."));
+    click(&mut vault, ROWS[1]);
+    assert_chosen(&mut vault, Some(ROWS[1]));
+    assert!(!shown(&mut vault).contains("Plain words."));
+    click_at(&mut vault, at);
+    assert!(shown(&mut vault).contains("Plain words.") && !shown(&mut vault).contains("Heading"));
+    assert!(hint(&mut vault).is_none());
+    click_at(&mut vault, at);
+    assert!(shown(&mut vault).contains("Heading") && !shown(&mut vault).contains("p = q"));
+    assert_eq!(
+        active(&mut vault).read_with(vault.cx, |note, cx| note.text(cx)),
+        note()
+    );
+}

@@ -754,7 +754,7 @@ pub(crate) fn sheet_words(editor: &Editor, window: &Window, cx: &App) -> String 
     format!("{down} shows the next piece. {lift} takes the sheet away.")
 }
 
-fn sheet_hint(
+fn draw_sheet(
     editor: &Entity<Editor>,
     page: &TextOverlayContext,
     window: &mut Window,
@@ -762,13 +762,43 @@ fn sheet_hint(
 ) -> Option<AnyElement> {
     let note = editor.read(cx);
     let addon = note.addon::<LivePreviewAddon>()?;
-    let has_room = addon.sheet_hint.as_ref()?.has_room;
-    addon.sheet.as_ref().filter(|_| reading::is_reading(note))?;
+    addon.sheet.as_ref()?;
+    if is_partly_off_page(note) {
+        return None;
+    }
     let foot = page.text_bounds.size.height - addon.covered_foot.get();
     let drawn = note.drawn_text()?;
     let map = drawn.snapshot();
     let end = f64::from(map.max_point().row().0) + 1.;
     let top = map.visual_viewport_y(end, page.top_row, page.line_height);
+    let next = editor.downgrade();
+    let surface = div().size_full().overflow_hidden().child(
+        div()
+            .id("sheet")
+            .absolute()
+            .top(top.max(px(0.)))
+            .bottom_0()
+            .w_full()
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                next.update(cx, |editor, cx| {
+                    sheet::uncover_next(editor, window, cx);
+                })
+                .ok();
+            }),
+    );
+    let Some(hint) = addon
+        .sheet_hint
+        .as_ref()
+        .filter(|_| reading::is_reading(note))
+    else {
+        return Some(surface.into_any_element());
+    };
+    let has_room = hint.has_room;
     let cursor = note.selections.newest_anchor().head();
     let row = f64::from(cursor.to_display_point(map).row().0);
     let piece_top = map.visual_viewport_y(row, page.top_row, page.line_height);
@@ -792,9 +822,7 @@ fn sheet_hint(
         }
     }
     Some(
-        div()
-            .size_full()
-            .overflow_hidden()
+        surface
             .child(
                 words()
                     .absolute()
@@ -839,7 +867,7 @@ pub(crate) fn draw(
 ) -> Option<AnyElement> {
     let mut over_page = Vec::new();
     over_page.extend(crate::ask_again::kept(editor.read(cx), cx));
-    over_page.extend(sheet_hint(editor, page, window, cx));
+    over_page.extend(draw_sheet(editor, page, window, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
     let mut feet = Vec::new();
     let layers = layers(editor.read(cx));
