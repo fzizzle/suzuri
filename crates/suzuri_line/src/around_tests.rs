@@ -192,6 +192,33 @@ async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
     cx.update(|window, cx| assert!(chat.focus_handle(cx).contains_focused(window, cx)));
 }
 
+/// A pane at the side has no notes, so nothing is said of them in it.
+#[gpui::test]
+async fn test_an_empty_pane_at_the_side_says_nothing(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    let pane = desk.workspace.update_in(cx, |workspace, window, cx| {
+        let project = workspace.project().clone();
+        let weak = workspace.weak_handle();
+        cx.new(|cx| {
+            let count = std::sync::Arc::default();
+            workspace::Pane::new(
+                weak,
+                project,
+                count,
+                None,
+                Box::new(NewFile),
+                false,
+                window,
+                cx,
+            )
+        })
+    });
+    add_side(&desk, pane, cx);
+    wait(500, cx);
+    assert!(cx.debug_bounds("the-empty-pane-words").is_none());
+}
+
 #[gpui::test]
 async fn test_recent_with_notes_opened_alone(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::with_opened(PATH, cx, |_| {}).await;

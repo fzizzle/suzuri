@@ -9,7 +9,7 @@ use super::*;
 mod around;
 
 /// A side pane with the chat's key context, without starting an agent.
-struct Chat(FocusHandle);
+struct Chat(FocusHandle, Option<Entity<workspace::Pane>>);
 
 impl Focusable for Chat {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -21,7 +21,11 @@ impl EventEmitter<PanelEvent> for Chat {}
 
 impl Render for Chat {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().key_context("AgentPanel").track_focus(&self.0)
+        div()
+            .size_full()
+            .key_context("AgentPanel")
+            .track_focus(&self.0)
+            .children(self.1.clone())
     }
 }
 
@@ -58,7 +62,7 @@ impl Panel for Chat {
 
 fn add_chat(desk: &Desk, cx: &mut VisualTestContext) -> Entity<Chat> {
     desk.workspace.update_in(cx, |workspace, window, cx| {
-        let chat = cx.new(|cx| Chat(cx.focus_handle()));
+        let chat = cx.new(|cx| Chat(cx.focus_handle(), None));
         workspace.add_panel(chat.clone(), window, cx);
         workspace.register_action(|workspace, _: &assistant::FocusAgent, window, cx| {
             workspace.focus_panel::<Chat>(window, cx);
@@ -70,6 +74,15 @@ fn add_chat(desk: &Desk, cx: &mut VisualTestContext) -> Entity<Chat> {
         });
         chat
     })
+}
+
+/// A side pane that holds `pane`, as the terminal has it, and is open.
+fn add_side(desk: &Desk, pane: Entity<workspace::Pane>, cx: &mut VisualTestContext) {
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let side = cx.new(|cx| Chat(cx.focus_handle(), Some(pane)));
+        workspace.add_panel(side, window, cx);
+        workspace.open_panel::<Chat>(window, cx);
+    });
 }
 
 #[gpui::test]
