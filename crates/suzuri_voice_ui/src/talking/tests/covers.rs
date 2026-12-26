@@ -295,5 +295,7 @@ async fn covers_on_another_copy_of_the_file(cx: &mut TestAppContext) {
     assert!(other.read_with(desk.cx, is_covered));
     desk.write("And now?");
     assert_eq!(desk.questions(), 1);
+    let said = "This page is covered in another window.";
+    assert_eq!(desk.notice().as_deref(), Some(said));
     assert_eq!(desk.draft(), "And now?");
 }

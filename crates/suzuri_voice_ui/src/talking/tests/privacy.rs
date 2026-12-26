@@ -57,8 +57,13 @@ async fn good_night_over_a_spoken_question(cx: &mut TestAppContext) {
     );
     finish_speaking(&mut desk);
     assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+    // The page is dark, so it is still there when the reader comes back.
+    desk.wait(600);
+    let said = Some("No help under the Good Night sheet.");
+    assert_eq!(desk.notice().as_deref(), said);
     desk.write("Why?");
     assert_eq!(desk.sessions(), 0);
+    assert_eq!(desk.notice().as_deref(), said);
 }
 
 #[gpui::test]
@@ -88,6 +93,7 @@ async fn exam_beside_a_spoken_question(cx: &mut TestAppContext) {
     assert!(exam.read_with(desk.cx, |note, _| suzuri_clock::is_under_way(note)));
     finish_speaking(&mut desk);
     assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+    assert_eq!(desk.notice().as_deref(), Some("No help during an exam."));
 }
 
 #[gpui::test]

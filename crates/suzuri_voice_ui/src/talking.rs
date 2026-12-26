@@ -39,7 +39,7 @@ use util::ResultExt as _;
 use crate::{
     StartedBy, TalkView, UserRequest, VoiceSettings,
     apply::{Page, input_of, tell},
-    covers::{Covers, no_help},
+    covers::{Covers, NoHelp, no_help},
     follow::{call_is_running, note_to_start_with},
     question_field, remember_quiet,
     sentences::{Condition, Readiness, next_step},
@@ -243,8 +243,8 @@ impl Talking {
     }
 
     fn start(&mut self, note: &Entity<Editor>, by: StartedBy, cx: &mut Context<Self>) {
-        if no_help(note, cx).is_some() {
-            self.refuse(cx);
+        if let Some(why) = no_help(note, cx) {
+            self.refuse(note, why, cx);
             return;
         }
         // A second question can be written before the first has started the talk.
@@ -277,18 +277,24 @@ impl Talking {
         }
     }
 
-    fn refuse(&mut self, cx: &mut Context<Self>) {
+    /// Ends the talk and says why, in the place where the answers stand.
+    fn refuse(&mut self, note: &Entity<Editor>, why: NoHelp, cx: &mut Context<Self>) {
         self.handle(Input::End, cx);
         self.give_up_wanted(cx);
+        if self.view.read(cx).note().as_ref() == Some(note) || self.attach(note, cx) {
+            let model = ModelChoice::parse(&VoiceSettings::get_global(cx).model);
+            tell(&self.view, &Condition::NoHelp(why), &model, cx);
+        }
     }
 
     /// Whether the talk had to end because nothing of its note may be sent now.
     fn ends_without_help(&mut self, cx: &mut Context<Self>) -> bool {
         let note = self.running.as_ref().and_then(|talk| talk.note.upgrade());
-        if note.is_none_or(|note| no_help(&note, cx).is_none()) {
+        let refused = note.and_then(|note| Some((no_help(&note, cx)?, note)));
+        let Some((why, note)) = refused else {
             return false;
-        }
-        self.refuse(cx);
+        };
+        self.refuse(&note, why, cx);
         true
     }
 
@@ -409,8 +415,8 @@ impl Talking {
             self.give_up_wanted(cx);
             return;
         };
-        if no_help(&note, cx).is_some() {
-            self.refuse(cx);
+        if let Some(why) = no_help(&note, cx) {
+            self.refuse(&note, why, cx);
             return;
         }
         let speech_program = self.outside.speech_program().is_some();

@@ -13,7 +13,10 @@ use suzuri_voice::{
     talk::{self, EndReason, Ending},
 };
 
-use crate::timings::{ENDING_STAYS, NOTICE_STAYS, START_STAYS};
+use crate::{
+    covers::NoHelp,
+    timings::{ENDING_STAYS, NOTICE_STAYS, START_STAYS},
+};
 
 pub(crate) const DELETE_ALL_QUESTION: &str = "Delete every stored talk?";
 pub(crate) const DELETE_ALL_DETAIL: &str = "This cannot be undone.";
@@ -90,6 +93,7 @@ pub enum Condition {
     SpeechFilesHere,
     NoSpeechProgram,
     CallRunning,
+    NoHelp(NoHelp),
 }
 
 impl StripNotice {
@@ -188,6 +192,16 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
         }
         Condition::CallRunning => {
             StripNotice::new("A call is using the microphone. Talking starts when it is over.")
+        }
+        Condition::NoHelp(NoHelp::Exam) => {
+            StripNotice::new("No help during an exam.").leave_after(NOTICE_STAYS)
+        }
+        // It lies under the dark until the reader is back.
+        Condition::NoHelp(NoHelp::GoodNight) => {
+            StripNotice::new("No help under the Good Night sheet.")
+        }
+        Condition::NoHelp(NoHelp::CoveredElsewhere) => {
+            StripNotice::new("This page is covered in another window.").leave_after(NOTICE_STAYS)
         }
     }
 }
@@ -653,6 +667,24 @@ mod tests {
             (
                 Condition::CallRunning,
                 "A call is using the microphone. Talking starts when it is over.",
+                None,
+                &[],
+            ),
+            (
+                Condition::NoHelp(NoHelp::Exam),
+                "No help during an exam.",
+                None,
+                &[],
+            ),
+            (
+                Condition::NoHelp(NoHelp::GoodNight),
+                "No help under the Good Night sheet.",
+                None,
+                &[],
+            ),
+            (
+                Condition::NoHelp(NoHelp::CoveredElsewhere),
+                "This page is covered in another window.",
                 None,
                 &[],
             ),

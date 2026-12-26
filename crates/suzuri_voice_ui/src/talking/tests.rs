@@ -1403,6 +1403,14 @@ async fn an_exam_blocks_an_existing_talk(cx: &mut TestAppContext) {
     desk.write("What is the answer?");
     assert_eq!(desk.questions(), 1);
     assert_eq!(desk.sessions(), 1);
+    assert_eq!(desk.notice().as_deref(), Some("No help during an exam."));
+    assert_eq!(desk.draft(), "What is the answer?", "it is not lost");
+    // Nor without a word when the next one is asked, or somebody wants to talk.
+    desk.wait(60);
+    assert_eq!(desk.notice(), None);
+    desk.start(StartedBy::Voice);
+    assert_eq!(desk.notice().as_deref(), Some("No help during an exam."));
+    assert_eq!(desk.sessions(), 1);
 }
 
 #[gpui::test]
