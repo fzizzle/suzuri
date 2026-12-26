@@ -15,7 +15,7 @@ use chrono::Local;
 use fs::{Fs, RenameOptions};
 use gpui::{AppContext as _, AsyncWindowContext, Context, WeakEntity, Window};
 use language::TransactionId;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 use serde_json::{Map, Value, json, ser::Formatter};
 use suzuri_study::{kept_on, one_line};
 use util::ResultExt as _;
@@ -78,11 +78,72 @@ fn read(file: &str) -> Option<Map<String, Value>> {
     serde_json::from_str(file).ok()
 }
 
+/// Reading into a Value directly would discard earlier occurrences of
+/// repeated keys, even inside lists belonging to another tool.
+struct Checked(Value);
+
+impl<'de> Deserialize<'de> for Checked {
+    fn deserialize<D: de::Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        struct Check;
+        impl<'de> de::Visitor<'de> for Check {
+            type Value = Checked;
+
+            fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+                out.write_str("JSON without repeated keys")
+            }
+
+            fn visit_map<M: de::MapAccess<'de>>(self, mut entries: M) -> Result<Checked, M::Error> {
+                let mut map = Map::new();
+                while let Some((key, Checked(value))) = entries.next_entry::<String, Checked>()? {
+                    if map.insert(key, value).is_some() {
+                        return Err(de::Error::custom("a key occurs twice"));
+                    }
+                }
+                Ok(Checked(Value::Object(map)))
+            }
+
+            fn visit_seq<S: de::SeqAccess<'de>>(self, mut entries: S) -> Result<Checked, S::Error> {
+                let mut list = Vec::new();
+                while let Some(Checked(value)) = entries.next_element()? {
+                    list.push(value);
+                }
+                Ok(Checked(Value::Array(list)))
+            }
+
+            fn visit_unit<E>(self) -> Result<Checked, E> {
+                Ok(Checked(Value::Null))
+            }
+            fn visit_bool<E>(self, value: bool) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_str<E>(self, value: &str) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_i64<E>(self, value: i64) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_u64<E>(self, value: u64) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+            fn visit_f64<E>(self, value: f64) -> Result<Checked, E> {
+                Ok(Checked(value.into()))
+            }
+        }
+        source.deserialize_any(Check)
+    }
+}
+
 /// The second file with an entry more, in place of one about the same. `None` for a file that
 /// is not one.
 pub(crate) fn with_entry(file: Option<&str>, entry: &Entry) -> Option<String> {
     let mut parts = match file {
-        Some(file) => read(file)?,
+        Some(file) => {
+            let file = file.strip_prefix('\u{feff}').unwrap_or(file);
+            let Checked(Value::Object(parts)) = serde_json::from_str(file).ok()? else {
+                return None;
+            };
+            parts
+        }
         None => Map::from_iter([("study".to_string(), json!(1))]),
     };
     let list = parts.entry(LIST).or_insert_with(|| json!([]));

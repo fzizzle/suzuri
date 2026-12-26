@@ -347,7 +347,13 @@ fn a_sign_stands_once_in_the_list() {
         r#"{"sign": "u_2", "row": "k u_2 = F", "says": "New.", "by": "agent", "on": "2026-12-25"}"#,
     );
     assert_eq!(file, expected);
-    for broken in ["[]", "{", "{\"asked\": 3}", ""] {
+    for broken in [
+        "[]",
+        "{",
+        "{\"asked\": 3}",
+        "",
+        r#"{"notes":[{"x":1,"\u0078":2}]}"#,
+    ] {
         assert_eq!(with_entry(Some(broken), &entry("k", "x")), None, "{broken}");
     }
 }
@@ -391,16 +397,12 @@ async fn notes_safe_retry_undo_after_a_full_disk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: keeping an answer silently deletes the first of two lists"]
 async fn notes_safe_two_lists_in_the_second_file(cx: &mut TestAppContext) {
     let before = r#"{"study":1,"list":["b  arm of the push"],"list":["P  push of the hand"]}"#;
     let mut desk = Desk::open_with(cx, NOTE, before).await;
     let claude = StandIn::new(&mut desk);
     desk.have_answered(&claude);
     desk.keys("enter");
-    let after = desk.second_file().await.unwrap();
-    assert!(
-        after.contains("arm of the push") && after.contains("push of the hand"),
-        "{after}"
-    );
+    assert_eq!(desk.second_file().await.as_deref(), Some(before));
+    assert!(desk.is_shown("asked-notice"));
 }
