@@ -7431,29 +7431,169 @@ fn unescaped_table_pipes(text: &str) -> Vec<usize> {
     boundaries
 }
 
+/// A formula of a row that has a bar in it.
+struct FormulaOverBars {
+    range: Range<usize>,
+    /// Two prices with the edge of a cell between them can be written like a formula too:
+    /// `| $5 | 10$ |`.
+    may_be_prices: bool,
+}
+
+/// The formulas of a row, read sign by sign: the parser of Markdown takes the text for a line of
+/// words, where the dollar of one cell can pair with that of the next and hide a formula.
+fn formulas_over_bars(row: &str) -> Vec<FormulaOverBars> {
+    let mut found = Vec::new();
+    if !row.contains('$') && !row.contains(r"\(") {
+        return found;
+    }
+    let has_bar = |range: Range<usize>| !unescaped_table_pipes(&row[range]).is_empty();
+    let mut brackets = inline_bracket_math(row).into_iter().peekable();
+    let mut at = 0;
+    while let Some(rest) = row.get(at..).filter(|rest| !rest.is_empty()) {
+        while brackets.next_if(|(range, _)| range.start < at).is_some() {}
+        if let Some((range, source)) = brackets.next_if(|(range, _)| range.start == at) {
+            at = range.end;
+            if has_bar(source) {
+                found.push(FormulaOverBars {
+                    range,
+                    may_be_prices: false,
+                });
+            }
+            continue;
+        }
+        let run_of = |sign: char| rest.len() - rest.trim_start_matches(sign).len();
+        let sign = rest.chars().next().unwrap_or_default();
+        match sign {
+            '\\' => at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+            '`' => {
+                let ticks = run_of('`');
+                // The edge of a cell also ends its code.
+                at = end_of_code(row, at + ticks, ticks)
+                    .filter(|end| !has_bar(at..*end))
+                    .unwrap_or(at + ticks);
+            }
+            '$' => {
+                let dollars = run_of('$').min(2);
+                let source = at + dollars;
+                let Some(end) = end_of_formula(row, source, dollars) else {
+                    at = source;
+                    continue;
+                };
+                let range = at..end + dollars;
+                at = range.end;
+                if has_bar(source..end) {
+                    let may_be_prices = dollars == 1 && may_be_prices(&row[source..end]);
+                    if may_be_prices {
+                        // The second dollar can begin a formula: `|$5|$x$|`.
+                        at = source;
+                    }
+                    found.push(FormulaOverBars {
+                        range,
+                        may_be_prices,
+                    });
+                }
+            }
+            _ => at += sign.len_utf8(),
+        }
+    }
+    found
+}
+
+/// Where the code ends that so many backticks before `from` began.
+fn end_of_code(text: &str, from: usize, ticks: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(next) = text[at..].find('`') {
+        at += next;
+        let run = text[at..].len() - text[at..].trim_start_matches('`').len();
+        at += run;
+        if run == ticks {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Where the dollars are that close the formula which begins at `from`, by the rules for formulas
+/// among words.
+fn end_of_formula(text: &str, from: usize, dollars: usize) -> Option<usize> {
+    let mut is_escaped = false;
+    let end = text[from..].bytes().enumerate().find_map(|(at, byte)| {
+        if is_escaped {
+            is_escaped = false;
+            return None;
+        }
+        is_escaped = byte == b'\\';
+        (byte == b'$' && (dollars == 1 || text[from + at + 1..].starts_with('$')))
+            .then_some(from + at)
+    })?;
+    let source = &text[from..end];
+    let is_formula = if dollars == 1 {
+        !source.is_empty() && !loose_dollars(text, source, end + 1)
+    } else {
+        source.contains(|sign: char| !sign.is_whitespace() && sign != '|')
+    };
+    is_formula.then_some(end)
+}
+
+/// Whether what is between two dollars reads like the end of one price, cells, and the beginning
+/// of another: `5 | 10`, `5 each | about 7`, `5 | US`.
+fn may_be_prices(source: &str) -> bool {
+    let bars = unescaped_table_pipes(source);
+    let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
+        return false;
+    };
+    let (first, last) = (source[..*first].trim(), source[last + 1..].trim());
+    if [first, last]
+        .iter()
+        .any(|part| part.contains(['\\', '^', '_', '{', '}', '=', '<', '>']))
+    {
+        return false;
+    }
+    if first.is_empty() || last.is_empty() {
+        // `|x|` has a second bar. A dollar alone in its cell leaves only one.
+        return bars.len() == 1 || starts_with_amount(first);
+    }
+    let has_word = first
+        .split(|character: char| !character.is_alphabetic())
+        .any(|word| word.chars().count() >= 3);
+    let ends_like_a_price = last.split_whitespace().last().is_some_and(|word| {
+        let is_currency = word.len() >= 2 && word.bytes().all(|byte| byte.is_ascii_uppercase());
+        let amount = word.trim_start_matches(|character: char| !character.is_alphanumeric());
+        is_currency || is_amount(amount)
+    });
+    starts_with_amount(first) && (has_word || ends_like_a_price)
+}
+
+fn is_amount(word: &str) -> bool {
+    word.starts_with(|character: char| character.is_ascii_digit())
+        && word
+            .chars()
+            .all(|character| character.is_ascii_digit() || matches!(character, '.' | ',' | '\''))
+}
+
+/// Whether the text begins with a number that is a price, as in `5 each`, `1.2k` or `5/month`, and
+/// not with one that belongs to a letter, as in `2x`.
+fn starts_with_amount(text: &str) -> bool {
+    let end = text
+        .find(|character: char| {
+            !character.is_ascii_digit() && !matches!(character, '.' | ',' | '\'')
+        })
+        .unwrap_or(text.len());
+    let after = text[end..].trim_start_matches(['k', 'K', 'M']);
+    text.starts_with(|character: char| character.is_ascii_digit())
+        && !after.starts_with(char::is_alphabetic)
+}
+
+/// Leaves the bars that are edges of cells.
 fn exclude_math_pipes(text: &str, pipes: &mut Vec<usize>) {
-    if pipes.is_empty() || !(text.contains('$') || text.contains(r"\(")) {
+    if pipes.is_empty() {
         return;
     }
-    let formulas = cell_math_ranges(text);
-    let mut formulas = formulas
-        .iter()
-        .filter(|(_, source)| {
-            // In "$5 | US$" the dollars are tight too, but belong to different prices.
-            let written = &text[source.clone()];
-            !written.split_once('|').is_some_and(|(left, right)| {
-                left.ends_with(char::is_whitespace)
-                    && right.starts_with(char::is_whitespace)
-                    && left.trim_end().parse::<f64>().is_ok()
-                    && right.trim().chars().all(|c| c.is_ascii_uppercase())
-            })
-        })
-        .peekable();
+    let formulas = formulas_over_bars(text);
     pipes.retain(|pipe| {
-        while formulas.next_if(|(range, _)| range.end <= *pipe).is_some() {}
         !formulas
-            .peek()
-            .is_some_and(|(range, _)| range.contains(pipe))
+            .iter()
+            .any(|formula| !formula.may_be_prices && formula.range.contains(pipe))
     });
 }
 
@@ -7504,20 +7644,33 @@ fn table_alignments(line: &str) -> Option<Vec<CellAlignment>> {
         .collect()
 }
 
+/// The cells of a row of a table with so many columns, and whether bars in formulas were counted
+/// with their cells to have no more than that.
 fn split_table_row_text(text: &str, columns: usize) -> (Vec<Range<usize>>, bool) {
+    // The bar of a formula is never the edge of a cell: a row can have fewer cells than the table,
+    // and more, and rewriting it must not tear the formula.
     let mut pipes = unescaped_table_pipes(text);
-    let cells = table_cell_ranges(text, &pipes);
-    // A row can have empty cells missing at the end. Count a bar inside a formula
-    // with its cell even then, both for drawing and before rewriting the row.
-    let original = pipes.len();
-    exclude_math_pipes(text, &mut pipes);
-    if pipes.len() < original {
-        let joined = table_cell_ranges(text, &pipes);
-        if joined.len() <= columns {
-            return (joined, true);
+    let written = pipes.len();
+    let formulas = formulas_over_bars(text);
+    let in_formula = |pipe: &usize, may_be_prices: bool| {
+        formulas
+            .iter()
+            .any(|formula| formula.may_be_prices == may_be_prices && formula.range.contains(pipe))
+    };
+    pipes.retain(|pipe| !in_formula(pipe, false));
+    let mut cells = table_cell_ranges(text, &pipes);
+    // Only where the row has too many cells is `$5 | 10$` more likely a formula than two prices.
+    if cells.len() > columns {
+        let mut fewer = pipes.clone();
+        fewer.retain(|pipe| !in_formula(pipe, true));
+        let joined = table_cell_ranges(text, &fewer);
+        if fewer.len() < pipes.len() && joined.len() <= columns {
+            cells = joined;
+            pipes = fewer;
         }
     }
-    (cells, false)
+    let is_joined = pipes.len() < written && cells.len() <= columns;
+    (cells, is_joined)
 }
 
 fn table_line(snapshot: &MultiBufferSnapshot, row: u32) -> (String, MultiBufferOffset) {

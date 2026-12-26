@@ -59,6 +59,7 @@ mod speed_page;
 mod still_page;
 mod svg_block;
 mod table_keys;
+mod table_rewrites;
 mod writing_pages;
 
 fn init_test(cx: &mut TestAppContext) {

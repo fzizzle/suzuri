@@ -2,13 +2,13 @@
 
 use super::*;
 
-fn show(note: &str, cx: &mut EditorTestContext) {
+pub(super) fn show(note: &str, cx: &mut EditorTestContext) {
     cx.set_state(&format!("ˇTop\n\n{note}\n\nEnd\n"));
     cx.executor().run_until_parked();
 }
 
 /// The sources of the formulas that are set, sorted, without the spaces around them.
-fn formulas_of(editor: &Entity<Editor>, cx: &mut EditorTestContext) -> Vec<String> {
+pub(super) fn formulas_of(editor: &Entity<Editor>, cx: &mut EditorTestContext) -> Vec<String> {
     let mut formulas = editor.read_with(&cx.cx, |editor, _| {
         editor
             .addon::<LivePreviewAddon>()
@@ -22,13 +22,13 @@ fn formulas_of(editor: &Entity<Editor>, cx: &mut EditorTestContext) -> Vec<Strin
     formulas
 }
 
-fn formulas(cx: &mut EditorTestContext) -> Vec<String> {
+pub(super) fn formulas(cx: &mut EditorTestContext) -> Vec<String> {
     let editor = cx.editor.clone();
     formulas_of(&editor, cx)
 }
 
 /// The text pieces of the only table: what is written, and the block it is drawn as.
-fn cell_blocks(cx: &mut EditorTestContext) -> Vec<(String, String)> {
+pub(super) fn cell_blocks(cx: &mut EditorTestContext) -> Vec<(String, String)> {
     let mut cells = cx.update_editor(|editor, _, cx| {
         let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
         let (_, cells) = addon.table_cells.first().expect("a table");
