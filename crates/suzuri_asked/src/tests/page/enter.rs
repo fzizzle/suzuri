@@ -341,3 +341,57 @@ async fn a_quick_enter_has_a_visible_answer(cx: &mut TestAppContext) {
     desk.keys("enter");
     assert_eq!(claude.count(), 1);
 }
+
+#[gpui::test]
+async fn enter_in_the_command_palette_does_not_confirm_a_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    desk.cx
+        .dispatch_action(zed_actions::command_palette::Toggle);
+    desk.draw();
+    assert!(!desk.is_asking());
+    desk.write("toggle sheet");
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+}
+
+#[gpui::test]
+async fn a_retry_and_a_new_question_go_once_each(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    claude.reply(Err(suzuri_claude::Problem::Offline));
+    desk.draw();
+    desk.say_yes();
+    desk.keys("enter enter");
+    desk.wait(A_WHILE);
+    assert_eq!(claude.count(), 2);
+    let (_, reply) = claude.waiting();
+    desk.keys("?");
+    desk.write("Z");
+    desk.keys("enter enter");
+    assert!(reply.is_canceled());
+    assert_eq!(claude.count(), 2);
+    desk.say_yes();
+    desk.keys("enter enter");
+    assert_eq!(claude.count(), 3);
+}
+
+#[gpui::test]
+async fn enter_in_a_table_cell_does_not_confirm_a_question(cx: &mut TestAppContext) {
+    let note = format!("{ROWS}\n| a | b |\n| - | - |\n| 1 | 2 |\n");
+    let mut desk = Desk::open_with(cx, &note, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    ask(&mut desk, Way::Click);
+    desk.wait(A_WHILE);
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    let cell = desk.cx.debug_bounds("mdlp-cell-0-0").expect("a table cell");
+    desk.click(cell.center());
+    desk.write("Q");
+    desk.keys("enter");
+    assert!(desk.text().contains("Q"));
+    assert_eq!(claude.count(), 0);
+}
