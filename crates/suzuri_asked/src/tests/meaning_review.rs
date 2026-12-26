@@ -39,3 +39,12 @@ fn a_covered_result_is_not_given_by_a_longer_name() {
     assert!(!question.context.contains("738"), "{}", question.context);
     assert!(!matches!(shown,Some(Reply::Says(answer)) if answer.words.contains("738")));
 }
+
+#[test]
+fn an_object_replacement_in_the_text_is_not_a_formula() {
+    let note = read(
+        "Here \u{fffc} is the first diagram.\n\n$z$ is the depth.\n\n$$q=z$$",
+        &[],
+    );
+    assert_eq!(answer(&note, "z", 1), "is the depth");
+}

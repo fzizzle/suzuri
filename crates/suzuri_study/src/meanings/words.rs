@@ -227,8 +227,10 @@ impl Paragraph {
                 let Some(character) = text[at..].chars().next() else {
                     break;
                 };
+                // Only an actual formula may add a placeholder. A pasted
+                // object can have the same character without a formula.
                 if character != '*' {
-                    paragraph.push(character, at);
+                    paragraph.push(if character == FORMULA { ' ' } else { character }, at);
                 }
                 at += character.len_utf8();
             }
