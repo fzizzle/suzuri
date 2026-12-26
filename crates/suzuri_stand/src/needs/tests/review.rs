@@ -58,3 +58,10 @@ fn a_compound_unit_does_not_stop_at_the_first_space() {
         assert!(rows[0].contains(unit), "{unit} {rows:?}");
     }
 }
+
+#[test]
+fn a_table_does_not_assign_the_first_of_two_possible_values() {
+    let note = "## Question\n\n| Sign | Cold | Hot |\n| --- | --- | --- |\n| $L$ | 35 mm | 48 mm |\n\n### Step 1: Double\n\n$$\nD = 2L\n$$";
+    let rows = side(note);
+    assert!(!rows[0].contains("$L$ = 35"), "{rows:?}");
+}

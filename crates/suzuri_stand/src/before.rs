@@ -303,11 +303,16 @@ impl<'a> Facts<'a> {
                 let value = row.iter().enumerate().skip(column + 1);
                 let mut value =
                     value.filter(|(at, cell)| is_named(*at) && !number_at(cell).is_empty());
-                if let Some((at, value)) = value.next() {
+                if let Some((at, cell)) = value.next()
+                    && value.next().is_none()
+                    && !row[column + 1..at]
+                        .iter()
+                        .any(|other| sign_of_cell(other).is_some())
+                {
                     let unit = row
                         .get(at + 1)
                         .filter(|_| head.get(at + 1).is_some_and(|title| is_unit_column(title)));
-                    add(sign, value, unit.map_or("", |unit| unit));
+                    add(sign, cell, unit.map_or("", |unit| unit));
                 }
             }
         }
