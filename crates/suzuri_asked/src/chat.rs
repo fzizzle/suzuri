@@ -77,7 +77,10 @@ impl NoteAsked {
         self.question.as_ref().is_some_and(|question| {
             question.visit.is_none()
                 && !question.is_aside()
-                && !matches!(question.stage, Stage::Asking | Stage::Waiting)
+                && !matches!(
+                    question.stage,
+                    Stage::Asking | Stage::Offered | Stage::Waiting
+                )
         }) && self.has_chat(cx)
     }
 

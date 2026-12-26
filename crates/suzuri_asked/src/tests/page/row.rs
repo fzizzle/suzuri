@@ -5,11 +5,7 @@ use markdown_live_preview::{LayerOwner, has_page_layer};
 use pretty_assertions::assert_eq;
 
 use super::{agent::StandIn, *};
-use crate::{
-    About, AgentReply, ChatAbout,
-    asked::{AGENT_AFTER, AgentAnswer},
-    keep::entries,
-};
+use crate::{About, AgentReply, ChatAbout, asked::AgentAnswer, keep::entries};
 
 const ROWS: &str = indoc! {r"
     # Spring
@@ -196,7 +192,7 @@ async fn a_question_about_a_row_turns_into_one_about_a_sign(cx: &mut TestAppCont
         assert_eq!(desk.is_asking(), key != "escape");
         if key != "escape" {
             desk.keys("enter");
-            desk.wait(AGENT_AFTER);
+            desk.say_yes();
             let about = claude.waiting().0.about;
             assert!(matches!(about, About::Sign { .. }), "{key}: {about:?}");
             desk.keys("escape");
@@ -258,8 +254,8 @@ async fn a_kept_sign_is_never_quoted_as_the_notes(cx: &mut TestAppContext) {
     // Nor is it sent as a name of the note.
     desk.keys("tab enter");
     desk.write("P");
-    desk.keys("enter enter");
-    desk.wait(AGENT_AFTER);
+    desk.keys("enter");
+    desk.say_yes();
     let context = claude.waiting().0.context;
     assert!(context.contains("arm of the push"), "{context}");
     assert!(

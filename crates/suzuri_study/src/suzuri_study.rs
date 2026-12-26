@@ -24,7 +24,7 @@ use gpui::{App, actions};
 pub use look::{
     elsewhere::{Elsewhere, look_elsewhere},
     hold_row, let_go_of_row, line_for_study, places_in,
-    unknown::on_ask_row,
+    unknown::{BEFORE_YES, on_ask_row},
 };
 pub use read::{
     Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, entries_of,
