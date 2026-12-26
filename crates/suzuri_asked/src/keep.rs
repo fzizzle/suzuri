@@ -165,12 +165,20 @@ impl Formatter for Spaced {
 }
 
 /// A second file as it was and as it was made.
+#[derive(Clone)]
 pub(crate) struct FileStep {
     path: PathBuf,
     before: Option<String>,
     after: Option<String>,
     /// What the note itself could take back then, so that both are taken back in their order.
     over: Option<TransactionId>,
+}
+
+#[derive(Clone, Copy)]
+enum FileAction {
+    Keep,
+    Undo,
+    Redo,
 }
 
 impl AgentAnswer {
@@ -227,8 +235,7 @@ impl NoteAsked {
             after: Some(after),
             over: self.top_of_undo(cx),
         };
-        self.undone_files.clear();
-        self.write_file(step, false, window, cx);
+        self.write_file(step, FileAction::Keep, window, cx);
     }
 
     fn top_of_undo(&self, cx: &Context<Self>) -> Option<TransactionId> {
@@ -244,18 +251,18 @@ impl NoteAsked {
         cx: &mut Context<Self>,
     ) -> bool {
         let top = self.top_of_undo(cx);
-        let steps = if again {
-            &mut self.undone_files
+        let (steps, action) = if again {
+            (&self.undone_files, FileAction::Redo)
         } else {
-            &mut self.kept_files
+            (&self.kept_files, FileAction::Undo)
         };
-        if steps.last().is_none_or(|step| step.over != top) {
+        let Some(step) = steps.last().filter(|step| step.over == top) else {
             return false;
-        }
-        if self.writing.is_none()
-            && let Some(step) = steps.pop()
-        {
-            self.write_file(step, !again, window, cx);
+        };
+        // Leave it on the stack until the disk accepts the change. Otherwise
+        // trying again would undo the previous step in the note itself.
+        if self.writing.is_none() {
+            self.write_file(step.clone(), action, window, cx);
         }
         true
     }
@@ -264,7 +271,7 @@ impl NoteAsked {
     fn write_file(
         &mut self,
         step: FileStep,
-        is_back: bool,
+        action: FileAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -282,7 +289,7 @@ impl NoteAsked {
             return self.say(FILE_CANNOT, cx);
         };
         self.writing = Some(cx.spawn_in(window, async move |note, cx| {
-            let (from, to) = if is_back {
+            let (from, to) = if matches!(action, FileAction::Undo) {
                 (&step.after, &step.before)
             } else {
                 (&step.before, &step.after)
@@ -311,7 +318,7 @@ impl NoteAsked {
             let reading = cx
                 .background_spawn(async move { Reading::new(text, file.as_deref()) })
                 .await;
-            is_written(&note, step, is_back, reading, cx);
+            is_written(&note, step, action, reading, cx);
         }));
     }
 }
@@ -319,16 +326,25 @@ impl NoteAsked {
 fn is_written(
     note: &WeakEntity<NoteAsked>,
     step: FileStep,
-    is_back: bool,
+    action: FileAction,
     reading: Reading,
     cx: &mut AsyncWindowContext,
 ) {
     in_window(note, cx, |note, _, cx| {
         note.writing = None;
-        if is_back {
-            note.undone_files.push(step);
-        } else {
-            note.kept_files.push(step);
+        match action {
+            FileAction::Keep => {
+                note.undone_files.clear();
+                note.kept_files.push(step);
+            }
+            FileAction::Undo => {
+                note.kept_files.pop();
+                note.undone_files.push(step);
+            }
+            FileAction::Redo => {
+                note.undone_files.pop();
+                note.kept_files.push(step);
+            }
         }
         let has_chat = note.has_chat(cx);
         let Some(question) = &mut note.question else {

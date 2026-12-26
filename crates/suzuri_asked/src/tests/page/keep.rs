@@ -365,7 +365,6 @@ fn a_kept_answer_has_its_day() {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: retrying a failed Undo takes a footnote out of the note instead"]
 async fn notes_safe_retry_undo_after_a_full_disk(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
