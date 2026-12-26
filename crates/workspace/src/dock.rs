@@ -80,6 +80,11 @@ pub trait Panel: Focusable + EventEmitter<PanelEvent> + Render + Sized {
     fn starts_open(&self, _window: &Window, _cx: &App) -> bool {
         false
     }
+    /// SUZURI: Whether the panel is worth opening again at the start of the app, when it was open
+    /// at the last end.
+    fn reopens_at_start(&self, _cx: &App) -> bool {
+        true
+    }
     fn set_zoomed(&mut self, _zoomed: bool, _window: &mut Window, _cx: &mut Context<Self>) {}
     fn set_active(&mut self, _active: bool, _window: &mut Window, _cx: &mut Context<Self>) {}
     fn pane(&self) -> Option<Entity<Pane>> {
@@ -108,6 +113,7 @@ pub trait PanelHandle: Send + Sync {
     fn position_is_valid(&self, position: DockPosition, cx: &App) -> bool;
     fn set_position(&self, position: DockPosition, window: &mut Window, cx: &mut App);
     fn is_zoomed(&self, window: &Window, cx: &App) -> bool;
+    fn reopens_at_start(&self, cx: &App) -> bool;
     fn set_zoomed(&self, zoomed: bool, window: &mut Window, cx: &mut App);
     fn set_active(&self, active: bool, window: &mut Window, cx: &mut App);
     fn remote_id(&self) -> Option<proto::PanelId>;
@@ -177,6 +183,10 @@ where
 
     fn is_zoomed(&self, window: &Window, cx: &App) -> bool {
         self.read(cx).is_zoomed(window, cx)
+    }
+
+    fn reopens_at_start(&self, cx: &App) -> bool {
+        self.read(cx).reopens_at_start(cx)
     }
 
     fn set_zoomed(&self, zoomed: bool, window: &mut Window, cx: &mut App) {
@@ -868,6 +878,11 @@ impl Dock {
             .filter(|_| serialized.visible)
             && let Some(idx) = self.panel_index_for_persistent_name(active_panel, cx)
         {
+            // SUZURI
+            if !self.panel_entries[idx].panel.reopens_at_start(cx) {
+                self.set_open_internal(false, window, cx);
+                return;
+            }
             self.activate_panel_internal(idx, window, cx);
         }
         if serialized.zoom
@@ -1611,6 +1626,7 @@ pub mod test {
         pub flexible: bool,
         pub activation_priority: u32,
         pub pane: Option<Entity<Pane>>,
+        pub reopens_at_start: bool, // SUZURI
     }
     actions!(test_only, [ToggleTestPanel]);
 
@@ -1629,6 +1645,7 @@ pub mod test {
                 flexible: false,
                 activation_priority,
                 pane: None,
+                reopens_at_start: true,
             }
         }
 
@@ -1749,6 +1766,10 @@ pub mod test {
 
         fn activation_priority(&self) -> u32 {
             self.activation_priority
+        }
+
+        fn reopens_at_start(&self, _cx: &App) -> bool {
+            self.reopens_at_start
         }
 
         fn pane(&self) -> Option<Entity<Pane>> {

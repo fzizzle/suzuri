@@ -558,3 +558,53 @@ async fn in_a_book_the_other_one_is_below_the_reason(cx: &mut TestAppContext) {
     );
     assert!(both.other.end < moved, "{both:?} {moved}");
 }
+
+/// The words about the keys take room at the foot, and the last line above them is a whole one.
+#[gpui::test]
+async fn the_keys_cut_no_line(cx: &mut TestAppContext) {
+    let mut desk = Desk::with_two(&long_paragraph("bricks"), &long_paragraph("mortar"), cx).await;
+    desk.read();
+    desk.act(Show);
+    for is_other in [false, true] {
+        if is_other {
+            desk.act(Switch);
+        }
+        for height in [400., 407., 414., 421.] {
+            desk.cx.simulate_resize(size(px(700.), px(height)));
+            for _ in 0..4 {
+                desk.frame();
+            }
+            let both = desk.both().unwrap();
+            let keys = desk.cx.debug_bounds("suzuri-two-versions").unwrap();
+            let rest = desk.cx.debug_bounds("suzuri-rest-of-line");
+            let end = rest.map_or(keys.top(), |rest| rest.top());
+            assert!(keys.top() - end < px(40.), "{rest:?} {keys:?}");
+            let lines = desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                let map = editor.display_snapshot(cx);
+                let line = editor
+                    .style(cx)
+                    .text
+                    .line_height_in_pixels(window.rem_size());
+                let mut lines = Vec::new();
+                for row in 0..=map.max_point().row().0 {
+                    let start = editor::DisplayPoint::new(editor::display_map::DisplayRow(row), 0);
+                    let place = map.display_point_to_anchor(start, text::Bias::Left);
+                    lines.extend(editor.window_y_of_text(place, &map, window, cx));
+                }
+                let mut top = both.other.start;
+                while top < both.other.end {
+                    lines.push(top..top + line);
+                    top += line;
+                }
+                lines
+            });
+            assert!(lines.iter().any(|line| line.contains(&(end - px(3.)))));
+            for line in lines {
+                assert!(
+                    end <= line.start + px(1.) || end >= line.end - px(1.),
+                    "{is_other} {height}: {line:?} is cut at {end:?}"
+                );
+            }
+        }
+    }
+}

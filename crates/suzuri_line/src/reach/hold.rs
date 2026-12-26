@@ -237,7 +237,7 @@ fn go_away(note: Entity<Editor>, path: Arc<Path>, place: Place, window: &mut Win
                 match place {
                     Place::Text(source, start) => {
                         if let Some(book) = item.downcast::<Editor>() {
-                            let place = go_to(&book, &source, start, window, cx);
+                            let place = go_to(&book, &source, start, false, window, cx);
                             let y = drawn
                                 .map_or(px(0.), |drawn| drawn.top() + drawn.size.height * ARRIVES);
                             book.update(cx, |book, cx| {

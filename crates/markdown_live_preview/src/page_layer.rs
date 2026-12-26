@@ -85,6 +85,12 @@ pub trait PageLayer: 'static {
         false
     }
 
+    /// Whether it ends the page itself, with a whole line and a word about what follows. Then
+    /// nothing at the foot is covered because it belongs to the next screen.
+    fn ends_the_page(&self) -> bool {
+        false
+    }
+
     /// The parts of the note that it covers now, besides what it keeps off the page with
     /// [`hide_on_page`]. See [`ranges_kept_from_view`].
     fn covered_ranges(&self, _editor: &Editor) -> Vec<Range<Anchor>> {
@@ -166,6 +172,14 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
                 .page_layer
                 .lowest_first()
                 .any(|layer| layer.keeps_from_view(editor))
+    })
+}
+
+/// See [`PageLayer::ends_the_page`].
+pub(crate) fn ends_the_page(editor: &Editor) -> bool {
+    editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+        let mut layers = addon.page_layer.lowest_first();
+        layers.any(|layer| layer.ends_the_page())
     })
 }
 
@@ -302,6 +316,7 @@ pub fn hide_on_page(
     };
     addon.hidden_by_layer = ranges;
     let markers = addon.markers.clone();
+    reading::forget_screens(editor);
     sheet::put_sheet_aside(editor, window, cx);
     apply_heading_line_styles(editor, markers.as_deref(), cx);
     apply_decorations(editor, cx);
@@ -338,6 +353,12 @@ impl OffPage {
         }
     }
 
+    /// Whether nothing of `range` is on the page.
+    pub(crate) fn has_all(&self, range: &Range<usize>) -> bool {
+        let is_in = |hidden: &Range<usize>| hidden.start <= range.start && range.end <= hidden.end;
+        range.is_empty() || self.hidden.iter().any(is_in)
+    }
+
     /// Whether the line that starts at `offset` is off the page. The empty one at the end of a note
     /// goes with the line break before it.
     pub(crate) fn has(&self, offset: usize) -> bool {
@@ -355,11 +376,7 @@ impl OffPage {
     }
 
     fn shows_in_part(&self, range: &Range<usize>) -> bool {
-        self.overlaps(range)
-            && !self
-                .hidden
-                .iter()
-                .any(|hidden| hidden.start <= range.start && range.end <= hidden.end)
+        self.overlaps(range) && !self.has_all(range)
     }
 
     /// `text`, which starts at `start` in the note, without what is off the page.
@@ -700,6 +717,52 @@ pub(crate) fn draw(
         );
     }
     elements.pop()
+}
+
+/// How high the foot of a layer was drawn last. Each layer of each note has its own.
+pub type FootHeight = Rc<Cell<Pixels>>;
+
+/// The foot of a layer that has the page above it end with a whole line: it also covers what is
+/// left of one above it, which is `room` high. See [`crate::line_cut_at`]. That is found from
+/// `height`, so the note is drawn once more when it changes.
+pub fn foot_below_line(
+    foot: AnyElement,
+    height: FootHeight,
+    room: Option<Pixels>,
+    cx: &App,
+) -> AnyElement {
+    let measure = canvas(
+        move |bounds, window, _| {
+            if height.replace(bounds.size.height) != bounds.size.height {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    );
+    // It is not a part of the foot. A page is turned by what there is room for, and not by where
+    // the lines are that stand on it now.
+    // A see-through theme must not let the page show through.
+    let background = Hsla {
+        a: 1.,
+        ..cx.theme().colors().editor_background
+    };
+    let rest_of_line = room.map(|room| {
+        div()
+            .debug_selector(|| "suzuri-rest-of-line".into())
+            .absolute()
+            .top(-room)
+            .left_0()
+            .w_full()
+            .h(room)
+            .bg(background)
+    });
+    div()
+        .relative()
+        .w_full()
+        .children(rest_of_line)
+        .child(foot)
+        .child(measure.absolute().inset_0())
+        .into_any_element()
 }
 
 /// `covered` is told how high the element is.

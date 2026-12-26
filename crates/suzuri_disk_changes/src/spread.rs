@@ -47,6 +47,8 @@ const GAP: f32 = 0.55;
 /// What stays free above and below them when the page moves for them, in lines of text.
 const ABOVE: f32 = 0.6;
 const BELOW: f32 = 2.4;
+/// A formula that is no higher is left out at the foot of the page where it would be cut.
+const MOST_ROWS_LEFT_OUT: f32 = 4.;
 /// How far a key for a page goes, in shares of the page.
 const PAGE: f32 = 0.85;
 
@@ -190,6 +192,14 @@ enum Phase {
     },
 }
 
+/// Where the other version is in the window.
+struct OtherDrawn {
+    /// The room that the page has for it.
+    room: Range<Pixels>,
+    top: Pixels,
+    line_height: Pixels,
+}
+
 struct Both {
     id: usize,
     range: Range<Anchor>,
@@ -206,6 +216,8 @@ struct Both {
     kept: Way,
     /// Of the other version.
     height: Pixels,
+    /// Where that was drawn, unless it is on its way to the place of the one from here.
+    other: Option<OtherDrawn>,
     /// The column that both were measured in last, its size of text, and the height of the version
     /// from here. None while a formula is still to come.
     measured: Option<(Pixels, Pixels, Pixels)>,
@@ -503,6 +515,7 @@ impl Spread {
                 kept: Way::at_rest(0., now),
                 measured: None,
                 height: before.as_ref().map_or(px(0.), |both| both.height),
+                other: None,
                 aside: before.as_ref().map_or(px(0.), |both| both.aside),
                 after: before.as_ref().map_or(px(0.), |both| both.after),
                 is_in_book: false,
@@ -705,6 +718,36 @@ impl Spread {
         }
     }
 
+    /// How far above `y`, a height in the window, the line of the other version begins that `y`
+    /// cuts, if any. `None` where the other version is not.
+    pub(super) fn line_cut_at(&self, y: Pixels) -> Option<Option<Pixels>> {
+        let both = self.both.borrow();
+        let both = both.as_ref()?;
+        let other = both
+            .other
+            .as_ref()
+            .filter(|other| other.room.contains(&y))?;
+        let into = y - other.top;
+        if into <= px(1.) || into >= both.height - px(1.) {
+            return Some(None);
+        }
+        let rows = both.height / other.line_height;
+        let is_text =
+            both.theirs.latex.is_none() && (rows - rows.round()).abs() * other.line_height < px(1.);
+        let above = if is_text {
+            other.line_height * (into / other.line_height).fract()
+        } else {
+            into
+        };
+        let is_cut = above > px(1.) && other.line_height - above > px(1.);
+        let is_left_out = if is_text {
+            is_cut
+        } else {
+            rows <= MOST_ROWS_LEFT_OUT
+        };
+        Some(is_left_out.then_some(above))
+    }
+
     pub(super) fn draw(
         self: &Rc<Self>,
         page: &TextOverlayContext,
@@ -809,6 +852,7 @@ impl Spread {
 
         let mut area = div().size_full().relative();
         let other_top;
+        both.other = None;
         // In the colour of the page.
         let over = |bounds: Bounds<Pixels>, strength: f32| {
             let quad = fill(bounds, ground.opacity(strength));
@@ -866,6 +910,11 @@ impl Spread {
             area = area.child(over(around, 1.)).child(place);
         } else {
             other_top = place.end + gap;
+            both.other = Some(OtherDrawn {
+                room: place.end..place.end + opened,
+                top: other_top,
+                line_height: column.line_height(cx),
+            });
             // A veil is what makes the text under it quiet.
             let veil = 1. - quiet(1. - lit);
             let other = both.theirs.element(lane, of_text, window, cx);

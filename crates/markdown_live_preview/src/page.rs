@@ -35,6 +35,10 @@ use crate::{
     sheet::pieces,
 };
 
+/// The highest line that is left out at the foot of a page rather than cut, by the height of the
+/// page.
+const MOST_LEFT_OUT: f32 = 0.2;
+
 /// Something in a note that can be talked about and pointed at. It keeps to its
 /// text when the note is edited, and what is typed right at its start or end
 /// joins it, blank lines and new paragraphs too. A paragraph or a row that
@@ -427,6 +431,25 @@ pub fn text_on_page(editor: &Entity<Editor>, range: &Range<Anchor>, cx: &App) ->
 /// its foot and the covers of other screens hide.
 pub fn page_in_sight(editor: &Entity<Editor>, cx: &App) -> Option<Bounds<Pixels>> {
     Page::new(editor, cx)?.seen()
+}
+
+/// How far above `y`, a height in the window, the line begins that a page ending there would cut:
+/// a line of text, a row of a table or of a formula, also in a callout. `None` where it would cut
+/// no line, and where so much would have to be left out that it is better cut: a figure, or a
+/// formula that takes a good part of the page.
+pub fn line_cut_at(editor: &Entity<Editor>, y: Pixels, cx: &App) -> Option<Pixels> {
+    let page = Page::new(editor, cx)?;
+    let line = page.line_at(y)?;
+    let most = page.drawn.as_ref()?.bounds().size.height * MOST_LEFT_OUT;
+    let is_cut = line.start < y - px(1.) && y + px(1.) < line.end;
+    (is_cut && line.end - line.start <= most).then(|| y - line.start)
+}
+
+/// Where the last thing written in `range` ends, from the top of the window and without the space
+/// under it. `None` when that was not drawn.
+pub fn drawn_end(editor: &Entity<Editor>, range: &Range<Anchor>, cx: &App) -> Option<Pixels> {
+    let page = Page::new(editor, cx)?;
+    page.end_of(page.without_space(page.offsets(range)).end)
 }
 
 /// The tinted boxes that were drawn last, an outer one before those in it. Where other screens
@@ -1334,6 +1357,77 @@ impl<'a> Page<'a> {
             }
         }
         nearest
+    }
+
+    /// From where to where in the window the line goes that was drawn at the height `y`. A widget
+    /// without lines counts as one, but a figure does not.
+    fn line_at(&self, y: Pixels) -> Option<Range<Pixels>> {
+        let rows = |bounds: Bounds<Pixels>| bounds.top()..bounds.bottom();
+        let drawn = self.drawn.as_ref()?;
+        if let Some(line) = drawn.row_at(y).and_then(|row| drawn.row_bounds(row)) {
+            return Some(rows(line));
+        }
+        let (applied, place) = self.drawn_blocks().find(|(_, place)| {
+            let bounds = place.whole.or(place.ink);
+            bounds.is_some_and(|bounds| rows(bounds).contains(&y))
+        })?;
+        match &applied.kind {
+            BlockRenderKind::Image { .. }
+            | BlockRenderKind::Svg
+            | BlockRenderKind::PdfPage { .. }
+            | BlockRenderKind::SliderPage(_)
+            | BlockRenderKind::Embed { .. } => None,
+            BlockRenderKind::Table(_) | BlockRenderKind::Frontmatter => {
+                let row = self.nearest_table_row(applied, y)?;
+                drawn_table_row(self.editor_id, self.addon, applied.block_id, row)
+            }
+            BlockRenderKind::Math { .. } => {
+                let ink = place.ink?;
+                match self.formula_rows(applied) {
+                    Some(formula) => (0..formula.shown)
+                        .filter_map(|index| formula.bounds(index, ink))
+                        .map(rows)
+                        .find(|row| row.contains(&y)),
+                    None => Some(rows(ink)),
+                }
+            }
+            _ => {
+                let whole = rows(place.whole?);
+                let Some(body) = self.body_around(&self.offsets(&applied.range)) else {
+                    return Some(whole);
+                };
+                let text = body.page.drawn.as_ref()?.bounds().top();
+                // The title is above the body.
+                if y < text {
+                    return Some(whole.start..text);
+                }
+                body.page.line_at(y)
+            }
+        }
+    }
+
+    /// Where what is written at `offset` was drawn to end, from the top of the window.
+    fn end_of(&self, offset: usize) -> Option<Pixels> {
+        let holds = |range: &Range<Anchor>| {
+            let range = self.offsets(range);
+            range.start <= offset && offset <= range.end
+        };
+        let body = self.drawn_bodies().find(|body| holds(&body.parent.range));
+        if let Some(body) = body {
+            return body.page.end_of(body.range(&(offset..offset))?.end);
+        }
+        let widget = self
+            .drawn_blocks()
+            .find(|(applied, _)| holds(&applied.range));
+        if let Some((_, place)) = widget {
+            return Some(place.ink.or(place.whole)?.bottom());
+        }
+        let drawn = self.drawn.as_ref()?;
+        let map = drawn.snapshot();
+        let buffer = map.buffer_snapshot();
+        let position = buffer.clip_offset(MultiBufferOffset(offset), Bias::Left);
+        let row = position.to_display_point(map).row();
+        Some(drawn.row_bounds(row)?.bottom())
     }
 
     fn place(&self, applied: &AppliedBlock) -> Option<BlockPlace> {

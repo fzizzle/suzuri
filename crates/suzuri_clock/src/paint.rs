@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use editor::{
-    Bias, DisplayPoint, Editor,
-    display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
+    Editor,
+    display_map::{DisplaySnapshot, ToDisplayPoint as _},
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Hsla, PathBuilder, Pixels, Point, StyledText, Window, canvas,
@@ -435,53 +435,14 @@ fn paint_flame(
 }
 
 /// The time in words when they stand at the foot of the page.
-pub(crate) fn words_at_foot(words: SharedString, margin: Pixels, cx: &App) -> gpui::Div {
+pub(crate) fn words_at_foot(words: SharedString, cx: &App) -> gpui::Div {
     div()
         .debug_selector(|| WORDS.into())
-        .w_full()
-        .px(margin)
-        .pt_2()
-        .bg(background(cx))
         .text_size(px(21.))
         .line_height(relative(1.3))
         .italic()
         .text_color(cx.theme().colors().text)
         .child(words)
-}
-
-/// How far above `y` the row or the block that `y` cuts begins.
-pub(crate) fn room_above(
-    editor: &mut Editor,
-    y: Pixels,
-    map: &DisplaySnapshot,
-    window: &Window,
-    cx: &mut Context<Editor>,
-) -> Option<Pixels> {
-    let shown = DisplayRow(editor.scroll_position(cx).y as u32);
-    let shown = map.display_point_to_anchor(DisplayPoint::new(shown, 0), Bias::Left);
-    let row = shown.to_display_point(map).row();
-    let at_row = editor.window_y_of_text(shown, map, window, cx)?.start;
-    let line_height = editor
-        .style(cx)
-        .text
-        .line_height_in_pixels(window.rem_size());
-    let origin = map.visual_y_for_row(f64::from(row.0)) + f64::from(map.row_space(row).above);
-    let top_of =
-        |row: u32| at_row + line_height * (map.visual_y_for_row(f64::from(row)) - origin) as f32;
-    let cut = (row.0..=map.max_point().row().0)
-        .take_while(|&row| top_of(row) <= y)
-        .last()?;
-    let start = map
-        .blocks_in_range(DisplayRow(cut)..DisplayRow(cut + 1))
-        .next()
-        .map_or(cut, |(start, _)| start.0.min(cut));
-    // The gap under a row has nothing to cut.
-    let below = line_height * map.row_space(DisplayRow(cut)).below;
-    if start == cut && y >= top_of(cut + 1) - below {
-        return None;
-    }
-    let room = y - top_of(start);
-    (room > px(1.)).then_some(room)
 }
 
 /// Where what ends at `end` is over, from the top of the window. A formula or a table takes several

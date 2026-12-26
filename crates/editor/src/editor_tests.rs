@@ -48527,8 +48527,13 @@ async fn test_stay_in_restricted_mode_is_remembered(cx: &mut TestAppContext) {
     fs.insert_tree(
         path!("/projects"),
         json!({
-            "declined": {"main.rs": "", "nested": {"lib.rs": ""}},
-            "other": {"main.rs": ""},
+            // SUZURI: A folder is only asked about if something of it is held back.
+            "declined": {
+                ".zed": {"settings.json": "{}"},
+                "main.rs": "",
+                "nested": {".zed": {"settings.json": "{}"}, "lib.rs": ""},
+            },
+            "other": {".zed": {"settings.json": "{}"}, "main.rs": ""},
         }),
     )
     .await;

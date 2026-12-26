@@ -441,6 +441,7 @@ pub struct Pane {
     should_display_tab_bar: Option<Rc<dyn Fn(&Window, &mut Context<Pane>) -> bool>>,
     tab_bar_state: TabBarState, // SUZURI
     should_display_welcome_page: bool,
+    render_empty: Option<fn(&Workspace, &Window, &App) -> Option<AnyElement>>,
     render_tab_bar_buttons: Rc<
         dyn Fn(
             &mut Pane,
@@ -625,6 +626,7 @@ impl Pane {
             should_display_tab_bar: None,
             tab_bar_state: TabBarState::default(),
             should_display_welcome_page: false,
+            render_empty: None,
             render_tab_bar_buttons: Rc::new(default_render_tab_bar_buttons),
             render_tab_bar: Rc::new(Self::render_tab_bar),
             show_tab_bar_buttons: TabBarSettings::get_global(cx).show_tab_bar_buttons,
@@ -851,6 +853,13 @@ impl Pane {
         F: 'static + Fn(&Window, &mut Context<Pane>) -> bool,
     {
         self.should_display_tab_bar = Some(Rc::new(should_display_tab_bar));
+    }
+
+    pub fn set_render_empty(
+        &mut self,
+        render: fn(&Workspace, &Window, &App) -> Option<AnyElement>,
+    ) {
+        self.render_empty = Some(render);
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -2459,7 +2468,14 @@ impl Pane {
                     let answer_task = pane.update_in(cx, |pane, window, cx| {
                         if pane.save_modals_spawned.insert(item_id) {
                             pane.activate_item(item_ix, true, true, window, cx);
-                            let prompt = dirty_message_for(item.project_path(cx), path_style);
+                            let path = item.project_path(cx);
+                            let prompt = if path.is_none()
+                                && item.suggested_filename(cx).ends_with(".md")
+                            {
+                                "This note has unsaved changes. Do you want to save it?".to_string()
+                            } else {
+                                dirty_message_for(path, path_style)
+                            };
                             Some(window.prompt(
                                 PromptLevel::Warning,
                                 &prompt,
@@ -4510,6 +4526,7 @@ impl Render for Pane {
             .contribute_context(&mut key_context, cx);
 
         let display_tab_bar = self.update_tab_bar_seen(window, cx); // SUZURI
+        let column_name = self.column_name(cx);
         let Some(project) = self.project.upgrade() else {
             return div().track_focus(&self.focus_handle(cx));
         };
@@ -4690,6 +4707,7 @@ impl Render for Pane {
             .when(display_tab_bar, |pane| {
                 pane.child((self.render_tab_bar.clone())(self, window, cx))
             })
+            .children(column_name)
             .child({
                 let has_worktrees = project.read(cx).visible_worktrees(cx).next().is_some();
                 // main content
@@ -4728,7 +4746,11 @@ impl Render for Pane {
                                     },
                                 ));
                             if has_worktrees || !self.should_display_welcome_page {
-                                placeholder
+                                let message = self.render_empty.and_then(|render| {
+                                    let workspace = self.workspace.upgrade()?;
+                                    render(workspace.read(cx), window, cx)
+                                });
+                                placeholder.children(message)
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();

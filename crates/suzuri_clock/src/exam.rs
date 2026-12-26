@@ -15,7 +15,7 @@ use std::{
 
 use editor::{
     Addon, Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
-    display_map::{DisplayRow, DisplaySnapshot},
+    display_map::DisplayRow,
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
@@ -23,9 +23,10 @@ use gpui::{
     canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
-    LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from, hide_on_page,
-    is_live_preview_enabled, is_text_from_elsewhere, lay_sheet_again,
-    reading::{is_reading, read},
+    FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
+    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
+    lay_sheet_again, line_cut_at,
+    reading::{ToggleReadingMode, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
@@ -61,12 +62,16 @@ pub(crate) const LINE: &str = "suzuri-exam-line";
 /// The sign that what is asked goes on below the page.
 pub(crate) const MORE: &str = "suzuri-exam-more";
 
+/// Beside another line at the foot, which says how to go on already.
+const MORE_FOLLOWS: &str = "more ↓";
 /// A MacBook has no key of its own for a page down.
 const REST: &str = if cfg!(target_os = "macos") {
     "**Fn+Down** shows the rest."
 } else {
     "**Page Down** shows the rest."
 };
+/// Where a line stands at the foot during an exam.
+pub(crate) const SLOT: &str = "suzuri-exam-slot";
 pub(crate) const FOOT: &str = "suzuri-exam-foot";
 /// The keys of an exam are bound in this context.
 const KEY_CONTEXT: &str = "markdown_exam";
@@ -80,8 +85,6 @@ const LONGEST_STEP: Duration = Duration::from_secs(30);
 /// Over the last minute the flame sinks into the end of its thread.
 const FLAME_SINKS: f32 = 60.;
 const LINE_STAYS: Duration = Duration::from_secs(5);
-/// The foot takes no more of the page than this to begin with a row.
-const MOST_ROOM_ABOVE_FOOT: f32 = 0.4;
 const AROUND_PAPER: Pixels = px(10.);
 const FRAMES_TO_SETTLE: usize = 4;
 /// What the thread and a line of words take there, one above the other.
@@ -113,6 +116,8 @@ enum Stage {
 enum Line {
     /// Escape was pressed, which could have been a slip.
     AsksToEnd,
+    /// A key was pressed that would have led out of the exam and its answers.
+    EndsWithEscape,
     WasLast,
     HowToMark,
     ComesTomorrow,
@@ -123,6 +128,7 @@ impl Line {
     fn text(self) -> &'static str {
         match self {
             Self::AsksToEnd => "**Esc** once more ends the exam.",
+            Self::EndsWithEscape => "**Esc** ends the exam.",
             Self::WasLast => "That was the last question. **Space** brings the answers.",
             Self::HowToMark => "**Tab** if yours was different. **Space** goes on.",
             Self::ComesTomorrow => "Tomorrow the note opens here.",
@@ -345,9 +351,9 @@ pub(crate) struct Exams {
     said: Option<Said>,
     /// Each editor looks up once what is kept about its note.
     looked_up: bool,
-    /// How high the foot was drawn last, without the room above it, and the sign of more in it.
-    foot_height: Rc<Cell<Pixels>>,
-    sign_height: Rc<Cell<Pixels>>,
+    /// How high the foot was drawn last, and the line in it. A foot has one line at most.
+    foot_height: FootHeight,
+    line_height: Rc<Cell<Pixels>>,
 }
 
 enum Said {
@@ -555,7 +561,10 @@ fn bring_answer(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     let Some((top, bottom)) = top.zip(bottom) else {
         return;
     };
-    let missing = bottom - (bounds.bottom() - ROOM_AT_FOOT);
+    let foot = editor
+        .addon::<Exams>()
+        .map_or(px(0.), |exams| exams.foot_height.get());
+    let missing = bottom - (bounds.bottom() - foot.max(ROOM_AT_FOOT));
     let highest = bounds.top() + bounds.size.height * 0.3;
     if missing > px(0.) && top.start > highest {
         editor.scroll_text_to_window_y(start, (top.start - missing).max(highest), cx);
@@ -928,6 +937,19 @@ pub(crate) fn register(
                 |editor, _, cx| mark_different(editor, cx),
                 window,
             );
+            // Writing would show all of the note, and with it the answers. Before the note itself
+            // hears of it.
+            window.on_action(TypeId::of::<ToggleReadingMode>(), {
+                let weak_editor = weak_editor.clone();
+                move |_, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        weak_editor
+                            .update(cx, |editor, cx| say_how_to_end(editor, cx))
+                            .log_err();
+                        cx.stop_propagation();
+                    }
+                }
+            });
             let weak_editor = weak_editor.clone();
             window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
@@ -990,6 +1012,16 @@ fn dismiss(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -
         end(editor, window, cx);
     }
     true
+}
+
+fn say_how_to_end(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if let Some(exam) = exam_mut(editor) {
+        exam.line = Some(match exam.stage {
+            Stage::Running => Line::AsksToEnd,
+            Stage::Over | Stage::Answers => Line::EndsWithEscape,
+        });
+        cx.notify();
+    }
 }
 
 /// Goes with the window when it turns from reading to writing and back. The time goes on.
@@ -1085,6 +1117,10 @@ impl PageLayer for ExamLayer {
         exam(editor).is_some_and(|exam| exam.is_on_page)
     }
 
+    fn ends_the_page(&self) -> bool {
+        true
+    }
+
     fn draw(
         &self,
         page: &TextOverlayContext,
@@ -1097,7 +1133,7 @@ impl PageLayer for ExamLayer {
         let Some(exams) = editor.read(cx).addon::<Exams>() else {
             return LayerElements::default();
         };
-        let line = |text: &str| line_at_foot(text, LINE, column, cx);
+        let line = |text: &str| line_at_foot(div().child(line_of_keys(text, cx)), LINE, column, cx);
         let Some(exam) = &exams.exam else {
             let said = exams.said.as_ref().map(|said| match said {
                 Said::NoQuestions { .. } => "There are no questions in this note to ask.",
@@ -1130,76 +1166,81 @@ impl PageLayer for ExamLayer {
         } else {
             (None, words)
         };
-        let words_below_is_drawn = words_below.is_some();
 
         let mut over_page = div().size_full().relative().font(column.font(cx));
         if let Some(paper) = paper {
             over_page = over_page.child(draw_paper(paper, exam, column, page, is_beside, cx));
         }
-        let mut content = v_flex()
-            .w_full()
-            .children(words_below.map(|words| paint::words_at_foot(words, column.left, cx)))
-            .children(text.map(line));
-        if is_beside {
+        let lying = if is_beside {
             over_page =
                 over_page.child(thread.upright(page.text_bounds, column.left, words_beside, cx));
+            None
         } else {
             let margin = column.left.max(px(20.));
-            content = content.child(thread.lying(page.text_bounds.size.width, margin, cx));
-        }
-        let height = exams.foot_height.clone();
-        let sign_height = exams.sign_height.clone();
-        let sign_before = sign_height.replace(px(0.));
-        // What the foot covers begins with a row of the text, so that no row is cut.
-        let has_foot = !is_beside || words_below_is_drawn || text.is_some();
-        let top = page.text_bounds.bottom() - height.get();
+            Some(thread.lying(page.text_bounds.size.width, margin, cx))
+        };
+
+        let (foot_height, line_height) = (exams.foot_height.clone(), exams.line_height.clone());
+        let part_asked = part_asked(editor.read(cx));
+        // Nothing but the thread is there without a line.
+        let top_of_line = page.text_bounds.bottom() - foot_height.get();
+        let top_without = top_of_line + line_height.get();
+        let said = words_below
+            .map(|words| paint::words_at_foot(words, cx))
+            .or_else(|| text.map(|text| line_of_keys(text, cx).debug_selector(|| LINE.into())));
         // The sign itself must not be why there is a sign.
-        let end_of_page = top + sign_before;
-        let (is_more, room) = editor.update(cx, |editor, cx| {
-            let map = editor.display_snapshot(cx);
-            let is_more = asked_end(editor, &map, window, cx).is_some_and(|end| end > end_of_page);
-            let room = has_foot
-                .then(|| paint::room_above(editor, top, &map, window, cx))
-                .flatten()
-                .filter(|room| *room < page.text_bounds.size.height * MOST_ROOM_ABOVE_FOOT);
-            (is_more, room)
-        });
-        let measure = canvas(
-            move |bounds, window, _| {
-                if height.replace(bounds.size.height) != bounds.size.height {
-                    window.on_next_frame(|window, _| window.refresh());
-                }
-            },
-            |_, _, _, _| {},
-        );
-        let sign = is_more.then(|| {
+        let end_of_page = match said {
+            Some(_) => top_of_line,
+            None => top_without,
+        };
+        let is_more = part_asked
+            .and_then(|part| asked_end(editor, part, window, cx))
+            .is_some_and(|end| end > end_of_page + px(1.));
+        let line = match said {
+            Some(said) => {
+                let more = is_more.then(|| {
+                    let color = cx.theme().colors().text_muted;
+                    div()
+                        .debug_selector(|| MORE.into())
+                        .flex_none()
+                        .text_color(color)
+                        .child(MORE_FOLLOWS)
+                });
+                Some(h_flex().gap_6().child(said.min_w_0()).children(more))
+            }
+            None => is_more.then(|| {
+                let rest = line_of_keys(REST, cx).debug_selector(|| MORE.into());
+                h_flex().child(rest)
+            }),
+        };
+        let has_foot = line.is_some() || lying.is_some();
+        if line.is_none() && has_foot {
+            line_height.set(px(0.));
+        }
+        let line = line.map(|line| {
             let measure = canvas(
-                move |bounds, _, _| sign_height.set(bounds.size.height),
+                move |bounds, _, _| line_height.set(bounds.size.height),
                 |_, _, _, _| {},
             );
             div()
                 .relative()
                 .w_full()
-                .child(line_at_foot(REST, MORE, column, cx))
+                .child(line_at_foot(line, SLOT, column, cx))
                 .child(measure.absolute().inset_0())
         });
-        let has_foot = has_foot || sign.is_some();
-        let foot = v_flex()
-            .debug_selector(|| FOOT.into())
-            .w_full()
-            .font(column.font(cx))
-            .children(room.map(|room| div().w_full().h(room).bg(background(cx))))
-            .child(
-                v_flex()
-                    .relative()
-                    .w_full()
-                    .children(sign)
-                    .child(content)
-                    .child(measure.absolute().inset_0()),
-            );
+        let foot = has_foot.then(|| {
+            let foot = v_flex()
+                .debug_selector(|| FOOT.into())
+                .w_full()
+                .font(column.font(cx))
+                .children(line)
+                .children(lying);
+            let room = line_cut_at(editor, top_of_line, cx);
+            foot_below_line(foot.into_any_element(), foot_height, room, cx)
+        });
         LayerElements {
             over_page: Some(over_page.into_any_element()),
-            foot: has_foot.then(|| foot.into_any_element()),
+            foot,
         }
     }
 
@@ -1211,29 +1252,40 @@ impl PageLayer for ExamLayer {
     }
 }
 
-/// Where the question on the page ends, with its answer where that shows, from the top of the
-/// window.
-fn asked_end(
-    editor: &mut Editor,
-    map: &DisplaySnapshot,
-    window: &Window,
-    cx: &mut Context<Editor>,
-) -> Option<Pixels> {
+/// The last part on the page of what is asked, or of its answer where that shows.
+fn part_asked(editor: &Editor) -> Option<Range<usize>> {
     let exam = exam(editor).filter(|exam| exam.is_on_page && !exam.is_lost)?;
     let question = exam.question()?;
     let answer = question.answer.last().filter(|_| exam.has_answer_on_page());
-    let end = question
-        .shown
-        .last()
-        .into_iter()
-        .chain(answer)
-        .map(|part| part.end)
-        .max()?;
-    let end = map.buffer_snapshot().anchor_before(MultiBufferOffset(end));
-    window_y_below(editor, end, map, window, cx)
+    let parts = question.shown.last().into_iter().chain(answer);
+    parts.max_by_key(|part| part.end).cloned()
 }
 
-fn line_at_foot(text: &str, selector: &'static str, column: TextColumn, cx: &App) -> AnyElement {
+/// Where that ends, from the top of the window.
+fn asked_end(
+    editor: &Entity<Editor>,
+    part: Range<usize>,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Pixels> {
+    let map = editor.update(cx, |editor, cx| editor.display_snapshot(cx));
+    let snapshot = map.buffer_snapshot();
+    let start = snapshot.anchor_after(MultiBufferOffset(part.start));
+    let end = snapshot.anchor_before(MultiBufferOffset(part.end));
+    // Only of what is drawn it is known where the space under it begins.
+    drawn_end(editor, &(start..end), cx).or_else(|| {
+        editor.update(cx, |editor, cx| {
+            window_y_below(editor, end, &map, window, cx)
+        })
+    })
+}
+
+fn line_at_foot(
+    line: gpui::Div,
+    selector: &'static str,
+    column: TextColumn,
+    cx: &App,
+) -> AnyElement {
     div()
         .debug_selector(move || selector.into())
         .w_full()
@@ -1243,7 +1295,8 @@ fn line_at_foot(text: &str, selector: &'static str, column: TextColumn, cx: &App
         .pb_4()
         .bg(background(cx))
         .font(column.font(cx))
-        .child(line_of_keys(text, cx))
+        // All that can stand here is as high, so that the page above does not change with it.
+        .child(line.min_h(column.line_height(cx)))
         .into_any_element()
 }
 

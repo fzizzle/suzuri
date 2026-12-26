@@ -23,6 +23,8 @@ use crate::{Open, invented::NOTES};
 
 #[path = "alone_tests.rs"]
 mod alone;
+#[path = "student_tests.rs"]
+mod student;
 
 const NOTE: &str = "# Kiln\n\nThe wall of the kiln has two layers.\n\nOne is of brick, and the \
     other one of wool.\n\nThe flux goes through both.\n\nNothing is stored between them.\n\nThe \
@@ -165,6 +167,8 @@ impl Desk {
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
+                Target::Heading { source, .. } => source.clone(),
+                Target::Unsaved(_) => row.file.as_ref().expect("a name").name.to_string(),
                 Target::Help(item) => item.word.to_string(),
                 Target::NewNote(name) => format!("new: {name}"),
             });
@@ -456,7 +460,11 @@ async fn test_a_wish_is_offered_only_where_it_can_be_granted(cx: &mut TestAppCon
         wait(400, cx);
         let line = desk.line(cx).expect("the line is open");
         assert_eq!(
-            line.read_with(cx, |line, _| line.wish.is_some()),
+            line.read_with(cx, |line, _| {
+                line.wish
+                    .as_ref()
+                    .is_some_and(|shown| shown.nothing.is_none())
+            }),
             is_there,
             "{typed}"
         );
@@ -1084,8 +1092,8 @@ async fn test_enter_in_the_help_does_it(cx: &mut TestAppContext) {
     wait(60, cx);
     press("enter", cx);
     wait(200, cx);
-    assert!(desk.line(cx).is_none());
-    assert_eq!(outline_calls.get(), 1);
+    assert_eq!(desk.found(cx), ["# Kiln"]);
+    assert_eq!(outline_calls.get(), 0);
 }
 
 #[gpui::test]
@@ -1489,9 +1497,9 @@ fn from_cursor(note: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
     })
 }
 
-async fn covered_exchanger<'a>(
-    cx: &'a mut TestAppContext,
-) -> (Desk, Entity<Editor>, &'a mut VisualTestContext) {
+async fn covered_exchanger(
+    cx: &mut TestAppContext,
+) -> (Desk, Entity<Editor>, &mut VisualTestContext) {
     let (desk, cx) = Desk::new(cx).await;
     let file_system = &desk.file_system;
     file_system

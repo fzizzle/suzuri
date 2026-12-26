@@ -481,13 +481,13 @@ impl Desk<'_> {
         let scale = self.cx.update(|window, _| window.scale_factor());
         let at = at.map(|value| value.as_f32() * scale);
         let drawn = self.drawn().into_iter();
-        let covers = drawn.filter_map(|stroke| match stroke {
+        let mut covers = drawn.filter_map(|stroke| match stroke {
             Stroke::Fill { bounds, color, .. } if color.a == 1. && bounds.contains(&at) => {
                 Some(color)
             }
             _ => None,
         });
-        covers.last()
+        covers.next_back()
     }
 }
 

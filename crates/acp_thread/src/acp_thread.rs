@@ -4131,6 +4131,9 @@ pub enum LoadError {
         status: ExitStatus,
         stderr: Option<SharedString>,
     },
+    /// SUZURI: an agent that is fetched when it is first asked for could not be had. The words are
+    /// a sentence for the reader.
+    NotFetched(SharedString),
     Other(SharedString),
 }
 
@@ -4149,7 +4152,7 @@ impl Display for LoadError {
             }
             LoadError::FailedToInstall(msg) => write!(f, "Failed to install: {msg}"),
             LoadError::Exited { status, .. } => write!(f, "Server exited with status {status}"),
-            LoadError::Other(msg) => write!(f, "{msg}"),
+            LoadError::NotFetched(msg) | LoadError::Other(msg) => write!(f, "{msg}"),
         }
     }
 }

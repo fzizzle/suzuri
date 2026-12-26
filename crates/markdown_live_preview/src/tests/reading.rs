@@ -310,6 +310,69 @@ async fn open_note(
     note
 }
 
+#[gpui::test]
+async fn test_the_switch_works_from_beside_a_note(cx: &mut TestAppContext) {
+    use workspace::dock::{DockPosition, test::TestPanel};
+    let mut suzuri = Suzuri::new(folder_of_notes(), cx).await;
+    let window = suzuri.start(&[FOLDER], cx).await;
+    let note = open_note(window, FIRST, cx).await;
+    let panel = window
+        .update(cx, |multi_workspace, window, cx| {
+            multi_workspace.workspace().update(cx, |workspace, cx| {
+                let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
+                workspace.add_panel(panel.clone(), window, cx);
+                workspace.open_panel::<TestPanel>(window, cx);
+                workspace.focus_panel::<TestPanel>(window, cx);
+                panel
+            })
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    for reads in [true, false] {
+        switch_window(window, cx);
+        assert_eq!(page(&note, cx), reads);
+        let has_keys = window.update(cx, |_, window, cx| {
+            panel.read(cx).focus_handle.is_focused(window)
+        });
+        assert!(has_keys.expect("the window is open"), "it keeps the keys");
+    }
+}
+
+/// The key of reading view, pressed in a chat.
+#[gpui::test]
+fn test_the_key_is_the_same_in_a_chat(cx: &mut App) {
+    use gpui::{KeyContext, Keymap, Keystroke};
+    let settings = settings::SettingsStore::test(cx);
+    cx.set_global(settings);
+    for (system, key) in [
+        ("linux", "ctrl-e"),
+        ("windows", "ctrl-e"),
+        ("macos", "cmd-e"),
+    ] {
+        let path = format!("keymaps/default-{system}.json");
+        let bindings = settings::KeymapFile::load_asset_allow_partial_failure(&path, cx)
+            .expect("the default keymap");
+        let keymap = Keymap::new(bindings);
+        let key = Keystroke::parse(key).expect("a key");
+        for place in [
+            &["Workspace", "AgentPanel"][..],
+            &["Workspace", "AgentPanel", "AcpThread", "Editor"][..],
+        ] {
+            let place = place
+                .iter()
+                .map(|name| KeyContext::parse(name).expect("a context"))
+                .collect::<Vec<_>>();
+            let (found, _) = keymap.bindings_for_input(std::slice::from_ref(&key), &place);
+            let action = found.first().expect("it does something").action();
+            assert!(
+                action.partial_eq(&ToggleReadingMode),
+                "{system}: {}",
+                action.name()
+            );
+        }
+    }
+}
+
 /// The tab of the file `name`.
 fn tab(
     window: WindowHandle<MultiWorkspace>,
