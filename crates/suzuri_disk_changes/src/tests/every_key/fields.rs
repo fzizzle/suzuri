@@ -260,3 +260,15 @@ async fn typing_after_enter_in_a_property_does_not_make_a_line(cx: &mut TestAppC
         assert_eq!(desk.look().text, format!("{expected}z"), "{leave}");
     }
 }
+
+#[gpui::test]
+async fn a_click_in_a_missing_cell_of_a_short_row(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = "| a | b | c |\n| --- | --- | --- |\n| 1 |\n| 2 | 3 | 4 |\n\nAfter it.\n";
+    let mut desk = open(note, cx).await;
+    desk.click("mdlp-cell-0-2");
+    assert_eq!(desk.look().field.expect("editing the empty cell").0, "");
+    desk.one_key("x");
+    desk.one_key("enter");
+    assert_eq!(desk.look().text, note.replace("| 1 |", "| 1 |   | x |"));
+}

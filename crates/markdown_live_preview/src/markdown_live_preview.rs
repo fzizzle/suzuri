@@ -9354,15 +9354,29 @@ fn render_table_block(
                             start_cell_edit(weak.clone(), table, None, window, cx);
                             return;
                         }
-                        weak.update(cx, |editor, cx| {
-                            apply_table_structural_change(
-                                editor,
-                                &normalize_range,
-                                TableStructuralChange::Normalize,
-                                cx,
-                            );
-                        })
-                        .log_err();
+                        let missing = weak
+                            .update(cx, |editor, cx| {
+                                if !field_source::can_write(editor, cx) {
+                                    return None;
+                                }
+                                let (_, table) = fresh_table_at(editor, &normalize_range, cx)?;
+                                if *table.cell_at(position)? != (Anchor::Min..Anchor::Min) {
+                                    return None;
+                                }
+                                apply_table_structural_change(
+                                    editor,
+                                    &normalize_range,
+                                    TableStructuralChange::Normalize,
+                                    cx,
+                                );
+                                let (_, table) = fresh_table_at(editor, &normalize_range, cx)?;
+                                table.cell_at(position).cloned()
+                            })
+                            .log_err()
+                            .flatten();
+                        if let Some(cell) = missing {
+                            start_cell_edit(weak.clone(), cell, None, window, cx);
+                        }
                     });
             } else {
                 let weak = editor.clone();
