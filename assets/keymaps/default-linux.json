@@ -612,7 +612,7 @@
     },
   },
   {
-    "context": "Editor && extension == md",
+    "context": "Editor && (extension == md || extension == qmd)",
     "use_key_equivalents": true,
     "bindings": {
       "ctrl-k v": "markdown::OpenPreviewToTheSide",
@@ -623,7 +623,7 @@
   // markdown editors, and not in Vim's normal mode where ctrl-i is a motion.
   // Bold leaves ctrl-b to the left side bar.
   {
-    "context": "Editor && extension == md && !VimControl",
+    "context": "Editor && (extension == md || extension == qmd) && !VimControl",
     "use_key_equivalents": true,
     "bindings": {
       "alt-b": "markdown::ToggleBold",
@@ -641,7 +641,7 @@
   },
   // SUZURI: covering the page to solve an exercise, and questions for later.
   {
-    "context": "Editor && extension == md",
+    "context": "Editor && (extension == md || extension == qmd)",
     "bindings": {
       "f7": "markdown::ToggleSheet",
       "shift-f7": "markdown::AskMeLater",
@@ -667,7 +667,7 @@
   },
   // SUZURI: reading mode. The extension also counts while a diagram in the note has the keys.
   {
-    "context": "Editor && (markdown_live_preview || extension == md)",
+    "context": "Editor && (markdown_live_preview || extension == md || extension == qmd)",
     "bindings": {
       "ctrl-e": "markdown::ToggleReadingMode",
     },
@@ -1983,7 +1983,7 @@
   // SUZURI: F9 opens the stand in a note. Where the stand has nothing to show, nothing happens:
   // the key would otherwise set a breakpoint on a line of the note.
   {
-    "context": "Editor && (markdown_live_preview || extension == md)",
+    "context": "Editor && (markdown_live_preview || extension == md || extension == qmd)",
     "use_key_equivalents": true,
     "bindings": {
       "f9": ["zed::Unbind", "editor::ToggleBreakpoint"],
@@ -1991,7 +1991,7 @@
   },
   // SUZURI: the stand itself.
   {
-    "context": "Editor && (markdown_live_preview || extension == md)",
+    "context": "Editor && (markdown_live_preview || extension == md || extension == qmd)",
     "use_key_equivalents": true,
     "bindings": {
       "f9": "stand::TheStand",
@@ -1999,14 +1999,14 @@
   },
   // SUZURI: A cell of a table is an editor inside that of the note, with keys of its own.
   {
-    "context": "(Editor && (markdown_live_preview || extension == md)) > Editor",
+    "context": "(Editor && (markdown_live_preview || extension == md || extension == qmd)) > Editor",
     "use_key_equivalents": true,
     "bindings": {
       "f9": ["zed::Unbind", "editor::ToggleBreakpoint"],
     },
   },
   {
-    "context": "(Editor && (markdown_live_preview || extension == md)) > Editor",
+    "context": "(Editor && (markdown_live_preview || extension == md || extension == qmd)) > Editor",
     "use_key_equivalents": true,
     "bindings": {
       "f9": "stand::TheStand",

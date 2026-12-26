@@ -52,7 +52,7 @@ impl Desk {
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
             path!("/notes"),
-            json!({ "Intervals.md": source, "Other.txt": "Plain text" }),
+            json!({ "Intervals.md": source, "Other.txt": "Plain text", "Intervals.qmd": source }),
         )
         .await;
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
@@ -1016,6 +1016,47 @@ async fn study_keys_leave_the_reminder_draft_in_place(cx: &mut TestAppContext) {
             "{path}"
         );
         cx.simulate_keystrokes("escape");
+        draw(cx);
+    }
+}
+
+#[gpui::test]
+async fn study_keys_work_in_quarto_notes(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open(path!("/notes/Intervals.qmd"), cx).await;
+    draw(cx);
+    let covered = |cx: &mut VisualTestContext| {
+        note.update(cx, |editor, cx| {
+            markdown_live_preview::covered_from(editor, cx).is_some()
+        })
+    };
+    for path in KEYMAPS {
+        use_keys(path, cx);
+        let read = if path.contains("macos") {
+            "cmd-e"
+        } else {
+            "ctrl-e"
+        };
+        cx.simulate_keystrokes(read);
+        draw(cx);
+        assert!(
+            note.read_with(cx, |editor, _| markdown_live_preview::reading::is_reading(
+                editor
+            )),
+            "{path}"
+        );
+        cx.simulate_keystrokes("f7");
+        draw(cx);
+        assert!(covered(cx), "{path}");
+        cx.simulate_keystrokes("f7");
+        draw(cx);
+        assert!(!covered(cx), "{path}");
+        cx.simulate_keystrokes("shift-f7");
+        draw(cx);
+        assert!(cx.debug_bounds("mdlp-question-box").is_some(), "{path}");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.simulate_keystrokes(read);
         draw(cx);
     }
 }

@@ -563,12 +563,16 @@ fn book_near(here: &Path, course: &Course) -> Option<Arc<Note>> {
 
 /// The note that a link names: the one beside it, or the only one of that name.
 fn named_note(link: &str, here: &Path, course: &Course) -> Option<Arc<Note>> {
-    let link = link.trim().trim_end_matches(".md");
-    let key = link.to_lowercase();
+    let key = link.trim().to_lowercase();
+    let explicit = key.ends_with(".md") || key.ends_with(".qmd");
     let mut named = course
         .notes()
         .filter(|note| {
-            let path = note.path.with_extension("");
+            let path = if explicit {
+                note.path.to_path_buf()
+            } else {
+                note.path.with_extension("")
+            };
             let path = path.to_string_lossy().replace('\\', "/").to_lowercase();
             !key.is_empty() && (path == key || path.ends_with(&format!("/{key}")))
         })
@@ -585,7 +589,9 @@ fn named_note(link: &str, here: &Path, course: &Course) -> Option<Arc<Note>> {
 /// The last part of a path, without the ending of a note.
 fn name_of(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path).trim();
-    name.strip_suffix(".md").unwrap_or(name)
+    name.strip_suffix(".md")
+        .or_else(|| name.strip_suffix(".qmd"))
+        .unwrap_or(name)
 }
 
 /// Where the links of some Markdown lead, also those that are hidden in a comment.

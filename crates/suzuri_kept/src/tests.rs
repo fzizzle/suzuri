@@ -694,6 +694,7 @@ fn second_files_are_known_by_their_names() {
             "note.md",
         ),
         ("note (2) (Case Conflict).md", "note (2).md"),
+        ("wall.sync-conflict-20261225-101010-ABCDEFG.qmd", "wall.qmd"),
     ] {
         assert_eq!(note_of_second_file(second.as_ref()), Some(note.into()));
     }
