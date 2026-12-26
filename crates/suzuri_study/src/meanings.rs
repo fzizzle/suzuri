@@ -123,9 +123,15 @@ impl Meanings {
                 .iter()
                 .flat_map(|formula| {
                     let source = &text[formula.range.clone()];
+                    // What the file marks in its copy of the row is a sign.
+                    let is_marked = |at: &usize| {
+                        let mut marks = formula.rows.iter().flat_map(|row| &row.marks);
+                        marks.any(|mark| !mark.found && mark.range.start == *at)
+                    };
                     values::units_in(source)
                         .chain(signs::constants_in(source))
                         .map(|at| formula.range.start + at)
+                        .filter(move |at| !is_marked(at))
                 })
                 .collect(),
             said,

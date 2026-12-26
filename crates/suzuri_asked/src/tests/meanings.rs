@@ -717,3 +717,17 @@ fn a_definition_counts_beside_a_link_and_without_its_small_words() {
         },
     ]);
 }
+
+#[test]
+fn a_letter_that_the_file_marks_is_no_unit() {
+    let text = "$$r = \\frac{h}{k}$$\n\nTwice as much:\n\n$$r = \\frac{4\\,h}{k}$$";
+    let file = json!({
+        "study": 1,
+        "list": ["h  loss to the air", "k  flow in the bar"],
+        "rows": [{ "row": "r = \\frac{@h{h}}{k}" }, { "row": "r = \\frac{4\\,@h{h}}{k}" }],
+    });
+    let reading = Reading::new(text.to_string(), Some(&file.to_string()));
+    let wanted = vec!["loss to the air".to_string(); 2];
+    assert_eq!(told_of(&reading, "h"), wanted);
+    assert_eq!(told_by_space(&reading, "h"), wanted);
+}
