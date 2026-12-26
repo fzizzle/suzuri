@@ -441,6 +441,7 @@ pub struct Pane {
     should_display_tab_bar: Option<Rc<dyn Fn(&Window, &mut Context<Pane>) -> bool>>,
     tab_bar_state: TabBarState, // SUZURI
     should_display_welcome_page: bool,
+    render_empty: Option<fn(&Workspace, &Window, &App) -> Option<AnyElement>>,
     render_tab_bar_buttons: Rc<
         dyn Fn(
             &mut Pane,
@@ -625,6 +626,7 @@ impl Pane {
             should_display_tab_bar: None,
             tab_bar_state: TabBarState::default(),
             should_display_welcome_page: false,
+            render_empty: None,
             render_tab_bar_buttons: Rc::new(default_render_tab_bar_buttons),
             render_tab_bar: Rc::new(Self::render_tab_bar),
             show_tab_bar_buttons: TabBarSettings::get_global(cx).show_tab_bar_buttons,
@@ -851,6 +853,13 @@ impl Pane {
         F: 'static + Fn(&Window, &mut Context<Pane>) -> bool,
     {
         self.should_display_tab_bar = Some(Rc::new(should_display_tab_bar));
+    }
+
+    pub fn set_render_empty(
+        &mut self,
+        render: fn(&Workspace, &Window, &App) -> Option<AnyElement>,
+    ) {
+        self.render_empty = Some(render);
     }
 
     pub fn set_should_display_welcome_page(&mut self, should_display_welcome_page: bool) {
@@ -4735,7 +4744,11 @@ impl Render for Pane {
                                     },
                                 ));
                             if has_worktrees || !self.should_display_welcome_page {
-                                placeholder
+                                let message = self.render_empty.and_then(|render| {
+                                    let workspace = self.workspace.upgrade()?;
+                                    render(workspace.read(cx), window, cx)
+                                });
+                                placeholder.children(message)
                             } else {
                                 if self.welcome_page.is_none() {
                                     let workspace = self.workspace.clone();

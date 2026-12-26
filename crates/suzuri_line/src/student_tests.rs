@@ -324,3 +324,26 @@ async fn test_the_line_shows_the_recent_notes_itself(cx: &mut TestAppContext) {
     assert!(desk.line(cx).is_none());
     assert_eq!(active(&desk, cx), vessels);
 }
+
+#[gpui::test]
+async fn test_with_every_note_closed_the_key_of_the_line_is_told(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    assert!(cx.debug_bounds("the-empty-pane-words").is_none());
+    cx.dispatch_action(CloseActiveItem::default());
+    wait(500, cx);
+    let words = cx.debug_bounds("the-empty-pane-words").expect("a line");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(
+        (words.center().x - window.width / 2.).abs() < px(20.),
+        "{words:?}"
+    );
+    assert!(
+        (words.center().y - window.height / 2.).abs() < px(40.),
+        "{words:?}"
+    );
+    open_line(cx);
+    assert!(cx.debug_bounds("the-empty-pane-words").is_none());
+    close(cx);
+    assert!(cx.debug_bounds("the-empty-pane-words").is_some());
+}

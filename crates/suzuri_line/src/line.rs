@@ -216,6 +216,34 @@ struct Drawing {
     elements: Vec<(AnyElement, Point<Pixels>)>,
 }
 
+pub fn empty_message(workspace: &Workspace, window: &Window, cx: &App) -> Option<AnyElement> {
+    if workspace.panes().len() != 1
+        || workspace.active_modal::<TheLine>(cx).is_some()
+        || !suzuri_notes::is_folder_of_notes(workspace.project().read(cx), cx)
+    {
+        return None;
+    }
+    let open = crate::Open::default();
+    let binding = window
+        .highest_precedence_binding_for_action_in_context(&open, workspace.key_context(cx))
+        .or_else(|| {
+            // On Linux the menu gets the first chance at this key.
+            cx.key_bindings()
+                .borrow()
+                .bindings_for_action(&open)
+                .next_back()
+                .cloned()
+        })?;
+    let key = help::key_text(&binding, cx.platform_info().is_mac());
+    Some(
+        div()
+            .debug_selector(|| "the-empty-pane-words".into())
+            .text_color(cx.theme().colors().text_muted)
+            .child(format!("{key} finds a note"))
+            .into_any_element(),
+    )
+}
+
 pub fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let note = workspace
         .active_item_as::<Editor>(cx)

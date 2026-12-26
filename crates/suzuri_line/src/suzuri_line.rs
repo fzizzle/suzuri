@@ -77,6 +77,10 @@ fn is_around_notes(workspace: &Workspace, cx: &App) -> bool {
 
 pub fn init(cx: &mut App) {
     reach::init(cx);
+    cx.observe_new(|pane: &mut workspace::Pane, _, _| {
+        pane.set_render_empty(line::empty_message);
+    })
+    .detach();
     cx.observe_new(|workspace: &mut Workspace, _, cx| {
         reader::follow(workspace, cx);
         workspace.register_action(|workspace, open: &Open, window, cx| {
