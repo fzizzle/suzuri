@@ -450,8 +450,11 @@ fn words_that_are_not_known_are_passed_over() {
 
 #[test]
 fn a_file_that_cannot_be_read_gives_nothing() {
-    for file in ["", "not json", "[1]", r#"{"rows": [{}]}"#, r#"{"list": 3}"#] {
+    for file in ["", "not json", "[1]"] {
         assert_eq!(read("$$a$$", file), Study::default(), "{file}");
+    }
+    for file in [r#"{"rows": [{}]}"#, r#"{"list": 3}"#] {
+        assert_eq!(read("$$a$$", file), read("$$a$$", "{}"), "{file}");
     }
 }
 
@@ -788,4 +791,42 @@ fn a_kept_sign_tells_which_of_two_rows_it_is_from() {
         ["pull", "pull"],
         "one from before that does not say it"
     );
+}
+
+#[test]
+fn one_bad_entry_of_the_file_harms_no_other() {
+    let note = "$$\na + b = 0\n$$\n\nMove it.\n\n$$\na = -b\n$$\n\n$$\nc = 2 a\n$$\n\nPut it in.\n\n$$\nc = -2 b\n$$\n";
+    let file = |list: &[serde_json::Value], bad: Option<serde_json::Value>| {
+        let mut rows = vec![
+            serde_json::json!({"row": "a + b = 0"}),
+            serde_json::json!({"row": "a = -b", "why": "Move it."}),
+            serde_json::json!({"row": "c = 2 a"}),
+            serde_json::json!({"row": "c = -2 b", "why": "Put it in."}),
+        ];
+        if let Some(bad) = bad {
+            rows.insert(2, bad);
+        }
+        serde_json::json!({"study": 1, "list": list, "rows": rows}).to_string()
+    };
+    let list = ["a  first length", "b  second length"].map(serde_json::Value::from);
+    let whole = read(note, &file(&list, None));
+    assert_eq!((whole.names.len(), whole.steps.len()), (2, 2));
+    for bad in [
+        serde_json::json!(7),
+        serde_json::json!({"row": 3}),
+        serde_json::json!({"why": "It has no row."}),
+        serde_json::json!({"row": "c = 2 a", "nth": 1}),
+        serde_json::json!({"row": "c = 2 a", "under": "yes"}),
+    ] {
+        assert_eq!(read(note, &file(&list, Some(bad.clone()))), whole, "{bad}");
+    }
+    let bad = [
+        &list[0],
+        &serde_json::json!({"b": "second length"}),
+        &list[1],
+    ]
+    .map(Clone::clone);
+    assert_eq!(read(note, &file(&bad, None)), whole);
+    let no_list = file(&list, None).replace("\"study\":1", "\"study\":1,\"uses\":3");
+    assert_eq!(read(note, &no_list), whole);
 }

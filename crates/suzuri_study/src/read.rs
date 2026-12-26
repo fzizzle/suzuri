@@ -17,7 +17,7 @@ use std::{
     ops::Range,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::parts::Parts;
 
@@ -156,20 +156,22 @@ impl Formula {
     }
 }
 
-#[derive(Deserialize)]
-struct File {
-    #[serde(default)]
-    list: Vec<String>,
-    #[serde(default)]
-    rows: Vec<Entry>,
-    /// Each is read by itself, so that one of another shape does no harm.
-    #[serde(default)]
-    uses: Vec<serde_json::Value>,
-    #[serde(default)]
-    asked: Vec<serde_json::Value>,
+/// The entries of a list of the second file, each read by itself, so that one of another shape does
+/// the others no harm. In its place is `None`.
+pub fn entries_of<T: DeserializeOwned>(
+    file: &mut serde_json::Map<String, serde_json::Value>,
+    list: &str,
+) -> Vec<Option<T>> {
+    let Some(serde_json::Value::Array(entries)) = file.remove(list) else {
+        return Vec::new();
+    };
+    let entries = entries.into_iter();
+    entries
+        .map(|entry| serde_json::from_value(entry).ok())
+        .collect()
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct Entry {
     row: String,
     why: Option<String>,
@@ -185,9 +187,18 @@ struct Entry {
 /// Reads a note and its second file. A file that cannot be read gives nothing.
 pub fn read(note: &str, file: &str) -> Study {
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
-    let Ok(file) = serde_json::from_str::<File>(file) else {
+    let Ok(mut file) = serde_json::from_str::<serde_json::Map<_, _>>(file) else {
         return Study::default();
     };
+    let list = entries_of::<String>(&mut file, "list");
+    // One that cannot be read keeps its place, for the others are found by those beside them.
+    let row_entries = entries_of::<Entry>(&mut file, "rows")
+        .into_iter()
+        .map(Option::unwrap_or_default)
+        .collect::<Vec<_>>();
+    let uses = entries_of(&mut file, "uses").into_iter().flatten();
+    let uses = uses.collect::<Vec<serde_json::Value>>();
+    let asked = entries_of(&mut file, "asked").into_iter().flatten();
     let note = note::without_list(note);
     let (found, no_text) = note::formulas(note);
     let written = found
@@ -195,12 +206,12 @@ pub fn read(note: &str, file: &str) -> Study {
         .map(|formula| tex::parse(&note[formula.start..formula.end]).unwrap_or_default())
         .collect::<Vec<_>>();
 
-    let mut names = file
-        .list
+    let mut names = list
         .iter()
+        .flatten()
         .filter_map(|line| read_name(line))
         .collect::<Vec<_>>();
-    let asked = kept::entries(file.asked);
+    let asked = kept::entries(asked.collect());
     let mut kept = Vec::new();
     let mut kept_with = Vec::new();
     let listed = names.len();
@@ -262,8 +273,7 @@ pub fn read(note: &str, file: &str) -> Study {
         shapes
     };
 
-    let copy_sources = file
-        .rows
+    let copy_sources = row_entries
         .iter()
         .map(|entry| tex::loosen(&entry.row))
         .collect::<Vec<_>>();
@@ -274,7 +284,7 @@ pub fn read(note: &str, file: &str) -> Study {
             Some((row.key(source), row))
         })
         .collect::<Vec<_>>();
-    let places = find_rows(note, &found, &written, &file.rows, &copies);
+    let places = find_rows(note, &found, &written, &row_entries, &copies);
 
     // The marks of the file, by the row of the note its copy belongs to.
     let mut file_marks: HashMap<RowAt, &TexRow> = HashMap::new();
@@ -319,11 +329,11 @@ pub fn read(note: &str, file: &str) -> Study {
         })
         .collect::<Vec<_>>();
 
-    let steps = read_steps(note, &found, &formulas, &file.rows, &places);
-    let leans = if file.uses.is_empty() {
+    let steps = read_steps(note, &found, &formulas, &row_entries, &places);
+    let leans = if uses.is_empty() {
         Vec::new()
     } else {
-        uses::read(file.uses, note, &no_text, &written, &formulas)
+        uses::read(uses, note, &no_text, &written, &formulas)
     };
     Study {
         names,

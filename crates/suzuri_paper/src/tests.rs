@@ -90,8 +90,10 @@ Is it upright?
 fn sheet_of(text: &str, at: &str, is_covered: &[bool], second_file: &str) -> Sheet {
     let exercise = exercise_at(text, text.find(at).expect("a place in the note"));
     assert_eq!(exercise.steps.len(), is_covered.len());
-    let answers = answers_in(second_file).expect("a second file");
-    sheet(text, &exercise, is_covered, &answers)
+    let (answers, is_read) = answers_in(second_file).expect("a second file");
+    let mut sheet = sheet(text, &exercise, is_covered, &answers);
+    sheet.may_show_a_result |= !is_read;
+    sheet
 }
 
 /// The numbers of lines that are left for the pen, for each covered step.
@@ -163,6 +165,10 @@ fn test_answers_further_down_are_empty_as_the_second_file_says() {
     assert!(told.markdown.contains("with 3.0 MPa it holds"));
     let wrong = r#"{"answers": [{"text": "the lamp hums loudly", "step": "Step 5"}]}"#;
     assert!(sheet_of(SHELF, "Bending", &all, wrong).may_show_a_result);
+    // One that cannot be read harms no other, but what it hides can still show.
+    let with_bad_one = SHELF_ANSWERS.replacen('[', r#"[{"step": "Step 5"}, "#, 1);
+    let told = sheet_of(SHELF, "Bending", &all, &with_bad_one);
+    assert!(!told.markdown.contains("3.0") && told.may_show_a_result);
 }
 
 #[test]

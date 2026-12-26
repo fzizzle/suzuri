@@ -347,6 +347,11 @@ fn a_sign_stands_once_in_the_list() {
         r#"{"sign": "u_2", "row": "k u_2 = F", "says": "New.", "by": "agent", "on": "2026-12-25"}"#,
     );
     assert_eq!(file, expected);
+    // What another list has and cannot be read stays as well.
+    let lists = "\"list\": [\n 7,\n \"k  stiffness\"],\n\"rows\": [\n {\"row\": 3}]";
+    let file = format!("{{{lists}}}");
+    let file = with_entry(Some(&file), &entry("k", "Stiff.")).expect("a file");
+    assert!(file.contains(lists), "{file}");
     for broken in ["[]", "{", "{\"asked\": 3}", ""] {
         assert_eq!(with_entry(Some(broken), &entry("k", "x")), None, "{broken}");
     }

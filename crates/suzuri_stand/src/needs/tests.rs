@@ -144,6 +144,27 @@ fn test_a_formula_that_gives_the_result_away_comes_with_it() {
 }
 
 #[test]
+fn test_one_bad_entry_harms_no_other() {
+    let file = json!({
+        "list": ["S  section  value: $100$ mm²", 7],
+        "beside": [
+            { "at": 3 },
+            { "at": "Spread the force:", "book": "Book#2. Stress", "formula": "a = b" },
+        ],
+    });
+    assert_eq!(book_links(&file.to_string()), ["Book#2. Stress"]);
+    let captions = captions(file);
+    assert!(
+        captions[1].contains(&("2. Stress".to_string(), false)),
+        "{captions:?}"
+    );
+    assert!(
+        captions[1].contains(&("section".to_string(), false)),
+        "{captions:?}"
+    );
+}
+
+#[test]
 fn test_never_more_than_three_things() {
     let formula = |formula: &str| json!({ "at": "Spread the force:", "formula": formula });
     let file = json!({

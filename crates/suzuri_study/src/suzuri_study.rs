@@ -27,8 +27,8 @@ pub use look::{
     unknown::on_ask_row,
 };
 pub use read::{
-    Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, kept_on,
-    one_line, read, rows_with, shortened, which_of,
+    Formula, KeptReason, Lean, Mark, Name, Place, Row, RowAt, Shown, Step, Study, entries_of,
+    kept_on, one_line, read, rows_with, shortened, which_of,
 };
 
 actions!(
