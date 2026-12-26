@@ -195,7 +195,7 @@ pub(crate) fn open(
             return;
         }
     }
-    markdown_live_preview::close_question(note, window, cx);
+    markdown_live_preview::prepare_for_study(note, window, cx);
     let exercise = exercises.swap_remove(index);
     let stand = cx.new(|cx| Stand::new(note, text, exercise, step, from_writing, window, cx));
     let focus = stand.read(cx).focus.clone();

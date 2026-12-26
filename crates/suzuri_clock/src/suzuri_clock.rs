@@ -109,7 +109,7 @@ fn ask_for_length(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         note.update(cx, exam::say_there_are_no_questions);
         return;
     }
-    markdown_live_preview::close_question(&note, window, cx);
+    markdown_live_preview::prepare_for_study(&note, window, cx);
     let proposal = time::proposed_length(questions.len());
     workspace.toggle_modal(window, cx, |window, cx| {
         let asked = note.clone();

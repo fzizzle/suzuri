@@ -327,10 +327,31 @@ pub fn note_editors(cx: &App) -> Vec<Entity<Editor>> {
         .collect()
 }
 
-/// Close the whole question, including a visit to another row or a departing answer.
-pub fn close_question(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+/// The offer to install the printer, or a message about a sheet.
+pub struct SheetToast;
+
+/// Put away the previous question and the messages of the page before studying.
+/// Warnings about other work, such as a failure to save, stay.
+pub fn prepare_for_study(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     if let Some(layer) = &layers(editor.read(cx)).0[LayerOwner::Asked as usize] {
         layer.close_question(window, cx);
+    }
+    if let Some(workspace) = editor.read(cx).workspace() {
+        // The workspace itself can be opening the stand or asking how long the exam is.
+        cx.defer(move |cx| {
+            use workspace::notifications::NotificationId;
+            workspace.update(cx, |workspace, cx| {
+                workspace.dismiss_toast(&NotificationId::unique::<SheetToast>(), cx);
+                for name in [
+                    "markdown-live-preview-wikilink",
+                    "markdown-live-preview-link",
+                    "markdown-live-preview-diagram",
+                    "the-stand",
+                ] {
+                    workspace.dismiss_toast(&NotificationId::Named(name.into()), cx);
+                }
+            });
+        });
     }
 }
 
