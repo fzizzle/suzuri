@@ -412,11 +412,19 @@ fn read_exercise(
         }
         true
     });
+    // A picture in a solution box, or below the answer, is part of the solution.
+    let answer = blocks.iter().find(|block| {
+        (told.start..work).contains(&block.start())
+            && block.quotes.len() <= depth
+            && block.text().is_some_and(|text| before_answer(text) != text)
+    });
+    let end = answer.map_or(work, Block::start);
     let question_figure = blocks
         .iter()
-        .filter(|block| (told.start..work).contains(&block.start()))
+        .filter(|block| (told.start..end).contains(&block.start()) && block.quotes.len() <= depth)
         .find_map(|block| figure(&block.piece))
-        .or_else(|| drawing_above(&blocks[..group[0].block], start, starts, parts));
+        .or_else(|| drawing_above(&blocks[..group[0].block], start, starts, parts))
+        .filter(|figure| figure.range.start < end);
 
     let ask_here = |place: usize| {
         let entry = questions.iter().find(|question| {

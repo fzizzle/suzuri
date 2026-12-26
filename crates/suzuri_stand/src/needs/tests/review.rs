@@ -107,3 +107,17 @@ fn the_name_of_a_given_cannot_give_away_the_answer() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_result_box_is_not_the_drawing_of_the_question() {
+    let note = "## Question\n\nFind the path.\n\n> [!answer] Solution\n> ![[finished.svg]]\n\n### Step 1: Start\n\n$$\nx=1\n$$";
+    let ex = &exercises(note)[0];
+    assert!(ex.question_figure.is_none(), "{ex:?}");
+}
+
+#[test]
+fn a_picture_below_an_answer_line_is_not_the_question() {
+    let note = "## Question\n\nFind the outline.\n\nAnswer: the drawing below.\n\n![](outline.svg)\n\n### Step 1: Draw\n\n$$\nx=5\n$$";
+    let all = exercises(note);
+    assert!(all[0].question_figure.is_none(), "{all:?}");
+}
