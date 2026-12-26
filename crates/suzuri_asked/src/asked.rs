@@ -331,6 +331,8 @@ pub(crate) struct Question {
     pub line: Option<Line>,
     /// The middle of the line in the window, as long as that is not known better.
     pub y: Pixels,
+    /// Where the page was when the line was last in sight.
+    pub top_row: Option<f64>,
     /// How far from there it stands since something else was in its place.
     pub aside: Cell<Pixels>,
     pub typed: String,
@@ -695,6 +697,7 @@ impl NoteAsked {
             reading: None,
             line: None,
             y,
+            top_row: None,
             aside: Cell::new(px(0.)),
             typed: String::new(),
             undo: Vec::new(),

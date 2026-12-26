@@ -175,3 +175,19 @@ async fn a_formula_stays_drawn_when_one_goes_on_writing(cx: &mut TestAppContext)
     desk.draw();
     assert!(!written(&mut desk), "after an answer was kept");
 }
+
+#[gpui::test]
+async fn scrolling_keeps_a_draft_without_marking_another_line(cx: &mut TestAppContext) {
+    let source = format!("{NOTE}\n\n{}", "Read again.\n\n".repeat(50));
+    let mut desk = Desk::open(cx, &source).await;
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("?");
+    desk.write("Q");
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 40.), window, cx);
+    });
+    desk.draw();
+    assert_eq!(desk.typed_so_far().as_deref(), Some("Q"));
+    assert!(!desk.is_shown("asked-line"));
+}

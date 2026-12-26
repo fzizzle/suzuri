@@ -2,8 +2,8 @@ mod tab_bar_visibility;
 
 use crate::{
     CloseWindow, NewCenterTerminal, NewFile, NewTerminal, OpenInTerminal, OpenOptions,
-    OpenTerminal, OpenVisible, SplitDirection, ToggleFileFinder, ToggleProjectSymbols, ToggleZoom,
-    Workspace, WorkspaceItemBuilder, ZoomIn, ZoomOut,
+    OpenTerminal, OpenVisible, SplitDirection, Toast, ToggleFileFinder, ToggleProjectSymbols,
+    ToggleZoom, Workspace, WorkspaceItemBuilder, ZoomIn, ZoomOut,
     focus_follows_mouse::FocusFollowsMouse as _,
     invalid_item_view::InvalidItemView,
     item::{
@@ -12,7 +12,7 @@ use crate::{
         TabContentParams, TabTooltipContent, WeakItemHandle,
     },
     move_item,
-    notifications::NotifyResultExt,
+    notifications::{NotificationId, NotifyResultExt},
     toolbar::Toolbar,
     workspace_settings::{AutosaveSetting, FocusFollowsMouse, TabBarSettings, WorkspaceSettings},
 };
@@ -2622,6 +2622,9 @@ impl Pane {
                 else {
                     return Ok(false);
                 };
+                let outside = project.read_with(cx, |project, cx| {
+                    crate::note_ending::words_for_outside(&new_path, project, cx)
+                });
 
                 let project_path = pane.update(cx, |pane, cx| {
                     pane.project
@@ -2670,6 +2673,19 @@ impl Pane {
                         pane.remove_item(tab.item_id(), false, false, window, cx);
                     }
                 })?;
+                // SUZURI: nothing else shows that it is not among the others.
+                if let Some(words) = outside {
+                    pane.update(cx, |pane, cx| {
+                        let toast = Toast::new(
+                            NotificationId::Named("saved-outside-the-open-folder".into()),
+                            words,
+                        );
+                        pane.workspace.update(cx, |workspace, cx| {
+                            workspace.show_toast(toast.autohide(), cx)
+                        })
+                    })
+                    .log_err();
+                }
                 if should_format {
                     pane.update_in(cx, |pane, window, cx| {
                         pane.unpreview_item_if_preview(item.item_id());
