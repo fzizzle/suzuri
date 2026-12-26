@@ -177,7 +177,12 @@ fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) 
             if has_decimal {
                 return None;
             }
-            pieces.push(Piece::Original(*index));
+            // A decimal comma has no space after it.
+            if text == "," {
+                pieces.extend([Piece::Word("{"), Piece::Original(*index), Piece::Word("}")]);
+            } else {
+                pieces.push(Piece::Original(*index));
+            }
             has_decimal = true;
             *index += 1;
         } else if text == " " {
