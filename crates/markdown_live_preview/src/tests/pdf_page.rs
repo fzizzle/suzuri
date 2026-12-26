@@ -7,7 +7,7 @@ use pdf_viewer::PdfViewer;
 use std::time::Duration;
 
 /// A PDF of blank pages, one of each size in points.
-fn sheet(page_sizes: &[(u32, u32)]) -> String {
+pub(super) fn sheet(page_sizes: &[(u32, u32)]) -> String {
     let kids = (0..page_sizes.len())
         .map(|index| format!("{} 0 R", index + 3))
         .collect::<Vec<_>>()

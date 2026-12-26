@@ -936,3 +936,39 @@ async fn test_the_menu_leads_on_from_a_note(cx: &mut TestAppContext) {
     choose("MENU_ITEM-Redo", vault.cx);
     assert_eq!(text(&mut vault), written);
 }
+
+/// The menu of the note is also that of a page of a PDF which is drawn in it, and of the words
+/// under the page.
+#[gpui::test]
+async fn test_the_menu_of_a_page_of_a_pdf(cx: &mut TestAppContext) {
+    let source = "![[sheet.pdf|300]]";
+    let note = format!("top\n\n{source}\n\nend\n");
+    let pdf = super::pdf_page::sheet(&[(300, 100), (300, 100)]);
+    let files = [("Note.md", note.as_str()), ("sheet.pdf", &pdf)];
+    let mut vault = Vault::open(cx, &files, "Note.md", "").await;
+    draw(vault.cx);
+    for part in ["mdlp-pdf-page-1", "mdlp-pdf-pages-words"] {
+        right_click_on(part, vault.cx);
+        assert_eq!(
+            lines(vault.cx),
+            ["Cut", "Copy", "Paste", "Cover the Page Below"]
+        );
+        assert_eq!(ways_on(vault.cx), ["Read"]);
+        choose("MENU_ITEM-Copy", vault.cx);
+        let copied = clipboard(vault.cx).expect("the line is copied");
+        assert_eq!(copied.trim_end(), source);
+    }
+    let text = vault.editor.read_with(vault.cx, |note, cx| note.text(cx));
+    assert_eq!(text, note);
+
+    vault.cx.dispatch_action(ToggleReadingMode);
+    draw(vault.cx);
+    let page = vault.cx.debug_bounds("mdlp-pdf-page-1");
+    for part in ["mdlp-pdf-page-1", "mdlp-pdf-pages-words"] {
+        right_click_on(part, vault.cx);
+        assert_eq!(lines(vault.cx), ["Cover the Page Below"]);
+        assert_eq!(ways_on(vault.cx), ["Write"]);
+        assert_eq!(vault.cx.debug_bounds("mdlp-pdf-page-1"), page);
+        close_menu(vault.cx);
+    }
+}

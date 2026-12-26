@@ -9,6 +9,7 @@
 
 pub mod lamp_pictures;
 mod page_image;
+mod page_menu;
 mod pdf_item;
 mod pdf_renderer;
 mod restart;
@@ -171,6 +172,8 @@ pub struct PdfViewer {
     /// The link (page, index into that page's links) the left button went
     /// down on. A link opens only when the button comes back up on it too.
     pressed_link: Option<(usize, usize)>,
+    /// The right-click menu, while it is open.
+    page_menu: Option<page_menu::PageMenu>,
     /// Find-in-document matches in document order, as the search bar last
     /// handed them over, and which of them is active.
     search_matches: Vec<PdfSearchMatch>,
@@ -322,6 +325,7 @@ impl PdfViewer {
             selection_end: None,
             is_selecting: false,
             pressed_link: None,
+            page_menu: None,
             search_matches: Vec::new(),
             active_search_match: None,
             page_input,
@@ -1348,7 +1352,8 @@ impl Render for PdfViewer {
         // being typed in, the same `not_editing` convention the panels use.
         let mut key_context = KeyContext::default();
         key_context.add("PdfViewer");
-        if !self.page_input.focus_handle(cx).is_focused(window) {
+        // Nor while the menu is open, which the pages would scroll away under.
+        if !self.page_input.focus_handle(cx).is_focused(window) && self.page_menu.is_none() {
             key_context.add("not_editing");
         }
 
@@ -1410,6 +1415,7 @@ impl Render for PdfViewer {
                             .track_scroll(&self.scroll_handle)
                             .on_pinch(cx.listener(Self::handle_pinch))
                             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+                            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_page_menu))
                             .on_mouse_move(cx.listener(Self::handle_mouse_move))
                             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
                             .cursor(CursorStyle::IBeam)
@@ -1430,6 +1436,7 @@ impl Render for PdfViewer {
                     )
                     .vertical_scrollbar_for(&self.scroll_handle, window, cx),
             )
+            .children(self.page_menu.as_ref().map(|menu| menu.render()))
     }
 }
 
@@ -1564,6 +1571,7 @@ impl Item for PdfViewer {
                 selection_end: None,
                 is_selecting: false,
                 pressed_link: None,
+                page_menu: None,
                 search_matches: Vec::new(),
                 active_search_match: None,
                 page_input,
@@ -2778,7 +2786,7 @@ mod navigation_tests {
 
     /// A document with one line of text per page, Helvetica 12pt, an inch
     /// from the top-left corner.
-    fn text_pdf(pages: &[&str]) -> String {
+    pub(crate) fn text_pdf(pages: &[&str]) -> String {
         let page_count = pages.len();
         let kids = (0..page_count)
             .map(|index| format!("{} 0 R", 4 + 2 * index))

@@ -1257,6 +1257,43 @@ async fn test_the_menu_of_a_note_opens_the_line(cx: &mut TestAppContext) {
     assert_eq!(desk.found(cx).first().map(String::as_str), Some("Tanks"));
 }
 
+/// So does who came to read a PDF.
+#[gpui::test]
+async fn test_the_menu_of_a_pdf_opens_the_line(cx: &mut TestAppContext) {
+    // Its pages are drawn on a thread of their own.
+    cx.executor().allow_parking();
+    let (desk, cx) = Desk::with(cx, pdf_viewer::init).await;
+    // The bytes of a PDF are read from the disk itself.
+    let directory = tempfile::tempdir().expect("a temp dir");
+    let path = directory.path().join("Kilns.pdf");
+    let sheet = crate::reach::invented::sheet();
+    std::fs::write(&path, &sheet).expect("the PDF is written");
+    desk.file_system
+        .insert_tree(directory.path(), serde_json::json!({}))
+        .await;
+    desk.file_system.insert_file(&path, sheet).await;
+    desk.workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+        })
+        .await
+        .expect("the PDF opens");
+    wait(300, cx);
+    // The page is longer than the window.
+    let page = cx.debug_bounds("pdf-page-0").expect("the PDF is drawn");
+    let at = page.origin + point(px(100.), px(100.));
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Right, Modifiers::none());
+    wait(100, cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Copy").is_none(), "none selected");
+    click_on("MENU_ITEM-Find or Do…", cx);
+    wait(700, cx);
+    assert!(desk.line(cx).is_some());
+    cx.simulate_input("hoop stress");
+    wait(700, cx);
+    assert_eq!(desk.found(cx).first().map(String::as_str), Some("Tanks"));
+}
+
 #[gpui::test]
 async fn test_help_says_why_not(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
