@@ -352,6 +352,11 @@ fn lay(
         let from = sheet.from.to_offset(&snapshot).0;
         remember(editor, Some(&sheet), window, cx);
         set_sheet(editor, Some(sheet), None, cx);
+        // Closing the question can give the note its scroll position back.
+        let note = cx.entity();
+        window.defer(cx, move |window, cx| {
+            page_layer::close_question(&note, window, cx)
+        });
         keep_selections_before(editor, from, window, cx);
         // The edge of the sheet marks the place now.
         reading::let_go_of_row(editor, cx);

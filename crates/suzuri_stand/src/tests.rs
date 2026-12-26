@@ -1734,3 +1734,27 @@ async fn closing_the_menu_does_not_go_on(cx: &mut TestAppContext) {
     click_words("stand-on", cx);
     assert_eq!(shown(cx), (vec![1], true, false));
 }
+
+#[gpui::test]
+async fn opening_the_stand_closes_the_question_at_the_foot(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        command_palette_hooks::init(cx);
+        suzuri_asked::init(cx);
+    });
+    resize(700., 900., cx);
+    let note = desk.read("Rod.md", cx).await;
+    choose_text(&note, r"\sigma = \frac{F}{S}", cx);
+    cx.dispatch_action(suzuri_asked::AskHere);
+    draw(cx);
+    key("enter", cx);
+    assert!(cx.debug_bounds("asked-question").is_some());
+    cx.deactivate_window();
+    open_stand(cx);
+    assert!(is_open(cx));
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    assert!(cx.debug_bounds("asked-question").is_none());
+    click_words("stand-close", cx);
+    assert!(cx.debug_bounds("asked-question").is_none());
+}
