@@ -1428,6 +1428,24 @@ async fn notes_safe_a_change_during_the_backup(cx: &mut TestAppContext) {
     );
 }
 
+/// A button of the notice, by what stands on it.
+fn offered(
+    name: &str,
+    editor: &Entity<Editor>,
+    cx: &VisualTestContext,
+) -> fn(&mut Keeper, EntityId, &mut Window, &mut Context<Keeper>) {
+    let key = key(editor, cx);
+    let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
+    let answers = keeper.read_with(cx, |keeper, _| {
+        keeper.notes[&key].notice.as_ref().unwrap().answers()
+    });
+    let names = answers.iter().map(|(name, _)| *name).collect::<Vec<_>>();
+    let answer = answers.into_iter().find(|(answer, _)| *answer == name);
+    answer
+        .unwrap_or_else(|| panic!("only {names:?} is offered"))
+        .1
+}
+
 #[gpui::test]
 async fn notes_safe_a_formula_in_an_older_encoding(cx: &mut TestAppContext) {
     let fs = notes(cx, NOTE).await;
@@ -1442,11 +1460,17 @@ async fn notes_safe_a_formula_in_an_older_encoding(cx: &mut TestAppContext) {
     assert_eq!(page(&editor, &window), original);
     write(&editor, "poutre", "poutre $θ = π$", &mut window);
     wait(SETTLED, &window);
-    if editor.read_with(&window, |editor, cx| editor.is_dirty(cx)) {
-        assert!(is_told(&workspace, &editor, &window));
-        assert_eq!(fs.load_bytes(PATH.as_ref()).await.unwrap(), bytes);
-        return;
-    }
+    // Letters that the old encoding does not have cannot be put into the file as it is.
+    assert!(is_told(&workspace, &editor, &window));
+    assert_eq!(fs.load_bytes(PATH.as_ref()).await.unwrap(), bytes);
+    answer(
+        &editor,
+        offered("Save as UTF-8", &editor, &window),
+        &mut window,
+    );
+    wait(SETTLED, &window);
+    assert!(!is_told(&workspace, &editor, &window));
+    assert!(!editor.read_with(&window, |editor, cx| editor.is_dirty(cx)));
     let (_workspace, reopened, cx) = open_window(fs, path!("/notes").as_ref(), "note.md", cx).await;
     assert_eq!(
         page(&reopened, &cx),

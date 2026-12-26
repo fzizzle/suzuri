@@ -42,7 +42,7 @@ use std::{
     time::{Duration, Instant},
 };
 use suzuri_kept::{
-    Asking, Kept, KeptVersions, Questions, Why,
+    Asking, DoesNotFit, Kept, KeptVersions, Questions, Why,
     join::{self, Apart, Base, Joined},
 };
 use two_versions::TwoVersions;
@@ -197,6 +197,7 @@ enum Notice {
     Gone,
     NotSaved {
         reason: SharedString,
+        has_old_encoding: bool,
     },
     /// Nothing is unsaved, but the file has another version now, and what the page would lose by
     /// following it could not be kept.
@@ -866,6 +867,18 @@ impl Keeper {
         });
     }
 
+    /// It has every character, and is what other programs take a note to be in.
+    fn save_as_utf8(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.notes.get(&key).and_then(|note| note.item.upgrade());
+        if let Some(buffer) = item.and_then(|item| note_buffer(item.as_ref(), cx)) {
+            buffer.update(cx, |buffer, _| {
+                buffer.set_encoding(encoding_rs::UTF_8);
+                buffer.set_has_bom(false);
+            });
+        }
+        self.try_again(key, window, cx);
+    }
+
     fn take_in_again(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         self.run(key, window, cx, async move |item, project, _, cx| {
             let reload = cx.update(|window, cx| item.reload(project, window, cx))?;
@@ -1506,6 +1519,7 @@ impl Notice {
     fn not_saved(error: &anyhow::Error) -> Self {
         Self::NotSaved {
             reason: reason(&error.root_cause().to_string()),
+            has_old_encoding: error.root_cause().is::<DoesNotFit>(),
         }
     }
 
@@ -1518,7 +1532,7 @@ impl Notice {
                 format!("Not being saved: the {kind} was also changed somewhere else{when}.")
             }
             Self::Gone => format!("Not being saved: the {kind} was deleted somewhere else."),
-            Self::NotSaved { reason } => format!("Could not be saved: {reason}."),
+            Self::NotSaved { reason, .. } => format!("Could not be saved: {reason}."),
             Self::NotTakenIn { reason } => format!(
                 "The {kind} was changed somewhere else. The page stays as it is, as what is on it \
                  could not be kept: {reason}."
@@ -1539,6 +1553,10 @@ impl Notice {
                 vec![keep, ("Take the other one", Keeper::take_the_other)]
             }
             Self::Gone => vec![("Keep it", Keeper::keep_this)],
+            Self::NotSaved {
+                has_old_encoding: true,
+                ..
+            } => vec![("Save as UTF-8", Keeper::save_as_utf8)],
             Self::NotSaved { .. } => vec![("Try again", Keeper::try_again)],
             Self::NotTakenIn { .. } => vec![("Try again", Keeper::take_in_again)],
         }
