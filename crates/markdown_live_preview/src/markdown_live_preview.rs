@@ -6359,19 +6359,72 @@ fn longest_unbreakable_run(text: &str) -> usize {
 }
 
 /// The stretches of `text` that cannot wrap, without the space around them.
+///
+/// Short units with a slash or a space — such as `(kg/m³)`, `(W/m K)` or
+/// `W/m² K` — stay whole so a table column does not strand `m³)` or `K` on a
+/// line of its own while there is room.
 fn unbreakable_runs(text: &str) -> Vec<Range<usize>> {
-    let mut runs = Vec::new();
+    const MAX_SLASH_RUN_CHARS: usize = 16;
+    const MAX_UNIT_RUN_CHARS: usize = 12;
+    const MAX_UNIT_FACTOR_CHARS: usize = 4;
+
+    let mut runs: Vec<Range<usize>> = Vec::new();
     let mut run_start = 0;
     for run_end in icu_segmenter::LineSegmenter::new_for_non_complex_scripts(Default::default())
         .segment_str(text)
     {
         if let Some(run) = text.get(run_start..run_end) {
-            let start = run_start + run.len() - run.trim_start().len();
-            runs.push(start..start + run.trim().len());
+            let trimmed = run.trim();
+            if !trimmed.is_empty() {
+                let start = run_start + run.len() - run.trim_start().len();
+                runs.push(start..start + trimmed.len());
+            }
         }
         run_start = run_end;
     }
-    runs
+
+    // Keep short slash-joined tokens such as `kg/m³` and `W/m²` together.
+    let mut joined: Vec<Range<usize>> = Vec::with_capacity(runs.len());
+    for run in runs {
+        if let Some(previous) = joined.last_mut()
+            && text.get(previous.end..run.start) == Some("")
+            && let Some(left) = text.get(previous.clone())
+            && left.ends_with('/')
+            && !left.contains("://")
+            && text
+                .get(previous.start..run.end)
+                .is_some_and(|whole| whole.chars().count() <= MAX_SLASH_RUN_CHARS)
+        {
+            previous.end = run.end;
+        } else {
+            joined.push(run);
+        }
+    }
+
+    // Keep short compound units across a single space, such as `(W/m K)` or `W/m² K`.
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(joined.len());
+    for run in joined {
+        if let Some(previous) = merged.last_mut()
+            && text.get(previous.end..run.start) == Some(" ")
+            && let (Some(left), Some(right), Some(whole)) = (
+                text.get(previous.clone()),
+                text.get(run.clone()),
+                text.get(previous.start..run.end),
+            )
+            && whole.chars().count() <= MAX_UNIT_RUN_CHARS
+        {
+            let opens_paren = left.matches('(').count() > left.matches(')').count();
+            let slash_unit_with_factor = left.contains('/')
+                && !left.contains("://")
+                && right.chars().count() <= MAX_UNIT_FACTOR_CHARS;
+            if opens_paren || slash_unit_with_factor {
+                previous.end = run.end;
+                continue;
+            }
+        }
+        merged.push(run);
+    }
+    merged
 }
 
 /// Column widths for a table that has `available` width to lay out in.
@@ -8009,6 +8062,105 @@ const TABLE_STRIP_HEIGHT: gpui::Pixels = gpui::px(16.);
 /// Of the buttons to the right of it.
 const TABLE_BUTTONS_WIDTH: gpui::Pixels = gpui::px(22.);
 
+/// Cached shaped pixel widths of a table's columns while writing, so a
+/// proportional font does not wrap a short unit because `'0'` is narrower than
+/// `W` or `m`.
+#[derive(Default)]
+struct WritingTableColumns(
+    parking_lot::Mutex<Option<((SharedString, gpui::Pixels, usize), Vec<TableColumnMetrics>)>>,
+);
+
+impl WritingTableColumns {
+    fn get<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a Vec<Vec<CellPiece>>> + Clone,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<TableColumnMetrics> {
+        let setting = (
+            Look::Writing.font(cx).family,
+            Look::Writing.text_size(cx),
+            rows.clone()
+                .flatten()
+                .flatten()
+                .filter(|piece| match piece {
+                    CellPiece::Math { key, .. } => cx
+                        .try_global::<MathCache>()
+                        .and_then(|cache| cache.entries.get(key))
+                        .is_some_and(|entry| matches!(entry, MathEntry::Ready { .. })),
+                    _ => false,
+                })
+                .count(),
+        );
+        let mut known = self.0.lock();
+        if let Some((known_setting, columns)) = &*known
+            && *known_setting == setting
+        {
+            return columns.clone();
+        }
+        let space = window.rem_size() * 0.3;
+        let mut columns: Vec<TableColumnMetrics> = Vec::new();
+        for (row_index, row) in rows.enumerate() {
+            for (index, pieces) in row.iter().enumerate() {
+                let (line, word) = writing_cell_widths(pieces, row_index == 0, space, window, cx);
+                let (line, word) = (f32::from(line), f32::from(word));
+                match columns.get_mut(index) {
+                    Some(column) => {
+                        column.natural = column.natural.max(line);
+                        column.length = column.length.max(line);
+                        column.minimum = column.minimum.max(word);
+                    }
+                    None => columns.push(TableColumnMetrics {
+                        natural: line,
+                        minimum: word,
+                        length: line,
+                    }),
+                }
+            }
+        }
+        *known = Some((setting, columns.clone()));
+        columns
+    }
+}
+
+fn writing_cell_widths(
+    pieces: &[CellPiece],
+    is_header: bool,
+    space: gpui::Pixels,
+    window: &Window,
+    cx: &App,
+) -> (gpui::Pixels, gpui::Pixels) {
+    let mut line = gpui::px(0.);
+    let mut widest = gpui::px(0.);
+    let mut word = gpui::px(0.);
+    let mut run = gpui::px(0.);
+    for (index, piece) in pieces.iter().enumerate() {
+        let source: SharedString = match piece {
+            CellPiece::Break => {
+                widest = widest.max(line);
+                line = gpui::px(0.);
+                continue;
+            }
+            CellPiece::Text { markdown, .. } => markdown.read(cx).source().clone(),
+            CellPiece::Math { key, .. } => format!("${}$", key.source).into(),
+        };
+        let (piece_line, piece_word) =
+            callout_title::text_widths_in(Look::Writing, &source, is_header, window, cx);
+        let space_after = match CellPiece::is_space_after(pieces, index) {
+            true => space,
+            false => gpui::px(0.),
+        };
+        line += piece_line + space_after;
+        let before = index.checked_sub(1).and_then(|before| pieces.get(before));
+        run = match before {
+            Some(before) if piece.holds_to(before) => run + piece_word + space_after,
+            _ => piece_word + space_after,
+        };
+        word = word.max(run);
+    }
+    (widest.max(line), word)
+}
+
 fn render_table_block(
     structure: TableStructure,
     header_markdown: Vec<Vec<CellPiece>>,
@@ -8022,6 +8174,7 @@ fn render_table_block(
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
 ) -> RenderBlock {
     let known_columns = reading::table::KnownColumns::default();
+    let writing_columns = WritingTableColumns::default();
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
         let measures = look.is_reading().then(|| Measures::new(block_cx.app));
@@ -8209,24 +8362,77 @@ fn render_table_block(
         // What is being written in a cell is not in the note yet, so its
         // column is made as wide as that text asks, not the saved one.
         let mut column_metrics = column_metrics.clone();
+        let mut active_column: Option<(usize, bool, String)> = None;
         if let (Some(snapshot), Some(active), Some(active_editor)) =
             (&resolved, &active_range, &active_editor)
         {
-            let column = std::iter::once(&structure.header)
+            let found = std::iter::once(&structure.header)
                 .chain(&structure.rows)
-                .find_map(|cells| {
-                    cells.iter().position(|cell| {
-                        let start = cell.start.to_offset(snapshot).0;
-                        let end = cell.end.to_offset(snapshot).0;
-                        *active == (start..end)
-                    })
+                .enumerate()
+                .find_map(|(row_index, cells)| {
+                    cells
+                        .iter()
+                        .position(|cell| {
+                            let start = cell.start.to_offset(snapshot).0;
+                            let end = cell.end.to_offset(snapshot).0;
+                            *active == (start..end)
+                        })
+                        .map(|column| (column, row_index == 0))
                 });
-            if let Some(column) = column.and_then(|column| column_metrics.get_mut(column)) {
-                column.take_in(&active_editor.read(block_cx.app).text(block_cx.app));
+            if let Some((column_index, is_header)) = found {
+                let text = active_editor.read(block_cx.app).text(block_cx.app);
+                if let Some(column) = column_metrics.get_mut(column_index) {
+                    column.take_in(&text);
+                }
+                active_column = Some((column_index, is_header, text));
             }
         }
         let column_widths = match &measures {
-            None => fit_table_column_widths(&column_metrics, room.width, column_width),
+            None => {
+                let measured = writing_columns.get(
+                    std::iter::once(&header_markdown).chain(&rows_markdown),
+                    block_cx.window,
+                    block_cx.app,
+                );
+                let max_width = f32::from(character_width * MAX_TABLE_COLUMN_CHARACTERS);
+                let mut columns: Vec<TableColumnMetrics> = column_metrics
+                    .iter()
+                    .enumerate()
+                    .map(|(index, column)| {
+                        let shaped = measured.get(index).copied().unwrap_or(TableColumnMetrics {
+                            natural: 0.,
+                            minimum: 0.,
+                            length: 0.,
+                        });
+                        let char_natural = f32::from(character_width * column.natural);
+                        let char_minimum = f32::from(character_width * column.minimum);
+                        let char_length = f32::from(character_width * column.length);
+                        TableColumnMetrics {
+                            natural: char_natural.max(shaped.natural).min(max_width),
+                            minimum: char_minimum.max(shaped.minimum).min(max_width),
+                            length: char_length.max(shaped.length),
+                        }
+                    })
+                    .collect();
+                if let Some((index, is_header, text)) = active_column
+                    && let Some(column) = columns.get_mut(index)
+                {
+                    let (line, word) = callout_title::text_widths_in(
+                        Look::Writing,
+                        &text,
+                        is_header,
+                        block_cx.window,
+                        block_cx.app,
+                    );
+                    let (line, word) = (f32::from(line), f32::from(word));
+                    column.natural = column.natural.max(line).min(max_width);
+                    column.minimum = column.minimum.max(word).min(max_width);
+                    column.length = column.length.max(line);
+                }
+                fit_table_column_widths(&columns, room.width, |content| {
+                    (gpui::px(content) + cell_padding).max(gpui::px(48.))
+                })
+            }
             Some(measures) => {
                 let columns = known_columns.get(
                     std::iter::once(&header_markdown).chain(&rows_markdown),

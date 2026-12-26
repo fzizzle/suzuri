@@ -400,12 +400,22 @@ pub(crate) fn text_widths(
     window: &Window,
     cx: &App,
 ) -> (Pixels, Pixels) {
-    let style = TitleStyle::new(
-        Look::Reading,
-        is_header.then_some(TABLE_HEADER_WEIGHT),
-        window,
-        cx,
-    );
+    text_widths_in(Look::Reading, source, is_header, window, cx)
+}
+
+/// The width of `source` on one line of a table in `look`, and of its longest word or formula.
+pub(crate) fn text_widths_in(
+    look: Look,
+    source: &str,
+    is_header: bool,
+    window: &Window,
+    cx: &App,
+) -> (Pixels, Pixels) {
+    let weight = is_header.then_some(match look {
+        Look::Writing => FontWeight::BOLD,
+        Look::Reading => TABLE_HEADER_WEIGHT,
+    });
+    let style = TitleStyle::new(look, weight, window, cx);
     let mut line_width = gpui::px(0.);
     let mut widest = gpui::px(0.);
     for piece in title_pieces(source) {
