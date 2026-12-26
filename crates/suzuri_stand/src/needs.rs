@@ -840,8 +840,10 @@ fn given(
         ([], [only]) => meaning(*only),
         ([only], []) => {
             let is_it = |name: &&suzuri_study::Name| Left::new(&name.written).is(only);
-            let name = study.names.iter().find(is_it);
-            name.map(|name| name.means.clone())
+            let mut names = study.names.iter().filter(is_it);
+            let name = names.next();
+            name.filter(|_| names.next().is_none())
+                .map(|name| name.means.clone())
         }
         _ => None,
     };

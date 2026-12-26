@@ -65,3 +65,20 @@ fn a_table_does_not_assign_the_first_of_two_possible_values() {
     let rows = side(note);
     assert!(!rows[0].contains("$L$ = 35"), "{rows:?}");
 }
+
+#[test]
+fn two_names_of_the_same_sign_do_not_pick_the_first_one() {
+    let note = "## Question\n\nGiven $R=18$ mm, find the diameter.\n\n### Step 1: Double\n\n$$\nD=2R=36\n$$";
+    let file =
+        serde_json::json!({"list":["R  resistance  value: 82 ohm","R  radius  value: 18 mm"]});
+    let rows = needs(
+        note,
+        &file.to_string(),
+        &exercises(note)[0],
+        &Default::default(),
+    );
+    assert!(
+        !rows[0].iter().any(|n| n.caption.contains("resistance")),
+        "{rows:?}"
+    );
+}
