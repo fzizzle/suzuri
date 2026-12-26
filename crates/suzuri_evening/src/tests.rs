@@ -1391,7 +1391,7 @@ fn row_and_field(desk: &Desk, cx: &mut VisualTestContext) -> (String, Bounds<Pix
     cx.update(|_, cx| {
         let evening = desk.workspace.read(cx).active_modal::<Evening>(cx);
         let evening = evening.expect("the evening comes").read(cx);
-        let line = evening.paper.line().expect("a row").range.clone();
+        let line = evening.paper.line().expect("a row").range;
         let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
         let field = evening.input.read(cx).drawn_text().expect("the field");
         let line = text.text_for_range(line).collect::<String>();
