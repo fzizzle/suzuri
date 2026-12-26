@@ -4010,6 +4010,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         let start = range.start.to_offset(&snapshot);
                         let end = range.end.to_offset(&snapshot);
                         let text: String = snapshot.text_for_range(start..end).collect();
+                        let text = text.replace(r"\|", "|");
                         let text = comments::without_comments(text.trim());
                         let text = wikilink_link_text(text.trim());
                         let text = cell_text::marks_as_html(&text);
@@ -4038,7 +4039,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     marked,
                                 } => {
                                     let key = MathKey {
-                                        source: SharedString::from(source.replace(r"\|", "|")),
+                                        source: SharedString::from(source.to_string()),
                                         style: MathStyle::Inline,
                                     };
                                     block_math.push(key.clone());
@@ -6848,8 +6849,11 @@ fn start_cell_edit(
             style.font_weight = Some(FontWeight::BOLD);
         }
         editor.set_text_style_refinement(style);
-        editor.set_text(text.trim(), window, cx);
-        if let Some(place) = pressed.and_then(|pressed| pressed.place_in(text.trim())) {
+        // A table escape is not a TeX command. Only a backslash the reader
+        // puts back into this field can mean a double bar.
+        let field = text.trim().replace(r"\|", "|");
+        editor.set_text(field.as_str(), window, cx);
+        if let Some(place) = pressed.and_then(|pressed| pressed.place_in(&field)) {
             let place = MultiBufferOffset(place);
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([place..place]);
@@ -7532,6 +7536,35 @@ fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
 }
 
+/// In a formula entered in the field, paired \| signs denote a norm.
+/// Spell them out so the table reader cannot take them for single bars.
+fn spell_out_norms(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(r"\|") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut written = String::new();
+    let mut from = 0;
+    for (_, range) in cell_math_ranges(text) {
+        let bars = text[range.clone()]
+            .match_indices(r"\|")
+            .map(|(index, _)| range.start + index)
+            .filter(|&at| text[..at].bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 0)
+            .collect::<Vec<_>>();
+        for pair in bars.chunks_exact(2) {
+            for &at in pair {
+                written.push_str(&text[from..at]);
+                written.push_str(r"\Vert");
+                from = at + 2;
+                if text[from..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+                    written.push(' ');
+                }
+            }
+        }
+    }
+    written.push_str(&text[from..]);
+    std::borrow::Cow::Owned(written)
+}
+
 fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(active) = editor
         .addon::<LivePreviewAddon>()
@@ -7551,12 +7584,8 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
     let current: String = snapshot.text_for_range(start..end).collect();
-    if current.trim() == text.trim() {
-        return;
-    }
-    let text = text.trim();
-    let mut pipes = unescaped_table_pipes(text);
-    exclude_math_pipes(text, &mut pipes);
+    let text = spell_out_norms(text.trim());
+    let pipes = unescaped_table_pipes(&text);
     let mut replacement = String::from(" ");
     let mut start_of_part = 0;
     for pipe in pipes {
@@ -7565,6 +7594,9 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         start_of_part = pipe;
     }
     replacement.push_str(&text[start_of_part..]);
+    if current.trim() == replacement.trim() {
+        return;
+    }
     replacement.push(' ');
     let bar = bar_before_empty_cell(&snapshot, start, &replacement);
     let written = start + bar.len()..start + bar.len() + replacement.len();
