@@ -734,3 +734,24 @@ async fn adding_to_a_table_after_opening_an_inline_formula_keeps_the_keys(cx: &m
         assert!(note.contains(expected), "{add}: {note}");
     }
 }
+
+#[gpui::test]
+async fn deleting_a_table_row_does_not_send_keys_to_the_formula(cx: &mut TestAppContext) {
+    for action in ["mdlp-unit-delete", "key", "backspace", "cut"] {
+        let mut vault = column::open(cx, ABOVE_TABLE).await;
+        open_six(&mut vault);
+        click_control(&mut vault, "mdlp-row-handle-0");
+        match action {
+            "key" => vault.cx.dispatch_action(editor::actions::Delete),
+            "backspace" => vault.cx.dispatch_action(editor::actions::Backspace),
+            "cut" => vault.cx.dispatch_action(editor::actions::Cut),
+            _ => click_control(&mut vault, action),
+        }
+        column::draw(&mut vault);
+        vault.cx.simulate_input("QQ");
+        column::draw(&mut vault);
+        let note = super::beside::finished_note(&mut vault);
+        assert!(!note.contains("| 1 |"), "{action}: {note}");
+        assert!(!note.contains("QQ"), "{action}: {note}");
+    }
+}

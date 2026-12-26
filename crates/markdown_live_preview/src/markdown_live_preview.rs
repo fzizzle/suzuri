@@ -441,6 +441,7 @@ fn attach_live_preview(
                     }
                     addon.selected_cells = None;
                     addon.selected_table_unit = None;
+                    addon.cursor_left_behind = false;
                 }
                 let mouse_released = editor.selections.pending_anchor().is_none();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
@@ -571,7 +572,7 @@ fn attach_live_preview(
                     if editor.read_only(cx) {
                         return true;
                     }
-                    if is_selected_in_table(editor, cx) {
+                    if keys_away_from_cursor(editor, cx) {
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
                     }
@@ -617,7 +618,11 @@ fn attach_live_preview(
     let weak_editor = cx.weak_entity();
     subscriptions.push(
         editor.register_action::<editor::actions::Cut>(move |_, _window, cx| {
-            if !cut_selected_in_table(&weak_editor, cx) {
+            if !cut_selected_in_table(&weak_editor, cx)
+                && !weak_editor
+                    .read_with(cx, keys_away_from_cursor)
+                    .unwrap_or(false)
+            {
                 cx.propagate();
             }
         }),
@@ -1057,6 +1062,7 @@ fn attach_live_preview(
         active_cell: None,
         active_property: None,
         selected_table_unit: None,
+        cursor_left_behind: false,
         selected_cells: None,
         cell_press: None,
         drag_source: None,
@@ -1151,6 +1157,8 @@ struct LivePreviewAddon {
     /// Properties card.
     active_property: Option<ActivePropertyEdit>,
     selected_table_unit: Option<TableUnitSelection>,
+    /// A control took the keys without moving the note's cursor. Wait for a new selection.
+    cursor_left_behind: bool,
     selected_cells: Option<TableCellSelection>,
     /// The table cell the left button went down on, so dragging out of it
     /// into another cell starts a cell selection. Cleared on mouse up.
@@ -1697,7 +1705,10 @@ impl Addon for LivePreviewAddon {
     }
 
     fn typed_text(&self) -> Option<editor::TypedText> {
-        if self.selected_cells.is_some() || self.selected_table_unit.is_some() {
+        if self.cursor_left_behind
+            || self.selected_cells.is_some()
+            || self.selected_table_unit.is_some()
+        {
             return Some(type_over_selected_cells);
         }
         if self.open_row.is_open() {
@@ -2531,6 +2542,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     if !enabled || !renders {
+        addon.cursor_left_behind = false;
         addon.sheet = None;
         addon.restoring_sheet = None;
     }
@@ -7434,12 +7446,14 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     })
 }
 
-/// Whether cells, a row or a column of a table are selected, and the table is
-/// still drawn. While it is not, nothing shows that keys are for them.
-fn is_selected_in_table(editor: &Editor, cx: &App) -> bool {
+/// A control has the keys, or the selection belongs to a table still on the page.
+fn keys_away_from_cursor(editor: &Editor, cx: &App) -> bool {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return false;
     };
+    if addon.cursor_left_behind {
+        return true;
+    }
     let cells = addon
         .selected_cells
         .as_ref()
@@ -7460,14 +7474,14 @@ fn is_selected_in_table(editor: &Editor, cx: &App) -> bool {
 /// somewhere else in the note, so without this the text would go there. A selected row or column
 /// takes no text, as it is deleted and not emptied by a key.
 ///
-/// Returns whether anything is selected in a table.
+/// Returns whether to keep this input out of the note.
 fn type_over_selected_cells(
     editor: &mut Editor,
     text: Option<&str>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    if !is_selected_in_table(editor, cx) {
+    if !keys_away_from_cursor(editor, cx) {
         return false;
     }
     let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
@@ -7496,7 +7510,7 @@ fn ignore_with_selected_cells<A: Action>(
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, _, cx| {
         let is_ignored = weak_editor
-            .read_with(cx, |editor, cx| is_selected_in_table(editor, cx))
+            .read_with(cx, |editor, cx| keys_away_from_cursor(editor, cx))
             .unwrap_or(false);
         if !is_ignored {
             cx.propagate();
@@ -8210,6 +8224,9 @@ fn apply_table_structural_change(
     editor.buffer().update(cx, |multibuffer, cx| {
         multibuffer.edit([(table_offsets.start..table_offsets.end, source)], None, cx);
     });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = true;
+    }
 }
 
 /// Adds a row or a column, and puts the cursor in its first cell.
