@@ -178,7 +178,6 @@ async fn test_money_before_a_formula_leaves_the_formula_drawn(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a bar in a formula cuts the cell when the row has fewer cells than the header"]
 async fn test_a_bar_in_a_formula_of_a_short_row(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     show(
@@ -257,4 +256,34 @@ async fn test_the_work_of_one_key_grows_with_the_note(cx: &mut TestAppContext) {
         growth < 8.,
         "{growth} times the work for four times the note: {seconds:?}"
     );
+}
+
+#[gpui::test]
+async fn deleting_a_column_keeps_the_formula_in_a_short_row(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show(
+        "| a | b | c |\n| --- | --- | --- |\n| $P(A|B)$ | x |\n| $5 | $10 | $15 |",
+        &mut cx,
+    );
+    cx.update_editor(|editor, _, cx| {
+        let table = extract_markers(editor, cx)
+            .expect("markers")
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+            .expect("table")
+            .range
+            .clone();
+        apply_table_structural_change(editor, &table, TableStructuralChange::DeleteColumn(1), cx);
+    });
+    let text = cx.buffer_text();
+    assert!(text.contains("| $P(A|B)$ |   |"), "{text}");
+    assert!(text.contains("| $5 | $15 |"), "{text}");
+}
+
+#[test]
+fn prices_in_adjacent_cells_stay_apart() {
+    for row in ["| $5 | $10 |", "| $5 | US$ |", "| $5|$10 |"] {
+        assert_eq!(split_table_row_text(row, 3).0.len(), 2, "{row}");
+    }
 }

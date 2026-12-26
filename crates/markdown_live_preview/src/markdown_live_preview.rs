@@ -7417,7 +7417,19 @@ fn exclude_math_pipes(text: &str, pipes: &mut Vec<usize>) {
         return;
     }
     let formulas = cell_math_ranges(text);
-    let mut formulas = formulas.iter().peekable();
+    let mut formulas = formulas
+        .iter()
+        .filter(|(_, source)| {
+            // In "$5 | US$" the dollars are tight too, but belong to different prices.
+            let written = &text[source.clone()];
+            !written.split_once('|').is_some_and(|(left, right)| {
+                left.ends_with(char::is_whitespace)
+                    && right.starts_with(char::is_whitespace)
+                    && left.trim_end().parse::<f64>().is_ok()
+                    && right.trim().chars().all(|c| c.is_ascii_uppercase())
+            })
+        })
+        .peekable();
     pipes.retain(|pipe| {
         while formulas.next_if(|(range, _)| range.end <= *pipe).is_some() {}
         !formulas
@@ -7476,14 +7488,14 @@ fn table_alignments(line: &str) -> Option<Vec<CellAlignment>> {
 fn split_table_row_text(text: &str, columns: usize) -> (Vec<Range<usize>>, bool) {
     let mut pipes = unescaped_table_pipes(text);
     let cells = table_cell_ranges(text, &pipes);
-    // Prices in adjacent cells can pair as math when parsed as a single line.
-    // Keep the ordinary split whenever it already fits the delimiter row.
-    if cells.len() > columns {
-        let excess = cells.len() - columns;
-        let original = pipes.len();
-        exclude_math_pipes(text, &mut pipes);
-        if original - pipes.len() == excess {
-            return (table_cell_ranges(text, &pipes), true);
+    // A row can have empty cells missing at the end. Count a bar inside a formula
+    // with its cell even then, both for drawing and before rewriting the row.
+    let original = pipes.len();
+    exclude_math_pipes(text, &mut pipes);
+    if pipes.len() < original {
+        let joined = table_cell_ranges(text, &pipes);
+        if joined.len() <= columns {
+            return (joined, true);
         }
     }
     (cells, false)
