@@ -271,3 +271,67 @@ async fn test_a_rule_is_seen_in_every_theme(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+async fn test_an_empty_task_box_is_visible_and_uncut_on_a_light_page(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let background = "#efeff7ff";
+    cx.update(|window, cx| {
+        window.set_rem_size(px(24.));
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.ui_font_size = Some(24.0.into());
+                settings.theme.experimental_theme_overrides = Some(settings::ThemeStyleContent {
+                    colors: settings::ThemeColorsContent {
+                        border: Some("#cdd0dcff".to_string().into()),
+                        border_variant: Some("#dcdfebff".to_string().into()),
+                        text_muted: Some("#5c5f77ff".to_string().into()),
+                        editor_background: Some(background.to_string().into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            });
+        });
+    });
+    cx.set_state("ˇtop\n\n> [!todo] Tasks\n> - [ ] review the notes\n");
+    cx.executor().run_until_parked();
+    cx.update_editor(|_, _, cx| cx.notify());
+    cx.executor().run_until_parked();
+
+    let callout = cx
+        .cx
+        .debug_bounds("mdlp-callout-Tasks")
+        .expect("the todo box is drawn");
+    let title = cx
+        .cx
+        .debug_bounds("mdlp-callout-title-Tasks")
+        .expect("the todo title is drawn");
+    let (quads, scale) = cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+    let paper = gpui::Hsla::from(gpui::Rgba::try_from(background).expect("a colour"));
+    let box_quad = quads
+        .iter()
+        .find(|quad| {
+            let top = f32::from(quad.bounds.origin.y.0 as f32) / scale;
+            let height = f32::from(quad.bounds.size.height.0 as f32) / scale;
+            let width = f32::from(quad.bounds.size.width.0 as f32) / scale;
+            quad.border_widths.left > gpui::ScaledPixels(0.)
+                && top >= f32::from(title.bottom()) - 4.
+                && top <= f32::from(callout.bottom())
+                && (12.0..=30.0).contains(&width)
+                && (12.0..=30.0).contains(&height)
+        })
+        .expect("the task box border is painted");
+
+    let left_edge = box_quad.bounds.origin.x.0 as f32 / scale;
+    assert!(
+        left_edge >= f32::from(callout.origin.x),
+        "the task box overflows the left edge of the Todo box: {left_edge} < {:?}",
+        callout.origin.x
+    );
+    let contrast = super::frames_page::contrast(paper.blend(box_quad.border_color), paper);
+    assert!(
+        contrast >= 2.5,
+        "an empty task box on a light page needs clear contrast, got {contrast}"
+    );
+}

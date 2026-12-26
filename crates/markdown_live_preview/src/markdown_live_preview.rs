@@ -5581,24 +5581,53 @@ fn fold_placeholder(
             Arc::new(move |fold_id, _, cx| {
                 let editor = editor.clone();
                 let marker_range = marker_range.clone();
+                let colors = cx.theme().colors();
+                let frame = colors.text_muted;
+                let fill = if checked {
+                    colors.element_background
+                } else {
+                    gpui::transparent_black()
+                };
                 // Toggling is the checkbox's job, so it claims the press
                 // instead of letting the editor place the cursor on the
                 // marker: that would reveal the source, drop this element,
                 // and lose the click before it could fire.
-                let checkbox = div()
+                //
+                // Keep the box at a fixed pixel size inside the fixed
+                // container so a larger UI font size never pushes its left
+                // border past the edge of a callout body, and draw its border
+                // in muted text colour so empty boxes remain visible on light
+                // pages where theme borders are faint.
+                let checkbox = h_flex()
+                    .id(fold_id)
+                    .size(Checkbox::container_size())
+                    .justify_center()
+                    .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, _, cx| {
+                        toggle_task_marker(&editor, &marker_range, checked, cx);
+                    })
                     .child(
-                        Checkbox::new(
-                            fold_id,
-                            if checked {
-                                ToggleState::Selected
-                            } else {
-                                ToggleState::Unselected
-                            },
-                        )
-                        .on_click(move |_, _, cx| {
-                            toggle_task_marker(&editor, &marker_range, checked, cx);
-                        }),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .justify_center()
+                            .items_center()
+                            .size(gpui::px(16.))
+                            .rounded_xs()
+                            .bg(fill)
+                            .border_1()
+                            .border_color(frame)
+                            .hover(move |this| this.border_color(frame.alpha(0.7)))
+                            .when(checked, |this| {
+                                this.child(
+                                    gpui::svg()
+                                        .path(IconName::Check.path())
+                                        .size(gpui::px(14.))
+                                        .flex_none()
+                                        .text_color(colors.text_accent),
+                                )
+                            }),
                     )
                     .into_any_element();
                 reading::marks::with_visible_frame(checkbox, cx)
