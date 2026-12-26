@@ -1865,6 +1865,7 @@ impl Laid {
         let mut strokes = Vec::new();
         let colours = self.colours(inks.paper);
         let meant = light.lit.and_then(|lit| self.parts.things.get(lit));
+        let mut has_other_line = false;
         for (index, label) in self.labels.iter().enumerate() {
             let shown = self.share_of(index, light, 0.);
             // To the place that is meant, where the sign stands more than once.
@@ -1875,7 +1876,7 @@ impl Laid {
                 }),
                 None => label.wires.first(),
             };
-            let (Some((_, wire)), Some(colour)) = (wire, colours.get(index)) else {
+            let (Some((place, wire)), Some(colour)) = (wire, colours.get(index)) else {
                 continue;
             };
             let start = WIRE + EACH * index.min(6) as f32;
@@ -1885,6 +1886,18 @@ impl Laid {
                 (cubic_in_out(ramp(t, start..start + GROWS)), shown)
             };
             if grown > 0. && shown > 0. {
+                // Only the first lines were laid out together. Another term can reverse two
+                // signs. Keep their colours but leave out a line that would cross the other.
+                let other = label.wires.first().is_some_and(|(first, _)| first != place);
+                if (other || has_other_line)
+                    && strokes.iter().any(|stroke| {
+                        matches!(stroke, Stroke::Line { points, .. }
+                        if !ways::are_apart(wire, points, ways::APART * self.unit))
+                    })
+                {
+                    continue;
+                }
+                has_other_line |= other;
                 strokes.push(Stroke::Line {
                     points: part_of(wire, grown),
                     color: colour.full.opacity(shown),

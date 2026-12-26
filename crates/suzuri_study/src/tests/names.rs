@@ -1218,3 +1218,33 @@ Done.
         }
     }
 }
+
+/// Two products can name the same signs in opposite orders.
+#[gpui::test]
+async fn a_second_term_can_repeat_the_same_signs_in_reverse(cx: &mut TestAppContext) {
+    let text = "$$\nx z = z x\n$$\n";
+    let names = r#"{"study":1,"list":["x  length","z  height","@left  first area","@right  second area"],
+        "rows":[{"row":"@left{x z} = @right{z x}"}]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    desk.look_at(0);
+    for term in 0..2 {
+        desk.press("tab");
+        desk.wait(600);
+        assert_eq!(desk.names(), Some((0, Some(term), 2)));
+        assert_eq!(desk.named_at().len(), 2);
+        let lines = desk.hairlines();
+        assert!(!lines.is_empty());
+        if term == 0 {
+            assert_eq!(lines.len(), 2);
+        }
+        let scale = desk.cx.update(|window, _| window.scale_factor());
+        let middle = desk.formula(0).center().x.as_f32() * scale;
+        assert!(
+            lines
+                .iter()
+                .all(|(line, _)| (line[0].x < middle) == (term == 0))
+        );
+        desk.assert_lines_are_clear(0, "a repeated pair");
+    }
+    desk.look_away();
+}
