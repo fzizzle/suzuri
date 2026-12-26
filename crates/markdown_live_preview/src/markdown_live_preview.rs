@@ -13081,8 +13081,16 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         }
     }
     delimiters.sort_by_key(|(range, _)| range.start);
+    let displays = extraction.claim_display_lines(&block_roots, &inline_roots);
+    let in_display = |offset| {
+        let index = displays.partition_point(|math| math.end <= offset);
+        displays
+            .get(index)
+            .is_some_and(|math| math.contains(&offset))
+    };
+    delimiters.retain(|(range, _)| !in_display(range.start));
     for root in block_roots {
-        extraction.walk_block_layer(root, &delimiters);
+        extraction.walk_block_layer(root, &delimiters, in_display);
     }
     extraction.claim_bracket_math(delimiters);
     extraction.bracket_math.sort_by_key(|range| range.start);
@@ -13772,13 +13780,84 @@ impl Extraction<'_> {
         }
     }
 
+    /// Signs at the left of a sum can split it into lists, headings and quotes
+    /// before the inline grammar gets to see both delimiters. Only join whole
+    /// lines with a closing delimiter in the same run of nonblank text.
+    fn claim_display_lines(
+        &mut self,
+        blocks: &[tree_sitter::Node],
+        inlines: &[tree_sitter::Node],
+    ) -> Vec<Range<usize>> {
+        if !self.text.contains("$$") && !self.text.contains(r"\[") {
+            return Vec::new();
+        }
+
+        let mut literal = Vec::new();
+        let mut stack = blocks.iter().chain(inlines).copied().collect::<Vec<_>>();
+        while let Some(node) = stack.pop() {
+            match node.kind() {
+                "fenced_code_block"
+                | "indented_code_block"
+                | "html_block"
+                | "minus_metadata"
+                | "plus_metadata"
+                | "pipe_table"
+                | "code_span"
+                | "html_tag"
+                | "link_destination"
+                | "link_title" => literal.push(node.byte_range()),
+                _ => push_children(node, &mut stack),
+            }
+        }
+        literal.sort_by_key(|range| range.start);
+        let mut literal = literal.into_iter().peekable();
+        let mut open = None;
+        let mut offset = 0;
+        for line in self.text.split_inclusive('\n') {
+            let start = offset;
+            offset += line.len();
+            while literal.peek().is_some_and(|range| range.end <= start) {
+                literal.next();
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty()
+                || literal.peek().is_some_and(|range| range.start < offset)
+                || line.contains("%%")
+            {
+                open = None;
+                continue;
+            }
+            let mark = start + line.len() - line.trim_start().len();
+            match (trimmed, open) {
+                ("$$", Some((first, "$$"))) | (r"\]", Some((first, r"\["))) => {
+                    self.claim_bracket_formula(first..first + 2, mark..mark + 2, true);
+                    open = None;
+                }
+                ("$$" | r"\[", _) => open = Some((mark, trimmed)),
+                _ if trimmed.contains("$$") || trimmed == r"\]" => open = None,
+                _ => {}
+            }
+        }
+        self.bracket_math.clone()
+    }
+
     fn walk_block_layer(
         &mut self,
         root: tree_sitter::Node,
         delimiters: &[(Range<usize>, BracketMathDelimiter)],
+        in_display: impl Fn(usize) -> bool,
     ) {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
+            // A container can continue beyond the closing line. Keep walking
+            // so that a later list item or paragraph still gets its markers.
+            if in_display(node.start_byte())
+                || (node.kind() == "setext_heading"
+                    && in_display(node.end_byte().saturating_sub(2)))
+            {
+                push_children(node, &mut stack);
+                continue;
+            }
             match node.kind() {
                 "atx_heading" => {
                     self.heading_regions.extend(

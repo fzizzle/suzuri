@@ -122,7 +122,6 @@ async fn test_double_brackets_in_a_title_formula_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a line of a display formula that begins with a sign breaks the formula"]
 async fn test_a_line_of_a_display_formula_may_begin_with_a_sign(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     let mut wrong = Vec::new();
@@ -150,7 +149,6 @@ async fn test_a_line_of_a_display_formula_may_begin_with_a_sign(cx: &mut TestApp
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: the minus of a display formula in a callout becomes a bullet"]
 async fn test_a_callout_formula_may_have_a_line_with_a_sign(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     show("> [!note] Sum\n> $$\n> a = b\n> - c\n> $$", &mut cx);
@@ -285,4 +283,59 @@ fn prices_in_adjacent_cells_stay_apart() {
     for row in ["| $5 | $10 |", "| $5 | US$ |", "| $5|$10 |"] {
         assert_eq!(split_table_row_text(row, 3).0.len(), 2, "{row}");
     }
+}
+
+#[gpui::test]
+async fn display_math_does_not_cross_a_blank_line_or_literal_block(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for note in [
+        "$$\na\n+ b\n\nc\n$$",
+        "$$\na\n+ b\n\n## Next\n\n- Words",
+        "~~~\n$$\na\n+ b\n$$\n~~~",
+        "    $$\n    a\n    + b\n    $$",
+        "%%\n$$\na\n+ b\n$$\n%%",
+        "<div>\n$$\na\n+ b\n$$\n</div>",
+        "<!--\n$$\na\n+ b\n$$\n-->",
+        "Cost $5\n+ $10\n- $3",
+        "$$\na\n~~~\n$$\n~~~",
+        "~~~\n$$\n~~~\n+ b\n$$",
+    ] {
+        show(note, &mut cx);
+        assert!(
+            formulas(&mut cx).is_empty(),
+            "{note}: {:?}",
+            formulas(&mut cx)
+        );
+    }
+    cx.set_state("ˇ---\ntitle: Sum\nvalue: |\n  $$\n  a\n  + b\n  $$\n---\n\nText\n");
+    cx.executor().run_until_parked();
+    assert!(formulas(&mut cx).is_empty());
+}
+
+#[gpui::test]
+async fn an_opening_pair_of_dollars_leaves_the_following_text_in_place(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇ\n\nThe next words.\n\n## Next\n\n$$\nx\n$$\n");
+    cx.executor().run_until_parked();
+    let before = cx.display_text();
+    cx.cx.simulate_input("$$");
+    cx.executor().run_until_parked();
+    assert_eq!(cx.display_text(), "$$".to_string() + &before);
+    assert_eq!(formulas(&mut cx), ["x"]);
+}
+
+#[gpui::test]
+async fn a_display_formula_in_a_list_keeps_its_signs(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show("- First\n  $$\n  x\n  + y\n  $$\n- Second", &mut cx);
+    let drawn = formulas(&mut cx);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(
+        drawn[0].lines().map(str::trim).collect::<Vec<_>>(),
+        ["x", "+ y"]
+    );
+    cx.update_editor(|editor, _, cx| {
+        let markers = extract_markers(editor, cx).expect("markers");
+        assert_eq!(markers.list_items.len(), 2);
+    });
 }
