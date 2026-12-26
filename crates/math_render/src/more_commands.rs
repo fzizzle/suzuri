@@ -529,16 +529,35 @@ fn amount() -> MacroDefinition {
         if expander.future().text == "[" {
             // In physics notation the brackets themselves are on the page.
             // Only take them as options in front of a quantity.
-            let open = expander.pop_token();
-            let options = expander.consume_arg(Some(&["]"]))?;
-            expander.consume_spaces();
-            if expander.future().text != "{"
-                || !options.tokens.iter().any(|token| token.text == "=")
-            {
-                let mut written = vec![options.end];
-                written.extend(options.tokens);
-                written.push(open);
-                return Ok(written);
+            let mut bracket = vec![expander.pop_token()];
+            let mut depth = 0;
+            let mut has_key = false;
+            let is_option = loop {
+                match expander.future().text.as_str() {
+                    "EOF" => break false,
+                    "}" if depth == 0 => break false,
+                    "=" if depth == 0 => has_key = true,
+                    "]" if depth == 0 => {
+                        bracket.push(expander.pop_token());
+                        expander.consume_spaces();
+                        break has_key && expander.future().text == "{";
+                    }
+                    text if !has_key
+                        && !text.bytes().all(|byte| {
+                            byte.is_ascii_alphabetic() || matches!(byte, b'-' | b' ')
+                        }) =>
+                    {
+                        break false;
+                    }
+                    "{" => depth += 1,
+                    "}" => depth -= 1,
+                    _ => {}
+                }
+                bracket.push(expander.pop_token());
+            };
+            if !is_option {
+                bracket.reverse();
+                return Ok(bracket);
             }
         }
         if !matches!(expander.future().text.as_str(), "{" | "}" | "EOF") {

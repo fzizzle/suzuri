@@ -630,6 +630,7 @@ mod tests {
             (r"\num{-1.5E+3}", r"-1.5\times 10^{3}"),
             (r"\num{1e6}", r"1\times 10^{6}"),
             (r"\num{1,2e-3}", r"1{,}2\times 10^{-3}"),
+            (r"\num 5", "5"),
             (r"\num{e5}", r"10^{5}"),
             (r"\num{1.2(3)e-4}", r"1.2(3)\times 10^{-4}"),
             (r"\num{1,23(12)E5}", r"1{,}23(12)\times 10^{5}"),
@@ -667,6 +668,14 @@ mod tests {
             (r"\norm*{x-y}", r"\norm{x-y}"),
             (r"\norm*{x}", r"\norm{x}"),
             (r"\eval*{x^2}_0^1", r"\eval{x^2}_0^1"),
+            (r"\vb a*b", r"\mathbf{a} * b"),
+            (r"\vb{a} * b", r"\mathbf{a} * b"),
+            (r"\vb* a*b", r"\mathbf{a} * b"),
+            (r"\abs x", r"\left\lvert x\right\rvert"),
+            (
+                r"\abs*{\vb*{x}+\num{3e2}}",
+                r"\left\lvert \mathbf{x}+{3\times 10^{2}}\right\rvert",
+            ),
             (r"\vb{*}", r"\mathbf{*}"),
         ];
         assert_eq!(drawn_otherwise(&pairs), Vec::<String>::new());
@@ -752,6 +761,10 @@ mod tests {
         let pairs = [
             (r"\qty[per-mode=symbol]{3e5}{\metre}", r"\SI{3e5}{\metre}"),
             (r"\qty{3e5} {\metre}", r"\SI{3e5}{\metre}"),
+            (r"\qty[1,2)", r"[1,2)"),
+            (r"\qty(1,2]", r"(1,2]"),
+            (r"\qty[x=y]", r"[x=y]"),
+            (r"\qty[{x+y}^2]", r"[{x+y}^2]"),
             (r"\qty[x+y]", r"[x+y]"),
             (r"\qty[x+y]{a}", r"[x+y]{a}"),
             (r"\SI[per-mode=symbol]{3}{\metre}", r"\SI{3}{\metre}"),
