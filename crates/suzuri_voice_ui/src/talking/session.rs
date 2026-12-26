@@ -99,7 +99,7 @@ impl Talking {
             let open = async move { TalkContext::open(source, earlier.as_deref()) };
             let (context, opening) = cx.background_spawn(open).await;
             this.update(cx, |this, cx| {
-                if super::exam_in_progress(cx) {
+                if this.blocked(cx) {
                     this.handle(Input::End, cx);
                     return;
                 }
@@ -156,7 +156,7 @@ impl Talking {
     }
 
     pub(super) fn ask(&mut self, turn: TurnId, mut question: Question, cx: &mut Context<Self>) {
-        if super::exam_in_progress(cx) {
+        if self.blocked(cx) {
             self.handle(Input::End, cx);
             return;
         }
@@ -204,7 +204,7 @@ impl Talking {
     /// Returns whether there is more to listen to. Events that were sent before
     /// the session was given up can come after that.
     fn partner_says(&mut self, number: usize, event: PartnerEvent, cx: &mut Context<Self>) -> bool {
-        if super::exam_in_progress(cx) {
+        if self.blocked(cx) {
             self.handle(Input::End, cx);
             return false;
         }

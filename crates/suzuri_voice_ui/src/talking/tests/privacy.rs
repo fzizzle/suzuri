@@ -74,3 +74,32 @@ async fn exam_beside_a_spoken_question(cx: &mut TestAppContext) {
     finish_speaking(&mut desk);
     assert_eq!((desk.sessions(), desk.questions()), (0, 0));
 }
+
+#[gpui::test]
+async fn shared_cover_in_a_second_column_stops_speech(cx: &mut TestAppContext) {
+    let mut desk = listening(cx).await;
+    let left = desk.active_pane();
+    let first = desk.note.clone();
+    desk.split();
+    desk.note = desk.desk.open("Beam.md", desk.cx).await;
+    assert_ne!(desk.note, first);
+    if !desk.note.read_with(desk.cx, |note, _| {
+        markdown_live_preview::reading::is_reading(note)
+    }) {
+        desk.cx.dispatch_action(ToggleReadingMode);
+        draw(desk.cx);
+    }
+    desk.put_cursor("Step 1");
+    desk.cx.dispatch_action(suzuri_paper::CoverThisStep);
+    for _ in 0..6 {
+        draw(desk.cx);
+    }
+    desk.go_to(&left);
+    desk.note = first;
+    assert!(desk.note.read_with(
+        desk.cx,
+        |note, _| markdown_live_preview::is_partly_off_page(note)
+    ));
+    finish_speaking(&mut desk);
+    assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+}

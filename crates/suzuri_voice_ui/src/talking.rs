@@ -181,14 +181,18 @@ struct RunningTalk {
     signing_in: Vec<Task<()>>,
 }
 
-// A linked note may be the one being examined in another pane or window.
-fn exam_in_progress(cx: &App) -> bool {
-    markdown_live_preview::note_editors(cx)
-        .iter()
-        .any(|note| suzuri_clock::is_under_way(note.read(cx)))
+fn talk_blocked(note: &Entity<Editor>, cx: &App) -> bool {
+    suzuri_study::exam_in_progress(cx) || markdown_live_preview::is_note_partly_off_page(note, cx)
 }
 
 impl Talking {
+    fn blocked(&self, cx: &App) -> bool {
+        self.running
+            .as_ref()
+            .and_then(|running| running.note.upgrade())
+            .is_none_or(|note| talk_blocked(&note, cx))
+    }
+
     pub(crate) fn new(
         outside: Rc<dyn Outside>,
         view: Entity<TalkView>,
@@ -250,7 +254,7 @@ impl Talking {
     }
 
     fn start(&mut self, note: &Entity<Editor>, by: StartedBy, cx: &mut Context<Self>) {
-        if exam_in_progress(cx) {
+        if talk_blocked(note, cx) {
             self.handle(Input::End, cx);
             self.give_up_wanted(cx);
             return;
@@ -388,11 +392,6 @@ impl Talking {
     }
 
     fn start_with(&mut self, speech_files: FilesState, cx: &mut Context<Self>) {
-        if exam_in_progress(cx) {
-            self.handle(Input::End, cx);
-            self.give_up_wanted(cx);
-            return;
-        }
         let Some(wanted) = &self.wanted else {
             return;
         };
@@ -407,6 +406,10 @@ impl Talking {
             self.give_up_wanted(cx);
             return;
         };
+        if talk_blocked(&note, cx) {
+            self.give_up_wanted(cx);
+            return;
+        }
         let speech_program = self.outside.speech_program().is_some();
         let can_speak = speech_program && speech_files == FilesState::Ready;
         let is_in_writing = wants_speech && !can_speak && starts_quiet(&note, cx);
