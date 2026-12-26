@@ -639,15 +639,20 @@ async fn test_the_stand_has_its_keys_again_after_something_over_it(cx: &mut Test
 #[gpui::test]
 async fn test_all_steps_have_one_size_of_letters_and_nothing_is_cut(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
-    desk.read("Rod.md", cx).await;
+    // No step has anything from another, so that the only formula drawn is the result.
+    let note = ROD
+        .replace(r"\frac{\sigma}{E}", r"\frac{s}{E}")
+        .replace(r"\varepsilon L", "e l");
+    desk.write("Bars.md", &note, cx).await;
+    desk.read("Bars.md", cx).await;
     for (width, height) in [(1252., 614.), (1900., 1000.), (640., 720.)] {
         resize(width, height, cx);
         open_stand(cx);
         let mut letters = Vec::new();
         for latex in [
             r"\sigma = \frac{F}{S}",
-            r"\varepsilon = \frac{\sigma}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}",
-            r"u = \varepsilon L",
+            r"\varepsilon = \frac{s}{E} = \frac{120}{210\,000} = 5.7 \cdot 10^{-4} = 0.57 \text{ per thousand of the length of the whole rod}",
+            "u = e l",
         ] {
             while !shown(cx).2 {
                 tap(cx);
@@ -697,14 +702,11 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
     let (desk, cx) = Desk::new(cx).await;
     desk.read("Rod.md", cx).await;
     open_stand(cx);
-    tap(cx);
-    tap(cx);
-    tap(cx);
-    assert_eq!(
-        cx.debug_bounds("stand-need-1"),
-        None,
-        "there is no second file"
-    );
+    for _ in 0..3 {
+        tap(cx);
+    }
+    // The stress that the note finds in the step before, also without a second file.
+    assert!(cx.debug_bounds("stand-need-1").is_some());
     key("escape", cx);
 
     let study = json!({ "list": [r"\sigma  stress", r"E  stiffness  value: $210$ GPa"] });

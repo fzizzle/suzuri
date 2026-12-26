@@ -17,6 +17,9 @@ pub struct Exercise {
     /// The whole question, for when Space is held.
     pub question: Vec<Piece>,
     pub question_figure: Option<Figure>,
+    /// Where the question stands in the note. Empty if nothing above the steps is called one or
+    /// asks something.
+    pub told: Range<usize>,
     pub steps: Vec<Step>,
 }
 
@@ -78,9 +81,9 @@ pub struct Figure {
 #[derive(Clone, Debug)]
 pub(crate) struct Block {
     pub piece: Piece,
-    heading: Option<usize>,
+    pub heading: Option<usize>,
     /// Where each of the quotes around it starts, the outermost first.
-    quotes: Vec<usize>,
+    pub quotes: Vec<usize>,
     /// How many lists it is in, and its number or bullet if it opens an item.
     lists: usize,
     item: Option<String>,
@@ -267,7 +270,7 @@ fn head_of(block: &Block) -> Option<(String, &str)> {
 }
 
 /// The label, the number and the title of "Step 3, integrate".
-fn step_name(head: &str) -> Option<(String, (u32, Option<char>), &str)> {
+pub(crate) fn step_name(head: &str) -> Option<(String, (u32, Option<char>), &str)> {
     let head = head.trim();
     let word_end = head.find(|character: char| !character.is_alphabetic())?;
     let word = head[..word_end].to_lowercase();
@@ -447,6 +450,11 @@ fn read_exercise(
     Exercise {
         question,
         question_figure,
+        told: if asked.is_some() || task.is_some() {
+            told
+        } else {
+            start..start
+        },
         steps,
     }
 }
@@ -663,7 +671,7 @@ fn without_callout_mark(block: &Block) -> Piece {
 }
 
 /// The kind, the title and the first paragraph of a callout.
-fn callout(text: &str) -> Option<(String, &str, &str)> {
+pub(crate) fn callout(text: &str) -> Option<(String, &str, &str)> {
     let (kind, rest) = text.strip_prefix("[!")?.split_once(']')?;
     let rest = rest.strip_prefix(['+', '-']).unwrap_or(rest);
     let (title, body) = rest.split_once('\n').unwrap_or((rest, ""));

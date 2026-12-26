@@ -100,9 +100,9 @@ const MARKS: [&str; 14] = [
     "mathcal",
 ];
 /// Before a formula, these say where something holds and not what a sign is.
-const PLACES: [&str; 14] = [
-    "at", "for", "when", "if", "where", "until", "from", "to", "en", "à", "pour", "si", "quand",
-    "lorsque",
+const PLACES: [&str; 16] = [
+    "at", "on", "for", "when", "if", "where", "until", "from", "to", "en", "à", "sur", "pour",
+    "si", "quand", "lorsque",
 ];
 
 /// One thing that a formula says, as `\sigma = F / S = 120`.
@@ -136,6 +136,7 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
         starts: 0,
         follows_comma: false,
         is_cut: false,
+        was_cut: false,
     };
     let (mut braces, mut brackets, mut blocks) = (0usize, 0usize, 0usize);
     let mut rest = plain.as_str();
@@ -170,7 +171,9 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
                 reader.end(at, false);
                 // The space after a row.
                 if let Some(space) = rest.trim_start().strip_prefix('[')
-                    && let Some((_, after)) = space.split_once(']')
+                    && let Some((space, after)) = space.split_once(']')
+                    && space
+                        .starts_with(['-', '.', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
                 {
                     rest = after;
                 }
@@ -247,6 +250,8 @@ struct Reader<'a> {
     follows_comma: bool,
     /// The rest of it says when it holds.
     is_cut: bool,
+    /// So it was with the one before it.
+    was_cut: bool,
 }
 
 impl Reader<'_> {
@@ -274,8 +279,9 @@ impl Reader<'_> {
         let sides = std::mem::replace(&mut self.sides, vec![String::new()]);
         let written = self.latex.get(self.starts..at).unwrap_or_default();
         self.starts = at;
-        self.is_cut = false;
+        let is_cut = std::mem::take(&mut self.is_cut);
         let follows_comma = std::mem::replace(&mut self.follows_comma, by_comma);
+        let was_cut = std::mem::replace(&mut self.was_cut, is_cut);
         let mut sides = sides
             .iter()
             .map(|side| trimmed(side).to_string())
@@ -285,6 +291,11 @@ impl Reader<'_> {
         }
         if let [more] = sides.as_slice() {
             // As in "(x, y)" without its brackets, or in "1,5".
+            if follows_comma && was_cut {
+                // "0 on r = a, b": one more place.
+                self.was_cut = by_comma;
+                return;
+            }
             if follows_comma
                 && let Some(before) = self.found.last_mut()
                 && let Some(value) = before.sides.last_mut()
@@ -342,7 +353,10 @@ fn trimmed(side: &str) -> &str {
 /// Whether words in a formula say when it holds: "v = 0 for t = 0".
 fn is_condition(words: &str) -> bool {
     let mut words = words.split_whitespace();
-    words.any(|word| PLACES.contains(&word.to_lowercase().as_str()))
+    words.any(|word| {
+        let word = word.to_lowercase();
+        PLACES.contains(&word.as_str()) || matches!(word.as_str(), "in" | "dans")
+    })
 }
 
 /// Whether the words before a formula make it a place, as "at" does.
@@ -421,6 +435,76 @@ pub(crate) fn is_number(value: &str) -> bool {
         && signs(value).iter().all(|sign| sign == "pi")
 }
 
+/// Whether nothing in it is opened and not closed, so that it can stand by itself.
+pub(crate) fn is_whole(latex: &str) -> bool {
+    let (mut braces, mut sized, mut blocks) = (0i32, 0i32, 0i32);
+    let mut rest = latex;
+    while !rest.is_empty() {
+        let token = token_of(rest);
+        rest = &rest[token.len()..];
+        match token {
+            "{" => braces += 1,
+            "}" => braces -= 1,
+            r"\left" => sized += 1,
+            r"\right" => sized -= 1,
+            r"\begin" => blocks += 1,
+            r"\end" => blocks -= 1,
+            _ => {}
+        }
+        if braces < 0 || sized < 0 || blocks < 0 {
+            return false;
+        }
+    }
+    (braces, sized, blocks) == (0, 0, 0)
+}
+
+/// The numbers of two digits or more, as `12000` and `1.5`. A number below or above a sign and
+/// one in words is none of them.
+pub(crate) fn numerals(latex: &str) -> Vec<String> {
+    let mut numerals = Vec::new();
+    let mut number = String::new();
+    let mut rest = latex;
+    loop {
+        let digit = |text: &str| text.starts_with(|next: char| next.is_ascii_digit());
+        if digit(rest) {
+            number.push_str(&rest[..1]);
+            rest = &rest[1..];
+            continue;
+        }
+        if !number.is_empty() {
+            let points = [(".", "."), ("{,}", "."), (",", "."), (r"\,", "")];
+            let point = points.iter().find_map(|(written, point)| {
+                let after = rest.strip_prefix(written)?;
+                digit(after).then_some((after, point))
+            });
+            if let Some((after, point)) = point {
+                number.push_str(point);
+                rest = after;
+                continue;
+            }
+            let digits = number.chars().filter(char::is_ascii_digit).count();
+            let mut written = std::mem::take(&mut number);
+            if written.contains('.') {
+                written = written
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_string();
+            }
+            if digits > 1 {
+                numerals.push(written);
+            }
+        }
+        if rest.is_empty() {
+            return numerals;
+        }
+        let token = token_of(rest);
+        rest = &rest[token.len()..];
+        if matches!(token, "_" | "^") || token.starts_with(r"\text") || token == r"\mathrm" {
+            rest = next_thing(rest).1;
+        }
+    }
+}
+
 /// What stands before an equals sign.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Left {
@@ -453,7 +537,7 @@ impl Left {
             let mut variables = Vec::new();
             for part in argument.split(',') {
                 match signs(part).as_slice() {
-                    [sign] if is_one_sign(part) => variables.push(sign.clone()),
+                    [sign] if is_one_sign(part) && can_run(sign) => variables.push(sign.clone()),
                     _ => {
                         left.place = Some(self::bare(argument));
                         return left;
@@ -523,6 +607,7 @@ fn is_product(latex: &str) -> bool {
             },
             Some(name)
                 if GREEK.contains(&name)
+                    || name == "displaystyle"
                     || SIZES.contains(&name)
                     || SPACES.contains(&token)
                     || OPENS.contains(&token)
@@ -545,6 +630,37 @@ fn is_product(latex: &str) -> bool {
     true
 }
 
+/// Whether a function is written of this sign. In `w(L)` the length says a place, as `x_0` does.
+fn can_run(sign: &str) -> bool {
+    const RUN: [&str; 24] = [
+        "x",
+        "y",
+        "z",
+        "r",
+        "s",
+        "t",
+        "u",
+        "v",
+        "n",
+        "k",
+        "X",
+        "Y",
+        "Z",
+        "T",
+        "xi",
+        "eta",
+        "zeta",
+        "theta",
+        "vartheta",
+        "phi",
+        "varphi",
+        "tau",
+        "omega",
+        "varepsilon",
+    ];
+    RUN.contains(&sign)
+}
+
 fn is_one_sign(latex: &str) -> bool {
     is_product(latex) && signs(latex).len() == 1
 }
@@ -557,9 +673,23 @@ fn is_transpose(power: &str) -> bool {
 /// derivative is its sign with a prime for each time.
 pub(crate) fn signs(latex: &str) -> Vec<String> {
     let has_integral = latex.contains(r"\int") || latex.contains(r"\iint");
-    let mut signs = Vec::new();
+    let mut signs: Vec<String> = Vec::new();
     let mut rest = latex;
+    // Behind a bracket, with how many signs there were when it opened.
+    let mut opened = Vec::new();
+    let mut closed = None;
     while let Some(first) = rest.chars().next() {
+        let inside = closed.take();
+        if let (Some(inside), '_') = (inside, first) {
+            // `[K]_1` is another thing than `[K]_2`.
+            let (below, after) = next_thing(&rest[1..]);
+            if let [only] = &mut signs[inside..] {
+                only.push('_');
+                only.push_str(&without_spaces(below));
+            }
+            rest = after;
+            continue;
+        }
         if let Some((sign, after)) = quotient(rest) {
             signs.push(sign);
             rest = after;
@@ -577,6 +707,11 @@ pub(crate) fn signs(latex: &str) -> Vec<String> {
         }
         let token = token_of(rest);
         let after = &rest[token.len()..];
+        if matches!(token, "[" | r"\{") {
+            opened.push(signs.len());
+        } else if matches!(token, "]" | r"\}") {
+            closed = opened.pop();
+        }
         rest = match token.strip_prefix('\\') {
             Some(name) if name.ends_with("frac") => match derivative(after) {
                 Some((sign, after)) => {
@@ -628,16 +763,20 @@ fn sign_at(latex: &str) -> Option<(String, &str)> {
     }
 }
 
-/// The `w''` of `{d^2 w}{dx^2}`, and what follows both. Without a sign it is only the order to
+/// The `w''` of `{d^2 w}{dx^2}`, or `w''x` with round `d`s, and what follows both. Without a sign it is only the order to
 /// differentiate.
 fn derivative(fraction: &str) -> Option<(Vec<String>, &str)> {
     let (above, rest) = next_thing(fraction);
     let (below, rest) = next_thing(rest);
     let (times, of) = differential(above)?;
-    differential(below)?;
+    let (_, by) = differential(below)?;
     let mut signs = signs(of);
     if let Some(last) = signs.last_mut() {
         last.push_str(&"'".repeat(times));
+        // Of something with more variables there is one for each of them.
+        if below.trim_start().starts_with(r"\partial") {
+            last.push_str(&self::signs(by).concat());
+        }
     }
     Some((signs, rest))
 }
