@@ -37,6 +37,8 @@ pub use text::LineEnding;
 use text::Rope;
 
 const SOON: Duration = Duration::from_secs(3);
+/// An agent or a sync that is at work all day changes a note again and again.
+const TIDIED_EVERY: Duration = Duration::from_secs(60 * 60);
 /// By then the sync has taken two versions apart that git put into one file, or never will.
 const TAKEN_APART: Duration = Duration::from_secs(30);
 
@@ -48,6 +50,7 @@ pub struct KeptVersions {
     untold: Shared<Task<Vec<Kept>>>,
     /// The notes for which what their pages were given last was written in another window.
     followed_from_here: HashSet<PathBuf>,
+    _tidying: Task<()>,
 }
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
@@ -69,6 +72,12 @@ pub enum KeptEvent {
 
 impl EventEmitter<KeptEvent> for KeptVersions {}
 
+async fn tidy(fs: &dyn Fs, store: &Store) {
+    if let Err(error) = store.tidy(fs, Local::now()).await {
+        log::error!("could not tidy up what is kept: {error:#}");
+    }
+}
+
 impl KeptVersions {
     /// Before this is called, notes are saved as other files are.
     pub fn init(folder: PathBuf, fs: Arc<dyn Fs>, cx: &mut App) {
@@ -79,6 +88,7 @@ impl KeptVersions {
             store,
             untold,
             followed_from_here: HashSet::default(),
+            _tidying: Task::ready(()),
         });
         cx.set_global(GlobalKeptVersions(this));
     }
@@ -100,15 +110,22 @@ impl KeptVersions {
             if let Err(error) = clean_up(fs.as_ref(), &store).await {
                 log::error!("could not look for what was left behind: {error:#}");
             }
-            if let Err(error) = store.tidy(fs.as_ref(), Local::now()).await {
-                log::error!("could not tidy up what is kept: {error:#}");
-            }
+            tidy(fs.as_ref(), &store).await;
             store.all_untold(fs.as_ref()).await.unwrap_or_else(|error| {
                 log::error!("could not look through what is kept: {error:#}");
                 Vec::new()
             })
         });
         self.untold = untold.shared();
+
+        let (store, fs) = (self.store.clone(), self.fs.clone());
+        let executor = cx.background_executor().clone();
+        self._tidying = cx.background_spawn(async move {
+            loop {
+                executor.timer(TIDIED_EVERY).await;
+                tidy(fs.as_ref(), &store).await;
+            }
+        });
     }
 
     pub fn untold(&self) -> Shared<Task<Vec<Kept>>> {

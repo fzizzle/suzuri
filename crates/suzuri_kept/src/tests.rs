@@ -274,6 +274,53 @@ async fn old_versions_are_tidied_away(cx: &mut TestAppContext) {
     assert_eq!(kept_texts(&fs), ["one", "three", "four"]);
 }
 
+/// The program can be open for weeks.
+#[gpui::test]
+async fn old_versions_are_tidied_away_while_the_program_runs(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    cx.update(|cx| KeptVersions::init(STORE.into(), fs.clone(), cx));
+    let kept_versions = cx.read(KeptVersions::global).unwrap();
+    kept_versions.update(cx, |kept_versions, cx| kept_versions.clean_up(cx));
+    cx.run_until_parked();
+    let store = Store::new(STORE.into());
+    for text in ["one", "two"] {
+        let keep = store.keep(
+            fs.as_ref(),
+            NOTE.as_ref(),
+            text.as_bytes(),
+            None,
+            Why::GaveWay,
+        );
+        let kept = keep.await.unwrap();
+        store.mark_told(fs.as_ref(), &kept).await.unwrap();
+        if text == "one" {
+            let old = kept
+                .path
+                .with_file_name("note, 2020-01-31 10.20.30.456, x.md");
+            fs.rename(&kept.path, &old, Default::default())
+                .await
+                .unwrap();
+        }
+    }
+    for _ in 0..3 {
+        assert_eq!(kept_texts(&fs).len(), 2);
+        cx.executor()
+            .advance_clock(Duration::from_secs(60 * 60 - 1));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(kept_texts(&fs), ["two"]);
+        fs.write(
+            &store
+                .folder_of(NOTE.as_ref())
+                .join("note, 2020-01-31 10.20.30.456, x.md"),
+            b"one",
+        )
+        .await
+        .unwrap();
+    }
+}
+
 /// What was in the file when Suzuri saw it last, and what it has now.
 #[gpui::test]
 async fn what_a_file_lost_while_closed_is_kept(cx: &mut TestAppContext) {
