@@ -4221,6 +4221,7 @@ impl Workspace {
             .collect::<Vec<_>>();
 
         let project = self.project.clone();
+        let is_closing = save_intent == SaveIntent::Close; // SUZURI
         cx.spawn_in(window, async move |workspace, cx| {
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
@@ -4293,10 +4294,20 @@ impl Workspace {
                         item.project_entry_ids(cx),
                     )
                 })?;
-                if (singleton || !project_entry_ids.is_empty())
-                    && !Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await?
-                {
-                    return Ok(false);
+                if !singleton && project_entry_ids.is_empty() {
+                    continue;
+                }
+                match Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(false),
+                    // SUZURI: The window would stay, and nobody would know why.
+                    Err(error) if is_closing => {
+                        if !Pane::ask_to_lose(item.as_ref(), &error, cx).await? {
+                            return Ok(false);
+                        }
+                        cx.update(|_, cx| item.give_up_unsaved(false, cx))?;
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             Ok(true)

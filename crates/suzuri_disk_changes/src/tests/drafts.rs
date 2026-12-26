@@ -210,3 +210,39 @@ async fn a_draft_in_two_columns_comes_back_in_both(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
 }
+
+/// The disk is full, so neither the note nor its draft can be written. Quitting did nothing then,
+/// and said nothing.
+#[gpui::test]
+async fn quitting_says_what_would_be_lost(cx: &mut TestAppContext) {
+    for (answer, may_quit) in [("Cancel", false), ("Close Without Saving", true)] {
+        let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+        let cx = &mut cx;
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                workspace.flush_serialization(window, cx)
+            })
+            .await;
+        in_rows(
+            "CREATE TRIGGER disk_is_full BEFORE INSERT ON editors
+            BEGIN SELECT RAISE(FAIL, 'database or disk is full'); END",
+            cx,
+        )
+        .await;
+        fs.set_full(true);
+        write(&editor, "First.", "Mine.", cx);
+        let is_ready = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.has_pending_prompt(), "nothing is said");
+        let (said, _) = cx.pending_prompt().unwrap();
+        assert!(said.contains("could not be saved"), "{said}");
+        cx.simulate_prompt_answer(answer);
+        assert_eq!(is_ready.await.unwrap(), may_quit, "{answer}");
+        assert!(page(&editor, cx).contains("Mine."));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+}

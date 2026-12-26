@@ -2081,22 +2081,8 @@ impl Pane {
                             }
                         }
                         Err(err) => {
-                            let answer = pane.update_in(cx, |_, window, cx| {
-                                let detail = Self::file_names_for_prompt(
-                                    &mut [&item_to_close].into_iter(),
-                                    cx,
-                                );
-                                // SUZURI: Enter keeps what was written.
-                                window.prompt(
-                                    PromptLevel::Warning,
-                                    "This could not be saved. Closed now, what was written last \
-                                    is lost.",
-                                    Some(&format!("{detail}\n\n{err}")),
-                                    &["Cancel", "Close Without Saving"],
-                                    cx,
-                                )
-                            })?;
-                            should_close = matches!(answer.await, Ok(1));
+                            should_close =
+                                Self::ask_to_lose(item_to_close.as_ref(), &err, cx).await?;
                             // SUZURI
                             discard_after_error = should_close;
                         }
@@ -2127,6 +2113,27 @@ impl Pane {
             pane.update(cx, |_, cx| cx.notify()).ok();
             Ok(())
         })
+    }
+
+    // SUZURI
+    /// Says that something cannot be saved, and resolves to whether it is to go all the same.
+    pub(crate) async fn ask_to_lose(
+        item: &dyn ItemHandle,
+        error: &anyhow::Error,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<bool> {
+        let answer = cx.update(|window, cx| {
+            let detail = Self::file_names_for_prompt(&mut [&item.boxed_clone()].into_iter(), cx);
+            // Enter keeps what was written.
+            window.prompt(
+                PromptLevel::Warning,
+                "This could not be saved. Closed now, what was written last is lost.",
+                Some(&format!("{detail}\n\n{error}")),
+                &["Cancel", "Close Without Saving"],
+                cx,
+            )
+        })?;
+        Ok(matches!(answer.await, Ok(1)))
     }
 
     pub fn take_active_item(
