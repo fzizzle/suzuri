@@ -2024,3 +2024,29 @@ async fn study_move_keeps_reading_the_original_list_after_a_collision(cx: &mut T
     desk.look();
     assert_eq!(desk.step(), Some(0));
 }
+
+#[gpui::test]
+async fn test_quiet_letter_then_click_and_space_on_the_next_formula(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE, Some(STUDY)).await;
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    let at = MultiBufferOffset(NOTE.find("first").unwrap() + 2);
+    desk.editor.update_in(desk.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([at..at])
+        });
+    });
+    desk.cx.simulate_input("é中");
+    desk.draw();
+    desk.cx.dispatch_action(ToggleReadingMode);
+    desk.draw();
+    let center = desk.rows()[1].center();
+    desk.click(center.x, center.y);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    desk.up("space");
+    assert_eq!(
+        desk.editor.read_with(desk.cx, |editor, cx| editor.text(cx)),
+        NOTE.replace("first", "fié中rst")
+    );
+}

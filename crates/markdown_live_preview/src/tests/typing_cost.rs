@@ -322,7 +322,6 @@ async fn test_quiet_letter_then_cover_every_frame(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_quiet_letter_then_close_before_timer(cx: &mut TestAppContext) {
-    use project::Fs as _;
     let text = "Here are words.\n\n$$x=2$$\n";
     let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
     at_words(&mut vault, "Here ar");
@@ -430,4 +429,56 @@ async fn test_quiet_letter_then_replace_previous_matches(cx: &mut TestAppContext
     vault.cx.run_until_parked();
     let expected = text.replace("Som", "Somé").replace("blue", "緑");
     assert_eq!(written(&mut vault), expected);
+}
+
+#[gpui::test]
+async fn test_quiet_letter_in_two_panes_then_quit(cx: &mut TestAppContext) {
+    let text = "Some blue ink.\n\nA blue lake and $F$.\n";
+    let mut vault = read(cx, &[("Term.md", text)], "Term.md").await;
+    let path = vault.folder.join("Term.md");
+    let fs = vault.workspace.read_with(vault.cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let first = active(&mut vault);
+    let other = vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            if workspace.database_id().is_none() {
+                workspace.set_random_database_id();
+            }
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.workspace.autosave = Some(settings::AutosaveSetting::AfterDelay {
+                        milliseconds: settings::DelayMs(1000),
+                    });
+                })
+            });
+            workspace.split_abs_path(path.clone(), true, window, cx)
+        })
+        .await
+        .unwrap()
+        .downcast::<Editor>()
+        .unwrap();
+    super::reading_behaviour::frames(&mut vault);
+    assert_ne!(other.entity_id(), first.entity_id());
+    at_words(&mut vault, "Som");
+    vault.cx.simulate_input("字");
+    vault.cx.run_until_parked();
+    assert!(is_waiting(&mut vault));
+    let expected = text.replace("Som", "Som字");
+    for editor in [first, other] {
+        assert_eq!(
+            editor.read_with(vault.cx, |editor, cx| editor.text(cx)),
+            expected
+        );
+    }
+    let ready = vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.prepare_to_close(workspace::CloseIntent::Quit, window, cx)
+        });
+    vault.cx.run_until_parked();
+    assert!(!vault.cx.has_pending_prompt());
+    assert!(ready.await.unwrap());
+    assert_eq!(fs.load(&path).await.unwrap(), expected);
 }
