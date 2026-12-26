@@ -842,3 +842,12 @@ fn the_name_of_a_given_does_not_say_the_next_result() {
         );
     }
 }
+
+#[test]
+fn the_stand_does_not_restore_a_rejected_name_and_value() {
+    let note = "## Question\n\nHere $F$ is the frequency of the signal.\n\n### Step 1: Divide\n\n$$x = F \\cdot 12$$\n";
+    let exercise = exercises(note).remove(0);
+    let file = json!({"list":["F  load on the wall  value: $93$"]});
+    let found = needs(note, &file.to_string(), &exercise, &Default::default());
+    assert!(!found[0].iter().any(|need|need.caption.contains("load") || matches!(&need.content,NeedContent::Lines(lines) if lines.iter().any(|line|line.contains("93")))), "{found:?}");
+}

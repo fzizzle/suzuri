@@ -127,6 +127,8 @@ pub(crate) fn needs_for(
     pictures: &HashMap<String, PathBuf>,
 ) -> Vec<Vec<Need>> {
     let study = read(note, file);
+    let meanings =
+        suzuri_study::meanings::Meanings::without_values(note, &study.names, &study.formulas);
     let file = file.strip_prefix('\u{feff}').unwrap_or(file);
     let beside = read_beside(file);
     let blocks = blocks(note);
@@ -159,6 +161,7 @@ pub(crate) fn needs_for(
                 here.given,
                 &here.signs,
                 &study,
+                &meanings,
                 &answers,
             );
             let rows = taken.len();
@@ -765,8 +768,18 @@ fn given(
     given: Vec<Given>,
     signs: &[String],
     study: &Study,
+    meanings: &suzuri_study::meanings::Meanings,
     answers: &Answers,
 ) -> Option<Need> {
+    // A name can be absent from the row because it belongs to a different
+    // exercise. Do not recover it from the list just because it is unique.
+    let fits = |name: &suzuri_study::Name| {
+        use suzuri_study::meanings::{Meaning, signs};
+        let key = signs::key(&name.written);
+        let at = step.range.start;
+        matches!(meanings.at(&key, at, note.len(), |_| true),
+            Meaning::Listed(entry) if study.names[entry].means == name.means)
+    };
     let own = || {
         let formulas = study.formulas.iter();
         formulas.filter(|formula| step.range.contains(&formula.range.start))
@@ -809,6 +822,7 @@ fn given(
                 !answers.is_found(&name.written) || answers.is_given(&name.written, value)
             };
             !name.written.starts_with('@')
+                && fits(name)
                 && name.value.as_ref().is_some_and(is_given)
                 && !is_in_note()
         })
@@ -840,7 +854,7 @@ fn given(
             let is_it = |name: &&suzuri_study::Name| Left::new(&name.written).is(only);
             let mut names = study.names.iter().filter(is_it);
             let name = names.next();
-            name.filter(|_| names.next().is_none())
+            name.filter(|name| names.next().is_none() && fits(name))
                 .filter(|name| {
                     name.value.as_ref().is_none_or(|value| {
                         let written = format!("{}={value}", name.written);
