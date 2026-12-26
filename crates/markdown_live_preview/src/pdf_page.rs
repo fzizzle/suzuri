@@ -48,9 +48,6 @@ const MAX_OFF_SCREEN_BYTES: usize = 32 * 1024 * 1024;
 /// already has a picture is drawn again.
 const REDRAW_DELAY: Duration = Duration::from_millis(200);
 
-/// Room reserved for the quiet "page 1 of N" line under a whole-file embed.
-const PAGE_NOTE_HEIGHT: Pixels = px(20.);
-
 /// Splits what a link names into a PDF file and a page, counted from 0:
 /// `a.pdf#page=3&width=2` is page 2 of `a.pdf`. `None` if it is not a PDF.
 pub(crate) fn pdf_target(target: &str) -> Option<(&str, usize)> {
@@ -249,16 +246,12 @@ impl PageStore {
             return 1;
         }
         let line_height = self.metrics(editor).line_height;
-        let note_height = if self.page_note(block).is_some() {
-            f32::from(PAGE_NOTE_HEIGHT)
-        } else {
-            0.
-        };
-        let height = f32::from(self.page_size(editor, block).height) + note_height;
-        ((height / line_height).ceil() as u32).max(1)
+        let height = f32::from(self.page_size(editor, block).height);
+        let page_rows = ((height / line_height).ceil() as u32).max(1);
+        page_rows + u32::from(self.page_note(block).is_some())
     }
 
-    /// Quiet line under a whole-file PDF embed when the file has more than one page.
+    /// The quiet line under a whole PDF that has more than one page. It takes a row of the note.
     fn page_note(&self, block: &PageBlock) -> Option<String> {
         if !block.whole_file {
             return None;
@@ -735,12 +728,17 @@ fn render_page(
         .child(
             div()
                 .debug_selector(|| "mdlp-pdf-pages-note".into())
-                .h(PAGE_NOTE_HEIGHT)
+                .h(block_cx.line_height)
+                .line_height(block_cx.line_height)
                 .flex()
                 .items_center()
                 .text_xs()
                 .text_color(muted)
-                .child(page_note),
+                .child(
+                    div()
+                        .debug_selector(|| "mdlp-pdf-pages-words".into())
+                        .child(page_note),
+                ),
         )
         .into_any_element()
 }
