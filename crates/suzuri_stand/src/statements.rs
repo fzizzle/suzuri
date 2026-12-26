@@ -145,6 +145,14 @@ pub(crate) fn statements(latex: &str) -> Vec<Statement> {
         rest = &rest[token.len()..];
         let is_in_row = braces == 0 && blocks == 0;
         let is_flat = is_in_row && brackets == 0;
+        if is_flat
+            && reader.sides.len() == 1
+            && matches!(token, r"\approx" | r"\simeq" | "≈")
+            && reader.takes_equals()
+        {
+            reader.sides.push(String::new());
+            continue;
+        }
         if let Some(name) = token.strip_prefix('\\') {
             if (name == "begin" || name == "end")
                 && let Some(argument) = group(rest, 0)

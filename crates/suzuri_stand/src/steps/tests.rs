@@ -474,3 +474,38 @@ fn a_display_row_can_continue_in_a_second_display() {
     let step = &exercises(note)[0].steps[0];
     assert!(!texts(&step.say).join(" ").contains("37"), "{step:?}");
 }
+
+#[test]
+fn the_rounded_result_waits_as_well() {
+    for relation in [r"\approx", r"\simeq", "≈"] {
+        let note = format!(
+            "## Question\n\nFind the speed.\n\n### Step 1: Speed $v {relation} 13.5$\n\nIt reaches $v = 13.5$ m/s.\n\n$$\n\\boxed{{v {relation} 13.5\\,\\mathrm{{m/s}}}}\n$$"
+        );
+        let step = &exercises(&note)[0].steps[0];
+        assert!(
+            !step.title.contains("13.5") && step.say.is_empty(),
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn incomplete_french_notes_still_open() {
+    for fragment in [
+        "α = ²",
+        "à = \\é",
+        "\\boxed{β = 2",
+        "\\begin{aligned}λ &= 45 \\\\ &= \\frac{é}{",
+        "M(x) = 1 \\implies \\boxed{M(é) = 13\\,\\text{N·m}}",
+        "\\",
+        "δ_{é",
+        "",
+    ] {
+        let note = format!(
+            "## Exercice 2\n\nDéterminer la flèche.\n\n### Étape 1 : Équilibre\n\n$$\n{fragment}\n$$\n\n### Étape 2\n\n### Étape 3 : Énergie"
+        );
+        let exercise = &exercises(&note)[0];
+        assert_eq!(exercise.steps.len(), 3);
+        let _ = crate::needs::needs(&note, "{}", exercise, &Default::default());
+    }
+}
