@@ -996,3 +996,36 @@ fn second_files_are_known_by_their_names() {
         assert_eq!(note_of_second_file(name.as_ref()), None);
     }
 }
+
+#[gpui::test]
+async fn last_look_cleanup_is_not_a_failed_save(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    fs.set_cannot_change_places(true);
+    let executor = cx.executor();
+    let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+    let aside = loop {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+        if let Some(path) = fs.files().into_iter().find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".written over ")
+        }) {
+            break path;
+        }
+    };
+    fs.set_read_only_path(&aside);
+    let saved = saving.await;
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
+    assert!(saved.is_ok(), "{:?}", saved.err());
+}
+
+#[gpui::test]
+async fn last_look_no_room_for_the_backup_leaves_the_file_alone(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    fs.set_cannot_change_places(true);
+    fs.set_read_only_path(STORE.as_ref());
+    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await;
+    assert!(saved.is_err());
+    assert_eq!(text_of(&fs, NOTE.as_ref()), OLD);
+}

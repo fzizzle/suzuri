@@ -327,7 +327,7 @@ impl Saving<'_> {
                 }
             }
         };
-        remove(self.fs, beside).await?;
+        self.finish_with(beside).await;
         Ok(Saved { mtime, kept })
     }
 
@@ -353,6 +353,13 @@ impl Saving<'_> {
         Ok(())
     }
 
+    /// The note is already safe. A copy left here can be found again at the next start.
+    async fn finish_with(&self, path: &Path) {
+        if let Err(error) = remove(self.fs, path).await {
+            log::error!("could not remove the copy at {path:?}: {error:#}");
+        }
+    }
+
     /// Where two files cannot change places, or the note would not be the same file afterwards: it
     /// can have a second name or belong to somebody else. It stays there all the time, for whoever
     /// watches it. What it had is put aside meanwhile, as the program can end in the middle.
@@ -370,12 +377,12 @@ impl Saving<'_> {
             let written = self.fs.overwrite_if(self.note, &old, self.bytes).await;
             let error = match written {
                 Ok(Some(mtime)) => {
-                    remove(self.fs, &aside).await?;
+                    self.finish_with(&aside).await;
                     return Ok(Saved { mtime, kept });
                 }
                 // Somebody else has written it since it was read.
                 Ok(None) => {
-                    remove(self.fs, &aside).await?;
+                    self.finish_with(&aside).await;
                     continue;
                 }
                 Err(error) => error,
@@ -390,7 +397,7 @@ impl Saving<'_> {
             };
             // Else it is found at the next start.
             if is_as_before {
-                remove(self.fs, &aside).await?;
+                self.finish_with(&aside).await;
             }
             return Err(say_gone(error));
         }
