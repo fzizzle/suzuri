@@ -19,6 +19,8 @@ use workspace::MultiWorkspace;
 
 use super::*;
 
+mod words;
+
 const NOTE: &str = "# Intervals\n\nMeasure the first interval.\n\nCompare the two readings.\n\nLeave the last one for later.\n";
 
 struct Desk {
@@ -49,6 +51,8 @@ impl Desk {
             markdown_live_preview::init(cx);
             suzuri_line::init(cx);
             init(cx);
+            let cancel = editor::actions::Cancel;
+            cx.bind_keys([gpui::KeyBinding::new("escape", cancel, Some("Editor"))]);
         });
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree(
@@ -56,6 +60,10 @@ impl Desk {
             json!({ "Intervals.md": source, "Other.txt": "Plain text", "Intervals.qmd": source }),
         )
         .await;
+        Self::window(fs, cx).await
+    }
+
+    async fn window(fs: Arc<FakeFs>, cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
         let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             project.languages().add(language::markdown_lang());
@@ -399,7 +407,7 @@ impl Desk {
 }
 
 #[gpui::test]
-async fn morning_fades_but_leaves_the_words_until_the_first_key(cx: &mut TestAppContext) {
+async fn morning_fades_but_leaves_the_words_until_something_is_written(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     assert!(!pen_is_drawn(cx));
     desk.keep_words(cx);
@@ -891,7 +899,7 @@ async fn evening_has_room_of_its_own_under_the_line(cx: &mut TestAppContext) {
     assert!(has_room(&desk.note, cx));
     assert!(rows_of(&desk.note, NEXT, cx)[0].top() > was[0].top());
 
-    cx.simulate_keystrokes("f13");
+    cx.simulate_keystrokes("escape");
     frames(cx);
     assert!(!has_room(&desk.note, cx));
     assert_eq!(rows_of(&desk.note, NEXT, cx), was);
@@ -915,7 +923,7 @@ async fn morning_words_have_room_of_their_own(cx: &mut TestAppContext) {
         "{was:?} {next:?}"
     );
 
-    cx.simulate_keystrokes("f13");
+    cx.simulate_keystrokes("escape");
     cx.executor().advance_clock(Duration::from_millis(120));
     frames(cx);
     assert!(!has_room(&note, cx));
@@ -1391,7 +1399,7 @@ fn row_and_field(desk: &Desk, cx: &mut VisualTestContext) -> (String, Bounds<Pix
     cx.update(|_, cx| {
         let evening = desk.workspace.read(cx).active_modal::<Evening>(cx);
         let evening = evening.expect("the evening comes").read(cx);
-        let line = evening.paper.line().expect("a row").range.clone();
+        let line = evening.paper.line().expect("a row").range;
         let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
         let field = evening.input.read(cx).drawn_text().expect("the field");
         let line = text.text_for_range(line).collect::<String>();

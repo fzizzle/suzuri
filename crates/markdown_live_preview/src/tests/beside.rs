@@ -368,3 +368,26 @@ async fn test_the_middle_button_let_go_over_a_cell_ends_its_selection(cx: &mut T
     });
     assert_eq!(finished_note(&mut vault), note);
 }
+
+#[gpui::test]
+async fn typing_after_home_begins_just_below_the_properties(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for rest in ["\n\nLast.\n", "\nLast.\n", "\n"] {
+        set_note(&mut vault, &format!("{PROPERTIES}{rest}"));
+        vault.cx.dispatch_action(editor::actions::MoveToBeginning);
+        draw(&mut vault);
+        type_text(&mut vault, "x");
+        assert_eq!(
+            super::before_edit::saved_note(&mut vault).await,
+            format!("{PROPERTIES}\nx{rest}")
+        );
+        assert!(vault.editor.read_with(vault.cx, |editor, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .unwrap()
+                .applied_blocks
+                .iter()
+                .any(|block| matches!(block.kind, BlockRenderKind::Frontmatter))
+        }));
+    }
+}

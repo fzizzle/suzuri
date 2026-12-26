@@ -1233,6 +1233,9 @@ async fn open_new_page<'a>(
     });
     let folders = folders.iter().map(Path::new);
     let project = Project::test(app_state.fs.clone(), folders, cx).await;
+    project.read_with(cx, |project, _| {
+        project.languages().add(language::markdown_lang())
+    });
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
@@ -1260,8 +1263,7 @@ fn save_line(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Optio
     workspace.read_with(cx, |workspace, cx| workspace.active_modal(cx))
 }
 
-/// Ctrl+S, all that is proposed taken away, `typed`, Enter.
-fn save_as(typed: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+fn type_save_name(typed: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace
             .save_active_item(workspace::SaveIntent::Save, window, cx)
@@ -1271,6 +1273,11 @@ fn save_as(typed: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContex
     let line = save_line(workspace, cx).expect("the line asks for a name");
     line.update_in(cx, |line, window, cx| line.set_query(typed, window, cx));
     cx.run_until_parked();
+}
+
+/// Ctrl+S, all that is proposed taken away, `typed`, Enter.
+fn save_as(typed: &str, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    type_save_name(typed, workspace, cx);
     cx.dispatch_action(menu::Confirm);
     cx.run_until_parked();
 }
@@ -1349,4 +1356,110 @@ async fn test_without_a_folder_a_name_is_at_home(cx: &mut TestAppContext) {
             assert_eq!(Some(base.directory), std::env::home_dir());
         }
     });
+}
+
+#[gpui::test]
+async fn save_name_that_arrived_before_enter(cx: &mut TestAppContext) {
+    let (state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    let path = Path::new(path!("/notes/L06.md"));
+    type_save_name("L06.md", &workspace, cx);
+    state.fs.write(path, b"Other work.").await.unwrap();
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert_eq!(state.fs.load(path).await.unwrap(), "Other work.");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(save_line(&workspace, cx).is_some());
+}
+
+#[gpui::test]
+async fn save_name_in_a_folder_that_comes_back_during_the_question(cx: &mut TestAppContext) {
+    let (state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    save_as("Later/L06.md", &workspace, cx);
+    assert!(cx.has_pending_prompt());
+    state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/notes/Later"), json!({"L06.md":"Other work."}))
+        .await;
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Make it");
+    cx.run_until_parked();
+    assert_eq!(
+        state
+            .fs
+            .load(Path::new(path!("/notes/Later/L06.md")))
+            .await
+            .unwrap(),
+        "Other work."
+    );
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(save_line(&workspace, cx).is_some());
+}
+
+#[gpui::test]
+async fn save_name_when_folder_vanishes_before_enter(cx: &mut TestAppContext) {
+    let (state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    let path = Path::new(path!("/notes/Lectures"));
+    type_save_name("Lectures/L06.md", &workspace, cx);
+    state.fs.remove_dir(path, Default::default()).await.unwrap();
+    cx.run_until_parked();
+    cx.dispatch_action(menu::Confirm);
+    cx.run_until_parked();
+    assert!(!state.fs.is_dir(path).await);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(save_line(&workspace, cx).is_some());
+}
+
+#[gpui::test]
+async fn save_name_with_an_ending_or_a_relative_folder(cx: &mut TestAppContext) {
+    let (state, workspace, cx) = open_new_page(&[path!("/notes")], cx).await;
+    for (typed, name) in [
+        ("Résumé", "Résumé.md"),
+        ("l05.md", "l05.md"),
+        #[cfg(unix)]
+        ("Loads: shear.md", "Loads: shear.md"),
+        ("Lectures/../Bridge.md", "Bridge.md"),
+    ] {
+        save_as(typed, &workspace, cx);
+        let path = Path::new(path!("/notes")).join(name);
+        assert!(state.fs.is_file(&path).await, "{typed}");
+        assert_eq!(state.fs.load(&path).await.unwrap().trim_end(), "words");
+        assert_eq!(
+            state
+                .fs
+                .load(Path::new(path!("/notes/L05.md")))
+                .await
+                .unwrap(),
+            "old"
+        );
+        new_page(&workspace, cx);
+    }
+    save_as("L05", &workspace, cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Keep both");
+    cx.run_until_parked();
+    assert_eq!(
+        state
+            .fs
+            .load(Path::new(path!("/notes/L05 2.md")))
+            .await
+            .unwrap()
+            .trim_end(),
+        "words"
+    );
+    assert_eq!(
+        state
+            .fs
+            .load(Path::new(path!("/notes/L05.md")))
+            .await
+            .unwrap(),
+        "old"
+    );
 }

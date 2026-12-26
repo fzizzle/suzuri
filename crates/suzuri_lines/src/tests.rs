@@ -433,6 +433,18 @@ async fn test_the_lines_stay_with_their_formulas(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_tab_is_the_editors_while_writing(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, "- Outer\n\nAfter it.\n").await;
+    desk.press("ctrl-home end enter tab S u b");
+    assert_eq!(desk.note(), "- Outer\n    - Sub\n\nAfter it.\n");
+    desk.press("shift-tab");
+    assert_eq!(desk.note(), "- Outer\n- Sub\n\nAfter it.\n");
+
+    desk.press("ctrl-end up end tab x");
+    assert_eq!(desk.note(), "- Outer\n- Sub\n\nAfter it.   x\n");
+}
+
+#[gpui::test]
 async fn test_tab_does_not_lay_a_lifted_sheet_out_of_sight(cx: &mut TestAppContext) {
     let long = format!("{NOTE}{}", "\nAnd more is said after it.\n".repeat(60));
     let mut desk = Desk::open(cx, &long).await;

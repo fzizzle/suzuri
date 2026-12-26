@@ -1411,9 +1411,19 @@ impl SerializableItem for Editor {
             .context("Failed to query editor state")
         {
             Ok(Some(serialized_editor)) => {
-                if ProjectSettings::get_global(cx)
-                    .session
-                    .restore_unsaved_buffers
+                // The last saved page of a missing note is not a draft.
+                let saved_page = serialized_editor.mtime.is_some()
+                    && serialized_editor
+                        .abs_path
+                        .as_deref()
+                        .is_some_and(suzuri_kept::is_note)
+                    && serialized_editor.contents.as_deref().is_some_and(|text| {
+                        is_missing_page(text, serialized_editor.base_digest.as_deref())
+                    });
+                if saved_page
+                    || ProjectSettings::get_global(cx)
+                        .session
+                        .restore_unsaved_buffers
                 {
                     serialized_editor
                 } else {
@@ -1628,10 +1638,6 @@ impl SerializableItem for Editor {
             BufferSerialization::NonDirtyBuffers => false,
         };
 
-        if closing && !serialize_dirty_buffers {
-            return None;
-        }
-
         let workspace_id = workspace.database_id()?;
 
         let buffer = self.buffer().read(cx).as_singleton()?;
@@ -1653,10 +1659,22 @@ impl SerializableItem for Editor {
         let is_given_up = crate::unsaved::is_given_up(cx.entity_id(), &buffer, cx);
         let is_dirty = buffer.read(cx).is_dirty() && !is_given_up;
         let mtime = buffer.read(cx).saved_mtime();
-        let has_base = serialize_dirty_buffers
-            && is_dirty
-            && mtime.is_some()
-            && abs_path.as_deref().is_some_and(suzuri_kept::is_note);
+        let was_saved_note =
+            mtime.is_some() && abs_path.as_deref().is_some_and(suzuri_kept::is_note);
+        // A clean page also needs its text when its file has gone. After the
+        // first restart the missing file has the same state as a new one.
+        let missing = was_saved_note
+            && !is_given_up
+            && !is_dirty
+            && buffer.read(cx).file().is_some_and(|file| {
+                matches!(
+                    file.disk_state(),
+                    language::DiskState::Deleted | language::DiskState::New
+                )
+            });
+        if closing && !serialize_dirty_buffers && !missing {
+            return None;
+        }
         // Another restart must not turn a still disputed base into a known one.
         let base =
             (!buffer.read(cx).has_conflict()).then(|| buffer.read(cx).saved_version().clone());
@@ -1675,7 +1693,7 @@ impl SerializableItem for Editor {
             if let Some(place) = place {
                 place.await.log_err();
             }
-            let (contents, language) = if serialize_dirty_buffers && is_dirty {
+            let (contents, language) = if (serialize_dirty_buffers && is_dirty) || missing {
                 let contents = snapshot.text();
                 let language = snapshot.language().and_then(|language| {
                     if content_language_detection_enabled && *language == *PLAIN_TEXT {
@@ -1689,10 +1707,16 @@ impl SerializableItem for Editor {
                 (None, None)
             };
 
-            let base_digest = contents.as_deref().filter(|_| has_base).map(|contents| {
-                let base = base.map(|version| snapshot.rope_for_version(&version).to_string());
-                crate::unsaved::note_base(base.as_deref(), contents)
-            });
+            let base_digest = contents
+                .as_deref()
+                .filter(|_| was_saved_note)
+                .map(|contents| {
+                    if missing {
+                        return missing_page(contents);
+                    }
+                    let base = base.map(|version| snapshot.rope_for_version(&version).to_string());
+                    crate::unsaved::note_base(base.as_deref(), contents)
+                });
             let editor = SerializedEditor {
                 abs_path,
                 contents,
@@ -2569,6 +2593,16 @@ fn has_newer_file(buffer: &Buffer) -> bool {
     })
 }
 
+/// Distinguish a clean copy of a missing note from a draft. Like the base
+/// of a draft, the mark only applies to this exact text.
+fn is_missing_page(contents: &str, mark: Option<&str>) -> bool {
+    mark.is_some_and(|mark| mark.starts_with("missing/") && mark == missing_page(contents))
+}
+
+fn missing_page(contents: &str) -> String {
+    format!("missing/{}", suzuri_kept::base_digest(contents))
+}
+
 /// The time of a file does not say enough, as a sync can preserve it. So a note is compared with
 /// the one that the draft was written for. If it is another one it is kept, and asked about.
 async fn restore_draft(
@@ -2590,6 +2624,33 @@ async fn restore_draft(
             )
         });
         if disk == contents {
+            return Ok(());
+        }
+        if mtime.is_some() && is_missing_page(&contents, base_digest.as_deref()) {
+            if disk_mtime.is_some()
+                || !disk.is_empty()
+                || buffer.read_with(cx, |buffer, _| buffer.is_dirty())
+            {
+                // A file came back, or another tab already has words in it.
+                // Keep the previous page without replacing those words.
+                let (store, fs) = store.context("The previous page could not be kept.")?;
+                let kept = store
+                    .keep(
+                        fs.as_ref(),
+                        path,
+                        contents.as_bytes(),
+                        None,
+                        suzuri_kept::Why::WhileClosed,
+                    )
+                    .await?;
+                cx.update(|_, cx| suzuri_kept::KeptVersions::tell(kept, cx))?;
+            } else {
+                buffer.update(cx, |buffer, cx| {
+                    restore_serialized_buffer_contents(buffer, contents, None, cx);
+                    // Stay clean so a file put back from outside can still be read.
+                    buffer.did_reload(buffer.version(), buffer.line_ending(), mtime, cx);
+                });
+            }
             return Ok(());
         }
         let why = suzuri_kept::Why::WhileClosed;

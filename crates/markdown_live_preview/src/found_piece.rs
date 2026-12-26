@@ -504,7 +504,11 @@ impl PieceFormulas {
         let keys = pieces
             .into_iter()
             .flat_map(|piece| piece.math_keys().cloned())
-            .collect::<HashSet<_>>();
+            .collect();
+        self.show_keys(keys, cx);
+    }
+
+    pub(super) fn show_keys(&mut self, keys: HashSet<MathKey>, cx: &mut App) {
         if keys == self.keys {
             return;
         }

@@ -23,6 +23,7 @@ mod cell_words;
 mod chosen_row;
 mod column;
 mod comments;
+mod deleting;
 mod display_lines;
 mod drawing_faults;
 mod drawings;
@@ -51,6 +52,7 @@ mod reading_behaviour;
 mod reading_hits;
 mod reading_page;
 mod reading_slider;
+mod review_writing;
 mod row_start;
 mod sections;
 mod sheet;
@@ -8674,7 +8676,11 @@ async fn test_the_arrow_keys_get_past_a_widget_at_an_end_of_the_note(cx: &mut Te
             (tail.to_offset(&snapshot).0, head.to_offset(&snapshot).0)
         })
     };
-    for widget in ["![a](a.png)", "| a | b |\n| - | - |\n| 1 | 2 |"] {
+    // A plain step enters a table instead, see `table_keys`.
+    for (widget, is_table) in [
+        ("![a](a.png)", false),
+        ("| a | b |\n| - | - |\n| 1 | 2 |", true),
+    ] {
         let above = "one\n\n";
         let start = above.len();
         let end = start + widget.len();
@@ -8685,6 +8691,9 @@ async fn test_the_arrow_keys_get_past_a_widget_at_an_end_of_the_note(cx: &mut Te
             (&SelectRight, true),
             (&SelectDown, true),
         ] {
+            if is_table && !extends {
+                continue;
+            }
             // More presses than it takes, so none of them leads back.
             for presses in [start + 1, start + 2, start + 5] {
                 let keys = vec![step; presses];
@@ -8699,7 +8708,9 @@ async fn test_the_arrow_keys_get_past_a_widget_at_an_end_of_the_note(cx: &mut Te
         }
         // Up and Left leave it, and what is selected of it can be given back.
         let note = format!("{above}{widget}ˇ");
-        assert_eq!(selection_after(&note, &[&MoveLeft]), (start - 1, start - 1));
+        if !is_table {
+            assert_eq!(selection_after(&note, &[&MoveLeft]), (start - 1, start - 1));
+        }
         let note = format!("{above}ˇ{widget}");
         assert_eq!(selection_after(&note, &[&SelectRight]), (start, end));
         assert_eq!(
@@ -8719,6 +8730,9 @@ async fn test_the_arrow_keys_get_past_a_widget_at_an_end_of_the_note(cx: &mut Te
             (&SelectLeft, true),
             (&SelectUp, true),
         ] {
+            if is_table && !extends {
+                continue;
+            }
             let tail = if extends { end } else { 0 };
             let note = format!("{widget}ˇ");
             for keys in [vec![step], vec![step; 2]] {
@@ -9757,7 +9771,10 @@ async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
         });
         commit_active_cell(editor, cx);
     });
-    assert_eq!(cx.buffer_text(), source.replace("0.8", r"0.7 $|x|$ (a\|b)"));
+    assert_eq!(
+        cx.buffer_text(),
+        source.replace("0.8", r"0.7 $\|x\|$ (a\|b)")
+    );
 }
 
 #[gpui::test]

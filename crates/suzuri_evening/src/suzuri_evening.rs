@@ -10,16 +10,16 @@ mod tests;
 use std::{
     any::TypeId,
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use command_palette_hooks::CommandPaletteFilter;
-use editor::{Editor, EditorEvent, NoteWork, Spot};
+use editor::{Editor, EditorEvent, LeftWords, NoteWork, Spot};
 use gpui::{
     App, AppContext as _, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
     Focusable, FontStyle, Global, InteractiveElement as _, KeyUpEvent, MouseDownEvent,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, TextStyleRefinement,
-    WeakEntity, Window, actions, canvas, div,
+    WeakEntity, Window, actions, canvas, div, prelude::FluentBuilder as _,
 };
 use markdown_live_preview::{
     LayerOwner, Thing, dismiss_page_layer, evening_line, set_page_layer, text_font,
@@ -34,6 +34,8 @@ actions!(
     [
         /// Ends the evening at this line…
         GoodNight,
+        /// Shows the words that you left in this note at good night.
+        GoodNightWords,
     ]
 );
 
@@ -45,14 +47,16 @@ const CROSS_FADE: Duration = Duration::from_millis(240);
 pub fn init(cx: &mut App) {
     morning::init(cx);
     CommandPaletteFilter::update_global(cx, |filter, _| {
-        filter.show_action_types([&TypeId::of::<GoodNight>()]);
+        filter.show_action_types([&TypeId::of::<GoodNight>(), &TypeId::of::<GoodNightWords>()]);
     });
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action_renderer(|div, workspace, _, cx| {
-            if note_in_front(workspace, cx).is_none() {
+            let Some(note) = note_in_front(workspace, cx) else {
                 return div;
-            }
+            };
+            let has_words = note.read(cx).last_left_words(cx).is_some();
             div.on_action(cx.listener(start))
+                .when(has_words, |div| div.on_action(cx.listener(show_words)))
         });
     })
     .detach();
@@ -86,6 +90,18 @@ fn start(
     });
 }
 
+fn show_words(
+    workspace: &mut Workspace,
+    _: &GoodNightWords,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(note) = note_in_front(workspace, cx) else {
+        return;
+    };
+    note.update(cx, |note, cx| morning::call_back(note, window, cx));
+}
+
 enum Phase {
     Asking,
     Falling(Instant),
@@ -117,6 +133,8 @@ struct Evening {
     /// Left with Escape, which gives up what was written.
     is_given_up: bool,
     before: Option<Confirmation>,
+    /// Words from an evening before, which this one lies over.
+    words_before: Option<morning::Resting>,
     words: SharedString,
     wake_key: Option<String>,
     reduce_motion: bool,
@@ -149,12 +167,18 @@ impl Evening {
         });
         let original_scroll = note.update(cx, |note, cx| note.scroll_position(cx));
         let paper = Rc::new(Paper::new(&note, line, original_scroll));
+        let words_before = note.update(cx, |note, _| morning::resting(note));
         note.update(cx, |editor, cx| {
             set_page_layer(editor, LayerOwner::Evening, Some(paper.clone()), cx);
         });
         let id = window.window_handle();
         let this = cx.weak_entity();
         let subscriptions = vec![
+            cx.subscribe_in(&input, window, |evening, _, event, window, cx| {
+                if matches!(event, EditorEvent::BufferEdited) {
+                    evening.keep_draft(window, cx);
+                }
+            }),
             cx.intercept_keystrokes(move |event, window, cx| {
                 if window.window_handle() == id
                     && window.is_window_active()
@@ -207,6 +231,7 @@ impl Evening {
             phase: Phase::Asking,
             is_given_up: false,
             before: None,
+            words_before,
             words: SharedString::default(),
             wake_key: None,
             reduce_motion: cx.reduce_motion(),
@@ -218,10 +243,7 @@ impl Evening {
         self.settle(cx);
         match self.phase {
             Phase::Asking => match key.key.as_str() {
-                "escape" => {
-                    self.is_given_up = true;
-                    cx.emit(DismissEvent);
-                }
+                "escape" => self.give_up(window, cx),
                 "enter" => self.confirm(window, cx),
                 _ if !self.input.focus_handle(cx).is_focused(window) => {
                     if let Some(text) = &key.key_char {
@@ -253,6 +275,11 @@ impl Evening {
                 _ if key.modifiers.control || key.modifiers.platform || key.modifiers.alt => return,
                 _ => {}
             },
+            // Such as the one that closes the window.
+            Phase::Dark if key.modifiers.control || key.modifiers.platform || key.modifiers.alt => {
+                self.wake(None, cx);
+                return;
+            }
             Phase::Dark => self.wake((!key.is_modifier_key()).then(|| key.key.clone()), cx),
             Phase::Returning(_) if self.wake_key.as_deref() != Some(key.key.as_str()) => {
                 self.wake_key = None;
@@ -285,6 +312,31 @@ impl Evening {
         self.phase = Phase::Falling(cx.background_executor().now());
         // The field's caret stops blinking, and input stays away from the note.
         self.focus.focus(window, cx);
+    }
+
+    /// The note can close over the question, and with it the window or the app.
+    fn keep_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.input.read(cx).text(cx).trim().to_owned();
+        let Some((note, line)) = self.note.upgrade().zip(self.paper.line()) else {
+            return;
+        };
+        note.update(cx, |note, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let draft = (!words.is_empty()).then(|| LeftWords {
+                at: Spot::new(line.range.start.to_point(&text), &text),
+                words,
+                left_at: Some(SystemTime::now()),
+            });
+            note.set_evening_draft(draft, window, cx);
+        });
+    }
+
+    fn give_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_given_up = true;
+        self.note
+            .update(cx, |note, cx| note.set_evening_draft(None, window, cx))
+            .ok();
+        cx.emit(DismissEvent);
     }
 
     fn turn_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -392,17 +444,22 @@ impl ModalView for Evening {
             });
         }
         note.update(cx, |note, cx| {
-            if matches!(self.phase, Phase::Dawn) && !self.words.is_empty() {
-                self.paper.leave_words(self.words.clone(), window, cx);
-                cx.notify();
-            } else {
-                self.paper.stop();
-                if matches!(self.phase, Phase::Asking) {
-                    self.paper.put_page_back(note, window, cx);
-                }
-                room::give_back(note, cx);
-                set_page_layer(note, LayerOwner::Evening, None, cx);
+            self.paper.stop();
+            let is_said = !matches!(self.phase, Phase::Asking);
+            if is_said
+                && !self.words.is_empty()
+                && let Some(line) = self.paper.line()
+            {
+                morning::rest(note, &line, window, cx);
+                return;
             }
+            if !is_said {
+                self.paper.put_page_back(note, window, cx);
+            }
+            room::give_back(note, cx);
+            // What was there before is there again.
+            let before = self.words_before.take().filter(|_| !is_said);
+            morning::put_back(note, before, cx);
         });
         DismissDecision::Dismiss(true)
     }

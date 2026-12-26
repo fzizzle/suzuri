@@ -1128,7 +1128,7 @@ impl NoteStudy {
                 }
             }),
             cx.observe(editor, |note, editor, cx| note.follow_sheet(&editor, cx)),
-            follow_folder(project, &path, cx),
+            follow_folder(project, cx),
         ];
         cx.on_release(|note, cx| note.throw_away(cx)).detach();
         Self {
@@ -2309,7 +2309,6 @@ impl NoteStudy {
                             figure: figure.as_ref().map(|shown| shown.picture),
                             lead: &on_page.lead,
                             around: &on_page.groups,
-                            formulas: &on_page.formulas,
                             rows: &rows,
                             scale,
                         },
@@ -2348,7 +2347,7 @@ impl NoteStudy {
                     self.named_in = said.iter().map(|(.., color)| *color).collect();
                 }
                 labels.extend(said.into_iter().map(|(bounds, label, _)| (bounds, label)));
-                label_places = laid.places(light).collect();
+                label_places = laid.places().collect();
                 if let Some(shown) = &figure {
                     let (strokes, said) = light_figure(
                         shown, laid, light, &part_ids, &words, inks, column, &font, note_size,

@@ -103,6 +103,8 @@ pub(crate) struct DrawnNeed {
 /// What a step says, ready to be drawn.
 pub(crate) struct StepTexts {
     pub ask: FormulaText,
+    /// It has the number of the one before it.
+    pub goes_on: bool,
     title: FormulaText,
     pub say: Vec<Drawn>,
     pub clue: Option<DrawnClue>,
@@ -126,6 +128,7 @@ impl StepTexts {
         };
         Self {
             ask: FormulaText::from_markdown(&step.ask),
+            goes_on: step.goes_on,
             title: FormulaText::from_markdown(title),
             say: step.say.iter().map(Drawn::new).collect(),
             clue: step.clue.as_ref().map(clue),
@@ -709,6 +712,13 @@ impl Stand {
                 format!("Click or press {} to go on.", key("space")),
             )
         };
+        let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
+        let stand = cx.weak_entity();
+        let go_back = move |_: &mut Window, cx: &mut App| {
+            stand.update(cx, |stand, cx| stand.go_back(cx)).ok();
+        };
+        // In a narrow window there is no room for both.
+        let held = self.held().filter(|_| fit.is_wide || !back);
         let hint = h_flex()
             .absolute()
             .bottom_0()
@@ -718,6 +728,16 @@ impl Stand {
             .text_sm()
             .gap_2()
             .child(hint_words(name, words, cx, on.clone()))
+            .when(back, |hint| {
+                let words = format!("{} goes back.", key("left"));
+                hint.child(hint_words("stand-back", words, cx, go_back.clone()))
+            })
+            .children(held.map(|held| {
+                div()
+                    .debug_selector(|| "stand-held".into())
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(format!("Hold {} for {held}.", key("space")))
+            }))
             .child(hint_words(
                 "stand-close",
                 format!("{} closes.", key("escape")),
@@ -725,18 +745,12 @@ impl Stand {
                 close.clone(),
             ));
         let stand = cx.weak_entity();
-        let back = self.at.step > 0 || self.at.shows != Shows::Task || self.at.leaf > 0;
         let clue = self.at.shows == Shows::Task && self.texts[self.at.step].clue.is_some();
         let menu = ui::right_click_menu("stand-menu").menu(move |window, cx| {
             ui::ContextMenu::build(window, cx, |menu, _, _| {
-                let previous = stand.clone();
                 let show = stand.clone();
                 menu.when(!finished, |menu| menu.entry("Next", None, on.clone()))
-                    .when(back, |menu| {
-                        menu.entry("Back", None, move |_, cx| {
-                            previous.update(cx, |stand, cx| stand.go_back(cx)).ok();
-                        })
-                    })
+                    .when(back, |menu| menu.entry("Back", None, go_back.clone()))
                     .when(clue, |menu| {
                         menu.entry("Clue", None, move |window, cx| {
                             show.update(cx, |stand, cx| stand.click(true, window, cx))
@@ -814,7 +828,10 @@ impl Stand {
         let (top, font_size) = (fit.ask_top(), fit.ask_size);
         let quiet =
             part(self.motion.page.at(now), 0.3, 1.) * (1. - 0.58 * self.motion.look.at(now)) * rest;
-        let count = format!("Step {} of {}", self.at.step + 1, self.texts.len());
+        // As the note counts them.
+        let steps = |texts: &[StepTexts]| texts.iter().filter(|step| !step.goes_on).count();
+        let step = steps(&self.texts[..=self.at.step]);
+        let count = format!("Step {step} of {}", steps(&self.texts));
         let count = div()
             .debug_selector(|| "stand-count".into())
             .absolute()
@@ -1257,7 +1274,11 @@ impl Stand {
                         area.height.min(pen.unit * 330.),
                     )
                 };
-                pen.whole_picture(path, room, cx).into_any_element()
+                let name = path.file_name().unwrap_or_default();
+                div()
+                    .debug_selector(|| format!("stand-look-at-{}", name.display()))
+                    .child(pen.whole_picture(path, room, cx))
+                    .into_any_element()
             }
             Look::Question => {
                 let pieces = self.question_pieces(pen, font_size, area.width, window, cx);

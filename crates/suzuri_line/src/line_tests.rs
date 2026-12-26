@@ -2156,3 +2156,39 @@ async fn ask_me_later_follows_the_chosen_row_when_the_line_closes(cx: &mut TestA
     let kept = cx.debug_bounds("mdlp-question-kept").expect("saved");
     assert!(kept.intersects(&field), "{kept:?} away from {field:?}");
 }
+
+#[gpui::test]
+async fn the_next_size_command_starts_afresh(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let note = desk.open_note(cx).await;
+    for command in ["larger", "smaller", "wider", "narrower"] {
+        open_line(cx);
+        cx.simulate_input(command);
+        wait(400, cx);
+        press("enter", cx);
+        wait(700, cx);
+        if desk.line(cx).is_some() {
+            if command == "smaller" {
+                press("secondary-p", cx);
+                wait(700, cx);
+                assert!(desk.line(cx).is_some());
+            }
+            cx.simulate_input("back");
+            wait(100, cx);
+            assert_eq!(
+                desk.line(cx)
+                    .unwrap()
+                    .read_with(cx, |line, cx| line.text(cx)),
+                "back",
+                "{command}"
+            );
+            press("escape", cx);
+            wait(700, cx);
+        }
+        assert_eq!(
+            desk.workspace
+                .read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx)),
+            Some(note.clone())
+        );
+    }
+}
