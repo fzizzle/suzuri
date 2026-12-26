@@ -90,7 +90,21 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
     if !headings.is_empty() {
         top += &format!("Under: {}\n\n", cut(&headings, MOST_HEADINGS));
     }
-    let names = fragment(&reading.names_list());
+    // Omissions can overlap. At each start remember the furthest end so a
+    // short link under a long sheet cannot make the rest of the sheet visible.
+    let mut end = 0;
+    let hidden = changes
+        .iter()
+        .map(|(range, _)| {
+            end = end.max(range.end);
+            range.start..end
+        })
+        .collect::<Vec<_>>();
+    let names = reading.names_list(|sign| {
+        let before = hidden.partition_point(|range| range.start < sign.end);
+        before == 0 || hidden[before - 1].end <= sign.start
+    });
+    let names = fragment(&names);
     if !names.is_empty() {
         top += &format!("Names:\n{}\n\n", cut(&names, MOST_NAMES));
     }

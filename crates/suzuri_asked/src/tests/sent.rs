@@ -311,12 +311,13 @@ fn outgoing_links_cannot_restore_hidden_words() {
 
 #[test]
 fn outgoing_study_names_keep_private_words_here() {
-    let note = "$$\nx = 2\n$$";
+    let note = "$$\nx = k + p\n$$";
     let list = json!({"study":1,"list":["k  stiffness %%secret-one%%","p  pressure /srv/secret-two/z","x  distance"]});
     let reading = Reading::new(note.into(), Some(&list.to_string()));
     let sent = question(&reading, None, 3, &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
     assert!(sent.context.contains("distance"));
+    assert!(sent.context.contains("stiffness") && sent.context.contains("pressure"));
 }
 
 #[test]
@@ -381,4 +382,16 @@ fn outgoing_link_targets_with_brackets_stay_here() {
         let sent = asked(&format!("{line}\n\n$x$"), "x$", &[]);
         assert!(!message(&sent).contains("secret"), "{sent:?}");
     }
+}
+
+#[test]
+fn outgoing_names_belong_to_visible_signs() {
+    let note = "$$\nx = 2\n$$\n\n$$\ny = 3\n$$";
+    let at = note.find("y =").expect("the second row");
+    let list =
+        json!({"study":1,"list":["x  distance","y  secret answer","z  secret unused entry"]});
+    let reading = Reading::new(note.into(), Some(&list.to_string()));
+    let sent = question(&reading, None, 3, &[at..note.len()]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+    assert!(sent.context.contains("distance"));
 }
