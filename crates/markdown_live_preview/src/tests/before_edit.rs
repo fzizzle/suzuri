@@ -401,12 +401,24 @@ async fn test_editing_on_a_widget_edits_its_source(cx: &mut TestAppContext) {
             above.as_str()
         };
         let (start, end) = widget.split_at(widget.len() / 2);
-        check_edge(
-            &format!("{above}{start}ˇ{end}\n\nbb\n"),
-            At::Inside,
-            commands_beside_a_widget(),
-            &mut cx,
-        );
+        let inside = format!("{above}{start}ˇ{end}\n\nbb\n");
+        if widget.starts_with("![") {
+            // A cursor inside a picture link reveals the source for editing.
+            set_note(&inside, true, &mut cx);
+            cx.update_editor(|editor, _, _| {
+                assert!(
+                    editor
+                        .addon::<LivePreviewAddon>()
+                        .expect("a note")
+                        .applied_blocks
+                        .iter()
+                        .all(|block| block.below)
+                );
+            });
+            assert_same_as_in_the_source(&[inside], commands_beside_a_widget(), None, &mut cx);
+        } else {
+            check_edge(&inside, At::Inside, commands_beside_a_widget(), &mut cx);
+        }
         for (note, at) in [
             (format!("{above}ˇ{widget}\n\nbb\n"), At::Before),
             (format!("{above}{widget}ˇ\n\nbb\n"), At::After),
