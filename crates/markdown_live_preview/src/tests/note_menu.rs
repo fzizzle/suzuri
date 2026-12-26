@@ -1226,3 +1226,22 @@ async fn a_cell_menu_that_was_open_before_the_note_was_locked(cx: &mut TestAppCo
     choose("MENU_ITEM-Delete", &mut cx.cx);
     cx.assert_editor_state(&note);
 }
+
+#[gpui::test]
+async fn a_cell_menu_does_not_delete_a_different_row(cx: &mut TestAppContext) {
+    let note = format!("topˇ\n\n{TABLE}\nend\n");
+    let mut cx = open(&note, cx).await;
+    right_click_on("mdlp-cell-1-0", &mut cx.cx);
+    let at = cx.cx.debug_bounds("MENU_ITEM-Row").expect("row").center();
+    cx.cx.simulate_mouse_move(at, None, Modifiers::none());
+    draw(&mut cx.cx);
+    cx.update_editor(|editor, _, cx| {
+        let start = MultiBufferOffset(editor.text(cx).find("| one").expect("row"));
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit([(start..start, "| zero | 0 |\n")], None, cx)
+        });
+    });
+    let updated = cx.buffer_text();
+    choose("MENU_ITEM-Delete", &mut cx.cx);
+    assert_eq!(cx.buffer_text(), updated);
+}

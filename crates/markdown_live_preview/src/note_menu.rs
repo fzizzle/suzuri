@@ -461,11 +461,12 @@ pub(crate) fn open_for_cell(
             let below = cell.start;
             let weak_editor = cx.weak_entity();
             let focus_handle = editor.focus_handle(cx);
+            let edits = snapshot.edit_count();
             let menu = ContextMenu::build(window, cx, move |menu, _, _| {
                 let menu = menu
                     .context(focus_handle)
                     .when(has_selected, |menu| {
-                        lines_for_selected(menu, can_cut, weak_editor.clone())
+                        lines_for_selected(menu, can_cut, weak_editor.clone(), edits)
                     })
                     .when(can_copy && !has_selected, |menu| {
                         menu.action("Copy", Box::new(Copy))
@@ -553,6 +554,7 @@ fn close_cell(
 struct TableLines {
     editor: WeakEntity<Editor>,
     table: Range<Anchor>,
+    edits: usize,
     /// What "Copy" copies, if nothing in the table is selected.
     copied: Option<Copied>,
     /// The row to change, counted with the header, if there is one.
@@ -588,6 +590,7 @@ impl TableLines {
         Some(Self {
             editor: cx.weak_entity(),
             table,
+            edits: editor.buffer().read(cx).read(cx).edit_count(),
             copied: words.map(Copied::Words).or(cell.map(Copied::Cell)),
             row,
             column,
@@ -599,6 +602,7 @@ impl TableLines {
         let Self {
             editor,
             table,
+            edits,
             copied,
             row,
             column,
@@ -607,7 +611,7 @@ impl TableLines {
         let change = move |change: TableStructuralChange| {
             let (editor, table) = (editor.clone(), table.clone());
             move |window: &mut Window, cx: &mut App| {
-                change_table(&editor, &table, change, window, cx)
+                change_table(&editor, &table, edits, change, window, cx)
             }
         };
         let change_row = change.clone();
@@ -653,18 +657,27 @@ impl TableLines {
     }
 }
 
+/// Rows and columns were counted when the menu opened. A change meanwhile
+/// can put another cell at the same place.
+fn can_change_table(editor: &WeakEntity<Editor>, edits: usize, cx: &App) -> bool {
+    editor
+        .read_with(cx, |editor, cx| {
+            field_source::can_write(editor, cx)
+                && editor.buffer().read(cx).read(cx).edit_count() == edits
+        })
+        .unwrap_or(false)
+}
+
 /// A new row or column gets the cursor.
 fn change_table(
     editor: &WeakEntity<Editor>,
     table: &Range<Anchor>,
+    edits: usize,
     change: TableStructuralChange,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !editor
-        .read_with(cx, field_source::can_write)
-        .unwrap_or(false)
-    {
+    if !can_change_table(editor, edits, cx) {
         return;
     }
     if matches!(
@@ -687,14 +700,16 @@ fn change_table(
 }
 
 /// For the selected cells, row or column of a table.
-fn lines_for_selected(menu: ContextMenu, can_cut: bool, editor: WeakEntity<Editor>) -> ContextMenu {
+fn lines_for_selected(
+    menu: ContextMenu,
+    can_cut: bool,
+    editor: WeakEntity<Editor>,
+    edits: usize,
+) -> ContextMenu {
     let cut_editor = editor.clone();
     menu.when(can_cut, |menu| {
         menu.entry("Cut", Some(Box::new(Cut)), move |_, cx| {
-            if cut_editor
-                .read_with(cx, field_source::can_write)
-                .unwrap_or(false)
-            {
+            if can_change_table(&cut_editor, edits, cx) {
                 cut_selected_in_table(&cut_editor, cx);
             }
         })
