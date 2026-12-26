@@ -82,6 +82,8 @@ pub(super) struct Edge {
     pub(super) travel: Travel,
     /// What of the page belonged to other screens when it was drawn last.
     covered: Option<Covered>,
+    /// The part of a line left at the foot. The pointer can bring it back.
+    pub(super) trimmed: Option<Bounds<Pixels>>,
     pub(super) light: Option<Light>,
     names: Option<Names>,
     shown: Shown,
@@ -193,10 +195,30 @@ fn state(editor: &mut Editor) -> Option<&mut Edge> {
 
 /// How much of the page is covered at its top and at its foot, because it belongs to other screens.
 pub(crate) fn covered(addon: &LivePreviewAddon) -> [Pixels; 2] {
-    let covered = addon.reading.edge.covered.as_ref();
-    covered
+    with_trim(addon)
         .filter(|covered| addon.reading.on && covered.hides())
         .map_or([px(0.); 2], |covered| [covered.above, covered.below])
+}
+
+fn with_trim(addon: &LivePreviewAddon) -> Option<Covered> {
+    let edge = &addon.reading.edge;
+    let mut cover = edge.covered;
+    if let Some(foot) = edge.trimmed
+        && !addon
+            .reading
+            .chosen_row
+            .pointer
+            .is_some_and(|at| foot.contains(&at))
+    {
+        cover
+            .get_or_insert(Covered {
+                above: px(0.),
+                below: px(0.),
+                share: 1.,
+            })
+            .below += foot.size.height;
+    }
+    cover
 }
 
 pub(super) fn show(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
@@ -298,6 +320,7 @@ pub(crate) fn forget_screens(editor: &mut Editor) {
         edge.begin_with.clear();
         edge.travel = Travel::default();
         edge.covered = None;
+        edge.trimmed = None;
         edge.stands_on = None;
         edge.stands_again = None;
     }
@@ -807,25 +830,33 @@ pub(crate) fn draw(
         // has been drawn. Finish above a cut line. The following page
         // repeats this much of the box so the line will be there whole.
         let settled = edge.travel.purpose().is_none() && (y == 0. || edge.stands_on.is_some());
+        let mut trimmed = None;
         if settled && !ends_itself && foot == px(0.) {
             let foot = bounds.bottom() - covered.map_or(px(0.), |cover| cover.below);
-            if let Some(line) = crate::page::Page::of(cx.entity_id(), editor, cx)
-                .and_then(|page| page.line_at(foot))
+            if let Some(page) = crate::page::Page::of(cx.entity_id(), editor, cx)
+                && let Some(line) = page.line_at(foot)
                 && line.start < foot - px(1.)
                 && foot + px(1.) < line.end
                 && foot - line.start <= line_height * super::screens::PARTS_SHARE as f32
             {
-                covered
-                    .get_or_insert(journey::Covered {
-                        above: px(0.),
-                        below: px(0.),
-                        share: 1.,
-                    })
-                    .below += foot - line.start;
+                let area = Bounds::new(
+                    point(bounds.left(), line.start),
+                    gpui::size(bounds.size.width, foot - line.start),
+                );
+                if !super::chosen_row::chosen_row(editor)
+                    .and_then(|row| page.visible_bounds(row))
+                    .is_some_and(|row| area.intersects(&row))
+                {
+                    trimmed = Some(area);
+                }
             }
         }
         let edge = state(editor)?;
         edge.covered = covered;
+        edge.trimmed = trimmed;
+        let blocks_mouse = covered;
+        let covered = with_trim(editor.addon::<LivePreviewAddon>()?);
+        let edge = state(editor)?;
         let is_long = end > height * LEAST_SCREENS;
         let share = if is_long { edge.shown.value(now) } else { 0. };
         let came_to = edge.came_to;
@@ -863,9 +894,9 @@ pub(crate) fn draw(
                 names: names.clone(),
             })
         });
-        Some((covered, drawing.flatten(), is_long))
+        Some((covered, blocks_mouse, drawing.flatten(), is_long))
     });
-    let (covered, drawing, is_long) = layout?;
+    let (covered, blocks_mouse, drawing, is_long) = layout?;
     if covered.is_none() && !is_long {
         return None;
     }
@@ -891,8 +922,9 @@ pub(crate) fn draw(
     let weak_editor = entity.downgrade();
     let ground = canvas(
         move |_, window, _| {
-            // Nothing can be pressed or selected that is not seen.
-            for area in covered
+            // Only the cut line gives way to the pointer. The part of
+            // another page behind it still takes no presses.
+            for area in blocks_mouse
                 .filter(Covered::hides)
                 .into_iter()
                 .flat_map(|covered| covered.areas(bounds))

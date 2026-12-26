@@ -90,7 +90,7 @@ pub(crate) struct ChosenRow {
     was_pressed_when_chosen: bool,
     /// Where the pointer is while it is on the page, with nothing in front of it. The page itself
     /// cannot be asked: it says no for as long as a key was the last thing that happened.
-    pointer: Option<Point<Pixels>>,
+    pub(super) pointer: Option<Point<Pixels>>,
     pointed: Option<Pointed>,
     /// Whether the next frame looks at what is under the pointer.
     is_look_due: bool,
@@ -447,9 +447,7 @@ fn listen(editor: &WeakEntity<Editor>, window: &mut Window) {
     window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
         if phase == DispatchPhase::Capture {
             left.update(cx, |editor, cx| {
-                if let Some(state) = state(editor) {
-                    state.pointer = None;
-                }
+                set_pointer(editor, None, cx);
                 forget_pointed(editor, cx);
             })
             .ok();
@@ -482,6 +480,7 @@ fn press(editor: &Entity<Editor>, event: &MouseDownEvent, window: &mut Window, c
     // still be one on the row that is chosen.
     let is_ours = is_click && has_mouse(editor, at, cx);
     editor.update(cx, |editor, cx| {
+        set_pointer(editor, is_on_page.then_some(at), cx);
         let row = is_click.then(|| row_at(editor, at, cx)).flatten();
         let was_chosen = row
             .as_ref()
@@ -490,7 +489,6 @@ fn press(editor: &Entity<Editor>, event: &MouseDownEvent, window: &mut Window, c
                 row.is_same(chosen, &editor.buffer().read(cx).snapshot(cx))
             });
         if let Some(state) = state(editor) {
-            state.pointer = is_on_page.then_some(at);
             state.was_pressed_when_chosen = was_chosen;
             state.press = is_ours.then_some(Press {
                 at,
@@ -542,7 +540,16 @@ fn choose(
         return;
     };
     let text = page.text_of(&row);
-    let is_in_sight = page.row_line_place(&row).is_some();
+    // A row at the foot may be drawn but hidden to avoid showing half
+    // a line. Scroll the rest of it into sight like any other cut row.
+    let is_in_sight = page.row_line_place(&row).is_some()
+        || editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.reading.edge.trimmed)
+            .is_some_and(|foot| {
+                page.visible_bounds(&row)
+                    .is_some_and(|bounds| foot.intersects(&bounds))
+            });
     let range = row.range.clone();
     let sight = if is_in_sight {
         Sight::In
@@ -648,17 +655,30 @@ pub(super) fn moved_otherwise(editor: &mut Editor) {
     }
 }
 
+fn set_pointer(editor: &mut Editor, at: Option<Point<Pixels>>, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let old = std::mem::replace(&mut addon.reading.chosen_row.pointer, at);
+    if let Some(foot) = addon.reading.edge.trimmed {
+        let over = |point: Point<Pixels>| foot.contains(&point);
+        if old.is_some_and(over) != at.is_some_and(over) {
+            cx.notify();
+        }
+    }
+}
+
 fn point_at(editor: &Entity<Editor>, event: &MouseMoveEvent, window: &mut Window, cx: &mut App) {
     let at = event.position;
     let is_on_page = is_on_page(editor.read(cx), window);
     let is_free = is_on_page && event.pressed_button.is_none() && has_mouse(editor, at, cx);
     editor.update(cx, |editor, cx| {
+        set_pointer(editor, is_on_page.then_some(at), cx);
         let is_chosen = chosen_row(editor).is_some();
         let now = cx.background_executor().now();
         let Some(state) = state(editor) else {
             return;
         };
-        state.pointer = is_on_page.then_some(at);
         if !is_free || is_chosen {
             forget_pointed(editor, cx);
             return;

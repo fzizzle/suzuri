@@ -826,6 +826,55 @@ async fn test_the_arrows_cross_a_long_text_to_the_next_row(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+async fn test_the_cut_row_at_the_foot_gives_way_to_the_pointer_and_the_choice(
+    cx: &mut TestAppContext,
+) {
+    let formula = r"m = \frac{F}{g}";
+    let note = format!(
+        "{}$$\n{formula}\n$$\n\n{}",
+        "A weight.\n".repeat(12),
+        "Another.\n".repeat(30)
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    let whole = row(&mut vault, formula);
+    let editor = active(&mut vault);
+    let bottom = editor.read_with(vault.cx, |editor, _| {
+        editor.last_bounds().expect("a page").bottom()
+    });
+    vault
+        .cx
+        .simulate_resize(gpui::size(px(800.), px(600.) - (bottom - whole.center().y)));
+    frames(&mut vault);
+    let cut = row(&mut vault, formula);
+    assert!(
+        cut.size.height < whole.size.height - px(3.),
+        "{cut:?} of {whole:?}"
+    );
+    assert!(page_seen(&mut vault).bottom() <= cut.top() + px(1.));
+    point_to(&mut vault, cut.center());
+    assert_pointed_at(&mut vault, formula);
+    assert_eq!(lines(&mut vault).len(), 1);
+    assert!(page_seen(&mut vault).bottom() >= cut.bottom() - px(1.));
+    point_to(&mut vault, point(px(150.), px(100.)));
+    assert!(page_seen(&mut vault).bottom() <= cut.top() + px(1.));
+    let start = at(&mut vault, formula);
+    assert!(
+        vault
+            .cx
+            .update(|window, cx| choose_row(&editor, start..start, window, cx))
+    );
+    frames(&mut vault);
+    assert_chosen(&mut vault, Some(formula));
+    let shown = row(&mut vault, formula);
+    assert!(
+        (shown.size.height - whole.size.height).abs() <= px(1.),
+        "{shown:?} of {whole:?}"
+    );
+    assert_eq!(lines(&mut vault).len(), 1);
+}
+
+#[gpui::test]
 async fn test_a_row_at_the_edge_comes_wholly_into_sight(cx: &mut TestAppContext) {
     let note = (0..24)
         .map(|index| format!("$$\na_{{{index}}} = \\frac{{b}}{{c}}\n$$\n\nplain\n\n"))

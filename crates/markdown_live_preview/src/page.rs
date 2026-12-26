@@ -2064,7 +2064,7 @@ impl<'a> Page<'a> {
         line
     }
 
-    fn visible_bounds(&self, thing: &Thing) -> Option<Bounds<Pixels>> {
+    pub(crate) fn visible_bounds(&self, thing: &Thing) -> Option<Bounds<Pixels>> {
         self.visible_bounds_with(thing, false)
     }
 
