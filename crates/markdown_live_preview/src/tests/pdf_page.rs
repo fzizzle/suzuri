@@ -742,3 +742,208 @@ async fn test_the_page_count_has_room_in_large_letters(cx: &mut TestAppContext) 
         "{words:?} reaches into {next_line:?}"
     );
 }
+
+/// How many pages the shown one is from the first, by which of three is drawn.
+fn shown_page(vault: &mut Vault) -> Option<usize> {
+    for _ in 0..3 {
+        draw(vault);
+    }
+    let names = ["mdlp-pdf-page-1", "mdlp-pdf-page-2", "mdlp-pdf-page-3"];
+    let shown = names.map(|name| vault.cx.debug_bounds(name).is_some());
+    assert_eq!(shown.iter().filter(|shown| **shown).count(), 1, "{shown:?}");
+    shown.iter().position(|shown| *shown).map(|index| index + 1)
+}
+
+fn press_words(vault: &mut Vault, selector: &'static str) {
+    let words = bounds(vault, selector);
+    vault
+        .cx
+        .simulate_click(words.center(), Modifiers::default());
+}
+
+#[gpui::test]
+async fn test_all_pages_of_a_pdf_are_read_in_the_note(cx: &mut TestAppContext) {
+    let note = "Intro\n\n![[three.pdf|200]]\n\nEnd\n";
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", note),
+            ("three.pdf", &sheet(&[(200, 120), (200, 240), (200, 120)])),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    assert_eq!(shown_page(&mut vault), Some(1));
+    let first = bounds(&mut vault, "mdlp-pdf-page-1");
+    let next = bounds(&mut vault, "mdlp-pdf-next");
+    assert!(next.top() >= first.bottom());
+    // Nothing is before the first page.
+    press_words(&mut vault, "mdlp-pdf-back");
+    assert_eq!(shown_page(&mut vault), Some(1));
+
+    press_words(&mut vault, "mdlp-pdf-next");
+    assert_eq!(shown_page(&mut vault), Some(2));
+    let second = bounds(&mut vault, "mdlp-pdf-page-2");
+    assert_eq!(second.size, gpui::size(px(200.), px(240.)));
+    assert_eq!(second.left(), first.left());
+    // A page stands in the middle of its rows, so its top can be off by a part of one.
+    let moved = f32::from(second.top() - first.top()).abs();
+    assert!(moved < 6., "{second:?} for {first:?}");
+    assert!(bounds(&mut vault, "mdlp-pdf-next").top() >= second.bottom());
+
+    press_words(&mut vault, "mdlp-pdf-next");
+    assert_eq!(shown_page(&mut vault), Some(3));
+    press_words(&mut vault, "mdlp-pdf-next");
+    assert_eq!(shown_page(&mut vault), Some(3));
+    press_words(&mut vault, "mdlp-pdf-back");
+    assert_eq!(shown_page(&mut vault), Some(2));
+
+    // The note is as it was, and still the one that is open.
+    let editor = vault.editor.clone();
+    vault.workspace.read_with(vault.cx, |workspace, cx| {
+        assert_eq!(workspace.active_item_as::<Editor>(cx), Some(editor.clone()));
+    });
+    editor.read_with(vault.cx, |editor, cx| assert_eq!(editor.text(cx), note));
+
+    // A file that became shorter shows its last page.
+    vault.write("three.pdf", &sheet(&[(200, 120)])).await;
+    for _ in 0..3 {
+        draw(&mut vault);
+        vault
+            .cx
+            .executor()
+            .advance_clock(Duration::from_millis(250));
+        vault.cx.run_until_parked();
+    }
+    assert_eq!(shown_page(&mut vault), Some(1));
+    assert!(vault.cx.debug_bounds("mdlp-pdf-problem").is_none());
+}
+
+/// A page that can not be drawn does not come, and comes once the file is whole again.
+#[gpui::test]
+async fn test_a_mended_page_can_be_turned_to(cx: &mut TestAppContext) {
+    let whole = sheet(&[(200, 120), (200, 120)]);
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[two.pdf|200]]\n\nEnd\n"),
+            ("two.pdf", &whole),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    assert_eq!(shown_page(&mut vault), Some(1));
+    let settle = |vault: &mut Vault| {
+        for _ in 0..3 {
+            draw(vault);
+            vault
+                .cx
+                .executor()
+                .advance_clock(Duration::from_millis(250));
+            vault.cx.run_until_parked();
+        }
+    };
+
+    vault.write("two.pdf", "%PDF-1.7\n").await;
+    settle(&mut vault);
+    press_words(&mut vault, "mdlp-pdf-next");
+    settle(&mut vault);
+    assert_eq!(shown_page(&mut vault), Some(1));
+    let problems = store(&vault.editor, vault.cx).read_with(vault.cx, |store, _| store.problems());
+    assert_eq!(problems, ["two.pdf could not be drawn"]);
+
+    vault.write("two.pdf", &whole).await;
+    settle(&mut vault);
+    press_words(&mut vault, "mdlp-pdf-next");
+    settle(&mut vault);
+    assert_eq!(shown_page(&mut vault), Some(2));
+}
+
+/// The page that is there stays until the next one is drawn, so that nothing flashes.
+#[gpui::test]
+async fn test_a_page_is_turned_when_the_next_is_drawn(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("Note.md", "Intro\n\n![[two.pdf|200]]\n\nEnd\n"),
+            ("two.pdf", &sheet(&[(200, 120), (200, 240)])),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    assert_eq!(shown_page(&mut vault), Some(1));
+    let words = bounds(&mut vault, "mdlp-pdf-next").center();
+    vault.cx.update(|window, cx| {
+        for event in [
+            gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: MouseButton::Left,
+                position: words,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: MouseButton::Left,
+                position: words,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+        ] {
+            window.dispatch_event(event, cx);
+        }
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let shown = vault.cx.debug_bounds("mdlp-pdf-page-1");
+    assert_eq!(shown.map(|page| page.size.height), Some(px(120.)));
+    assert_eq!(shown_page(&mut vault), Some(2));
+    assert_eq!(pictures(&vault).len(), 2);
+}
+
+#[gpui::test]
+async fn test_the_arrows_turn_the_pages_of_the_pdf_in_sight(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{active, frames, press, read, switch};
+
+    let filler = "line\n\n".repeat(60);
+    let note = format!("Intro\n\n![[three.pdf|700]]\n\n{filler}End\n");
+    let mut vault = read(
+        cx,
+        &[
+            ("Note.md", &note),
+            ("three.pdf", &sheet(&[(700, 900), (700, 900), (700, 900)])),
+        ],
+        "Note.md",
+    )
+    .await;
+    switch(&mut vault);
+    assert_eq!(shown_page(&mut vault), Some(1));
+    let top = bounds(&mut vault, "mdlp-pdf-page-1").top();
+
+    // The next page is read from its top, also if this one was read to its foot.
+    press(&mut vault, "pagedown");
+    frames(&mut vault);
+    assert!(bounds(&mut vault, "mdlp-pdf-page-1").top() < px(0.));
+    press(&mut vault, "right");
+    frames(&mut vault);
+    assert_eq!(shown_page(&mut vault), Some(2));
+    let second = bounds(&mut vault, "mdlp-pdf-page-2").top();
+    assert!(second >= px(0.) && second <= top, "{second:?}");
+    press(&mut vault, "right");
+    press(&mut vault, "right");
+    assert_eq!(shown_page(&mut vault), Some(3));
+    press(&mut vault, "left");
+    assert_eq!(shown_page(&mut vault), Some(2));
+
+    // Out of sight it stays as it is.
+    press(&mut vault, "ctrl-end");
+    frames(&mut vault);
+    press(&mut vault, "right");
+    press(&mut vault, "ctrl-home");
+    frames(&mut vault);
+    assert_eq!(shown_page(&mut vault), Some(2));
+    let editor = active(&mut vault);
+    editor.read_with(vault.cx, |editor, cx| assert_eq!(editor.text(cx), note));
+}

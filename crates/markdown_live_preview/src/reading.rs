@@ -44,8 +44,8 @@ use workspace::Workspace;
 
 pub use behaviour::selected_on_page;
 pub(crate) use behaviour::{
-    body_selected, has_selected_text, is_selecting, leave_widget, press_widget, put_cursor,
-    register as register_keys, selected_for_search,
+    body_selected, go_back_by, has_selected_text, is_selecting, leave_widget, press_widget,
+    put_cursor, register as register_keys, selected_for_search,
 };
 pub use callout::{CalloutLook, callout_look};
 pub use chosen_row::{

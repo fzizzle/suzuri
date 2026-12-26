@@ -4,6 +4,10 @@
 //! A note can embed dozens of pages, and each one drawn is many megabytes. So
 //! a page is only drawn once its block is, one at a time in the background,
 //! and few pages are kept once they are off the screen.
+//!
+//! `![[sheet.pdf]]` names all of a file. It shows one page, and the line under it, or the arrows
+//! while reading, lead to the others. The note does not say which page that is: it begins at the
+//! first one when it is opened again.
 
 use std::{
     ops::Range,
@@ -20,8 +24,8 @@ use editor::{
 };
 use futures::StreamExt as _;
 use gpui::{
-    AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, MouseButton,
-    RenderImage, Size, Task, WeakEntity, Window,
+    AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, Context, Entity,
+    MouseButton, RenderImage, Size, Task, WeakEntity, Window,
 };
 use multi_buffer::Anchor;
 use pdf_viewer::{NoSuchPage, PageImage, PdfPageTarget, lamp_pictures};
@@ -34,7 +38,7 @@ use super::{
     column::TextRoom,
     note_editor,
     note_files::{self, Lookup, OpenIn},
-    page, reveal_source_on_mouse_down,
+    page, reading, reveal_source_on_mouse_down,
 };
 
 /// Close to the size A4 has on paper, so that a page can be read without
@@ -184,6 +188,22 @@ impl Page {
     }
 }
 
+/// Which page a whole PDF shows, once its pages were turned.
+#[derive(Default)]
+struct Turned {
+    shown: usize,
+    next: Option<NextPage>,
+}
+
+/// The page that comes in the place of the shown one as soon as it is drawn, so that there is
+/// never an empty one.
+struct NextPage {
+    index: usize,
+    /// Where the pages were turned.
+    note: WeakEntity<Editor>,
+    window: AnyWindowHandle,
+}
+
 /// The pages a note shows. The editors that draw its callouts and embedded
 /// notes share it.
 #[derive(Default)]
@@ -194,6 +214,8 @@ pub(crate) struct PageStore {
     aspects: HashMap<PathBuf, f32>,
     /// The number of pages last seen in each PDF file.
     page_counts: HashMap<PathBuf, usize>,
+    /// The same file twice in a note shows the same page.
+    turned: HashMap<PathBuf, Turned>,
     /// The pages the current frame has asked for so far, and how many pixels
     /// wide.
     asked: Vec<(PageKey, u32)>,
@@ -240,7 +262,7 @@ impl PageStore {
         };
         let has_problem = self
             .pages
-            .get(&block.page)
+            .get(&self.shown(block))
             .is_some_and(|page| page.problem.is_some());
         if has_problem {
             return 1;
@@ -251,13 +273,89 @@ impl PageStore {
         page_rows + u32::from(self.page_note(block).is_some())
     }
 
-    /// The quiet line under a whole PDF that has more than one page. It takes a row of the note.
-    fn page_note(&self, block: &PageBlock) -> Option<String> {
+    /// The page that a block shows now.
+    fn shown(&self, block: &PageBlock) -> PageKey {
+        let turned = self
+            .turned
+            .get(&block.page.path)
+            .filter(|_| block.whole_file);
+        PageKey {
+            path: block.page.path.clone(),
+            index: turned.map_or(block.page.index, |turned| turned.shown),
+        }
+    }
+
+    /// The number of the shown page and how many there are, for the quiet line under a whole PDF
+    /// that has more than one page. It takes a row of the note.
+    fn page_note(&self, block: &PageBlock) -> Option<(usize, usize)> {
         if !block.whole_file {
             return None;
         }
         let page_count = *self.page_counts.get(&block.page.path)?;
-        (page_count > 1).then(|| format!("page {} of {page_count}", block.page.index + 1))
+        (page_count > 1).then(|| (self.shown(block).index + 1, page_count))
+    }
+
+    fn set_page_count(&mut self, path: &Path, page_count: usize) {
+        self.page_counts.insert(path.to_path_buf(), page_count);
+        if let Some(turned) = self.turned.get_mut(path) {
+            let last = page_count.saturating_sub(1);
+            turned.shown = turned.shown.min(last);
+            turned.next.take_if(|next| next.index > last);
+        }
+    }
+
+    /// Asks for the page after or before the one that is shown, or that is on its way.
+    fn turn(&mut self, path: &Path, forward: bool, note: WeakEntity<Editor>, window: &Window) {
+        let Some(page_count) = self.page_counts.get(path) else {
+            return;
+        };
+        let last = page_count.saturating_sub(1);
+        let turned = self.turned.entry(path.to_path_buf()).or_default();
+        let from = turned.next.as_ref().map_or(turned.shown, |next| next.index);
+        let index = if forward {
+            (from + 1).min(last)
+        } else {
+            from.saturating_sub(1)
+        };
+        turned.next = (index != turned.shown).then(|| NextPage {
+            index,
+            note,
+            window: window.window_handle(),
+        });
+    }
+
+    /// Shows the pages that were asked for and are drawn by now. In the place of one that can not
+    /// be drawn, the page that is there stays.
+    fn show_next_pages(&mut self) -> Vec<(PathBuf, NextPage)> {
+        let mut shown = Vec::new();
+        for (path, turned) in &mut self.turned {
+            let next = turned.next.take_if(|next| {
+                let key = PageKey {
+                    path: path.clone(),
+                    index: next.index,
+                };
+                // What was wrong with it before the file changed does not count.
+                self.pages.get(&key).is_some_and(|page| {
+                    page.picture.is_some() || page.problem.is_some() && !page.outdated
+                })
+            });
+            let Some(next) = next else {
+                continue;
+            };
+            let key = PageKey {
+                path: path.clone(),
+                index: next.index,
+            };
+            if self
+                .pages
+                .get(&key)
+                .is_some_and(|page| page.problem.is_none())
+            {
+                turned.shown = next.index;
+                shown.push((key.path, next));
+            }
+        }
+        shown
     }
 
     fn metrics(&self, editor: &WeakEntity<Editor>) -> TextMetrics {
@@ -275,7 +373,7 @@ impl PageStore {
             .max(1.);
         let aspect = self
             .pages
-            .get(&block.page)
+            .get(&self.shown(block))
             .and_then(|page| page.aspect)
             .or_else(|| self.aspects.get(&block.page.path).copied())
             .unwrap_or(A4_ASPECT);
@@ -305,9 +403,21 @@ impl PageStore {
             window.defer(cx, move |window, cx| finish_frame(&store, window, cx));
         }
         // A page shown twice is drawn once, for the larger of the two.
-        match self.asked.iter_mut().find(|(page, _)| *page == block.page) {
-            Some((_, asked_width)) => *asked_width = pixel_width.max(*asked_width),
-            None => self.asked.push((block.page.clone(), pixel_width)),
+        let shown = self.shown(block);
+        let next = self
+            .turned
+            .get(&shown.path)
+            .filter(|_| block.whole_file)
+            .and_then(|turned| turned.next.as_ref())
+            .map(|next| PageKey {
+                path: shown.path.clone(),
+                index: next.index,
+            });
+        for wanted in std::iter::once(shown).chain(next) {
+            match self.asked.iter_mut().find(|(page, _)| *page == wanted) {
+                Some((_, asked_width)) => *asked_width = pixel_width.max(*asked_width),
+                None => self.asked.push((wanted, pixel_width)),
+            }
         }
         size
     }
@@ -445,7 +555,7 @@ impl PageStore {
                     image: drawn.image,
                     pixel_width,
                 });
-                self.page_counts.insert(key.path.clone(), drawn.page_count);
+                self.set_page_count(&key.path, drawn.page_count);
                 self.aspects.insert(key.path, aspect);
                 return replaced.map(|picture| picture.image);
             }
@@ -462,7 +572,9 @@ impl PageStore {
             let page_number = key.index + 1;
             page.problem =
                 Some(format!("{name} has {page_count} {pages}, no page {page_number}").into());
-            return page.picture.take().map(|picture| picture.image);
+            let replaced = page.picture.take().map(|picture| picture.image);
+            self.set_page_count(&key.path, *page_count);
+            return replaced;
         }
         log::warn!("could not draw a page: {error:#}");
         match &mut page.picture {
@@ -551,7 +663,83 @@ fn finish_page(
     for image in images {
         cx.drop_image(image, None);
     }
+    show_next_pages(store, cx);
     resize_blocks(editors, cx);
+}
+
+/// Turns the pages of a whole PDF. `note` is the editor of the note it is in.
+fn turn_page(
+    store: Entity<PageStore>,
+    path: PathBuf,
+    forward: bool,
+    note: WeakEntity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // The editor can be in an update, as with a key.
+    window.defer(cx, move |window, cx| {
+        store.update(cx, |store, _| store.turn(&path, forward, note, window));
+        show_next_pages(&store, cx);
+        // Those that are not drawn yet are asked for by the next frame.
+        let editors = store.read(cx).editors.keys().cloned().collect::<Vec<_>>();
+        resize_blocks(editors, cx);
+    });
+}
+
+/// Has the page that the arrows turn while reading go on, if there is one in sight.
+pub(crate) fn turn_page_in_sight(
+    editor: &mut Editor,
+    forward: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
+    };
+    let store = addon.pdf_pages.clone();
+    let path = page::Page::of(cx.entity_id(), editor, cx).and_then(|page| {
+        let store = store.read(cx);
+        page.pdfs_in_sight()
+            .into_iter()
+            .filter(|pdf| {
+                store
+                    .page_counts
+                    .get(&pdf.path)
+                    .is_some_and(|count| *count > 1)
+            })
+            .max_by_key(|pdf| pdf.visible_height)
+            .map(|pdf| pdf.path)
+    });
+    if let Some(path) = path {
+        turn_page(store, path, forward, cx.weak_entity(), window, cx);
+    }
+}
+
+fn show_next_pages(store: &Entity<PageStore>, cx: &mut App) {
+    for (path, next) in store.update(cx, |store, _| store.show_next_pages()) {
+        // The window can be in an update, and the blocks do not have their new height yet.
+        cx.defer(move |cx| {
+            next.window
+                .update(cx, |_, window, cx| {
+                    next.note
+                        .update(cx, |note, cx| show_top(note, &path, window, cx))
+                        .ok();
+                })
+                .ok();
+        });
+    }
+}
+
+/// A page that was turned at its foot goes on at the top of the next one.
+fn show_top(note: &mut Editor, path: &Path, window: &mut Window, cx: &mut Context<Editor>) {
+    let hidden = page::Page::of(cx.entity_id(), note, cx).and_then(|page| {
+        let mut pdfs = page.pdfs_in_sight().into_iter();
+        pdfs.find(|pdf| pdf.path == path)
+            .map(|pdf| pdf.hidden_above)
+    });
+    if let Some(hidden) = hidden.filter(|hidden| *hidden > px(0.)) {
+        reading::go_back_by(note, hidden, window, cx);
+    }
 }
 
 /// Gives the pages of `editors` the height they are now known to need, and
@@ -660,20 +848,22 @@ fn render_page(
     let size = store.update(block_cx.app, |store, cx| {
         store.ask(editor, metrics, block, block_cx.window, cx)
     });
-    let (image, problem, page_note) = {
+    let (page, image, problem, page_note) = {
         let store = store.read(block_cx.app);
+        let shown = store.shown(block);
         let (image, problem) = store
             .pages
-            .get(&block.page)
+            .get(&shown)
             .map(|page| {
                 let image = page.picture.as_ref().map(|picture| picture.image.clone());
                 (image, page.problem.clone())
             })
             .unwrap_or_default();
-        (image, problem, store.page_note(block))
+        (shown, image, problem, store.page_note(block))
     };
     let colors = block_cx.app.theme().colors();
     let muted = colors.text_muted;
+    let text = colors.text;
     if let Some(problem) = problem {
         return div()
             .debug_selector(|| "mdlp-pdf-problem".into())
@@ -683,7 +873,7 @@ fn render_page(
     }
 
     let open_editor = editor.clone();
-    let page = block.page.clone();
+    let path = page.path.clone();
     let paper = lamp_pictures::paper(block_cx.app);
     let rim = lamp_pictures::rim(block_cx.app, colors.border_variant);
     let shown = image.map(|image| lamp_pictures::show(&image, block_cx.app));
@@ -719,9 +909,37 @@ fn render_page(
                 })
                 .detach_and_log_err(cx);
         });
-    let Some(page_note) = page_note else {
+    let Some((number, page_count)) = page_note else {
         return page_element.into_any_element();
     };
+    // They keep their places at the first and at the last page, where one leads nowhere.
+    let turn = |words: &'static str, selector: &'static str, forward: bool, leads_on: bool| {
+        let store = store.clone();
+        let editor = editor.clone();
+        let path = path.clone();
+        div()
+            .id((ElementId::from(block_cx.block_id), selector))
+            .debug_selector(move || selector.into())
+            .child(words)
+            // Neither may the empty place move the cursor or show the source.
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .map(|this| {
+                if !leads_on {
+                    return this.opacity(0.);
+                }
+                this.cursor_pointer()
+                    .hover(move |style| style.text_color(text))
+                    .on_click(move |_, window, cx| {
+                        let note = note_editor(&editor, cx);
+                        turn_page(store.clone(), path.clone(), forward, note, window, cx);
+                    })
+            })
+    };
+    let back = turn("\u{2190} back", "mdlp-pdf-back", false, number > 1);
+    let next = turn("next \u{2192}", "mdlp-pdf-next", true, number < page_count);
     v_flex()
         .items_center()
         .child(page_element)
@@ -732,13 +950,16 @@ fn render_page(
                 .line_height(block_cx.line_height)
                 .flex()
                 .items_center()
+                .gap_3()
                 .text_xs()
                 .text_color(muted)
+                .child(back)
                 .child(
                     div()
                         .debug_selector(|| "mdlp-pdf-pages-words".into())
-                        .child(page_note),
-                ),
+                        .child(format!("page {number} of {page_count}")),
+                )
+                .child(next),
         )
         .into_any_element()
 }

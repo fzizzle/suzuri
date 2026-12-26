@@ -8,7 +8,8 @@ use std::{
 
 use editor::{Editor, EditorEvent, SelectionEffects, actions as keys};
 use gpui::{
-    Action, App, ClipboardItem, Context, Entity, Focusable as _, Subscription, WeakEntity, Window,
+    Action, App, ClipboardItem, Context, Entity, Focusable as _, Pixels, Subscription, WeakEntity,
+    Window,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
@@ -20,7 +21,7 @@ use zed_actions::{
 use super::{chosen_row, edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
-    page_layer, range_in_note, selection_offset_ranges, sheet,
+    page_layer, pdf_page, range_in_note, selection_offset_ranges, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
@@ -98,8 +99,12 @@ pub(crate) fn register(
         on_page::<keys::Cut>(editor, cx, |_, _, _| {}),
         on_page::<keys::Backspace>(editor, cx, |_, _, _| {}),
         on_page::<keys::Delete>(editor, cx, |_, _, _| {}),
-        on_page::<keys::MoveLeft>(editor, cx, |_, _, _| {}),
-        on_page::<keys::MoveRight>(editor, cx, |_, _, _| {}),
+        on_page::<keys::MoveLeft>(editor, cx, |editor, window, cx| {
+            pdf_page::turn_page_in_sight(editor, false, window, cx)
+        }),
+        on_page::<keys::MoveRight>(editor, cx, |editor, window, cx| {
+            pdf_page::turn_page_in_sight(editor, true, window, cx)
+        }),
         on_page::<keys::MoveToPreviousWordStart>(editor, cx, |_, _, _| {}),
         on_page::<keys::MoveToNextWordEnd>(editor, cx, |_, _, _| {}),
         on_page::<keys::MoveToStartOfParagraph>(editor, cx, |_, _, _| {}),
@@ -313,6 +318,19 @@ fn halt(editor: &mut Editor) {
         addon.reading.glide = None;
         addon.reading.edge.travel.halt();
     }
+}
+
+/// Moves the note down at once, so that what was over its top by `distance` begins there.
+pub(crate) fn go_back_by(
+    editor: &mut Editor,
+    distance: Pixels,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    stop(editor);
+    edge::end_movement(editor, cx);
+    let lines = distance / place::line_height(editor, window, cx);
+    scroll_by_lines(editor, -f64::from(lines), window, cx);
 }
 
 fn go_to_start(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
