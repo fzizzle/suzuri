@@ -195,6 +195,12 @@ pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     if crate::is_partly_off_page(editor.read(cx)) {
         return None;
     }
+    evening_line_as_drawn(editor, cx)
+}
+
+/// The same for the evening itself, which can already have the page. Inside
+/// [`PageLayer::draw`](crate::PageLayer::draw) it is about that frame.
+pub fn evening_line_as_drawn(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     let attention = thing_of_attention(editor, cx);
     let note = editor.read(cx);
     let page = Page::new(editor, cx)?;

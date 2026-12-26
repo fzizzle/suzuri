@@ -1298,7 +1298,9 @@ async fn the_words_lie_on_nothing_in_a_callout(cx: &mut TestAppContext) {
     desk.workspace.update_in(cx, |workspace, window, cx| {
         let (note, handle) = (desk.note.clone(), cx.entity());
         workspace.toggle_modal(window, cx, move |window, cx| {
-            Evening::new(note, line, handle, window, cx)
+            let evening = Evening::new(note, line, handle, window, cx);
+            evening.paper.settle_line();
+            evening
         });
     });
     frames(cx);
@@ -1415,4 +1417,38 @@ fn rows_of_far(note: &Entity<Editor>, words: &str, cx: &mut VisualTestContext) -
     });
     frames(cx);
     rows_of(note, words, cx)[0]
+}
+
+/// Whoever says good night from a line that has pushed the page apart was reading what stood in
+/// the middle before.
+#[gpui::test]
+async fn the_evening_takes_the_row_of_the_page_as_it_is_now(cx: &mut TestAppContext) {
+    let source = (1..60)
+        .map(|row| format!("Row {row} of the count.\n\n"))
+        .collect::<String>();
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    frames(cx);
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    let (read, _) = row_and_field(&desk, cx);
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+
+    let opening = |rows: Option<f32>, cx: &mut App| {
+        desk.note.update(cx, |note, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let top = text.anchor_after(MultiBufferOffset(0));
+            note.set_opening(rows.map(|rows| (top, rows)), cx);
+        });
+    };
+    cx.update(|_, cx| opening(Some(6.), cx));
+    frames(cx);
+    // The page is not drawn between the two.
+    cx.update(|window, cx| {
+        opening(None, cx);
+        window.dispatch_action(Box::new(GoodNight), cx);
+    });
+    frames(cx);
+    assert_eq!(row_and_field(&desk, cx).0, read);
 }

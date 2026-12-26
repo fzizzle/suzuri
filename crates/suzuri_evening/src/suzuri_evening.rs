@@ -248,6 +248,7 @@ impl Evening {
             cx.emit(DismissEvent);
             return;
         };
+        self.paper.settle_line();
         note.update(cx, |note, cx| {
             let text = note.buffer().read(cx).snapshot(cx);
             let line = Spot::new(line.range.start.to_point(&text), &text);

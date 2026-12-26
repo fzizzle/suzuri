@@ -12,8 +12,8 @@ use gpui::{
     px, quad, size, transparent_black,
 };
 use markdown_live_preview::{
-    BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_bounds,
-    sheet_is_laid, text_column, text_font, tinted_boxes,
+    BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_as_drawn,
+    evening_line_bounds, sheet_is_laid, text_column, text_font, tinted_boxes,
 };
 use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
@@ -133,7 +133,10 @@ impl Placement {
 
 pub(super) struct Paper {
     note: WeakEntity<Editor>,
-    line: Thing,
+    line: RefCell<Thing>,
+    /// The line was looked for on the page as this evening shows it. What was drawn before that
+    /// can have been pushed apart, as by the line in which good night was said.
+    line_is_settled: Cell<bool>,
     line_removed: Cell<bool>,
     place: Cell<Option<Placement>>,
     boxes: RefCell<Vec<TintedBox>>,
@@ -150,7 +153,8 @@ impl Paper {
     pub fn new(note: &Entity<Editor>, line: Thing, original_scroll: Point<f64>) -> Self {
         Self {
             note: note.downgrade(),
-            line,
+            line: RefCell::new(line),
+            line_is_settled: Cell::new(false),
             line_removed: Cell::new(false),
             place: Cell::new(None),
             boxes: RefCell::default(),
@@ -168,14 +172,19 @@ impl Paper {
         self.active.set(false);
     }
 
-    pub fn line(&self) -> Option<&Thing> {
-        (!self.line_removed.get()).then_some(&self.line)
+    pub fn line(&self) -> Option<Thing> {
+        (!self.line_removed.get()).then(|| self.line.borrow().clone())
+    }
+
+    /// From now on it stays the line that it is.
+    pub fn settle_line(&self) {
+        self.line_is_settled.set(true);
     }
 
     pub fn note_edited(&self, note: &Entity<Editor>, cx: &App) {
         self.tried_scroll.set(None);
         let text = note.read(cx).buffer().read(cx).snapshot(cx);
-        let range = &self.line.range;
+        let range = self.line.borrow().range.clone();
         let start = range.start.to_offset(&text);
         let end = range.end.to_offset(&text);
         if start >= end
@@ -285,7 +294,8 @@ impl Paper {
                 {
                     let active = self.active.clone();
                     let is_wanted = move || active.get();
-                    room::make(&note, &self.line, place, is_wanted, window, cx);
+                    let line = self.line.borrow().clone();
+                    room::make(&note, &line, place, is_wanted, window, cx);
                 }
                 if let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
@@ -331,7 +341,7 @@ impl Paper {
         }
         self.tried_scroll.set(Some(page.text_bounds.size));
         let note = note.downgrade();
-        let start = self.line.range.start;
+        let start = self.line.borrow().range.start;
         let room = f64::from(page.text_bounds.size.height / page.line_height);
         // Of a paragraph that is partly in sight, only what is missing comes back, and not under a
         // pinned question.
@@ -377,14 +387,20 @@ impl PageLayer for Paper {
         }
         let (font, font_size) = text_font(note, cx);
         self.face.replace(Some((font.clone(), font_size)));
-        let line = evening_line_bounds(note, &self.line, cx);
+        if !self.line_is_settled.replace(true)
+            && let Some(line) = evening_line_as_drawn(note, cx)
+        {
+            self.line.replace(line);
+        }
+        let thing = self.line.borrow().clone();
+        let line = evening_line_bounds(note, &thing, cx);
         if self.active.get() && self.keep_visible(page, line, note, window, cx) {
             // Room for the words is made where the line comes to stand.
             self.place.set(None);
             return LayerElements::default();
         }
         let boxes = tinted_boxes(note, cx);
-        let step = book_step(note, &self.line, cx);
+        let step = book_step(note, &thing, cx);
         let place = line
             .map(|line| placement(page, line, step, note, &boxes, &font, font_size, window, cx));
         self.place.set(place);
@@ -405,7 +421,7 @@ impl PageLayer for Paper {
                     .upgrade()
                     .is_some_and(|words| words.borrow().is_some())
             };
-            room::make(note, &self.line, place, is_wanted, window, cx);
+            room::make(note, &thing, place, is_wanted, window, cx);
         }
         let words = self.resting_words.clone();
         LayerElements {
