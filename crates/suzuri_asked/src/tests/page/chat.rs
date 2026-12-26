@@ -1,4 +1,4 @@
-//! Once there is an answer, A opens a chat about it. A stand-in for the panel notes what it gets.
+//! Once there is an answer, A offers a chat about it. A stand-in for the panel notes what it gets.
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -37,7 +37,7 @@ impl Chats {
 
 fn about(sign: &str, answer: Option<&str>) -> Vec<ChatAbout> {
     vec![ChatAbout {
-        note: Path::new(path!("/notes/Swing.md")).into(),
+        note: Default::default(),
         sign: Some(sign.into()),
         row: ROW.into(),
         answer: answer.map(Into::into),
@@ -90,6 +90,7 @@ async fn an_a_can_still_be_asked(cx: &mut TestAppContext) {
     desk.draw();
     assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
     desk.write("a");
+    desk.say_yes();
     let expected = about(r"\ddot{\theta}", Some("How fast it swings."));
     assert_eq!(chats.take(), expected);
     assert!(!desk.is_asking());
@@ -109,7 +110,7 @@ async fn a_chat_opens_from_every_answer(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let claude = StandIn::new(&mut desk);
     let chats = Chats::new(&mut desk);
-    // The note's own, which it links to anyway.
+    // The note's own answer stays here.
     let formula = desk.formula();
     desk.point_at(formula.center());
     desk.keys("? enter");
@@ -121,18 +122,21 @@ async fn a_chat_opens_from_every_answer(cx: &mut TestAppContext) {
     assert_eq!(chats.take(), []);
     desk.space(false);
     desk.write("a");
+    desk.say_yes();
     assert_eq!(chats.take(), about("J", None));
 
     desk.ask_the_unsaid();
     claude.reply(Err(Problem::Offline));
     desk.draw();
     desk.write("a");
+    desk.say_yes();
     assert_eq!(chats.take(), about(r"\ddot{\theta}", None));
 
     desk.ask_the_unsaid();
     claude.reply(Ok(AgentReply::Unsure));
     desk.draw();
     desk.write("a");
+    desk.say_yes();
     assert_eq!(chats.take(), about(r"\ddot{\theta}", None));
 }
 
@@ -204,4 +208,22 @@ fn the_message_holds_what_was_asked() {
     about.answer = None;
     about.row.clear();
     assert_eq!(about.message(), "The sign: $u_2$\n\n");
+}
+
+#[gpui::test]
+async fn chat_waits_for_permission_before_opening_a_session(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let chats = Chats::new(&mut desk);
+    let at = desk.formula().center();
+    desk.point_at(at);
+    desk.keys("? enter");
+    desk.write("a");
+    desk.wait(Duration::from_secs(2));
+    desk.write("a");
+    assert_eq!(chats.take(), []);
+    desk.keys("enter");
+    let opened = chats.take();
+    assert_eq!(opened.len(), 1);
+    assert!(opened[0].note.as_os_str().is_empty());
+    assert_eq!(opened[0].row, ROW);
 }

@@ -66,7 +66,7 @@ pub(crate) const ENTER_ASKS: &str = "Enter asks Claude.";
 pub(crate) const ASKING: &str = "Asking Claude…";
 const UNSURE: &str = "The agent cannot tell either.";
 /// Where a chat can be opened.
-const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A opens the chat.";
+const UNSURE_OR_CHAT: &str = "The agent cannot tell either. A offers a chat.";
 pub(crate) const OLD_NOTE: &str = "The note has changed. Press ? to ask again.";
 
 /// The pointer at the last key, by window.
@@ -224,6 +224,8 @@ pub(crate) enum Stage {
     Silent,
     /// The same, and Claude can be asked. Nothing is sent before Enter.
     Offered,
+    /// The chat can use the project folder. Enter opens it with this prior answer.
+    Chat(Option<String>),
     /// The agent is asked.
     Waiting,
     Agent(AgentAnswer),
@@ -883,6 +885,7 @@ impl NoteAsked {
             Stage::Elsewhere(_)
                 | Stage::General
                 | Stage::Silent
+                | Stage::Chat(_)
                 | Stage::Offered
                 | Stage::Trouble(_)
         );
@@ -926,6 +929,7 @@ impl NoteAsked {
                     || (question.offered_claude && question.stage != Stage::Silent);
                 self.ask_agent(said_yes, window, cx);
             }
+            Stage::Chat(_) => self.open_chat(true, window, cx),
             Stage::Trouble(problem) => match problem {
                 Problem::NotInstalled | Problem::TooOld => cx.open_url(INSTALL_PAGE),
                 Problem::SignedOut => self.sign_in(window, cx),
@@ -1028,7 +1032,13 @@ impl NoteAsked {
     // --- The agent ---
 
     /// Shows something that no place of the note says.
-    fn show(&mut self, stage: Stage, words: String, line: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn show(
+        &mut self,
+        stage: Stage,
+        words: String,
+        line: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let now = cx.background_executor().now();
         let come = lasting(COME, cx);
         let Some(question) = &mut self.question else {

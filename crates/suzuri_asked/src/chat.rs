@@ -18,7 +18,7 @@ pub(crate) const NO_FOLDER: &str = "The chat needs an open folder.";
 /// What was asked, for a chat that goes on from there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatAbout {
-    /// Where the note is on the disk. Empty for one that is not there yet.
+    /// Empty to keep the panel from attaching the entire note.
     pub note: PathBuf,
     /// Without dollars. `None` where it was about the row itself.
     pub sign: Option<String>,
@@ -84,8 +84,13 @@ impl NoteAsked {
         }) && self.has_chat(cx)
     }
 
-    /// A, once there is an answer.
-    pub(crate) fn open_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A offers to open the panel. Only Enter may start a project session.
+    pub(crate) fn open_chat(
+        &mut self,
+        confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.is_chat_near(cx) {
             return;
         }
@@ -110,6 +115,21 @@ impl NoteAsked {
         if question.is_stale {
             return self.say(OLD_NOTE, cx);
         }
+        let Stage::Chat(answer) = &question.stage else {
+            let answer = match &question.stage {
+                Stage::Agent(answer) => Some(answer.text.clone()),
+                _ => None,
+            };
+            return self.show(
+                Stage::Chat(answer),
+                "Enter opens chat with folder access.".into(),
+                None,
+                cx,
+            );
+        };
+        if !confirmed {
+            return;
+        }
         let asked = question.question_for_agent(&covered);
         let (sign, row) = match asked.map(|asked| (asked.about, asked.row)) {
             Some((About::Sign { tex }, row)) => (Some(tex), row),
@@ -117,15 +137,11 @@ impl NoteAsked {
             // What was typed belongs to no line.
             None => (Some(question.tex()), String::new()),
         };
-        let answer = match &question.stage {
-            Stage::Agent(answer) => Some(answer.text.clone()),
-            _ => None,
-        };
         let about = ChatAbout {
-            note: self.path_of_note(cx).into(),
+            note: PathBuf::new(),
             sign,
             row,
-            answer,
+            answer: answer.clone(),
         };
         self.go_home(window, cx);
         window.defer(cx, move |window, cx| open(about, window, cx));
