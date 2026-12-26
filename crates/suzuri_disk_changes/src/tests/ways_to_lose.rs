@@ -1394,7 +1394,6 @@ async fn notes_safe_alone_with_the_same_time(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: the new value is treated as part of the old one"]
 async fn notes_safe_a_shorter_number(cx: &mut TestAppContext) {
     let original = NOTE.replace("Fourth.", "Turns = 10");
     let (fs, _workspace, editor, mut cx) = open_note(&original, cx).await;

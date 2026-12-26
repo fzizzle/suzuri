@@ -4,7 +4,7 @@
 //! properties are one block however many blank lines they have inside, so nothing is
 //! ever joined in the middle of one.
 
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
 
@@ -252,30 +252,45 @@ pub fn gone_and_new(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
     )
 }
 
-/// The blocks of `old` that are not in `new`, as they were or as the beginning, the end or the
-/// middle of one that `old` did not have. Single words are not enough to go by: a "not" that goes
-/// from one sentence can stand in another.
+/// Only an entire block accounts for another. A shorter number, for
+/// example, can be part of a longer one with quite a different meaning.
 pub fn gives_way(old: &str, new: &str) -> Vec<String> {
     if old == new {
         return Vec::new();
     }
-    let old = Blocks::of(old).blocks;
-    let new = Blocks::of(new).blocks;
-    let known = texts(&old);
-    let left = texts(&new);
-    let written = new
-        .iter()
-        .filter(|block| !known.contains(block.text))
-        .collect::<Vec<_>>();
-    old.iter()
-        .filter(|block| {
-            !left.contains(block.text)
-                && !written
-                    .iter()
-                    .any(|written| written.text.contains(block.text))
+    let mut left = HashMap::default();
+    for block in Blocks::of(new).blocks {
+        *left.entry(block.text).or_insert(0usize) += 1;
+    }
+    let mut missing = Vec::new();
+    for block in Blocks::of(old).blocks {
+        match left.get_mut(block.text) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => missing.push(block.text.to_owned()),
+        }
+    }
+    missing
+}
+
+/// Extending a paragraph still merits a copy, but need not interrupt the reader.
+pub(crate) fn only_extended(old: &str, new: &str, gone: &[String]) -> bool {
+    let written = new_blocks(old, new);
+    gone.iter().all(|block| {
+        written.iter().any(|text| {
+            text.match_indices(block.as_str()).any(|(start, _)| {
+                let end = start + block.len();
+                let before = text[..start].chars().next_back();
+                let after = text[end..].chars().next();
+                // Continuing a word is common in headings. Continuing
+                // a number, on the other hand, changes its value.
+                before.is_none_or(char::is_whitespace)
+                    && after.is_none_or(|next| {
+                        next.is_whitespace()
+                            || next.is_alphabetic() && block.ends_with(char::is_alphabetic)
+                    })
+            })
         })
-        .map(|block| block.text.to_string())
-        .collect()
+    })
 }
 
 /// Whether `new` can be `old` in a file that was emptied or not written to its end.
@@ -1340,12 +1355,24 @@ mod tests {
         assert!(joined_cleanly > 300, "only {joined_cleanly} joined");
     }
     #[test]
-    fn what_is_written_on_does_not_give_way() {
+    fn whole_blocks_are_kept_even_when_their_words_are_used_again() {
         let none: [&str; 0] = [];
         assert_eq!(gives_way(NOTE, NOTE), none);
         assert_eq!(gives_way(NOTE, &format!("New.\n\n{NOTE}")), none);
         let written_on = NOTE.replace("Second.", "On. Second. And on.");
-        assert_eq!(gives_way(NOTE, &written_on), none);
+        assert_eq!(gives_way(NOTE, &written_on), ["Second."]);
+        assert!(only_extended("# Beam", "# Beams", &["# Beam".into()]));
+        assert!(only_extended(
+            NOTE,
+            &written_on,
+            &gives_way(NOTE, &written_on)
+        ));
+        assert!(!only_extended(
+            "Turns = 1",
+            "Turns = 10",
+            &["Turns = 1".into()]
+        ));
+        assert_eq!(gives_way("One.\n\nOne.", "One."), ["One."]);
         assert_eq!(gives_way(&written_on, NOTE), ["On. Second. And on."]);
         assert_eq!(gives_way(NOTE, &NOTE.replace("Third.\n\n", "")), ["Third."]);
         // It is no word of the paragraph that was there before.

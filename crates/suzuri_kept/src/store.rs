@@ -293,8 +293,10 @@ impl Store {
             let there = fs.load_bytes(&kept.path).await?;
             let has_it = there == text
                 || missing.is_some_and(|missing| {
-                    let there = String::from_utf8_lossy(&there);
-                    missing.iter().all(|paragraph| there.contains(paragraph))
+                    std::str::from_utf8(&there).is_ok_and(|there| {
+                        let blocks = join::blocks(there);
+                        missing.iter().all(|paragraph| blocks.contains(paragraph))
+                    })
                 });
             if has_it {
                 if is_told {

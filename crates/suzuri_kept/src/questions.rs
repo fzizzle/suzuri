@@ -64,7 +64,7 @@ impl Questions {
     pub(crate) fn have(&self, paragraph: &str) -> bool {
         self.open
             .iter()
-            .any(|question| question.theirs.contains(paragraph))
+            .any(|question| question.theirs == paragraph)
     }
 
     /// `text` is what the note has now.
