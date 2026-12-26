@@ -1,5 +1,6 @@
 //! What is asked in a note, and what its keys do.
 
+mod later;
 mod sheet;
 
 use std::{
@@ -33,6 +34,8 @@ use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _};
 use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
 use suzuri_study::{BEFORE_YES, KeptReason, hold_row, let_go_of_row, one_line};
 use util::ResultExt as _;
+
+use later::Later;
 
 use crate::{
     AskHere,
@@ -427,6 +430,8 @@ pub(crate) struct NoteAsked {
     pub what_is: Rc<FormulaText>,
     pub question_mark: Rc<FormulaText>,
     pub question: Option<Question>,
+    /// One that waits for the agent while something else has the page.
+    later: Option<Later>,
     /// One that is closed, while it fades.
     pub going: Option<(Question, Task<()>)>,
     pub kept: Vec<KeptLine>,
@@ -503,6 +508,9 @@ impl NoteAsked {
                         note.show(Stage::Silent, OLD_NOTE.into(), None, cx);
                     }
                 }
+                if let Some(later) = &mut note.later {
+                    later.stop();
+                }
                 note.cuts.clear();
                 note.cutting = None;
                 note.find_kept(cx);
@@ -516,6 +524,7 @@ impl NoteAsked {
             what_is: formula_text("What is"),
             question_mark: formula_text("?"),
             question: None,
+            later: None,
             going: None,
             kept: Vec::new(),
             edge: None,
@@ -550,6 +559,7 @@ impl NoteAsked {
         self.is_reading = is_reading;
         if !is_reading {
             self.question = None;
+            self.later = None;
             self.going = None;
             self.watching.clear();
         }
@@ -691,6 +701,7 @@ impl NoteAsked {
     fn open(&mut self, y: Pixels, window: &mut Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         self.going = None;
+        self.later = None;
         let mut show = Tween::still(0., now);
         show.go(1., now, lasting(COME, cx), now);
         self.question = Some(Question {
@@ -729,6 +740,11 @@ impl NoteAsked {
             agent: None,
             number: 0,
         });
+        self.take_keys(window, cx);
+        self.changed(cx);
+    }
+
+    fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window = Some(window.window_handle());
         let focus = self.focus.clone();
         window.focus(&focus, cx);
@@ -747,7 +763,7 @@ impl NoteAsked {
             // A press beside it, or another thing that takes the keys.
             cx.on_blur(&focus, window, |note, window, cx| {
                 if window.is_window_active() {
-                    note.close(cx);
+                    note.lose_keys(window, cx);
                 }
             }),
             // Another window gets to hear that Space was let go.
@@ -758,7 +774,6 @@ impl NoteAsked {
                 }
             }),
         ];
-        self.changed(cx);
     }
 
     /// Reads the note and its second file as they are now, away from the page's
@@ -1229,6 +1244,13 @@ impl NoteAsked {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let reply = match &mut self.later {
+            Some(later) => match later.take_reply(number, reply) {
+                Some(reply) => reply,
+                None => return,
+            },
+            None => reply,
+        };
         let waits = self
             .question
             .as_ref()
@@ -1237,7 +1259,10 @@ impl NoteAsked {
             return;
         }
         if self.is_kept_from_view(cx) {
-            self.go_home(window, cx);
+            self.put_off(window, cx);
+            if let Some(later) = &mut self.later {
+                later.take_reply(number, reply);
+            }
             return;
         }
         self.show_reply(reply, cx);
@@ -1562,10 +1587,19 @@ impl NoteAsked {
 
     /// Closes the question and gives the note its keys.
     pub(crate) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let lifted = self.question.as_ref().and_then(|question| question.lifted);
+        self.go_home_from(lifted, window, cx);
+    }
+
+    fn go_home_from(
+        &mut self,
+        lifted: Option<[Point<f64>; 2]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        let lifted = self.question.as_ref().and_then(|question| question.lifted);
         self.close(cx);
         if self.focus.is_focused(window) {
             window.focus(&editor.focus_handle(cx), cx);
@@ -2202,15 +2236,19 @@ impl Question {
         own.filter(is_on_line).or(Some(line.at))
     }
 
-    pub(crate) fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
-        let reading = self.reading.as_ref()?;
-        let at = self.at()?;
-        if covered.iter().any(|range| {
+    fn is_covered(&self, at: usize, covered: &[Range<usize>]) -> bool {
+        covered.iter().any(|range| {
             range.contains(&at)
                 || self.asked.as_ref().is_some_and(|sign| {
                     range.start < sign.range.end && range.end > sign.range.start
                 })
-        }) {
+        })
+    }
+
+    pub(crate) fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
+        let reading = self.reading.as_ref()?;
+        let at = self.at()?;
+        if self.is_covered(at, covered) {
             return None;
         }
         Some(sent::question(
@@ -2411,7 +2449,7 @@ impl PageLayer for AskedLayer {
     fn close_question(&self, window: &mut Window, cx: &mut App) {
         self.note
             .update(cx, |note, cx| {
-                note.go_home(window, cx);
+                note.put_off(window, cx);
                 if note.going.take().is_some() {
                     note.changed(cx);
                 }

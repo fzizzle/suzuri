@@ -1,0 +1,129 @@
+//! A question under way when something else takes the page.
+
+use super::{
+    agent::{StandIn, agent, says},
+    *,
+};
+use crate::asked::OLD_NOTE;
+use pretty_assertions::assert_eq;
+
+fn exam_note() -> String {
+    NOTE.replace("## Question", "## Question 1\n\nState how it moves.")
+        .replace("## Step 1", "### Step 1: Moments")
+}
+
+fn palette(desk: &mut Desk<'_>) {
+    desk.cx
+        .dispatch_action(zed_actions::command_palette::Toggle);
+    desk.draw();
+    assert!(!desk.has_keys() && !desk.is_asking());
+}
+
+fn is_in_exam(desk: &mut Desk<'_>) -> bool {
+    let note = desk.note.clone();
+    note.read_with(desk.cx, |note, _| suzuri_clock::is_under_way(note))
+}
+
+#[gpui::test]
+async fn a_question_under_way_outlasts_an_exam(cx: &mut TestAppContext) {
+    for comes_in_the_exam in [true, false] {
+        let mut desk = Desk::open(cx, &exam_note()).await;
+        let claude = StandIn::new(&mut desk);
+        desk.ask_the_unsaid();
+        let (_, reply) = claude.waiting();
+        let mut reply = Some(reply);
+        // As the student does it, by a line that takes the keys first.
+        palette(&mut desk);
+        desk.cx.dispatch_action(suzuri_clock::AnExam);
+        desk.draw();
+        desk.keys("enter");
+        assert!(is_in_exam(&mut desk));
+        let mut come = |desk: &mut Desk| {
+            let reply = reply.take().expect("one reply");
+            let is_wanted = reply.send(says("swing", "How fast it swings.")).is_ok();
+            assert!(is_wanted, "nobody stopped it");
+            desk.wait(Duration::from_secs(1));
+        };
+        if comes_in_the_exam {
+            come(&mut desk);
+        }
+        desk.wait(Duration::from_secs(1));
+        assert!(!desk.is_asking());
+        assert!(!desk.is_shown("asked-answer") && !desk.is_shown("asked-by-agent"));
+
+        desk.keys("escape");
+        assert!(is_in_exam(&mut desk) && !desk.is_asking());
+        desk.keys("escape");
+        desk.wait(Duration::from_secs(1));
+        assert!(!is_in_exam(&mut desk));
+        if !comes_in_the_exam {
+            assert_eq!(desk.stage(), Some(Stage::Waiting));
+            come(&mut desk);
+        }
+        assert_eq!(desk.stage(), agent("swing", "How fast it swings."));
+        assert!(desk.is_shown("asked-answer") && desk.is_shown("asked-by-agent"));
+        assert_eq!(claude.count(), 1);
+        desk.keys("escape");
+        desk.wait(Duration::from_secs(1));
+        assert!(!desk.is_asking() && desk.has_keys());
+    }
+}
+
+#[gpui::test]
+async fn a_question_under_way_is_there_after_the_palette(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    palette(&mut desk);
+    desk.keys("escape");
+    desk.draw();
+    assert_eq!(desk.stage(), Some(Stage::Waiting));
+
+    // A click beside it gives it up.
+    let at = desk.words("A gate swings").center();
+    desk.click(at);
+    desk.wait(Duration::from_secs(1));
+    assert!(!desk.is_asking() && reply.is_canceled());
+}
+
+#[gpui::test]
+async fn a_question_that_was_put_off_says_that_the_note_has_changed(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    palette(&mut desk);
+    let note = desk.note.clone();
+    note.update(desk.cx, |note, cx| {
+        note.buffer().update(cx, |buffer, cx| {
+            let end = buffer.len(cx);
+            buffer.edit([(end..end, "\nThe gate is heavy.\n")], None, cx);
+        });
+    });
+    desk.draw();
+    assert!(reply.is_canceled());
+    desk.keys("escape");
+    desk.draw();
+    assert_eq!(desk.stage(), Some(Stage::Silent));
+    assert_eq!(OLD_NOTE, "The note has changed. Press ? to ask again.");
+}
+
+#[gpui::test]
+async fn a_question_that_was_put_off_stays_under_the_sheet(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (_, reply) = claude.waiting();
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let start = text.text().find("A gate swings").expect("the words above");
+        let anchor = text.anchor_before(multi_buffer::MultiBufferOffset(start));
+        markdown_live_preview::lay_sheet(note, anchor, window, cx);
+    });
+    palette(&mut desk);
+    desk.keys("escape");
+    reply.send(says("swing", "How fast it swings.")).ok();
+    desk.wait(Duration::from_secs(1));
+    assert!(!desk.is_asking() && !desk.is_shown("asked-answer"));
+}
