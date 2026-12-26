@@ -857,6 +857,52 @@ async fn test_what_is_selected_is_copied_as_markdown(cx: &mut TestAppContext) {
     switch(&mut vault);
 }
 
+/// The marks are not seen on a page, so nobody can begin a selection before them. A copy has both
+/// of a pair or none.
+#[gpui::test]
+async fn test_a_copy_has_no_mark_without_its_other_one(cx: &mut TestAppContext) {
+    let step = "**Step one, cut it.** Then *turn* the ==part== with `care`";
+    let note = format!("{step}\n\n> [!note] Box\n> **Hold *it*** well.\n\nend\n");
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    switch(&mut vault);
+    let left = left(&mut vault);
+    let y = y_of(&mut vault, "**Step one") + 8.;
+    drag(&mut vault, (left + 1., y), (left + 700., y));
+    assert_eq!(copied(&mut vault).as_deref(), Some(step));
+
+    let select = |vault: &mut Vault, words: &str| {
+        let start = note.find(words).expect("in the note");
+        active(vault).update_in(vault.cx, |editor, window, cx| {
+            let effects = editor::SelectionEffects::no_scroll();
+            editor.change_selections(effects, window, cx, |selections| {
+                let range = MultiBufferOffset(start)..MultiBufferOffset(start + words.len());
+                selections.select_ranges([range])
+            });
+        });
+        copied(vault)
+    };
+    for (selected, copy) in [
+        ("cut it.** Then *tu", "**cut it.** Then *tu*"),
+        ("** Then *", " Then "),
+        ("one, cut", "one, cut"),
+        ("the ==part== with", "the ==part== with"),
+        ("part== with `ca", "==part== with `ca`"),
+    ] {
+        assert_eq!(select(&mut vault, selected).as_deref(), Some(copy));
+    }
+
+    // The words of a box are a text of their own.
+    let end = select(&mut vault, "end");
+    assert_eq!(end.as_deref(), Some("end"));
+    let y = y_of(&mut vault, "**Hold") + 8.;
+    let body = editors(&mut vault).remove(0);
+    let body_left = body.read_with(vault.cx, |body, _| {
+        f32::from(body.last_bounds().expect("the callout is drawn").left())
+    });
+    drag(&mut vault, (body_left + 1., y), (left + 700., y));
+    assert_eq!(copied(&mut vault).as_deref(), Some("**Hold *it*** well."));
+}
+
 /// The line ends where the formula begins, which stands for all of its source.
 #[gpui::test]
 async fn test_a_line_above_a_formula_is_copied_without_it(cx: &mut TestAppContext) {

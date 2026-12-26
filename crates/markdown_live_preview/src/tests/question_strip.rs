@@ -227,7 +227,7 @@ fn test_an_exercise_note_shows_what_it_asks() {
         ("second", Some("Find: A2. the same in global axes")),
         ("third", Some("Find: A2. the same in global axes")),
         ("fourth", Some("Find: B. the forces.")),
-        ("fifth", Some(whole)),
+        ("fifth", Some("Find: B. the forces.")),
     ] {
         assert_eq!(question_for(note, &questions, line), text, "{line}");
     }
@@ -273,7 +273,7 @@ fn test_the_number_of_a_section_is_not_that_of_a_part() {
         ("first", "**1.** Find the mean lifetime."),
         ("second", "3(b). Find the chance of ten more days."),
         ("third", "**2.** Give the density of $X$."),
-        ("fourth", whole),
+        ("fourth", "**2.** Give the density of $X$."),
     ] {
         assert_eq!(question_for(note, &questions, line), Some(text), "{line}");
     }
@@ -2034,46 +2034,101 @@ async fn a_heading_just_below_the_tail_of_a_figure_names_the_new_part(cx: &mut T
     let work = "Working steadily.\n".repeat(48);
     let figure = super::writing_pages::drawing(250);
     cx.set_state(&format!("## Problem statement\n\n1. Find the rate.\n2. Find the time.\n\n## 1. Rate\n\n{work}\n{figure}## 2. Time\n\n{work}ˇEnd."));
-    cx.dispatch_action(crate::reading::ToggleReadingMode);
-    for _ in 0..3 {
-        draw_frame(&mut cx);
-    }
-    // The line puts the cursor at the heading and scrolls it to the
-    // place where the reader chose it, near the top of the window.
-    let at = line_height(&mut cx) * 4.6;
-    let heading = cx.update_editor(|editor, window, cx| {
-        let offset = editor.text(cx).find("## 2. Time").expect("heading");
-        let map = editor.display_snapshot(cx);
-        let heading = map
-            .buffer_snapshot()
-            .anchor_after(MultiBufferOffset(offset));
-        editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |all| {
-            all.select_anchor_ranges([heading..heading])
+    // The line puts the cursor at the heading and scrolls it to the place where the reader chose
+    // it, near the top of the window. The wheel leaves the cursor where it is.
+    for (is_read, is_jump, rows) in [
+        (true, true, 4.6),
+        (true, false, 4.6),
+        (true, false, 8.),
+        (false, false, 8.),
+    ] {
+        if cx.editor(|editor, _, _| crate::reading::is_reading(editor)) != is_read {
+            cx.dispatch_action(crate::reading::ToggleReadingMode);
+        }
+        for _ in 0..3 {
+            draw_frame(&mut cx);
+        }
+        let at = line_height(&mut cx) * rows;
+        let heading = cx.update_editor(|editor, window, cx| {
+            let offset = editor.text(cx).find("## 2. Time").expect("heading");
+            let map = editor.display_snapshot(cx);
+            let heading = map
+                .buffer_snapshot()
+                .anchor_after(MultiBufferOffset(offset));
+            let cursor = if is_jump {
+                heading
+            } else {
+                map.buffer_snapshot().anchor_after(MultiBufferOffset(0))
+            };
+            editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |all| {
+                all.select_anchor_ranges([cursor..cursor])
+            });
+            heading
         });
-        editor.scroll_text_to_window_y(heading, at, cx);
-        heading
-    });
-    for _ in 0..8 {
-        cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(heading, at, cx));
-        draw_frame(&mut cx);
+        for _ in 0..8 {
+            cx.update_editor(|editor, _, cx| editor.scroll_text_to_window_y(heading, at, cx));
+            draw_frame(&mut cx);
+        }
+        let (text, drawn_at) = cx.update_editor(|editor, window, cx| {
+            let map = editor.display_snapshot(cx);
+            let position = editor
+                .window_y_of_text(heading, &map, window, cx)
+                .expect("position")
+                .start;
+            let addon = editor.addon::<LivePreviewAddon>().expect("note");
+            (addon.question_strip.drawn.clone(), position)
+        });
+        assert!((drawn_at - at).abs() < gpui::px(2.), "{drawn_at:?} {at:?}");
+        assert!(cx.cx.debug_bounds(STRIP).is_some());
+        assert_eq!(
+            text.as_deref(),
+            Some("2. Find the time."),
+            "{is_read} {is_jump} {rows}"
+        );
     }
-    let (text, drawn_at) = cx.update_editor(|editor, window, cx| {
-        let map = editor.display_snapshot(cx);
-        let position = editor
-            .window_y_of_text(heading, &map, window, cx)
-            .expect("position")
-            .start;
-        (
-            editor
-                .addon::<LivePreviewAddon>()
-                .expect("note")
-                .question_strip
-                .drawn
-                .clone(),
-            position,
-        )
-    });
-    assert!((drawn_at - at).abs() < gpui::px(2.), "{drawn_at:?} {at:?}");
-    assert!(cx.cx.debug_bounds(STRIP).is_some());
-    assert_eq!(text.as_deref(), Some("2. Find the time."));
+}
+
+/// `Solution` with the first part right below it is that part, and a check after the last one is
+/// still the last one: one question at a time, whether the note is read or written.
+#[gpui::test]
+async fn the_strip_holds_one_question(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{frames, line_of, press, read, switch};
+    let work = "Working steadily.\n".repeat(16);
+    let note = format!(
+        "# Kiln\n\n## Problem statement\n\n{}\n1. Find the rate.\n2. Find the time.\n\n\
+         ## Solution\n\n### 1. Rate\n\n{work}\n### 2. Time\n\n{work}\n## Check\n\n{}",
+        "It is fired once.\n".repeat(12),
+        "Another way.\n".repeat(70)
+    );
+    let mut vault = read(cx, &[("Test.md", &note)], "Test.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(630.)));
+    frames(&mut vault);
+    for is_read in [false, true] {
+        if is_read {
+            switch(&mut vault);
+            press(&mut vault, "home");
+        }
+        let mut has_seen_solution = false;
+        for _ in 0..12 {
+            press(&mut vault, "pagedown");
+            let Some(text) = question_on_page(&mut vault) else {
+                continue;
+            };
+            assert_eq!(text.matches("Find").count(), 1, "{is_read}: {text}");
+            let solution = line_of(&mut vault, "## Solution").start;
+            if (0. ..200.).contains(&solution) {
+                has_seen_solution = true;
+                assert_eq!(text, "1. Find the rate.");
+            }
+        }
+        assert!(has_seen_solution || !is_read);
+        assert_eq!(
+            question_on_page(&mut vault).as_deref(),
+            Some("2. Find the time."),
+            "{is_read}: the check goes on with the last part"
+        );
+    }
 }

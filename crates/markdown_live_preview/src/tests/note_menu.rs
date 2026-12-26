@@ -275,6 +275,38 @@ async fn test_the_menu_of_a_figure(cx: &mut TestAppContext) {
     assert_eq!(lines(&mut cx.cx), ["Copy", "Show in Folder"]);
     choose("MENU_ITEM-Copy", &mut cx.cx);
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("![shot](a.png)"));
+
+    // Nobody who only has a mouse is stuck on a page of drawings.
+    right_click_on("MDLP-IMAGE-a.png", &mut cx.cx);
+    assert_eq!(ways_on(&mut cx.cx), ["Undo", "Read"]);
+    choose("MENU_ITEM-Read", &mut cx.cx);
+    let is_read =
+        |cx: &mut EditorTestContext| cx.editor(|editor, _, _| crate::reading::is_reading(editor));
+    assert!(is_read(&mut cx));
+    right_click_on("MDLP-IMAGE-a.png", &mut cx.cx);
+    assert_eq!(ways_on(&mut cx.cx), ["Write"]);
+    choose("MENU_ITEM-Write", &mut cx.cx);
+    assert!(!is_read(&mut cx));
+}
+
+/// One that is moved through with a slider has a menu of its own.
+#[gpui::test]
+async fn test_the_menu_of_a_drawing_with_a_slider(cx: &mut TestAppContext) {
+    let page = super::slider_page::five("a");
+    let note = "Intro\n\n![[x.html]]\n\nEnd\n";
+    let mut vault = super::slider_page::open(cx, note, &[("x.html", &page)]).await;
+    let is_read = |vault: &mut Vault<'_>| {
+        let note = vault.editor.clone();
+        note.read_with(vault.cx, |note, _| crate::reading::is_reading(note))
+    };
+    for (way, is_read_then) in [("MENU_ITEM-Read", true), ("MENU_ITEM-Write", false)] {
+        right_click_on("mdlp-page-x", vault.cx);
+        assert!(vault.cx.debug_bounds("MENU_ITEM-Copy Picture").is_some());
+        assert_eq!(ways_on(vault.cx), [way.trim_start_matches("MENU_ITEM-")]);
+        choose(way, vault.cx);
+        assert_eq!(is_read(&mut vault), is_read_then);
+        draw(vault.cx);
+    }
 }
 
 #[gpui::test]
@@ -931,8 +963,12 @@ async fn test_the_menu_leads_on_from_a_note(cx: &mut TestAppContext) {
     assert_eq!(ways_on(vault.cx), ["Undo", "Read"]);
     choose("MENU_ITEM-Undo", vault.cx);
     assert!(!text(&mut vault).contains("new "));
+    // What is left there does nothing, however often it is clicked.
     right_click("top", &note, &mut vault);
-    assert_eq!(ways_on(vault.cx), ["Redo", "Read"]);
+    assert_eq!(ways_on(vault.cx), ["Undo", "Redo", "Read"]);
+    let undone = text(&mut vault);
+    choose("MENU_ITEM-Undo", vault.cx);
+    assert_eq!(text(&mut vault), undone);
     choose("MENU_ITEM-Redo", vault.cx);
     assert_eq!(text(&mut vault), written);
 }
@@ -945,7 +981,7 @@ async fn test_the_menu_of_a_page_of_a_pdf(cx: &mut TestAppContext) {
     let note = format!("top\n\n{source}\n\nend\n");
     let pdf = super::pdf_page::sheet(&[(300, 100), (300, 100)]);
     let files = [("Note.md", note.as_str()), ("sheet.pdf", &pdf)];
-    let mut vault = Vault::open(cx, &files, "Note.md", "").await;
+    let vault = Vault::open(cx, &files, "Note.md", "").await;
     draw(vault.cx);
     for part in ["mdlp-pdf-page-1", "mdlp-pdf-pages-words"] {
         right_click_on(part, vault.cx);
