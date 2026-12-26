@@ -715,3 +715,64 @@ async fn last_look_quit_during_an_edit_in_another_tab(cx: &mut TestAppContext) {
         "the second note was never offered for saving"
     );
 }
+
+#[gpui::test]
+async fn last_look_a_replaced_draft_is_reported_once(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    wait(SETTLED, &window);
+    workspace
+        .update_in(&mut window, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        })
+        .await;
+    drop(note);
+    let untitled = workspace
+        .update_in(&mut window, |workspace, window, cx| {
+            Editor::new_in_workspace(workspace, window, cx)
+        })
+        .await
+        .unwrap();
+    window.run_until_parked();
+    untitled.update_in(&mut window, |editor, window, cx| {
+        editor.insert(PAGE, window, cx)
+    });
+    assert!(is_on_a_page(MINE, cx) && is_on_a_page(PAGE, cx));
+
+    let save = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.save_active_item(SaveIntent::Save, window, cx)
+    });
+    window.run_until_parked();
+    window.simulate_new_path_selection(|_| Some(PathBuf::from(path!("/notes/note.md"))));
+    save.await.unwrap();
+    wait(SETTLED, &window);
+    assert!(file(&program.fs).await.contains(PAGE));
+    let (store, fs) = cx.update(|cx| KeptVersions::store(cx)).unwrap();
+    let mut reports = 0;
+    for kept in kept_lines(&window) {
+        if fs.load(&kept.path).await.unwrap().contains(MINE) {
+            store.mark_told(fs.as_ref(), &kept).await.unwrap();
+            reports += 1;
+        }
+    }
+    assert_eq!(reports, 1);
+    let saved = quit(&workspace, &mut window).await;
+    drop((workspace, untitled));
+    program.start(Start::Folder, &saved, cx).await;
+    let note = Path::new(path!("/notes/note.md"));
+    let mut copies = 0;
+    for kept in store.versions(fs.as_ref(), note).await.unwrap() {
+        if fs.load(&kept.path).await.unwrap().contains(MINE) {
+            copies += 1;
+        }
+    }
+    assert_eq!(copies, 1);
+    for kept in store.untold(fs.as_ref(), note).await.unwrap() {
+        assert!(
+            !fs.load(&kept.path).await.unwrap().contains(MINE),
+            "{kept:?}"
+        );
+    }
+}

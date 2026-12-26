@@ -2630,6 +2630,9 @@ impl Pane {
                                 tab.read_only_toggle_buffer(cx) == Some(buffer)
                             }))
                     {
+                        // This exact page is now in a kept version. Its old database row
+                        // must not report the same draft again on the next start.
+                        tab.give_up_unsaved(false, cx);
                         pane.remove_item(tab.item_id(), false, false, window, cx);
                     }
                 })?;
