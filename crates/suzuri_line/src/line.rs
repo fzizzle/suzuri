@@ -911,6 +911,10 @@ impl TheLine {
         };
         let y = top + px(row_y) + over_piece;
         let target = row.target.clone();
+        let origin = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace.read(cx).active_item_as::<Editor>(cx));
         let opened = match &target {
             Target::Place { path, .. } | Target::File { path, .. } => {
                 let path = path.to_path_buf();
@@ -958,7 +962,8 @@ impl TheLine {
                     }
                     (Some(text), Target::File { place, .. }) => {
                         if let Some(place) = place {
-                            go_to_line(&text, place, window, cx);
+                            let same_file = origin.as_ref() == Some(&text);
+                            go_to_line(&text, place, same_file, window, cx);
                         }
                     }
                     _ => {}
@@ -997,7 +1002,7 @@ impl TheLine {
                 };
                 cx.update(|window, cx| match target {
                     Target::Place { source, start, .. } => {
-                        let place = go_to(&text, &source, start, window, cx);
+                        let place = go_to(&text, &source, start, false, window, cx);
                         shine(&text, place, &asked, window, cx);
                         text.update(cx, |text, cx| {
                             text.request_autoscroll(Autoscroll::center(), cx)
@@ -1005,7 +1010,7 @@ impl TheLine {
                     }
                     Target::File {
                         place: Some(place), ..
-                    } => go_to_line(&text, place, window, cx),
+                    } => go_to_line(&text, place, false, window, cx),
                     Target::File { place: None, .. } | Target::NewNote(_) | Target::Help(_) => {}
                 })
                 .log_err();
@@ -1078,7 +1083,9 @@ impl TheLine {
                 page.put_back(window, cx);
             }
         }
-        let place = go_to(&note, source, start, window, cx);
+        // Switching notes already put the old note in the history.
+        let same_note = self.page.as_ref().is_some_and(|page| page.note == note);
+        let place = go_to(&note, source, start, same_note, window, cx);
         let focus = note.focus_handle(cx);
         window.focus(&focus, cx);
         shine(&note, place.clone(), &self.asked, window, cx);
@@ -2138,14 +2145,24 @@ impl Render for TheLine {
     }
 }
 
-fn go_to_line(text: &Entity<Editor>, place: TypedPlace, window: &mut Window, cx: &mut App) {
+fn go_to_line(
+    text: &Entity<Editor>,
+    place: TypedPlace,
+    record_history: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     text.update(cx, |text, cx| {
         let Some(buffer) = text.buffer().read(cx).as_singleton() else {
             return;
         };
         let (line, letter) = (place.line.saturating_sub(1), place.letter.saturating_sub(1));
         let place = buffer.read(cx).point_from_external_input(line, letter);
-        text.go_to_singleton_buffer_point(place, window, cx);
+        if record_history {
+            text.go_to_singleton_buffer_point(place, window, cx);
+        } else {
+            text.go_to_singleton_buffer_point_silently(place, window, cx);
+        }
     });
 }
 

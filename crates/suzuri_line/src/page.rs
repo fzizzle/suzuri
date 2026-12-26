@@ -198,6 +198,7 @@ pub fn go_to(
     note: &Entity<Editor>,
     source: &str,
     start: usize,
+    record_history: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Range<Anchor> {
@@ -214,7 +215,7 @@ pub fn go_to(
         let range = snapshot.anchor_after(MultiBufferOffset(start))
             ..snapshot.anchor_before(MultiBufferOffset(end));
         note.change_selections(
-            SelectionEffects::no_scroll().nav_history(true),
+            SelectionEffects::no_scroll().nav_history(record_history),
             window,
             cx,
             |all| all.select_anchor_ranges([range.start..range.start]),

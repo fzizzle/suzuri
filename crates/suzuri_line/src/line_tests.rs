@@ -23,6 +23,8 @@ use crate::{Open, invented::NOTES};
 
 #[path = "alone_tests.rs"]
 mod alone;
+#[path = "student_tests.rs"]
+mod student;
 
 const NOTE: &str = "# Kiln\n\nThe wall of the kiln has two layers.\n\nOne is of brick, and the \
     other one of wool.\n\nThe flux goes through both.\n\nNothing is stored between them.\n\nThe \
