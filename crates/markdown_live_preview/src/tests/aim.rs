@@ -810,3 +810,28 @@ async fn a_property_tick_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
     assert!(note.contains("flag: true"), "{note}");
     assert!(note.contains("Force $F = 6$"), "{note}");
 }
+
+#[gpui::test]
+async fn a_callout_fold_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
+    let mut vault = column::open(
+        cx,
+        "Top\n\nForce $F = 6$ here.\n\n> [!note]+ Example\n> Try this\n\nEnd\n",
+    )
+    .await;
+    open_six(&mut vault);
+    click_control(&mut vault, "mdlp-callout-title-Example");
+    vault.cx.simulate_input("QQ");
+    column::draw(&mut vault);
+    let note = super::beside::finished_note(&mut vault);
+    assert!(note.contains("Force $F = 6$"), "{note}");
+}
+
+#[gpui::test]
+async fn a_diagram_control_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, "Top\n\nForce $F = 6$ here.\n\n![[x.html]]\n\nEnd\n").await;
+    open_six(&mut vault);
+    let track = super::slider_page::track(&mut vault, 0);
+    super::slider_page::click(&mut vault, track.center());
+    vault.cx.simulate_input("QQ");
+    assert!(super::beside::finished_note(&mut vault).contains("Force $F = 6$"));
+}

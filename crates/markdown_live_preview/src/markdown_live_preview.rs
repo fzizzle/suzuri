@@ -16371,6 +16371,9 @@ fn toggle_callout(
     collapsed: bool,
     cx: &mut App,
 ) {
+    note_editor(editor, cx)
+        .update(cx, |editor, cx| leave_formula_cursor(editor, cx))
+        .log_err();
     editor
         .update(cx, |editor, cx| {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
