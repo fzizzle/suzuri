@@ -3968,3 +3968,66 @@ fn test_points_are_not_an_exam() {
         assert!(find(&text).is_empty(), "{title}");
     }
 }
+
+#[gpui::test]
+async fn a_mark_never_opens_an_answer_in_a_new_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    tap("tab", cx);
+    assert!(is_drawn(DIFFERED, cx));
+    tap("down", cx);
+    assert!(!is_drawn(DIFFERED, cx));
+    tap("up", cx);
+    assert!(is_drawn(DIFFERED, cx) && page(&first, cx).contains("namely"));
+    tap("escape", cx);
+    begin(cx);
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let views = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.items_of_type::<Editor>(cx).collect::<Vec<_>>()
+    });
+    assert_eq!(views.len(), 2);
+    activate_column(&desk, &first, cx);
+    for key in ["tab", "down", "up", "tab"] {
+        tap(key, cx);
+        assert!(!is_drawn(DIFFERED, cx));
+        for note in &views {
+            assert!(takes_exam(note, cx) && !page(note, cx).contains("namely"));
+        }
+    }
+    set_clock(90 * MINUTE, cx);
+    wait(Duration::from_secs(30), cx);
+    assert!(is_drawn(LINE, cx));
+    tap("tab", cx);
+    assert!(!is_drawn(DIFFERED, cx));
+    for note in &views {
+        assert!(!page(note, cx).contains("namely"));
+    }
+    tap("space", cx);
+    assert!(page(&first, cx).contains("namely"));
+}
+
+#[test]
+fn the_exam_does_not_show_the_lines_of_a_solution_box() {
+    for answer in [
+        "> [!solution] Work\n> first hint\n> namely 827\n> next line",
+        "> [!answer] Solution\n> first hint  \n> namely $v=827$",
+        "> [!solution] Work\n> > [!example] Inside\n> > first line\n> > namely 827",
+    ] {
+        let note = format!("## Question 1\n\nFind the speed.\n\n{answer}\n");
+        let parts = asked(&note);
+        assert_eq!(parts.len(), 1, "{note}");
+        assert!(
+            !parts[0].shown.contains("827") && parts[0].answer.contains("827"),
+            "{} / {}",
+            parts[0].shown,
+            parts[0].answer
+        );
+    }
+}
