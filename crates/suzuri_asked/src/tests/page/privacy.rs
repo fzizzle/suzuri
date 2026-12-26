@@ -177,3 +177,24 @@ async fn shared_cover_in_a_second_column(cx: &mut TestAppContext) {
     assert_eq!(claude.count(), 0);
     assert!(chats.take().is_empty());
 }
+
+#[gpui::test]
+async fn a_sheet_keeps_a_chat_from_the_project(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let chats = Chats::new(&mut desk);
+    let at = desk.formula().center();
+    desk.point_at(at);
+    desk.keys("? enter");
+    desk.write("a");
+    assert!(matches!(desk.stage(), Some(Stage::Chat(_))));
+    desk.wait(BEFORE_YES);
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let start = text.text().find("J \\").expect("the formula");
+        let anchor = text.anchor_before(multi_buffer::MultiBufferOffset(start));
+        markdown_live_preview::lay_sheet(note, anchor, window, cx);
+        assert!(covered_from(note, cx).is_some());
+    });
+    pending_enter(&mut desk);
+    assert!(chats.take().is_empty());
+}

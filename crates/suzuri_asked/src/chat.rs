@@ -65,6 +65,20 @@ fn opens_chat(note: &Editor, cx: &App) -> Option<OpenChat> {
     (!is_off).then_some(open)
 }
 
+// A project chat can read other notes in the folder, including those
+// whose text did not appear in the question.
+fn project_is_covered(editor: &Editor, cx: &App) -> bool {
+    markdown_live_preview::note_editors(cx)
+        .into_iter()
+        .any(|other| {
+            let other = other.read(cx);
+            other.project() == editor.project()
+                && (markdown_live_preview::sheet_is_laid(other)
+                    || markdown_live_preview::is_partly_off_page(other)
+                    || markdown_live_preview::note_is_covered(other, cx))
+        })
+}
+
 impl NoteAsked {
     /// Whether a chat about this note can be opened at all.
     pub(crate) fn has_chat(&self, cx: &App) -> bool {
@@ -101,7 +115,11 @@ impl NoteAsked {
         let (Some(editor), Some(question)) = (self.editor.upgrade(), &self.question) else {
             return;
         };
+        let note = editor.downgrade();
         let editor = editor.read(cx);
+        if project_is_covered(editor, cx) {
+            return self.go_home(window, cx);
+        }
         let Some(open) = opens_chat(editor, cx) else {
             return;
         };
@@ -145,6 +163,13 @@ impl NoteAsked {
             answer: answer.clone(),
         };
         self.go_home(window, cx);
-        window.defer(cx, move |window, cx| open(about, window, cx));
+        window.defer(cx, move |window, cx| {
+            if let Some(editor) = note.upgrade()
+                && !suzuri_study::exam_in_progress(cx)
+                && !project_is_covered(editor.read(cx), cx)
+            {
+                open(about, window, cx);
+            }
+        });
     }
 }
