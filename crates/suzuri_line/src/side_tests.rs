@@ -197,3 +197,26 @@ async fn test_the_other_side_and_one_column(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("the-active-column").is_none());
     assert!(cx.debug_bounds("the-other-column").is_none());
 }
+
+#[gpui::test]
+async fn test_keys_shows_help_and_all_keys_opens_the_table(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    let opened = std::rc::Rc::new(std::cell::Cell::new(0));
+    desk.workspace.update(cx, |workspace, _| {
+        let count = opened.clone();
+        workspace.register_action(move |_, _: &zed_actions::OpenKeymap, _, _| {
+            count.set(count.get() + 1)
+        });
+    });
+    let help = ask(&desk, "?", cx);
+    close(cx);
+    assert_eq!(ask(&desk, "Keys", cx), help);
+    assert_eq!(opened.get(), 0);
+    close(cx);
+    ask(&desk, "all keys", cx);
+    press("enter", cx);
+    wait(500, cx);
+    assert_eq!(opened.get(), 1);
+    assert!(desk.line(cx).is_none());
+}

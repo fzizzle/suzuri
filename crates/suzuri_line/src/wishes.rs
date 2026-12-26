@@ -418,8 +418,8 @@ pub static WISHES: &[Wish] = &[
     ),
     wish(
         Deed::Command("zed::OpenKeymap"),
-        "shows the keys",
-        &["keys", "shortcuts", "keyboard shortcuts"],
+        "opens the table of all keys",
+        &["all keys", "shortcuts", "keyboard shortcuts"],
         &["raccourcis", "touches"],
     ),
     wish(
