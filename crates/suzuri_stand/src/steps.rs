@@ -24,6 +24,8 @@ pub struct Exercise {
 pub struct Step {
     /// "Step 3" or "3.", as the note has it. Empty for a part of an exercise.
     pub label: String,
+    /// It is a further task of the step before it in the list, with the same label and title.
+    pub goes_on: bool,
     /// Without the label. Markdown.
     pub title: String,
     /// What is asked at this place of the note. Markdown.
@@ -406,7 +408,7 @@ fn read_exercise(
 
     let steps: Vec<Step> = group
         .iter()
-        .map(|opening| {
+        .flat_map(|opening| {
             let first = &blocks[opening.block];
             let after = opening.block + 1;
             let length = blocks[after..]
@@ -424,7 +426,7 @@ fn read_exercise(
                     is_next || is_above || is_question || block.quotes.len() < first.quotes.len()
                 })
                 .unwrap_or(blocks.len() - after);
-            read_step(
+            read_steps(
                 opening,
                 first,
                 &blocks[after..after + length],
@@ -449,7 +451,16 @@ fn read_exercise(
     }
 }
 
-fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) -> Step {
+/// A box in a step, with its kind and where it begins.
+struct Aside {
+    starts: usize,
+    kind: String,
+    clue: Clue,
+}
+
+/// The step at `opening`, and after it what the note asks for further on in it: words that lead
+/// to another result are a task of their own, or one key would bring both results.
+fn read_steps(opening: &Opening, first: &Block, blocks: &[Block], ask: String) -> Vec<Step> {
     let depth = first.quotes.len();
     let mut main = Vec::new();
     if !opening.rest.is_empty() {
@@ -458,17 +469,18 @@ fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) ->
             kind: PieceKind::Text(opening.rest.clone()),
         });
     }
-    // The callouts in the step, each with its kind.
-    let mut asides: Vec<(usize, String, Clue)> = Vec::new();
+    let mut asides: Vec<Aside> = Vec::new();
     for block in blocks {
         let quote = block.quotes.get(depth).copied();
-        let same = asides.last_mut().filter(|aside| Some(aside.0) == quote);
-        if let Some((_, _, aside)) = same {
-            aside.body.push(without_callout_mark(block));
+        let same = asides
+            .last_mut()
+            .filter(|aside| Some(aside.starts) == quote);
+        if let Some(aside) = same {
+            aside.clue.body.push(without_callout_mark(block));
             continue;
         }
         let callout = block.text().and_then(callout).zip(quote);
-        let Some(((kind, title, body), quote)) = callout else {
+        let Some(((kind, title, body), starts)) = callout else {
             main.push(shown_piece(block));
             continue;
         };
@@ -480,17 +492,92 @@ fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) ->
             title: title.to_string(),
             body: body.into_iter().collect(),
         };
-        asides.push((quote, kind, clue));
+        asides.push(Aside { starts, kind, clue });
     }
+    let end = blocks
+        .last()
+        .map_or(first.piece.range.end, |block| block.piece.range.end);
+
+    let mut tasks = Vec::new();
+    for task in tasks_begin(&main).into_iter().rev() {
+        tasks.push(main.split_off(task));
+    }
+    tasks.push(main);
+    tasks.reverse();
+    // An empty step has a place too.
+    let starts = tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| match task.first() {
+            Some(piece) if index > 0 => piece.range.start,
+            _ => first.start(),
+        })
+        .collect::<Vec<_>>();
+    let mut steps = Vec::new();
+    for (index, task) in tasks.into_iter().enumerate() {
+        let next = starts.get(index + 1).copied();
+        let after = asides
+            .iter()
+            .position(|aside| next.is_some_and(|next| aside.starts >= next));
+        let rest = asides.split_off(after.unwrap_or(asides.len()));
+        let own = std::mem::replace(&mut asides, rest);
+        let mut step = read_task(task, own, &opening.title, starts[index]);
+        step.label = opening.label.clone();
+        step.goes_on = index > 0;
+        step.ask = ask.clone();
+        step.range.end = next.unwrap_or(end);
+        // The drawing of a step is there for all of its tasks.
+        if step.figure.is_none() {
+            step.figure = steps.last().and_then(|before: &Step| before.figure.clone());
+        }
+        steps.push(step);
+    }
+    steps
+}
+
+/// Where the tasks of a step after its first begin: at the words right before a result that has
+/// another one above it.
+fn tasks_begin(main: &[Piece]) -> Vec<usize> {
+    let mut begins = Vec::new();
+    let mut last_result: Option<usize> = None;
+    for (index, piece) in main.iter().enumerate() {
+        if !is_result(piece) {
+            continue;
+        }
+        if let Some(before) = last_result.filter(|before| before + 1 < index)
+            && is_text(&main[index - 1])
+        {
+            // Words further up can say the result already.
+            let found = results(std::slice::from_ref(piece));
+            let tells_it = |piece: &Piece| match &piece.kind {
+                PieceKind::Text(text) => tells(text, &found),
+                _ => false,
+            };
+            let between = &main[before + 1..index];
+            let told = between.iter().position(tells_it);
+            begins.push(told.map_or(index - 1, |told| before + 1 + told));
+        }
+        last_result = Some(index);
+    }
+    begins
+}
+
+fn is_result(piece: &Piece) -> bool {
+    !matches!(piece.kind, PieceKind::Text(_) | PieceKind::Figure(_))
+}
+
+fn is_text(piece: &Piece) -> bool {
+    matches!(piece.kind, PieceKind::Text(_))
+}
+
+/// One task of a step: what it says, and what it finds.
+fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: usize) -> Step {
     let clue_end = |clue: &Clue| clue.body.last().map_or(0, last_place);
     let mut clue = asides
         .iter()
-        .position(|(_, kind, _)| is_clue(kind))
-        .map(|index| asides.remove(index).2);
+        .position(|aside| is_clue(&aside.kind))
+        .map(|index| asides.remove(index).clue);
 
-    let is_result =
-        |piece: &Piece| !matches!(piece.kind, PieceKind::Text(_) | PieceKind::Figure(_));
-    let is_text = |piece: &Piece| matches!(piece.kind, PieceKind::Text(_));
     let result = main
         .iter()
         .position(is_result)
@@ -503,8 +590,8 @@ fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) ->
     if worked.is_empty() {
         worked = asides
             .into_iter()
-            .filter(|(_, kind, _)| !is_clue(kind))
-            .flat_map(|(_, _, aside)| aside.body)
+            .filter(|aside| !is_clue(&aside.kind))
+            .flat_map(|aside| aside.clue.body)
             .collect();
     }
     // Words before the result, or a clue, that say it wait for it as well.
@@ -525,18 +612,16 @@ fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) ->
     let figure = say.iter().find_map(figure);
     say.retain(is_text);
 
-    let end = blocks
-        .last()
-        .map_or(first.piece.range.end, |block| block.piece.range.end);
     let worked_at = worked
         .last()
-        .map_or(first.start(), last_place)
+        .map_or(start, last_place)
         .max(clue.as_ref().map_or(0, clue_end));
     Step {
-        label: opening.label.clone(),
-        title: without_results(&opening.title, &found),
-        ask,
-        range: first.start()..end,
+        label: String::new(),
+        goes_on: false,
+        title: without_results(title, &found),
+        ask: String::new(),
+        range: start..start,
         say,
         figure,
         clue,
