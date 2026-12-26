@@ -1597,11 +1597,10 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     tap("escape", cx);
     wait(Duration::from_secs(1), cx);
     assert!(cx.debug_bounds("exam-begin").is_none());
-    let has_keys = cx.update(|window, cx| {
-        use gpui::Focusable as _;
-        note.focus_handle(cx).is_focused(window)
-    });
-    assert!(has_keys, "the page has the keys");
+    assert!(cx.debug_bounds("stand").is_some(), "it comes back");
+    tap("escape", cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(cx.debug_bounds("stand").is_none(), "the stand had the keys");
 
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_some());
