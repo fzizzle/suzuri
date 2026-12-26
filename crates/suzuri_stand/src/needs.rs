@@ -10,13 +10,18 @@ use std::{
     path::PathBuf,
 };
 
+use markdown_live_preview::question_text::asks;
 use serde::Deserialize;
 use suzuri_study::{Place, Row, Shown, Study, entries_of, read};
 
 use crate::{
-    before::{GREEK, goes_on_from},
-    results::{Found, results, tells},
-    steps::{Block, Exercise, PieceKind, Step, blocks, exercises},
+    before::goes_on_from,
+    results::{
+        Found, finds, formula_tells, inline_formulas, passes, results, says, sentence_at,
+        table_results, tells,
+    },
+    statements::{Left, is_same_value, signs, starts_with_a_sign},
+    steps::{Block, Exercise, Piece, PieceKind, Step, blocks, exercises},
 };
 
 /// More than this is another page to read.
@@ -120,6 +125,7 @@ pub fn needs(
         .iter()
         .map(|step| Signs::of(step, &out_of_boxes))
         .collect::<Vec<_>>();
+    let answers = Answers::new(&all_steps, exercise);
     (0..exercise.steps.len())
         .map(|step| {
             let mut taken = taken(exercise, step, &all_steps, &study);
@@ -150,15 +156,14 @@ pub fn needs(
             let mut others = rows_before(exercise, step, &study);
             others.extend(from_book(&exercise.steps[step], &beside, &blocks, pictures));
             others.extend(signs_before(exercise, step, &signs));
-            others.extend(given(
-                step,
-                &signs,
-                &study,
-                &results(&exercise.steps[step].worked),
-            ));
+            others.extend(given(step, &signs, &study, &answers));
             others.retain(|need| !has_part(need));
             let mut found = taken.into_iter().map(|(need, _)| need).collect::<Vec<_>>();
             found.extend(others);
+            let mut found = found
+                .into_iter()
+                .filter_map(|need| answers.keep_back(need, step))
+                .collect::<Vec<_>>();
             let mut seen = HashSet::new();
             found.retain(|need| seen.insert(need.key.clone()));
             found.truncate(MOST);
@@ -166,6 +171,147 @@ pub fn needs(
             found
         })
         .collect()
+}
+
+/// What all steps of the note find, so that nothing says it before.
+struct Answers<'a> {
+    steps: &'a [Step],
+    /// Where the steps of the exercise begin in `steps`.
+    first: usize,
+    question: &'a [Piece],
+    results: Vec<Vec<Found>>,
+    /// Every sign that a step says the value of, in its result or on the way to it.
+    finds: Vec<Vec<Left>>,
+    passes: Vec<Vec<String>>,
+}
+
+impl<'a> Answers<'a> {
+    fn new(steps: &'a [Step], exercise: &'a Exercise) -> Self {
+        let first = exercise.steps.first().map(|step| step.range.start);
+        let first = steps
+            .iter()
+            .position(|step| Some(step.range.start) == first);
+        Self {
+            steps,
+            first: first.unwrap_or_default(),
+            question: &exercise.question,
+            results: steps.iter().map(|step| results(&step.worked)).collect(),
+            finds: steps.iter().map(|step| finds(&step.worked)).collect(),
+            passes: steps.iter().map(|step| passes(&step.worked)).collect(),
+        }
+    }
+
+    /// The need as the step may show it: with its result if it says that, and not at all if it
+    /// says what is found only later.
+    fn keep_back(&self, mut need: Need, step: usize) -> Option<Need> {
+        let step = self.first + step;
+        need.with_result |= self.results.get(step).is_some_and(|found| need.says(found));
+        let later = self.later(step);
+        if tells(&need.caption, &later) {
+            return None;
+        }
+        if let NeedContent::Lines(lines) = &mut need.content {
+            lines.retain(|line| !tells(line, &later));
+            return (!lines.is_empty()).then_some(need);
+        }
+        (!need.says(&later)).then_some(need)
+    }
+
+    /// What the steps after this one find, and nobody has said before it.
+    fn later(&self, step: usize) -> Vec<Found> {
+        let later = self.results.iter().skip(step + 1).flatten();
+        later
+            .filter(|found| !self.is_known(found, step))
+            .cloned()
+            .collect()
+    }
+
+    fn is_known(&self, found: &Found, step: usize) -> bool {
+        let steps = self.steps.iter().take(step);
+        let mut before = steps
+            .flat_map(|step| step.say.iter().chain(&step.worked))
+            .chain(self.question);
+        before.any(|piece| match &piece.kind {
+            PieceKind::Text(text) => {
+                let mut formulas = inline_formulas(text).into_iter();
+                formulas.any(|(_, latex)| says(&latex, found))
+            }
+            PieceKind::Formula(latex) => says(latex, found),
+            _ => false,
+        })
+    }
+
+    /// A sign used elsewhere as an unknown can have a value here. Check the
+    /// value and its unit in this question before trusting the second file.
+    fn is_given(&self, sign: &str, value: &str) -> bool {
+        let written = without_spaces(&format!("{sign}={}", value.replace('$', "")));
+        self.question.iter().any(|piece| match &piece.kind {
+            PieceKind::Text(text) => inline_formulas(text).iter().any(|(range, latex)| {
+                let formula = without_spaces(latex);
+                if formula == written {
+                    return true;
+                }
+                let unit = text[range.end..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default();
+                let unit = unit.trim_end_matches([',', '.', ';', ':']);
+                written
+                    .strip_prefix(&formula)
+                    .is_some_and(|rest| !rest.is_empty() && rest == unit)
+            }),
+            PieceKind::Formula(latex) => without_spaces(latex) == written,
+            _ => false,
+        })
+    }
+
+    /// Whether a step of the note finds what this sign is. The file can have its value too, and
+    /// then that is no given one.
+    fn is_found(&self, sign: &str) -> bool {
+        let Left { signs, .. } = Left::new(sign);
+        let [sign] = signs.as_slice() else {
+            return false;
+        };
+        self.finds.iter().flatten().any(|left| left.signs == signs)
+            || self.passes.iter().flatten().any(|passed| passed == sign)
+                && !self.is_introduced(sign)
+    }
+
+    /// Whether the question speaks of the sign, and not only to ask for it.
+    fn is_introduced(&self, sign: &str) -> bool {
+        let mut texts = self.question.iter().filter_map(|piece| match &piece.kind {
+            PieceKind::Text(text) => Some(text),
+            _ => None,
+        });
+        texts.any(|text| {
+            let mut formulas = inline_formulas(text).into_iter();
+            formulas.any(|(range, latex)| {
+                signs(&latex).iter().any(|other| other == sign) && !asks(sentence_at(text, &range))
+            })
+        })
+    }
+}
+
+impl Need {
+    fn says(&self, results: &[Found]) -> bool {
+        tells(&self.caption, results)
+            || match &self.content {
+                NeedContent::Formula(latex) => formula_tells(latex, results),
+                NeedContent::Lines(lines) => lines.iter().any(|line| tells(line, results)),
+                NeedContent::Table(rows) => {
+                    table_results(rows).iter().any(|cell| {
+                        results.iter().any(|result| {
+                            cell.left.is(&result.left) && is_same_value(&cell.value, &result.value)
+                        })
+                    }) || rows.iter().flatten().any(|cell| tells(cell, results))
+                }
+                // The file can say which formula the picture shows.
+                NeedContent::Picture(_) => match &self.key {
+                    NeedKey::Formula(latex) => formula_tells(latex, results),
+                    _ => false,
+                },
+            }
+    }
 }
 
 /// The signs of the list that a step has, by their places in it.
@@ -271,12 +417,6 @@ fn has_a_number(latex: &str) -> bool {
         }
     }
     false
-}
-
-/// Whether this is the name of a letter, without its `\\`.
-fn starts_with_a_sign(command: &str) -> bool {
-    let end = command.find(|next: char| !next.is_ascii_alphabetic());
-    GREEK.contains(&&command[..end.unwrap_or(command.len())])
 }
 
 /// What follows the one thing that a `^` or a `_` is for.
@@ -394,7 +534,7 @@ pub(crate) fn unboxed(latex: &str) -> String {
 }
 
 /// Where the `{…}` stands that comes next after `at`, with its braces.
-fn group(latex: &str, at: usize) -> Option<Range<usize>> {
+pub(crate) fn group(latex: &str, at: usize) -> Option<Range<usize>> {
     let rest = latex.get(at..)?.trim_start();
     let start = latex.len() - rest.len();
     if !rest.starts_with('{') {
@@ -690,7 +830,7 @@ fn signs_before(exercise: &Exercise, step: usize, signs: &[Signs]) -> Vec<Need> 
 
 /// The signs with a value that no step has to find, where the step puts numbers in. A step
 /// that works in letters has no use for them.
-fn given(step: usize, signs: &[Signs], study: &Study, results: &[Found]) -> Option<Need> {
+fn given(step: usize, signs: &[Signs], study: &Study, answers: &Answers) -> Option<Need> {
     if !signs[step].puts_numbers {
         return None;
     }
@@ -698,11 +838,14 @@ fn given(step: usize, signs: &[Signs], study: &Study, results: &[Found]) -> Opti
     entries.sort_unstable();
     entries.dedup();
     entries.retain(|entry| {
-        let is_sign = study
-            .names
-            .get(*entry)
-            .is_some_and(|name| name.value.is_some() && !name.written.starts_with('@'));
-        is_sign && !signs.iter().any(|signs| signs.finds(*entry))
+        study.names.get(*entry).is_some_and(|name| {
+            !name.written.starts_with('@')
+                && name.value.as_ref().is_some_and(|value| {
+                    (!answers.is_found(&name.written)
+                        && !signs.iter().any(|signs| signs.finds(*entry)))
+                        || answers.is_given(&name.written, value)
+                })
+        })
     });
     let lines = entries
         .iter()
@@ -719,7 +862,6 @@ fn given(step: usize, signs: &[Signs], study: &Study, results: &[Found]) -> Opti
             })
         })
         .collect::<Vec<_>>();
-    let with_result = lines.iter().any(|line| tells(line, results));
     let caption = match entries.as_slice() {
         [] => return None,
         [only] => study.names.get(*only)?.means.clone(),
@@ -729,7 +871,7 @@ fn given(step: usize, signs: &[Signs], study: &Study, results: &[Found]) -> Opti
         key: NeedKey::Given(entries),
         content: NeedContent::Lines(lines),
         caption,
-        with_result,
+        with_result: false,
     })
 }
 

@@ -2,77 +2,11 @@
 //! signs that it puts in. For this no second file is needed.
 
 use crate::{
-    needs::{Need, NeedContent, NeedKey, caption_of, unboxed},
-    results::{APART, Found, formula_tells, inline_formulas, results, tells},
+    needs::{Need, NeedContent, NeedKey, caption_of},
+    results::{Found, formula_tells, inline_formulas, results, tells},
+    statements::{self, is_a_place, signs},
     steps::{Exercise, Piece, PieceKind, Step},
 };
-
-/// Blocks of rows. In any other, a new line belongs to a matrix or a case.
-const ROWS: [&str; 5] = ["aligned", "align*", "align", "gathered", "split"];
-pub(crate) const GREEK: [&str; 40] = [
-    "alpha",
-    "beta",
-    "gamma",
-    "delta",
-    "epsilon",
-    "varepsilon",
-    "zeta",
-    "eta",
-    "theta",
-    "vartheta",
-    "iota",
-    "kappa",
-    "lambda",
-    "mu",
-    "nu",
-    "xi",
-    "pi",
-    "rho",
-    "varrho",
-    "sigma",
-    "tau",
-    "upsilon",
-    "phi",
-    "varphi",
-    "chi",
-    "psi",
-    "omega",
-    "Gamma",
-    "Delta",
-    "Theta",
-    "Lambda",
-    "Xi",
-    "Pi",
-    "Sigma",
-    "Upsilon",
-    "Phi",
-    "Psi",
-    "Omega",
-    "ell",
-    "hbar",
-];
-/// Marks on a sign that make it another one.
-const MARKS: [&str; 14] = [
-    "bar",
-    "hat",
-    "tilde",
-    "dot",
-    "ddot",
-    "vec",
-    "overline",
-    "underline",
-    "widehat",
-    "widetilde",
-    "mathbf",
-    "boldsymbol",
-    "bm",
-    "mathcal",
-];
-/// Before a formula, these say where something holds and not what a sign is.
-const PLACES: [&str; 14] = [
-    "at", "for", "when", "if", "where", "until", "from", "to", "en", "à", "pour", "si", "quand",
-    "lorsque",
-];
 
 /// `EI w` and `q x / 24`, as they are written, of one row.
 #[derive(Clone, Debug, PartialEq)]
@@ -316,11 +250,6 @@ fn formula(piece: &Piece) -> Option<&str> {
     }
 }
 
-fn is_a_place(before: &str) -> bool {
-    let word = before.split_whitespace().next_back().unwrap_or_default();
-    PLACES.contains(&word.to_lowercase().as_str())
-}
-
 /// Whether this is the sign alone, or as a function of something.
 fn is_only(left: &str, sign: &str) -> bool {
     signs(without_arguments(left)) == [sign]
@@ -336,146 +265,13 @@ fn without_arguments(left: &str) -> &str {
 }
 
 fn statements(latex: &str) -> Vec<Statement> {
-    let mut plain = unboxed(latex);
-    for name in ROWS {
-        for command in ["begin", "end"] {
-            plain = plain.replace(&format!("\\{command}{{{name}}}"), "");
-        }
-    }
-    let rows = if plain.contains(r"\begin{") {
-        vec![plain.as_str()]
-    } else {
-        for mark in APART {
-            plain = plain.replace(mark, r"\\");
-        }
-        plain.split(r"\\").collect()
-    };
-    let mut about = String::new();
-    rows.into_iter()
-        .filter_map(|row| {
-            let mut row = row.trim();
-            // The space after a row.
-            if let Some((_, after)) = row.strip_prefix('[').and_then(|row| row.split_once(']')) {
-                row = after;
-            }
-            let row = row.replace('&', "");
-            let row = row.split(r"\tag").next().unwrap_or_default();
-            let (left, value) = row.split_once('=')?;
-            if !left.trim().is_empty() {
-                about = left.trim().to_string();
-            }
-            let value = value.rsplit('=').next().unwrap_or(value);
-            let value = value.trim().trim_end_matches(['.', ',', ';']).trim();
-            (!value.is_empty() && !about.is_empty()).then(|| Statement {
-                left: about.clone(),
-                value: value.to_string(),
-            })
+    let statements = statements::statements(latex);
+    let said = statements.iter().filter_map(|statement| {
+        let (left, value) = statement.result()?;
+        Some(Statement {
+            left: left.to_string(),
+            value: value.to_string(),
         })
-        .collect()
-}
-
-/// The signs of a formula in their order, each with what stands below it and with its marks.
-fn signs(latex: &str) -> Vec<String> {
-    let mut signs = Vec::new();
-    let mut rest = latex;
-    while let Some(first) = rest.chars().next() {
-        let mut sign = None;
-        if let Some(after) = rest.strip_prefix('\\') {
-            let length = after
-                .find(|character: char| !character.is_ascii_alphabetic())
-                .unwrap_or(after.len());
-            if length == 0 {
-                rest = after
-                    .get(after.chars().next().map_or(0, char::len_utf8)..)
-                    .unwrap_or("");
-                continue;
-            }
-            let name = &after[..length];
-            rest = after[length..].trim_start();
-            if GREEK.contains(&name) {
-                sign = Some(name.to_string());
-            } else if MARKS.contains(&name) {
-                let (inside, after) = next_thing(rest);
-                sign = Some(format!("{name} {}", signs_joined(inside)));
-                rest = after;
-            } else if name.starts_with("text") || matches!(name, "mathrm" | "operatorname") {
-                rest = next_thing(rest).1;
-            }
-        } else {
-            rest = &rest[first.len_utf8()..];
-            if first.is_alphabetic() {
-                sign = Some(first.to_string());
-            }
-        }
-        let Some(mut sign) = sign else { continue };
-        loop {
-            let after = rest.trim_start();
-            if let Some(after) = after.strip_prefix('\'') {
-                sign.push('\'');
-                rest = after;
-            } else if let Some(after) = after.strip_prefix('_') {
-                let (below, after) = next_thing(after);
-                sign.push('_');
-                sign.extend(below.chars().filter(|character| !character.is_whitespace()));
-                rest = after;
-            } else {
-                break;
-            }
-        }
-        signs.push(sign);
-    }
-    signs
-}
-
-fn signs_joined(latex: &str) -> String {
-    latex.split_whitespace().collect()
-}
-
-/// What is inside the braces that come next, or the one sign there, and what follows it.
-fn next_thing(latex: &str) -> (&str, &str) {
-    let latex = latex.trim_start();
-    if let Some(inside) = latex.strip_prefix('{') {
-        let mut open = 0;
-        for (at, character) in latex.char_indices() {
-            match character {
-                '{' => open += 1,
-                '}' => open -= 1,
-                _ => {}
-            }
-            if open == 0 {
-                return (&latex[1..at], &latex[at + 1..]);
-            }
-        }
-        return (inside, "");
-    }
-    let end = match latex.strip_prefix('\\') {
-        Some(name) => {
-            1 + name
-                .find(|character: char| !character.is_ascii_alphabetic())
-                .unwrap_or(name.len())
-        }
-        None => latex.chars().next().map_or(0, char::len_utf8),
-    };
-    latex.split_at(end.min(latex.len()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pretty_assertions::assert_eq;
-
-    #[test]
-    fn test_signs_with_what_belongs_to_them() {
-        for (latex, expected) in [
-            (r"E I\,w(x)", vec!["E", "I", "w", "x"]),
-            (r"\frac{q_0 L^{2}}{24 C_{1}}", vec!["q_0", "L", "C_1"]),
-            (
-                r"\bar{u}_{r} + \sigma' \mathrm{d}t",
-                vec!["bar u_r", "sigma'", "t"],
-            ),
-            (r"3\,\text{kN} \cdot \sin\varphi", vec!["varphi"]),
-        ] {
-            assert_eq!(signs(latex), expected, "{latex}");
-        }
-    }
+    });
+    said.collect()
 }

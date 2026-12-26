@@ -15,6 +15,7 @@ mod motion;
 mod needs;
 mod results;
 mod stand;
+mod statements;
 mod steps;
 #[cfg(test)]
 mod tests;
