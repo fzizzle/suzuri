@@ -3391,3 +3391,32 @@ async fn escape_works_in_a_view_opened_through_a_link(cx: &mut TestAppContext) {
     assert!(!takes_exam(&note, cx));
     assert!(page(&link, cx).contains("namely") && page(&note, cx).contains("namely"));
 }
+
+fn click_words(name: &'static str, cx: &mut VisualTestContext) {
+    let at = cx
+        .debug_bounds(name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    draw(cx);
+}
+
+#[gpui::test]
+async fn the_mouse_can_begin_an_exam_or_give_the_page_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    let before = view(&note, cx);
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    click_words("exam-cancel", cx);
+    assert!(!is_drawn(PROMPT, cx));
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(view(&note, cx), before);
+    cx.dispatch_action(AnExam);
+    draw(cx);
+    click_words("exam-begin", cx);
+    assert!(!is_drawn(PROMPT, cx));
+    assert!(takes_exam(&note, cx));
+    assert!(page(&note, cx).contains("flies"));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+}
