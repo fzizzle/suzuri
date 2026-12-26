@@ -1317,6 +1317,34 @@ async fn what_is_typed_under_a_table_is_no_row_of_it(cx: &mut TestAppContext) {
     assert_eq!(text(&mut vault), format!("{last}| 5 | 6 |"));
 }
 
+/// The mark was on the row that was moved, and undo puts that row back somewhere else.
+#[gpui::test]
+async fn undo_leaves_no_mark_on_another_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    let from = bounds(&mut vault, "mdlp-row-handle-0").center();
+    let to = bounds(&mut vault, "mdlp-cell-1-0");
+    let to = to.center() + point(px(0.), to.size.height * 0.3);
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    vault.cx.simulate_mouse_down(from, left, none);
+    vault
+        .cx
+        .simulate_mouse_move(from + point(px(0.), px(6.)), left, none);
+    vault.cx.simulate_mouse_move(to, left, none);
+    vault.cx.simulate_mouse_up(to, left, none);
+    draw(&mut vault);
+    let moved = text(&mut vault);
+    assert!(moved.find("| 3") < moved.find("| 1"), "{moved}");
+    assert_eq!(selected_unit(&mut vault), Some(TableUnit::Row(1)));
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(selected_unit(&mut vault), None);
+    click(&mut vault, "mdlp-row-handle-1");
+    act(&mut vault, editor::actions::Redo);
+    assert_eq!(text(&mut vault), moved);
+    assert_eq!(selected_unit(&mut vault), None);
+}
+
 /// The grammar gives up at a row without a word, but the page below is no part of that row.
 #[gpui::test]
 async fn an_empty_row_leaves_the_page_below_drawn(cx: &mut TestAppContext) {

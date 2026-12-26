@@ -437,6 +437,15 @@ fn attach_live_preview(
                 }
             }
             EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
+            // A step back or on can put another row where the selected one was.
+            EditorEvent::Edited { .. } => {
+                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+                    && (addon.selected_cells.take().is_some()
+                        | addon.selected_table_unit.take().is_some())
+                {
+                    cx.notify();
+                }
+            }
             EditorEvent::SelectionsChanged { .. } => {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                     let resizing = addon
