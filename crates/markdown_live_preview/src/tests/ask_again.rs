@@ -660,7 +660,7 @@ async fn test_a_property_cannot_be_asked_about(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn test_the_box_leaves_the_line_in_view(cx: &mut TestAppContext) {
     let mut vault = open(NOTE, "", cx).await;
-    for (row, is_above) in [(0, false), (FLUX_ROW, true)] {
+    for row in [0, FLUX_ROW] {
         open_box(row, &mut vault);
         let cursor = vault
             .editor
@@ -675,11 +675,7 @@ async fn test_the_box_leaves_the_line_in_view(cx: &mut TestAppContext) {
                 .text
                 .line_height_in_pixels(window.rem_size())
         });
-        let gap = if is_above {
-            cursor.y - bounds.bottom()
-        } else {
-            bounds.top() - cursor.y
-        };
+        let gap = bounds.top() - cursor.y;
         assert!(
             gap > gpui::px(0.) && gap < line_height,
             "row {row}: the box is at {bounds:?}, the cursor at {cursor:?}"
@@ -899,4 +895,195 @@ async fn test_the_menu_covers_below_the_line_that_was_clicked(cx: &mut TestAppCo
     assert!(has_sheet(&vault));
     assert!(!display_text(&mut vault).contains("So the flux goes to 0."));
     assert_eq!(position(&mut vault).0.row, 0);
+}
+
+#[gpui::test]
+async fn ask_me_later_stays_with_the_chosen_row(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{frames, press as keys, read, switch};
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        cx.set_global(TestClock(START));
+    });
+    let text = NOTE.replace("End.", "$$\ny = 6\n$$\n\nEnd.");
+    let mut vault = read(cx, &[("Note.md", &text)], "Note.md").await;
+    switch(&mut vault);
+    let note = vault.editor.clone();
+    vault.cx.update(|window, cx| {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let at = snapshot.anchor_after(Point::new(SECOND_STEP_ROW, 2));
+        assert!(crate::choose_row(&note, at..at, window, cx));
+    });
+    frames(&mut vault);
+    let before = position(&mut vault).0;
+    keys(&mut vault, "shift-f7");
+    let field = vault.cx.debug_bounds(BOX).expect("a question");
+    let formulas = vault.cx.read(|cx| crate::formulas_on_page(&note, cx));
+    assert!(
+        field.top() >= formulas[0].picture.bottom(),
+        "{field:?} below {:?}",
+        formulas[0].picture
+    );
+    assert!(
+        formulas
+            .iter()
+            .all(|formula| !formula.picture.intersects(&field))
+    );
+    let row = note.read_with(vault.cx, |note, cx| {
+        let line = crate::ask_again::line_to_ask_about(note, cx).expect("the chosen row");
+        line.to_point(&note.buffer().read(cx).snapshot(cx)).row
+    });
+    assert_eq!(row, SECOND_STEP_ROW);
+    vault.cx.simulate_input("What changed here?");
+    keys(&mut vault, "enter");
+    let kept = vault
+        .cx
+        .debug_bounds("mdlp-question-kept")
+        .expect("the day is shown");
+    assert!(field.intersects(&kept));
+    let due = chrono::DateTime::from_timestamp(START + WAIT_SECONDS, 0)
+        .expect("a day")
+        .with_timezone(&chrono::Local);
+    assert_eq!(
+        note.read_with(vault.cx, |note, _| note
+            .addon::<LivePreviewAddon>()
+            .expect("a note")
+            .ask_again
+            .kept_words()
+            .expect("a date"))
+            .as_ref(),
+        format!("Kept. It comes back on {}.", due.format("%A, %-d %B"))
+    );
+    assert_eq!(position(&mut vault).0, before);
+    keys(&mut vault, "shift-f7");
+    assert!(vault.cx.debug_bounds("mdlp-question-kept").is_none());
+    assert!(vault.cx.debug_bounds(BOX).is_some());
+    // Confirm without typing. An empty box would delete the question.
+    keys(&mut vault, "enter");
+    vault
+        .cx
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    frames(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-question-kept").is_none());
+    assert!(note.read_with(vault.cx, |note, cx| note.opening(cx).is_none()));
+    keys(&mut vault, "shift-f7 escape");
+    assert!(vault.cx.debug_bounds(BOX).is_none());
+    assert!(vault.cx.debug_bounds("mdlp-question-kept").is_none());
+    assert!(note.read_with(vault.cx, |note, cx| note.opening(cx).is_none()));
+    reopen_at(START + WAIT_SECONDS, &mut vault).await;
+    assert_eq!(question(&mut vault).as_deref(), Some("What changed here?"));
+}
+
+const KEPT: &str = "mdlp-question-kept";
+
+/// Where the line with `text` is drawn, in the note or in the text of a callout.
+fn drawn_line(text: &str, vault: &mut Vault<'_>) -> std::ops::Range<gpui::Pixels> {
+    let line = super::reading_behaviour::line_of(vault, text);
+    px(line.start)..px(line.end)
+}
+
+/// Asks about the chosen row, and looks whether the box and what it says then lie on `others`.
+#[track_caller]
+fn asks_beside_no_text(others: &[&str], vault: &mut Vault<'_>) {
+    use super::reading_behaviour::{frames, press as keys};
+    keys(vault, "shift-f7");
+    for selector in [BOX, KEPT] {
+        let field = vault.cx.debug_bounds(selector).expect(selector);
+        for text in others {
+            let line = drawn_line(text, vault);
+            assert!(
+                field.bottom() <= line.start + px(1.) || line.end <= field.top() + px(1.),
+                "{selector} at {field:?} lies on {text} at {line:?}"
+            );
+        }
+        if selector == BOX {
+            vault.cx.simulate_input("Why?");
+            keys(vault, "enter");
+        }
+    }
+    keys(vault, "up");
+    frames(vault);
+}
+
+fn choose(text: &str, vault: &mut Vault<'_>) {
+    let note = vault.editor.clone();
+    vault.cx.update(|window, cx| {
+        let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
+        let offset = snapshot.text().find(text).expect("in the note");
+        let at = snapshot.anchor_after(MultiBufferOffset(offset));
+        assert!(crate::choose_row(&note, at..at, window, cx), "{text}");
+    });
+    super::reading_behaviour::frames(vault);
+}
+
+async fn open_reading<'a>(note: &str, cx: &'a mut TestAppContext) -> Vault<'a> {
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        cx.set_global(TestClock(START));
+    });
+    let mut vault = super::reading_behaviour::read(cx, &[("Note.md", note)], "Note.md").await;
+    super::reading_behaviour::switch(&mut vault);
+    vault
+}
+
+#[gpui::test]
+async fn test_the_box_covers_nothing_below_a_text_of_several_rows(cx: &mut TestAppContext) {
+    let long = "and it is written in many words so that it takes several rows ".repeat(6);
+    let note = format!("Above it.\n\nHere $x = 2$ holds {long} to the finish.\n\nBelow it.\n");
+    let mut vault = open_reading(&note, cx).await;
+    choose("x = 2", &mut vault);
+    asks_beside_no_text(
+        &["Above it", "x = 2", "to the finish", "Below it"],
+        &mut vault,
+    );
+}
+
+#[gpui::test]
+async fn test_the_box_covers_nothing_below_a_row_in_a_callout(cx: &mut TestAppContext) {
+    let note = "Above it.\n\n> [!note] Box\n> Here $x = 2$ holds.\n>\n> Then more words.\n>\n> And others.\n\nBelow it.\n";
+    let mut vault = open_reading(note, cx).await;
+    choose("x = 2", &mut vault);
+    asks_beside_no_text(
+        &["x = 2", "Then more", "And others", "Below it"],
+        &mut vault,
+    );
+}
+
+#[gpui::test]
+async fn test_the_words_after_asking_cover_no_text_without_a_chosen_row(cx: &mut TestAppContext) {
+    let note = "Above it.\n\nJust above.\nHere it is.\nJust below.\n\nBelow it.\n";
+    let others = [
+        "Above it",
+        "Just above",
+        "Here it is",
+        "Just below",
+        "Below it",
+    ];
+    let mut vault = open_reading(note, cx).await;
+    asks_beside_no_text(&others, &mut vault);
+    super::reading_behaviour::switch(&mut vault);
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([Point::new(3, 2)..Point::new(3, 2)]);
+        });
+    });
+    super::reading_behaviour::frames(&mut vault);
+    asks_beside_no_text(&others, &mut vault);
+}
+
+#[gpui::test]
+async fn test_escape_from_the_box_at_the_foot_leaves_the_page_where_it_was(
+    cx: &mut TestAppContext,
+) {
+    use super::reading_behaviour::press as keys;
+    let note = (0..40)
+        .map(|index| format!("In line{index:03} it is $x_{{{index}}}$.\n\n"))
+        .collect::<String>();
+    let mut vault = open_reading(&note, cx).await;
+    keys(&mut vault, "shift-tab");
+    let before = position(&mut vault).1;
+    keys(&mut vault, "shift-f7");
+    assert!(position(&mut vault).1 > before, "the box needs the room");
+    keys(&mut vault, "escape");
+    assert_eq!(position(&mut vault).1, before);
 }

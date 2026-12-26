@@ -141,6 +141,46 @@ fn math_key(latex: &str, style: MathStyle) -> Option<MathKey> {
     })
 }
 
+/// A formula as the text of a note draws it, in a colour of its own. In the middle of its line it
+/// lies on the one that is there. `None` until it is typeset.
+pub fn formula_in_text(
+    latex: &str,
+    column: TextColumn,
+    font_size: Pixels,
+    color: Hsla,
+    cx: &App,
+) -> Option<AnyElement> {
+    let key = math_key(latex, MathStyle::Inline)?;
+    let MathEntry::Ready {
+        ink,
+        baseline_fraction,
+        width_em,
+        height_em,
+        ..
+    } = cx.try_global::<MathCache>()?.entries.get(&key)?
+    else {
+        return None;
+    };
+    let look = column.look;
+    let layout = InlineMathLayout::new(
+        *baseline_fraction,
+        *width_em,
+        *height_em,
+        font_size,
+        look,
+        cx,
+    );
+    let drawing = ink.element(color, cx).h(layout.height).w(layout.width);
+    let formula = div()
+        .flex_none()
+        .h(layout.element_height())
+        .w(layout.width)
+        .pt(layout.pad_top)
+        .pb(layout.pad_bottom)
+        .child(drawing);
+    Some(formula.into_any_element())
+}
+
 /// A formula on its own line, its LaTeX until [`set_layer_formulas`] has had it
 /// typeset. It has the size that formulas have in text of the element around
 /// it, or less if it would be wider than that element.

@@ -92,12 +92,12 @@ impl Desk<'_> {
     }
 
     /// Looks at the names of a formula until they have all come.
-    fn look_at(&mut self, formula: usize) {
+    pub(super) fn look_at(&mut self, formula: usize) {
         self.point_at_formula(formula);
         self.look();
     }
 
-    fn look_away(&mut self) {
+    pub(super) fn look_away(&mut self) {
         self.up("space");
         self.wait(300);
         assert!(self.drawn().is_empty());
@@ -313,7 +313,7 @@ const SECOND_REASON: &str = "Step 2, name the rest.** What is left has a name:";
 
 impl Desk<'_> {
     /// How much is to be seen of the letters of a row of text: the least and the most.
-    fn seen_of(&mut self, text: Bounds<Pixels>) -> (f32, f32) {
+    pub(super) fn seen_of(&mut self, text: Bounds<Pixels>) -> (f32, f32) {
         let mut seen = (1f32, 0f32);
         for across in [0.02, 0.3, 0.6, 0.98] {
             for down in [0.14, 0.3, 0.5, 0.7, 0.86] {
@@ -811,4 +811,184 @@ async fn the_page_stays_where_no_name_comes(cx: &mut TestAppContext) {
         }
         desk.look_away();
     }
+}
+
+/// Two steps with words on one line and on several, and a numbered one with its words over it.
+pub(super) const CUT: &str = r"# A beam
+
+**Step 1, share the load.** By symmetry each wall pushes back with one half of all that lies on it:
+
+$$
+R = \frac{qL}{2}
+$$
+
+**Step 2, cut it at $x$.** Take moments about the cut, and count what sags as positive:
+
+$$
+M = \frac{q L}{k} + \frac{s t}{u}
+$$
+
+**Step 3, insert $R$.** What sags counts as positive:
+
+$$
+M = \frac{q x}{2} (L - x) \tag{1}
+$$
+
+---
+
+## What comes next
+
+And here it ends.
+";
+
+const CUT_WORDS: [&str; 3] = [
+    "Step 1, share the load.** By symmetry each wall pushes back with one half of all that lies on it:",
+    "Step 2, cut it at $x$.** Take moments about the cut, and count what sags as positive:",
+    "Step 3, insert $R$.** What sags counts as positive:",
+];
+
+pub(super) const CUT_NAMES: &str = r#"{"study": 1, "list": [
+    "R  push of each wall",
+    "M  bending moment",
+    "x  distance from the left wall",
+    "q  load on each metre  value: $3$ kN/m",
+    "L  span between the walls  value: $4$ m",
+    "k  how stiff the wall is",
+    "s  how far it sinks",
+    "t  how long it lies there",
+    "u  what the snow adds in winter"
+], "rows": []}"#;
+
+/// Of each sentence there is all or nothing, and no name and no line lies on one that is there.
+#[gpui::test]
+async fn a_sentence_goes_or_stays_as_a_whole(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, CUT, Some(CUT_NAMES)).await;
+    desk.set_like_a_book(true);
+    let (mut stays, mut goes) = (0, 0);
+    for width in [1252., 900., 700., 560.] {
+        for formula in 0..3 {
+            for is_at_the_foot in [false, true] {
+                desk.cx.simulate_resize(size(px(width), px(1300.)));
+                desk.wait(300);
+                if is_at_the_foot {
+                    let height = desk.formula(formula).bottom() + px(24.);
+                    desk.cx.simulate_resize(size(px(width), height));
+                    desk.wait(300);
+                }
+                let scale = desk.cx.update(|window, _| window.scale_factor());
+                desk.look_at(formula);
+                let names = desk.named_at();
+                assert!(!names.is_empty());
+                let lines = desk.hairlines();
+                let lit = desk.lit();
+                for (step, words) in CUT_WORDS.iter().enumerate() {
+                    let rows = desk.words(words);
+                    let said = format!("{width} {formula} {is_at_the_foot}, step {step}");
+                    let seen = rows.iter().map(|row| desk.seen_of(*row));
+                    let seen = seen.collect::<Vec<_>>();
+                    let Some(first) = seen.first().copied() else {
+                        continue;
+                    };
+                    assert!(
+                        seen.iter().all(|one| *one == (first.0, first.0)),
+                        "{said}: {seen:?}"
+                    );
+                    if first.0 == 0. {
+                        let over = |row: &Bounds<Pixels>| lit.iter().any(|lit| lit.intersects(row));
+                        assert!(!rows.iter().any(over), "{said}: it is lit where it is gone");
+                        goes += usize::from(step == formula);
+                        continue;
+                    }
+                    stays += usize::from(step == formula);
+                    for row in &rows {
+                        let letters = row.map(|value| value.as_f32() * scale);
+                        let letters = crate::names::letters_of(letters);
+                        assert!(!names.iter().any(|name| name.intersects(row)), "{said}");
+                        for (line, _) in &lines {
+                            assert!(!line.iter().any(|at| letters.contains(at)), "{said}");
+                        }
+                    }
+                }
+                desk.look_away();
+            }
+        }
+    }
+    assert!(stays > 4 && goes > 4, "{stays} {goes}");
+}
+
+/// The names stand on the left, so what is written on the right has no need to go.
+#[gpui::test]
+async fn only_what_a_name_touches_steps_aside(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, CUT, Some(CUT_NAMES)).await;
+    desk.set_like_a_book(true);
+    desk.cx.simulate_resize(size(px(1252.), px(1300.)));
+    desk.wait(300);
+    let rows = CUT_WORDS.map(|words| desk.words(words));
+    let formulas = [0, 1, 2].map(|formula| desk.formula(formula));
+    assert!(rows[0][0].left() > formulas[0].right() && rows[1][0].left() > formulas[1].right());
+
+    desk.look_at(0);
+    assert_eq!(desk.seen_of(formulas[1]), (0., 0.), "a name stands there");
+    for row in &rows[1] {
+        let seen = desk.seen_of(*row);
+        assert!(
+            0. < seen.0 && seen.1 < 0.6,
+            "its words are dimmed: {seen:?}"
+        );
+    }
+    desk.look_away();
+
+    // A formula goes with its number, which stands far from it.
+    desk.look_at(1);
+    let names = desk.named_at();
+    assert!(names.iter().any(|name| name.intersects(&formulas[2])));
+    let editor = desk.editor.clone();
+    let page = desk.cx.read(|cx| cx.theme().colors().editor_background);
+    let (edge, things) = desk.cx.update(|window, cx| {
+        let column = markdown_live_preview::drawn_column(&editor, window, cx);
+        let things = markdown_live_preview::things_on_page(&editor, cx);
+        (column.map(|column| column.left + column.width), things)
+    });
+    let edge = edge.expect("the page is drawn");
+    assert!(edge > formulas[2].right() + px(100.));
+    let number = point(edge - px(8.), formulas[2].center().y);
+    assert_eq!(desk.cover_at(number), Some(page));
+    // So does a line across the page.
+    let rule = things
+        .into_iter()
+        .find(|(thing, _)| thing.kind == markdown_live_preview::ThingKind::Other);
+    let (_, rule) = rule.expect("it is told");
+    let covered = [0.02, 0.5, 0.98].map(|share| {
+        let at = point(rule.left() + rule.size.width * share, rule.center().y);
+        desk.cover_at(at).is_some()
+    });
+    assert_eq!(covered, [covered[0]; 3]);
+    desk.look_away();
+}
+
+/// Where the room above is too low for names with their values under them, they stand there in one
+/// line, and no hairline has to squeeze past the fraction.
+#[gpui::test]
+async fn near_the_top_names_stand_above_in_one_line(cx: &mut TestAppContext) {
+    let note = CUT.replace("# A beam", "## A beam");
+    let mut desk = Desk::open(cx, &note, Some(CUT_NAMES)).await;
+    desk.set_like_a_book(true);
+    desk.cx.simulate_resize(size(px(1252.), px(1300.)));
+    desk.wait(300);
+    let formula = desk.formula(0);
+    desk.look_at(0);
+    let names = desk.named_at();
+    assert_eq!(above(&names, formula), [false, true, true]);
+    let height = names[0].size.height.min(names[1].size.height);
+    assert!(height < px(26.), "{names:?}");
+    assert_eq!(names[1].size.height, names[2].size.height);
+    assert!(names.iter().all(|name| name.top() > px(0.)));
+    assert_eq!(desk.hairlines().len(), 3);
+    desk.assert_lines_are_clear(0, "in one line");
+    desk.look_away();
+    // Further down there is room for the values under the words.
+    desk.look_at(2);
+    let names = desk.named_at();
+    assert!(names.iter().any(|name| name.size.height > px(40.)));
+    desk.look_away();
 }

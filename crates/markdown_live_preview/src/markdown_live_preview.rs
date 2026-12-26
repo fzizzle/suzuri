@@ -64,7 +64,7 @@ use column::TextRoom;
 use formula_ink::FormulaInk;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
-    formula_sizes, set_layer_formulas,
+    formula_in_text, formula_sizes, set_layer_formulas,
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
@@ -72,9 +72,9 @@ use note_files::OpenIn;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
-    bounds_of, drawn_end, evening_line, evening_line_at, evening_line_bounds, figures_on_page,
-    formulas_on_page, line_cut_at, page_in_sight, text_on_page, thing_at, thing_containing,
-    thing_nearest, thing_of_attention, things_on_page, tinted_boxes,
+    bounds_of, drawn_end, drawn_in, evening_line, evening_line_at, evening_line_bounds,
+    figures_on_page, formulas_on_page, line_cut_at, page_in_sight, text_on_page, thing_at,
+    thing_containing, thing_nearest, thing_of_attention, things_on_page, tinted_boxes,
 };
 pub use page_layer::{
     FootHeight, LayerElements, LayerOwner, PageLayer, RowLine, TextColumn, dismiss_page_layer,
@@ -957,6 +957,7 @@ fn attach_live_preview(
         note_font_family: None,
         hidden_by_layer: Vec::new(),
         sheet: None,
+        sheet_hint: None,
         sheet_aside: None,
         sheet_text: None,
         restoring_sheet: None,
@@ -1169,6 +1170,7 @@ struct LivePreviewAddon {
     /// What covers the end of the note while it is being studied piece by
     /// piece. See [`sheet::lay_sheet`].
     sheet: Option<Sheet>,
+    sheet_hint: Option<sheet::Hint>,
     /// The reader's sheet while another covers the note. See [`sheet::put_sheet_aside`].
     sheet_aside: Option<Sheet>,
     /// The text that the boundary of the sheet, laid or aside, was last found in.

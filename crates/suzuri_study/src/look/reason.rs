@@ -3,8 +3,8 @@
 //! else under it, or above the row above.
 
 use gpui::InteractiveElement as _;
-use markdown_live_preview::TextOnPage;
-use multi_buffer::{MultiBufferPoint, MultiBufferRow, ToPoint as _};
+use markdown_live_preview::{TextOnPage, formula_in_text};
+use multi_buffer::{MultiBufferOffset, MultiBufferPoint, MultiBufferRow, ToPoint as _};
 
 use super::{
     leans::{Lit, is_within, on_screen, rows_of_text},
@@ -13,6 +13,7 @@ use super::{
 use crate::{
     moves::logical,
     names::{Passage, letters_of},
+    paint::Even,
 };
 
 /// Less motion: when the reason fades in.
@@ -25,8 +26,8 @@ const LINES: u32 = 8;
 /// The words of a reason where they stand in the note.
 pub(super) struct InPlace {
     letters: Vec<TextOnPage>,
-    /// Where the formulas between them are.
-    formulas: Vec<Bounds<Pixels>>,
+    /// Where the formulas between them are, each with its LaTeX.
+    formulas: Vec<(TextOnPage, SharedString)>,
 }
 
 impl InPlace {
@@ -38,6 +39,13 @@ impl InPlace {
         cx: &App,
     ) -> Option<Self> {
         let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+        // The sign that ends it is as bright as the sentence, though it is not always told.
+        let end = snapshot
+            .chars_at(MultiBufferOffset(said.end.min(snapshot.len().0)))
+            .next()
+            .filter(|next| matches!(next, '.' | ':' | '!' | '?'))
+            .map_or(said.end, |next| said.end + next.len_utf8());
+        let said = &(said.start..end);
         let text = snapshot
             .text_for_range(leans::anchors(&snapshot, said))
             .collect::<String>();
@@ -61,9 +69,9 @@ impl InPlace {
                 if !is_read(&drawn) {
                     return None;
                 }
-                words
-                    .formulas
-                    .extend(drawn.iter().map(|row| row.words.bounds));
+                let latex = SharedString::from(text[piece].trim_matches('$').to_string());
+                let drawn = drawn.into_iter().map(|row| (row, latex.clone()));
+                words.formulas.extend(drawn);
                 continue;
             }
             // Rows out of sight are not told, so both ends have to be there.
@@ -88,7 +96,7 @@ impl InPlace {
 
     pub(super) fn bounds(&self) -> impl Iterator<Item = Bounds<Pixels>> {
         let letters = self.letters.iter().map(|row| row.words.bounds);
-        letters.chain(self.formulas.iter().copied())
+        letters.chain(self.formulas.iter().map(|(row, _)| row.words.bounds))
     }
 
     /// When they light up. While the row above stands over them they wait until it has gone.
@@ -107,10 +115,33 @@ impl InPlace {
 
     /// The formulas between the words come clear of the dimming.
     pub(super) fn holes(&self, strength: f32, scale: f32) -> impl Iterator<Item = Hole> {
-        self.formulas.iter().map(move |bounds| Hole {
-            bounds: on_screen(*bounds, scale).map(f32::round),
+        self.formulas.iter().map(move |(row, _)| Hole {
+            bounds: on_screen(row.words.bounds, scale).map(f32::round),
             left: 1. - strength,
         })
+    }
+
+    /// The formulas in the ink of the text, which the words around them have too. They go over
+    /// what [`Self::lit`] paints.
+    pub(super) fn formulas(
+        &self,
+        strength: f32,
+        column: TextColumn,
+        size: Pixels,
+        ink: Hsla,
+        cx: &App,
+    ) -> Vec<(Bounds<Pixels>, Div)> {
+        if strength <= 0. {
+            return Vec::new();
+        }
+        let formulas = self.formulas.iter().filter_map(|(row, latex)| {
+            let bounds = row.words.bounds;
+            let formula = formula_in_text(latex, column, size, ink, cx)?;
+            let line = div().h(bounds.size.height).flex().items_center();
+            let formula = line.bg(row.paper).opacity(strength).child(formula);
+            Some((bounds, formula))
+        });
+        formulas.collect()
     }
 
     /// The words in the ink of the text, though the page may have them in a quieter one.
@@ -353,6 +384,7 @@ pub(super) fn say(
                 is_above: !is_under,
                 grown: opacity,
                 margin: 16. * scale,
+                stays: if is_under { covered.start } else { covered.end }.as_f32() * scale,
             },
         );
         point(left + (column.width - width) / 2., top)
@@ -415,24 +447,23 @@ pub(super) fn beside(
     passages
 }
 
-/// What is written at the height of the `row` is not dimmed, neither where the names leave it nor
-/// where they hide it, or the edge of the dimming would go through it. `left` is how much of that
-/// is still on it.
-pub(super) fn clear_beside(
-    beside: &[Passage],
-    row: Bounds<f32>,
-    left: f32,
-) -> impl Iterator<Item = Hole> {
-    let at_the_row = beside.iter().filter(move |text| text.is_at(row));
-    at_the_row
-        .filter_map(Passage::around)
-        .map(move |text| Hole {
+/// Each of what stands beside a formula is dimmed as a whole, as much as the clearest row at its
+/// height, or the edge of a row would go through its sentence.
+pub(super) fn even(beside: &[Passage], before: &Bands, after: &Bands) -> Vec<Even> {
+    let even = beside.iter().filter_map(|text| {
+        let around = text.around()?;
+        let letters = text.0.iter().map(|line| letters_of(*line));
+        let letters = letters.collect::<Vec<_>>();
+        Some(Even {
             bounds: Bounds::from_corners(
-                text.origin.map(f32::floor),
-                text.bottom_right().map(f32::ceil),
+                around.origin.map(|value| (value - 1.).floor()),
+                around.bottom_right().map(|value| (value + 1.).ceil()),
             ),
-            left,
+            before: before.over(&letters),
+            after: after.over(&letters),
         })
+    });
+    even.collect()
 }
 
 /// The lines of text and the rows of formulas near the two rows of a step.

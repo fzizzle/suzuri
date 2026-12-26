@@ -223,3 +223,35 @@ async fn with_nothing_chosen_or_pointed_at_it_is_as_before(cx: &mut TestAppConte
     assert_eq!(desk.step(), Some(1));
     assert_eq!(desk.unknown_held(), 0);
 }
+
+/// Set like a book, the words of a step and its formula look like one row, and are one.
+#[gpui::test]
+async fn the_words_of_a_step_mean_its_formula(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, names::CUT, Some(names::CUT_NAMES)).await;
+    desk.cx.simulate_resize(size(px(1000.), px(900.)));
+    desk.look_at(1);
+    let formula = desk.names().map(|(formula, ..)| formula);
+    assert!(formula.is_some());
+    desk.look_away();
+    for is_book in [true, false] {
+        desk.set_like_a_book(is_book);
+        desk.wait(300);
+        let words = desk.words("Take moments about")[0];
+        desk.click(words.center().x, words.center().y);
+        desk.wait(1000);
+        let chosen = desk.chosen().expect("the words are chosen");
+        assert!(chosen.contains("Take moments about"), "{chosen}");
+        let before = desk.unknown_held();
+        desk.look();
+        assert_eq!(
+            desk.names().map(|(formula, ..)| formula),
+            formula.filter(|_| is_book)
+        );
+        assert_eq!(desk.unknown_held(), before + usize::from(!is_book));
+        desk.up("space");
+        desk.wait(1000);
+        assert_eq!(desk.chosen(), Some(chosen), "the choice stays where it is");
+        desk.press("escape");
+        desk.wait(300);
+    }
+}

@@ -18,10 +18,10 @@ use gpui::{
     px, relative, size,
 };
 use markdown_live_preview::{
-    FormulaText, TextColumn, bounds_of, cached_display_formula, display_formula, paint_figure,
-    picture_source,
+    AskMeLater, FormulaText, TextColumn, ToggleSheet, bounds_of, cached_display_formula,
+    display_formula, paint_figure, picture_source,
     reading::{
-        is_reading,
+        ToggleReadingMode, is_reading,
         measures::{Measures, formula_scale},
     },
     text_column,
@@ -699,6 +699,10 @@ impl Stand {
                 .on_action(cx.listener(|stand, _: &TheStand, window, cx| {
                     stand.close(window, cx);
                 }))
+                // The page is still in the path of a key while the stand has focus.
+                .on_action(|_: &ToggleSheet, _, _| {})
+                .on_action(|_: &AskMeLater, _, _| {})
+                .on_action(|_: &ToggleReadingMode, _, _| {})
                 .on_key_up(cx.listener(|stand, event, window, cx| {
                     stand.key_up(event, window, cx);
                 }))

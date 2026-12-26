@@ -9,7 +9,8 @@
 //! it reads the assets from. With `STILLS_BOOK=1` it draws a derivation that is set like a page of
 //! a book instead, and a step whose reason is out of sight. `STILLS_WIDTH` is the width of the
 //! window, `STILLS_THEME` is `night` or `day` for only one of them, and `STILLS_SHELF=1` leaves
-//! out all but the names of fractions.
+//! out all but the names of fractions. `STILLS_CASES=1` draws only `case-…`: whole pages of a worked
+//! exercise while one of its rows is looked at.
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {
@@ -457,6 +458,122 @@ After a while it lies still.
         "\\dot{d}  the second share"
     ], "rows": []}"#;
 
+    /// An exercise as it is worked out in a note, with its reasons beside the rows.
+    const EXERCISE: &str = r"![pulls|260](FIGURE)
+
+1. Find what each bracket carries.
+2. Find how far the board sinks.
+
+> [!info] What is taken for granted
+> 1. **Two brackets.** The board lies on both of them.
+> 2. **Books everywhere.** The same $q$ on every metre.
+> 3. **A thin board**, so $w$ stays small.
+
+## 1. What the brackets carry
+
+**Step 1, share the load.** Neither bracket is nearer, so each carries half:
+
+$$
+R = \frac{qL}{2}
+$$
+
+**Step 2, cut the board at $x$.** Take moments about the cut:
+
+$$
+M = R\,x - q\,x\cdot\frac{x}{2}
+$$
+
+**Step 3, insert $R$.** Sagging counts positive:
+
+$$
+M = \frac{q x}{2}\,(L-x) \tag{1}
+$$
+
+## 2. How far it sinks
+
+**Step 1, find the section.** It is a rectangle, bending about its middle:
+
+$$
+I = \frac{b h^3}{12} = 7.12\times 10^{-5}\ \text{m}^4
+$$
+
+**Step 2, find the stiffness.** The board bends as stiffly as the product of the two:
+
+$$
+S = 11.0\times 10^9 \times 7.12\times 10^{-5} = 783\ \text{kN}\,\text{m}^2
+$$
+
+Put the middle of the board into the shape (1):
+
+$$
+w = \frac{5\,q\,L^4}{384\,E I}
+$$
+
+**Step 3, insert the numbers.** All in newtons and metres:
+
+$$
+w = \frac{5 \times 3000 \times 4.00^4}{384 \times 783\,000} = 12.8\ \text{mm}
+$$
+
+**Ans.** The limit is $L/300 = 13.3\ \text{mm}$, so the board is stiff enough.
+";
+
+    const EXERCISE_NAMES: &str = r#"{"study": 1, "list": [
+        "R  reaction of each bracket",
+        "q  load on each metre of shelf  value: 3.00 kN/m",
+        "L  span between the two walls  value: 4.00 m",
+        "x  distance from the left bracket",
+        "M  bending moment",
+        "w  deflection, counted downward",
+        "E  Young's modulus of the timber  value: 11.0 GPa",
+        "I  second moment of area of the section"
+    ], "rows": []}"#;
+
+    /// A row near the top of the page, under a heading.
+    const HEADED: &str = r"## 1. What the brackets carry
+
+**Step 1, share the load.** Neither bracket is nearer, so each carries half:
+
+$$
+R = \frac{qL}{2}
+$$
+
+**Step 2, cut the board at $x$.** Take moments about the cut:
+
+$$
+M = R\,x - q\,x\cdot\frac{x}{2}
+$$
+";
+
+    /// Rows that follow from each other, with formulas in their reasons.
+    const SOLVED: &str = r"# Two unknowns
+
+Find $v$ from both rows with $a=1/2$:
+
+$$
+k u - a k v = P
+$$
+
+**Step 1, solve for $u$.** Take the first row and divide it by $k$.
+
+$$
+u = \frac{P}{k} + a v
+$$
+
+**Step 2, bring in the second row.** Put this $u$ into the second row.
+
+$$
+-a k \Big(\frac{P}{k} + a v\Big) + \frac{3 k}{2} v = 0
+$$
+
+Divide by $k$ and collect the terms with $v$.
+";
+
+    const SOLVED_STUDY: &str = r#"{"study": 1, "rows": [
+        {"row": "@1{u} = @2{\\frac{P}{k}} + @3{a v}"},
+        {"row": "-a k \\Big(@2{\\frac{P}{k}} + @3{a v}\\Big) + \\frac{3 k}{2} v = 0", "why": "Put this $u$ into the second row."}
+    ]}"#;
+
     const SHELF_ROWS: [&str; 4] = ["shelf", "section", "sinks", "shares"];
 
     type Look = (&'static str, usize, &'static [(u64, bool)]);
@@ -680,6 +797,10 @@ $$
                 desk.book(&FAR_LOOKS, &folder, file)?;
                 continue;
             }
+            if std::env::var_os("STILLS_CASES").is_some() {
+                cases(theme, width, &folder, file)?;
+                continue;
+            }
             shelf(theme, width, &folder, file)?;
             if is_shelf {
                 continue;
@@ -697,6 +818,48 @@ $$
                 rows.push(desk.named(width, formula, name, &folder, file)?);
             }
             sheet(&rows).save(folder.join(format!("names-{file}.png")))?;
+        }
+        Ok(())
+    }
+
+    /// Whole pages while one of their rows is looked at.
+    fn cases(theme: &'static str, width: f32, folder: &Path, file: &str) -> Result<()> {
+        for (note, study, looks) in [
+            (
+                EXERCISE,
+                EXERCISE_NAMES,
+                [(0, "under-a-box"), (1, "reason"), (5, "steps")].as_slice(),
+            ),
+            (HEADED, EXERCISE_NAMES, &[(0, "near-the-top")]),
+            (SOLVED, SOLVED_STUDY, &[(2, "one-sentence")]),
+        ] {
+            let mut desk = Desk::open(theme, width, note, study, folder)?;
+            for &(formula, name) in looks {
+                let place = desk.place_of(&At::Formula(formula, 0))?;
+                desk.point_to(place.center())?;
+                // Until the line beside the row is there.
+                for _ in 0..40 {
+                    desk.wait(16)?;
+                }
+                let before = desk.shot()?;
+                desk.space(true)?;
+                for _ in 0..130 {
+                    desk.wait(16)?;
+                }
+                let held = desk.shot()?;
+                desk.space(false)?;
+                for _ in 0..40 {
+                    desk.wait(16)?;
+                }
+                // After a key the line beside a row waits for the pointer to move.
+                desk.point_to(place.center() + point(px(1.), px(0.)))?;
+                let after = desk.shot()?;
+                let pairs = after.pixels().zip(before.pixels());
+                let differs = pairs.filter(|(a, b)| a != b).count();
+                println!("{file} {name}: after letting go the screen differs in {differs} pixels");
+                before.save(folder.join(format!("case-{name}-{file}-before.png")))?;
+                held.save(folder.join(format!("case-{name}-{file}-held.png")))?;
+            }
         }
         Ok(())
     }

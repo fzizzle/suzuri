@@ -919,3 +919,219 @@ async fn morning_words_have_room_of_their_own(cx: &mut TestAppContext) {
     assert!(!has_room(&note, cx));
     assert_eq!(rows_of(&note, NEXT, cx), was);
 }
+
+#[gpui::test]
+async fn the_words_follow_the_lit_row_when_a_list_item_wraps(cx: &mut TestAppContext) {
+    let item = "Measure each of the intervals twice and compare the readings. ".repeat(5);
+    let note = format!("# Intervals\n\nTwo checks.\n\n- {item}\n- Write the sum.\n");
+    let (desk, cx) = Desk::with_note(&note, cx).await;
+    desk.note.update(cx, |note, _| note.set_soft_wrap());
+    desk.at(4, cx);
+    let narrow = |cx: &mut VisualTestContext| {
+        cx.simulate_resize(size(px(490.), px(650.)));
+        frames(cx);
+    };
+    {
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        let evening = desk.evening(cx).expect("the evening comes");
+        let input = evening.read_with(cx, |evening, _| evening.input.clone());
+        narrow(cx);
+        let rows = rows_of(&desk.note, &item, cx);
+        assert!(rows.len() > 1, "{rows:?}");
+        let field = |cx: &mut VisualTestContext| {
+            input.read_with(cx, |input, _| input.drawn_text().expect("drawn").bounds())
+        };
+        let empty = field(cx);
+        assert!(
+            rows[0].bottom() <= empty.top() && empty.bottom() <= rows[1].top(),
+            "{empty:?} between {:?}",
+            &rows[..2]
+        );
+        cx.simulate_input("Check each sum against the length of the whole interval.");
+        frames(cx);
+        let rows = rows_of(&desk.note, &item, cx);
+        assert!(field(cx).bottom() <= rows[1].top());
+    }
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+    cx.simulate_resize(size(px(900.), px(650.)));
+    frames(cx);
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    note.update(cx, |note, _| note.set_soft_wrap());
+    frames(cx);
+    narrow(cx);
+    let rows = rows_of(&note, &item, cx);
+    assert!(
+        rows[1].top() - rows[0].bottom() > rows[0].size.height,
+        "{:?}",
+        &rows[..2]
+    );
+}
+
+#[gpui::test]
+async fn the_words_clear_formulas_tables_and_the_last_line(cx: &mut TestAppContext) {
+    let source = "# Count\n\n$$\nx = 3\n$$\n\nAfter the sum.\n\n| Key | Count |\n| --- | --- |\n| a | 3 |\n\nAfter the table.\n\nOne last check.";
+    let (desk, cx) = Desk::with_note(source, cx).await;
+    for (row, next) in [
+        (3, Some("After the sum.")),
+        (10, Some("After the table.")),
+        (14, None),
+    ] {
+        desk.at(row, cx);
+        let line = cx.update(|_, cx| evening_line(&desk.note, cx).expect("a line"));
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        cx.simulate_input("Check again.");
+        frames(cx);
+        let (lit, field, page) = cx.update(|_, cx| {
+            let lit = markdown_live_preview::evening_line_bounds(&desk.note, &line, cx)
+                .expect("still lit");
+            let evening = desk
+                .workspace
+                .read(cx)
+                .active_modal::<Evening>(cx)
+                .expect("the evening comes");
+            let input = evening.read(cx).input.read(cx);
+            let page = desk.note.read(cx).drawn_text().expect("page").bounds();
+            (lit, input.drawn_text().expect("words").bounds(), page)
+        });
+        assert!(
+            field.top() >= lit.bottom() && field.bottom() <= page.bottom(),
+            "{row}: {field:?} below {lit:?} in {page:?}"
+        );
+        if let Some(next) = next {
+            assert!(field.bottom() <= rows_of(&desk.note, next, cx)[0].top());
+        }
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+    }
+}
+
+#[gpui::test]
+async fn the_words_bring_the_foot_of_the_page_into_sight(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n".repeat(60);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    let row = desk.note.read_with(cx, |note, _| {
+        let drawn = note.drawn_text().expect("page");
+        drawn.visible_rows().end.0 - 2
+    });
+    desk.at(row, cx);
+    let line = cx.update(|_, cx| evening_line(&desk.note, cx).expect("a line"));
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    cx.simulate_input(&"Check each reading. ".repeat(20));
+    frames(cx);
+    let evening = desk.evening(cx).expect("the evening comes");
+    cx.update(|_, cx| {
+        let field = evening
+            .read(cx)
+            .input
+            .read(cx)
+            .drawn_text()
+            .expect("words")
+            .bounds();
+        let bottom = desk
+            .note
+            .read(cx)
+            .drawn_text()
+            .expect("page")
+            .bounds()
+            .bottom();
+        let lit = markdown_live_preview::evening_line_bounds(&desk.note, &line, cx).expect("lit");
+        assert!(
+            field.top() >= lit.bottom() && field.bottom() <= bottom,
+            "{field:?} below {lit:?}, bottom {bottom:?}"
+        );
+    });
+}
+
+#[gpui::test]
+async fn the_page_is_where_it_was_after_words_at_its_foot(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n".repeat(60);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    let row = desk.note.read_with(cx, |note, _| {
+        note.drawn_text().expect("page").visible_rows().end.0 - 2
+    });
+    desk.at(row, cx);
+    let scrolled =
+        |cx: &mut VisualTestContext| desk.note.update(cx, |note, cx| note.scroll_position(cx).y);
+    let before = scrolled(cx);
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    cx.simulate_input(&"Check each reading. ".repeat(20));
+    frames(cx);
+    assert!(scrolled(cx) > before);
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+    assert_eq!(scrolled(cx), before);
+}
+
+#[gpui::test]
+async fn the_words_lie_on_nothing_in_a_callout(cx: &mut TestAppContext) {
+    let source = "# Box\n\n> [!note] Box\n> The first words.\n>\n> The second words.\n>\n> The third words.\n\nAfter the box.\n";
+    let (desk, cx) = Desk::with_note(source, cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    frames(cx);
+    let at = source.find("The first").expect("in the note");
+    let line = cx.update(|_, cx| {
+        let snapshot = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+        let at = snapshot.anchor_after(MultiBufferOffset(at));
+        markdown_live_preview::evening_line_at(&desk.note, at, cx).expect("a line")
+    });
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        let (note, handle) = (desk.note.clone(), cx.entity());
+        workspace.toggle_modal(window, cx, move |window, cx| {
+            Evening::new(note, line, handle, window, cx)
+        });
+    });
+    frames(cx);
+    cx.simulate_input("Check it again.");
+    frames(cx);
+    let evening = desk.evening(cx).expect("the evening comes");
+    let (field, next) = cx.update(|_, cx| {
+        let snapshot = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+        let start = source.find("The second").expect("in the note");
+        let at = snapshot.anchor_after(MultiBufferOffset(start));
+        let next = markdown_live_preview::thing_containing(&desk.note, at..at, cx).expect("next");
+        let next = markdown_live_preview::bounds_of(&desk.note, &next, cx).expect("on the page");
+        let input = evening.read(cx).input.read(cx);
+        (input.drawn_text().expect("words").bounds(), next)
+    });
+    assert!(field.bottom() <= next.top(), "{field:?} on {next:?}");
+}
+
+/// Stands for the tool that shows one step at a time over all of the page.
+struct OverThePage(Rc<std::cell::Cell<bool>>);
+
+impl markdown_live_preview::PageLayer for OverThePage {
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> markdown_live_preview::LayerElements {
+        Default::default()
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        self.0.take()
+    }
+}
+
+#[gpui::test]
+async fn the_evening_does_not_come_over_a_page_that_nobody_sees(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let is_open = Rc::new(std::cell::Cell::new(true));
+    desk.note.update(cx, |note, cx| {
+        let layer = Rc::new(OverThePage(is_open.clone()));
+        set_page_layer(note, LayerOwner::Stand, Some(layer), cx);
+    });
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    assert!(desk.evening(cx).is_some());
+    assert!(!is_open.get(), "what lay over the page is closed first");
+}

@@ -1123,6 +1123,13 @@ impl Desk<'_> {
 
 /// A formula under the figure it speaks of. The folder holds the figure while the desk is used.
 async fn open_block(cx: &mut TestAppContext) -> (Desk<'_>, tempfile::TempDir, Bounds<Pixels>) {
+    open_block_with(cx, FIGURE_NAMES).await
+}
+
+async fn open_block_with<'a>(
+    cx: &'a mut TestAppContext,
+    names: &str,
+) -> (Desk<'a>, tempfile::TempDir, Bounds<Pixels>) {
     let folder = tempfile::tempdir().expect("a folder");
     let file = folder.path().join("block.svg");
     std::fs::write(&file, FIGURE).expect("the figure can be written");
@@ -1130,7 +1137,7 @@ async fn open_block(cx: &mut TestAppContext) -> (Desk<'_>, tempfile::TempDir, Bo
         "# A block\n\n![block|300]({})\n\n$$\nF = m v\n$$\n\nIt is pulled.\n",
         file.display()
     );
-    let mut desk = Desk::open(cx, &note, Some(FIGURE_NAMES)).await;
+    let mut desk = Desk::open(cx, &note, Some(names)).await;
     desk.file_system
         .insert_tree(folder.path(), json!({ "block.svg": FIGURE }))
         .await;
@@ -1188,6 +1195,33 @@ async fn the_part_of_the_figure_that_a_sign_speaks_of_is_lit(cx: &mut TestAppCon
                 .any(|name| name.starts_with("study-figure:"))
         );
     });
+}
+
+/// Only a figure that a name speaks of stays bright. Any other dims as the text does.
+#[gpui::test]
+async fn a_figure_that_no_name_speaks_of_is_dimmed(cx: &mut TestAppContext) {
+    let bare = FIGURE_NAMES
+        .replace("  fig: pull", "")
+        .replace("  fig: block", "")
+        .replace("  fig: nowhere", "");
+    for (names, is_spoken_of) in [(bare.as_str(), false), (FIGURE_NAMES, true)] {
+        let (mut desk, _folder, figure) = open_block_with(cx, names).await;
+        desk.point_at_formula(0);
+        desk.look();
+        assert_eq!(desk.names(), Some((0, None, 3)));
+        let text = desk.words("It is pulled.")[0];
+        let (figure, text) = (desk.seen_of(figure), desk.seen_of(text));
+        assert_eq!(figure.0, figure.1);
+        if is_spoken_of {
+            assert_eq!(figure.0, 1.);
+        } else {
+            assert!(0. < figure.0 && figure.0 < 0.6, "{figure:?}");
+            // The names may stand where the text was.
+            assert!(text.0 == 0. || text == figure, "{text:?} {figure:?}");
+        }
+        desk.up("space");
+        desk.wait(1000);
+    }
 }
 
 #[gpui::test]
@@ -1526,18 +1560,18 @@ async fn the_names_of_a_row_leave_its_number_whole(cx: &mut TestAppContext) {
         let scale = desk.cx.update(|window, _| window.scale_factor());
         let formula = desk.formula(1);
         let bottom = formula.bottom().as_f32() * scale;
-        let below = point(formula.center().x.as_f32() * scale, bottom + 4. * scale);
-        let cover = desk
+        let middle = formula.center().y.as_f32() * scale;
+        let covers = desk
             .drawn()
             .into_iter()
             .filter_map(|stroke| match stroke {
                 Stroke::Fill { bounds, color, .. } if color.a == 1. => Some(bounds),
                 _ => None,
             })
-            .filter(|bounds| bounds.contains(&below))
+            .filter(|bounds| bounds.top() > middle)
             .collect::<Vec<_>>();
-        assert!(!cover.is_empty(), "nothing hides what is below: {is_book}");
-        for bounds in cover {
+        assert!(!covers.is_empty(), "nothing is covered below: {is_book}");
+        for bounds in covers {
             assert!(
                 bounds.top() >= bottom - 0.5,
                 "{is_book}: {bounds:?} {bottom}"

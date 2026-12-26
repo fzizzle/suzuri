@@ -132,6 +132,7 @@ pub fn things_on_page(editor: &Entity<Editor>, cx: &App) -> Vec<(Thing, Bounds<P
             let bounds = page.visible_bounds(&thing)?;
             Some((thing, bounds))
         })
+        .chain(page.rules())
         .collect()
 }
 
@@ -263,6 +264,21 @@ pub fn evening_line_bounds(
         bounds.size.width = px(1.);
         Some(bounds)
     })
+}
+
+/// The editor that draws what is at `at`, and that place in it. What is written in a callout has an
+/// editor of its own, and only there the lines below a place can be moved.
+pub fn drawn_in(editor: &Entity<Editor>, at: Anchor, cx: &App) -> (Entity<Editor>, Anchor) {
+    let inside = Page::new(editor, cx).and_then(|page| {
+        let offset = at.to_offset(&page.snapshot).0;
+        let place = page.thing(offset..offset, ThingKind::Text);
+        let (body, inside) = page.in_body(&place)?;
+        Some((body.page.drawn_by?.upgrade()?, inside.range.start))
+    });
+    match inside {
+        Some((body, at)) => drawn_in(&body, at, cx),
+        None => (editor.clone(), at),
+    }
 }
 
 /// A step of a derivation set like a book, as it was drawn last.
@@ -1439,6 +1455,22 @@ impl<'a> Page<'a> {
             .copied()
     }
 
+    /// The lines across the page that part the text.
+    fn rules(&self) -> impl Iterator<Item = (Thing, Bounds<Pixels>)> {
+        self.drawn_blocks().filter_map(|(applied, place)| {
+            let is_rule = matches!(applied.kind, BlockRenderKind::Rule);
+            let bounds = place.ink.or(place.whole).filter(|_| is_rule)?;
+            let range = applied.range.clone();
+            Some((
+                Thing {
+                    range,
+                    kind: ThingKind::Other,
+                },
+                bounds,
+            ))
+        })
+    }
+
     /// The widgets that were drawn, which are few, also in a long note.
     fn drawn_blocks(&self) -> impl Iterator<Item = (&'a AppliedBlock, BlockPlace)> {
         self.addon
@@ -1712,13 +1744,8 @@ impl<'a> Page<'a> {
         Some((body, inside))
     }
 
-    /// The next row after `position` in the note that can be chosen and is on screen, or the one
-    /// before.
-    pub(crate) fn next_row_on_screen(&self, position: &Anchor, forward: bool) -> Option<Thing> {
-        let start_of = |thing: &Thing| thing.range.start.to_offset(&self.snapshot);
-        let from = position.to_offset(&self.snapshot);
-        let rows = self
-            .things_on_screen()
+    fn rows_on_screen(&self) -> impl Iterator<Item = (Thing, Bounds<Pixels>)> {
+        self.things_on_screen()
             .into_iter()
             .flat_map(|thing| match thing.kind {
                 ThingKind::Formula => self.shown_rows_of(thing),
@@ -1732,11 +1759,36 @@ impl<'a> Page<'a> {
                 }
                 _ => Vec::new(),
             })
-            .filter(|row| self.row_line_place(row).is_some());
+            .filter_map(|row| self.row_line_place(&row).map(|place| (row, place.row)))
+    }
+
+    pub(crate) fn study_row(&self) -> Option<Thing> {
+        let middle = self.seen()?.center().y;
+        self.rows_on_screen()
+            .min_by_key(|(row, bounds)| {
+                (
+                    row.kind == ThingKind::Text,
+                    (bounds.center().y - middle).abs(),
+                )
+            })
+            .map(|(row, _)| row)
+    }
+
+    /// Without a starting point, take the first or last row in sight.
+    pub(crate) fn next_row_on_screen(
+        &self,
+        position: Option<&Anchor>,
+        forward: bool,
+    ) -> Option<Thing> {
+        let start_of = |thing: &Thing| thing.range.start.to_offset(&self.snapshot);
+        let from = position.map(|position| position.to_offset(&self.snapshot));
+        let rows = self.rows_on_screen().map(|(row, _)| row);
         if forward {
-            rows.filter(|row| start_of(row) > from).min_by_key(start_of)
+            rows.filter(|row| from.is_none_or(|from| start_of(row) > from))
+                .min_by_key(start_of)
         } else {
-            rows.filter(|row| start_of(row) < from).max_by_key(start_of)
+            rows.filter(|row| from.is_none_or(|from| start_of(row) < from))
+                .max_by_key(start_of)
         }
     }
 

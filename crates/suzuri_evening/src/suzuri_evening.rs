@@ -21,7 +21,9 @@ use gpui::{
     Render, SharedString, Styled as _, Subscription, TextStyleRefinement, WeakEntity, Window,
     actions, canvas, div,
 };
-use markdown_live_preview::{LayerOwner, Thing, evening_line, set_page_layer, text_font};
+use markdown_live_preview::{
+    LayerOwner, Thing, dismiss_page_layer, evening_line, set_page_layer, text_font,
+};
 use multi_buffer::ToPoint as _;
 use workspace::{DismissDecision, ModalView, Workspace};
 
@@ -73,6 +75,8 @@ fn start(
     let Some(note) = note_in_front(workspace, cx) else {
         return;
     };
+    // It would light a row that the stand covers.
+    dismiss_page_layer(&note, LayerOwner::Stand, window, cx);
     let Some(line) = evening_line(&note, cx) else {
         return;
     };

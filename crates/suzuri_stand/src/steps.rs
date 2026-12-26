@@ -34,10 +34,6 @@ pub struct Step {
     pub clue: Option<Clue>,
     /// All from the first result on, which stays covered until it is asked for.
     pub worked: Vec<Piece>,
-    /// A place in the last thing that shows while the result is covered. `None`
-    /// when the result is in the same paragraph as the number of the step and
-    /// nothing stands above that.
-    pub said_at: Option<usize>,
     /// A place in the last thing that shows with the result.
     pub worked_at: usize,
 }
@@ -401,15 +397,10 @@ fn read_exercise(
                     is_next || is_above || is_question || block.quotes.len() < first.quotes.len()
                 })
                 .unwrap_or(blocks.len() - after);
-            let above = opening
-                .block
-                .checked_sub(1)
-                .map(|above| blocks[above].start());
             read_step(
                 opening,
                 first,
                 &blocks[after..after + length],
-                above,
                 ask_here(first.start()),
             )
         })
@@ -421,13 +412,7 @@ fn read_exercise(
     }
 }
 
-fn read_step(
-    opening: &Opening,
-    first: &Block,
-    blocks: &[Block],
-    above: Option<usize>,
-    ask: String,
-) -> Step {
+fn read_step(opening: &Opening, first: &Block, blocks: &[Block], ask: String) -> Step {
     let depth = first.quotes.len();
     let mut main = Vec::new();
     if !opening.rest.is_empty() {
@@ -486,12 +471,6 @@ fn read_step(
             .collect();
     }
     let figure = say.iter().find_map(figure);
-    let said_at = say.last().map(|piece| piece.range.start).or_else(|| {
-        let shares = worked
-            .first()
-            .is_some_and(|piece| piece.range == first.piece.range);
-        if shares { above } else { Some(first.start()) }
-    });
     say.retain(is_text);
 
     let end = blocks
@@ -510,7 +489,6 @@ fn read_step(
         figure,
         clue,
         worked,
-        said_at,
         worked_at,
     }
 }

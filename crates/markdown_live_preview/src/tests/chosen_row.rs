@@ -511,14 +511,13 @@ async fn test_nothing_is_chosen_where_text_is_kept_away(cx: &mut TestAppContext)
         let is_shown = index < 2;
         click_at(&mut vault, places[index]);
         assert_eq!(chosen(&mut vault).is_some(), is_shown, "row {index}");
-        // With nothing chosen it would lift the sheet.
         if is_shown {
-            press(&mut vault, "escape");
+            active(&mut vault).update(vault.cx, crate::let_go_of_row);
         }
         assert_eq!(choose(&mut vault, index), is_shown);
         assert_eq!(chosen(&mut vault).is_some(), is_shown, "row {index}");
         if is_shown {
-            press(&mut vault, "escape");
+            active(&mut vault).update(vault.cx, crate::let_go_of_row);
         }
         assert!(has_sheet(&mut vault));
     }
@@ -1001,5 +1000,239 @@ async fn test_a_row_broken_by_br_is_chosen_whole(cx: &mut TestAppContext) {
         lines[0].0.bottom(),
         f32::from(item.bottom()),
         "and ends with it",
+    );
+}
+
+#[gpui::test]
+async fn test_the_sheet_explains_itself_until_the_next_key(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, "So $x");
+    press(&mut vault, "f7");
+    assert!(has_sheet(&mut vault));
+    let hint = vault
+        .cx
+        .debug_bounds("sheet-hint")
+        .expect("the edge of the sheet");
+    assert!(hint.top() >= row(&mut vault, "So $x").bottom());
+    press(&mut vault, "up");
+    assert!(vault.cx.debug_bounds("sheet-hint").is_none());
+    assert!(has_sheet(&mut vault));
+    press(&mut vault, "escape");
+    assert!(!has_sheet(&mut vault));
+}
+
+#[gpui::test]
+async fn test_down_uncovers_even_with_a_row_chosen(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    lay_below(&mut vault, "Plain words.");
+    click(&mut vault, ROWS[0]);
+    let covered = |vault: &mut Vault| {
+        active(vault).update(vault.cx, |note, cx| crate::covered_from(note, cx))
+    };
+    let before = covered(&mut vault);
+    assert!(before.is_some());
+    press(&mut vault, "down");
+    assert_ne!(covered(&mut vault), before);
+    assert_chosen(&mut vault, Some(ROWS[0]));
+}
+
+#[gpui::test]
+async fn test_tab_chooses_either_end_of_the_visible_rows(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some(ROWS[0]));
+    press(&mut vault, "down");
+    assert_chosen(&mut vault, Some(ROWS[1]));
+    press(&mut vault, "escape");
+    press(&mut vault, "shift-tab");
+    assert_chosen(&mut vault, Some("r = s"));
+    press(&mut vault, "up");
+    assert_chosen(&mut vault, Some("p = q"));
+    press(&mut vault, "escape");
+    press(&mut vault, "end");
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some("u = v"));
+}
+
+/// Rows to choose from the top of the page to its foot.
+fn rows_to_the_foot() -> String {
+    (0..40)
+        .map(|index| format!("In line{index:03} it is $x_{{{index}}}$.\n\n"))
+        .collect()
+}
+
+fn hint(vault: &mut Vault) -> Option<Bounds<Pixels>> {
+    vault.cx.debug_bounds("sheet-hint")
+}
+
+fn page_seen(vault: &mut Vault) -> Bounds<Pixels> {
+    let note = active(vault);
+    vault
+        .cx
+        .read(|cx| crate::page::page_in_sight(&note, cx))
+        .expect("the note is drawn")
+}
+
+#[gpui::test]
+async fn test_the_words_of_the_sheet_are_in_sight_at_the_foot(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", &rows_to_the_foot())], "Note.md").await;
+    switch(&mut vault);
+    for height in [600., 500.] {
+        vault.cx.simulate_resize(gpui::size(px(800.), px(height)));
+        frames(&mut vault);
+        press(&mut vault, "shift-tab");
+        for _ in 0..3 {
+            let last = chosen(&mut vault).expect("a row at the foot");
+            press(&mut vault, "f7");
+            let (page, hint) = (page_seen(&mut vault), hint(&mut vault).expect("the words"));
+            let row = row(&mut vault, &last);
+            assert!(
+                hint.top() >= row.bottom() && hint.bottom() <= page.bottom(),
+                "{height}: {hint:?} below {row:?} in {page:?}"
+            );
+            press(&mut vault, "f7 shift-tab up");
+        }
+        press(&mut vault, "escape");
+    }
+}
+
+#[gpui::test]
+async fn test_the_words_of_the_sheet_are_only_for_reading(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, "So $x");
+    press(&mut vault, "f7");
+    assert!(hint(&mut vault).is_some());
+    vault.cx.dispatch_action(crate::reading::ToggleReadingMode);
+    frames(&mut vault);
+    assert!(has_sheet(&mut vault) && hint(&mut vault).is_none());
+}
+
+/// The sheet is there again with the note, and so is the riddle why the page ends.
+#[gpui::test]
+async fn test_the_words_of_the_sheet_come_back_with_the_note(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+    let mut vault = open(cx).await;
+    click(&mut vault, "So $x");
+    press(&mut vault, "f7 up");
+    assert!(has_sheet(&mut vault) && hint(&mut vault).is_none());
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.active_pane().update(cx, |pane, cx| {
+                pane.close_active_item(&workspace::CloseActiveItem::default(), window, cx)
+            })
+        })
+        .await
+        .expect("it closes");
+    let path = vault.folder.join("Note.md");
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, Default::default(), window, cx)
+        })
+        .await
+        .expect("it opens");
+    frames(&mut vault);
+    assert!(has_sheet(&mut vault));
+    let hint_there = hint(&mut vault).expect("the words");
+    assert!(hint_there.bottom() <= page_seen(&mut vault).bottom());
+    press(&mut vault, "up");
+    assert!(hint(&mut vault).is_none());
+}
+
+/// After Esc a row can be asked about again until the page moves, or a sheet lies on it.
+#[gpui::test]
+async fn test_a_row_let_go_is_forgotten_when_the_page_moves(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    let last = |vault: &mut Vault| {
+        let note = active(vault);
+        vault.cx.update(|window, cx| {
+            crate::reading::row_for_study(&note, window, cx).map(|meant| meant.by)
+        })
+    };
+    click(&mut vault, "p = q");
+    press(&mut vault, "escape");
+    assert!(last(&mut vault).is_some());
+    wheel(&mut vault, -1.);
+    assert!(
+        seen(&mut vault, "p = q").is_some(),
+        "it is still on the page"
+    );
+    assert!(last(&mut vault).is_none());
+
+    click(&mut vault, "p = q");
+    press(&mut vault, "escape");
+    lay_below(&mut vault, "Plain words.");
+    assert!(last(&mut vault).is_none(), "it is covered");
+}
+
+#[gpui::test]
+async fn test_tab_where_there_is_little_to_choose(cx: &mut TestAppContext) {
+    let plain = "Only words.\n\nAnd more of them.\n";
+    let folded = "First words.\n\n> [!note]- Folded\n> Here $a = 1$ is.\n\nThen $b = 2$ is.\n";
+    let files = [("Plain.md", plain), ("Folded.md", folded)];
+    let mut vault = read(cx, &files, "Plain.md").await;
+    switch(&mut vault);
+    press(&mut vault, "tab");
+    press(&mut vault, "shift-tab");
+    assert_chosen(&mut vault, None);
+    let text = active(&mut vault).read_with(vault.cx, |note, cx| note.text(cx));
+    assert_eq!(text, plain);
+
+    let path = vault.folder.join("Folded.md");
+    vault
+        .workspace
+        .update_in(vault.cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, Default::default(), window, cx)
+        })
+        .await
+        .expect("it opens");
+    frames(&mut vault);
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some("b = 2"));
+}
+
+/// The chosen row lies above the sheet, and Down goes through a formula row by row.
+#[gpui::test]
+async fn test_down_goes_through_a_formula_with_a_row_chosen(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, ROWS[0]);
+    press(&mut vault, "f7");
+    let shown = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |note, _| {
+            let sheet = note.addon::<LivePreviewAddon>()?.sheet.clone()?;
+            sheet.shown_rows
+        })
+    };
+    assert_eq!(shown(&mut vault), Some(1));
+    click(&mut vault, ROWS[0]);
+    for rows in 2..4 {
+        press(&mut vault, "down");
+        assert_eq!(shown(&mut vault), Some(rows));
+        assert_chosen(&mut vault, Some(ROWS[0]));
+    }
+    press(&mut vault, "down");
+    assert_eq!(shown(&mut vault), None);
+    assert_covered_from(&mut vault, "So $x");
+}
+
+/// A Mac has a second key for it from another editor, which few would know.
+#[gpui::test]
+async fn test_the_words_of_the_sheet_name_the_plain_key(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    vault.cx.update(|_, cx| {
+        let other = gpui::KeyBinding::new("ctrl-n", zed_actions::editor::MoveDown, Some("Editor"));
+        cx.bind_keys([other]);
+    });
+    frames(&mut vault);
+    let note = active(&mut vault);
+    let words = vault.cx.update(|window, cx| {
+        let down = ui::text_for_keystroke(&Default::default(), "down", cx);
+        let words = crate::page_layer::sheet_words(note.read(cx), window, cx);
+        (words, down)
+    });
+    assert!(
+        words.0.starts_with(&format!("{} shows", words.1)),
+        "{words:?}"
     );
 }

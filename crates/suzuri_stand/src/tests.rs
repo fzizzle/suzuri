@@ -7,9 +7,10 @@ use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
 use editor::{Editor, display_map::ToDisplayPoint as _};
 use fs::{FakeFs, Fs as _};
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, Hsla, IntoElement, KeyDownEvent,
-    KeyUpEvent, Keystroke, Pixels, PlatformInput, Point, Render, Rgba, Styled as _, TestAppContext,
-    VisualTestContext, Window, point, px, size,
+    App, AppContext as _, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Pixels,
+    PlatformInput, Point, Render, Rgba, Styled as _, TestAppContext, VisualTestContext, Window,
+    div, point, px, size,
 };
 use indoc::indoc;
 use language::{Language, LanguageConfig};
@@ -25,7 +26,7 @@ use project::Project;
 use serde_json::json;
 use settings::SettingsStore;
 use util::path;
-use workspace::{Item as _, MultiWorkspace, Workspace};
+use workspace::{Item as _, ModalView, MultiWorkspace, Workspace};
 
 use crate::{TheStand, stand::HOLD};
 
@@ -73,16 +74,15 @@ const LECTURE: &str = indoc! {r"
 "};
 
 /// What each number of taps on Space uncovers, from the first step on: the
-/// step, whether its clue and its result show, and after which words the sheet
-/// then lies.
-const TAPS: [(usize, bool, bool, Option<&str>); 7] = [
-    (1, false, false, None),
-    (1, true, false, None),
-    (1, true, true, Some("is a megapascal.")),
-    (2, false, false, Some("proportion to its stress:")),
-    (2, false, true, Some("of the whole rod}\n$$")),
-    (3, false, false, Some("stretches alike:")),
-    (3, false, true, None),
+/// step, and whether its clue and its result show.
+const TAPS: [(usize, bool, bool); 7] = [
+    (1, false, false),
+    (1, true, false),
+    (1, true, true),
+    (2, false, false),
+    (2, false, true),
+    (3, false, false),
+    (3, false, true),
 ];
 
 struct Desk {
@@ -339,18 +339,14 @@ async fn test_from_writing_the_stand_opens_on_the_step_with_the_cursor(cx: &mut 
     assert_eq!(cursor(&note, cx), second);
     assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), ROD);
 
-    // What was uncovered stays covered, and the cursor is above the sheet.
+    // What was uncovered on the stand covers nothing of the page.
     open_stand(cx);
     tap(cx);
     key("escape", cx);
-    let words = "of the whole rod}\n$$";
-    let end = ROD.find(words).expect("the words are in the note") + words.len();
-    let sheet = Some(ROD[end..].trim_start().to_string());
-    assert_eq!(covered(&note, cx), sheet);
+    assert_eq!(covered(&note, cx), None);
     cx.dispatch_action(ToggleReadingMode);
     draw(cx);
     assert_eq!(cursor(&note, cx), second);
-    assert_eq!(covered(&note, cx), sheet);
 }
 
 #[gpui::test]
@@ -420,7 +416,7 @@ async fn test_the_keys_go_on_and_back_and_never_show_a_result_too_early(cx: &mut
     desk.read("Rod.md", cx).await;
     open_stand(cx);
     let state = |taps: usize| {
-        let (step, clue, result, _) = TAPS[taps];
+        let (step, clue, result) = TAPS[taps];
         (vec![step], clue, result)
     };
     for taps in 0..TAPS.len() {
@@ -469,27 +465,16 @@ async fn test_escape_gives_the_page_back_from_anywhere(cx: &mut TestAppContext) 
     });
     draw(cx);
     let before = page(&note, cx);
-    for (taps, (.., sheet_after)) in TAPS.into_iter().enumerate() {
+    for taps in 0..TAPS.len() {
         open_stand(cx);
         for _ in 0..taps {
             tap(cx);
         }
         key("escape", cx);
         assert!(!is_open(cx), "after {taps} taps");
-        let (places, scroll) = page(&note, cx);
-        assert_eq!(scroll, before.1, "after {taps} taps");
-        assert_eq!(places, before.0[..places.len()], "after {taps} taps");
+        assert_eq!(covered(&note, cx), None, "after {taps} taps");
+        assert_eq!(page(&note, cx), before, "after {taps} taps");
         assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
-        let expected = sheet_after.map(|words| {
-            let end = ROD.find(words).expect("the words are in the note") + words.len();
-            ROD[end..].trim_start().to_string()
-        });
-        assert_eq!(covered(&note, cx), expected, "after {taps} taps");
-        if expected.is_some() {
-            cx.dispatch_action(ToggleSheet);
-            draw(cx);
-        }
-        assert_eq!(page(&note, cx), before, "after {taps} taps and the sheet");
     }
     assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), ROD);
 }
@@ -529,30 +514,126 @@ async fn test_other_keys_leave_no_trace_in_the_note(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_the_sheet_says_where_to_begin_and_is_gone_after_the_last_step(
-    cx: &mut TestAppContext,
-) {
+async fn test_the_stand_leaves_a_sheet_as_it_lay(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let note = desk.read("Rod.md", cx).await;
-    open_stand(cx);
-    for _ in 0..2 {
-        tap(cx);
-    }
-    key("escape", cx);
+    // A sheet after step 1, which says where to begin.
+    let after_step_1 = ROD.find("is a megapascal.").expect("end of step 1");
+    note.update_in(cx, |note, window, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let below = snapshot.anchor_after(MultiBufferOffset(after_step_1));
+        lay_sheet(note, below, window, cx);
+    });
+    draw(cx);
+    let lay = covered(&note, cx);
+    assert!(lay.is_some());
+
     open_stand(cx);
     assert_eq!(shown(cx), (vec![2], false, false));
-    // Nothing was uncovered, so the sheet lies as it lay.
-    let lay = covered(&note, cx);
+    tap(cx);
+    tap(cx);
     key("escape", cx);
-    assert_eq!(covered(&note, cx), lay);
+    assert_eq!(covered(&note, cx), lay, "after uncovering and Escape");
 
+    // Gone through to the end, the page is as it was all the same.
     open_stand(cx);
     for _ in 0..4 {
         assert!(is_open(cx));
         tap(cx);
     }
     assert!(!is_open(cx));
-    assert_eq!(covered(&note, cx), None);
+    assert_eq!(covered(&note, cx), lay, "after the last step");
+}
+
+#[gpui::test]
+async fn test_keys_for_the_page_do_nothing_on_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        command_palette_hooks::init(cx);
+        suzuri_asked::init(cx);
+    });
+    let note = desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    key("?", cx);
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("tab", cx);
+    let reading = if cfg!(target_os = "macos") {
+        "cmd-e"
+    } else {
+        "ctrl-e"
+    };
+    for other in ["?", "a", "f7", "shift-f7", reading, "enter"] {
+        key(other, cx);
+        assert!(is_open(cx), "{other}");
+        assert!(is_read(&note, cx), "{other}");
+        assert_eq!(covered(&note, cx), None, "{other}");
+    }
+    // Run from elsewhere than a key, the question does not open under the stand
+    // and take the keys from it.
+    cx.dispatch_action(suzuri_asked::AskHere);
+    draw(cx);
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("tab", cx);
+    assert_eq!(shown(cx), (vec![1], false, false));
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("escape", cx);
+    assert!(!is_open(cx));
+}
+
+/// Stands for the file finder, or anything else that lies over the window.
+struct Over(FocusHandle);
+
+gpui::actions!(stand_test, [OpenOver]);
+
+impl EventEmitter<DismissEvent> for Over {}
+
+impl Focusable for Over {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl ModalView for Over {}
+
+impl Render for Over {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().track_focus(&self.0)
+    }
+}
+
+#[gpui::test]
+async fn test_the_stand_has_its_keys_again_after_something_over_it(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-p"
+    } else {
+        "ctrl-p"
+    };
+    desk.workspace.update(cx, |workspace, cx| {
+        cx.bind_keys([gpui::KeyBinding::new(shortcut, OpenOver, Some("Workspace"))]);
+        workspace.register_action(|workspace, _: &OpenOver, window, cx| {
+            workspace.toggle_modal(window, cx, |_, cx| Over(cx.focus_handle()));
+        });
+        cx.notify();
+    });
+    draw(cx);
+    key(shortcut, cx);
+    assert!(desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<Over>(cx).is_some()
+    }));
+    key(shortcut, cx);
+    assert!(desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.active_modal::<Over>(cx).is_none()
+    }));
+    tap(cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+    key("escape", cx);
+    assert!(!is_open(cx));
 }
 
 #[gpui::test]
@@ -629,6 +710,9 @@ async fn test_what_a_step_needs_stands_at_the_side_or_at_the_foot(cx: &mut TestA
     let study = json!({ "list": [r"\sigma  stress", r"E  stiffness  value: $210$ GPa"] });
     desk.write("Rod.study", &study.to_string(), cx).await;
     open_stand(cx);
+    for _ in 0..3 {
+        tap(cx);
+    }
     assert_eq!(shown(cx).0, [2]);
     let need = cx.debug_bounds("stand-need-1").expect("what it needs");
     let step = cx.debug_bounds("stand-step-2").expect("the step");
@@ -825,12 +909,7 @@ async fn test_no_two_things_are_in_one_place_while_they_move(cx: &mut TestAppCon
         }
         draw(cx);
         assert!(!is_open(cx));
-        cx.dispatch_action(ToggleSheet);
-        draw(cx);
-        if covered(&note, cx).is_some() {
-            cx.dispatch_action(ToggleSheet);
-            draw(cx);
-        }
+        assert_eq!(covered(&note, cx), None);
         assert_eq!(page(&note, cx), before);
     }
     assert!(has_walked);
@@ -1451,7 +1530,8 @@ async fn test_f9_opens_at_the_step_with_the_chosen_row(cx: &mut TestAppContext) 
     key("escape", cx);
 
     // Without a chosen row the sheet still decides.
-    key("escape", cx);
+    note.update(cx, markdown_live_preview::let_go_of_row);
+    draw(cx);
     assert_eq!(chosen_text(&note, cx), None);
     assert!(covered(&note, cx).is_some());
     open_stand(cx);
@@ -1527,12 +1607,12 @@ async fn test_the_choice_is_there_after_the_stand(cx: &mut TestAppContext) {
         "the line is back after Esc"
     );
 
-    // Closing after uncovering lays a sheet, which lets go of the row.
+    // So does closing after something was uncovered.
     open_stand(cx);
     tap(cx);
     key("escape", cx);
     assert!(!is_open(cx));
-    assert!(covered(&note, cx).is_some());
-    assert_eq!(chosen_text(&note, cx), None);
-    assert!(!has_row_line(&note, step_2, cx));
+    assert_eq!(covered(&note, cx), None);
+    assert!(chosen_text(&note, cx).is_some_and(|text| text.contains(step_2)));
+    assert!(has_row_line(&note, step_2, cx));
 }

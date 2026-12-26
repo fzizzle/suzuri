@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use editor::{Editor, display_map::ToDisplayPoint as _};
-use gpui::{App, Entity, EntityId, Global, Pixels, Window, px};
-use markdown_live_preview::{BookStep, Thing, ThingKind};
+use gpui::{App, Entity, EntityId, Global, Pixels, WeakEntity, Window, px};
+use markdown_live_preview::{Thing, ThingKind, drawn_in};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 
 /// Between the words and what comes after them.
@@ -17,11 +17,31 @@ struct Rooms(HashMap<EntityId, Room>);
 impl Global for Rooms {}
 
 struct Room {
+    /// The editor that draws the line, which in a callout is not that of the note.
+    drawn_in: WeakEntity<Editor>,
     ours: (Anchor, f32),
     /// Of `ours`, as it was asked for.
     height: Pixels,
+    page_height: Pixels,
     /// What was open in the page before, as under a paragraph in two versions.
     before: Option<(Anchor, f32)>,
+    /// The page was scrolled to bring the room into sight.
+    has_moved: bool,
+}
+
+impl Room {
+    fn close(&self, note: &mut Editor, cx: &mut gpui::Context<Editor>) {
+        let close = |editor: &mut Editor, cx: &mut gpui::Context<Editor>| {
+            if editor.opening(cx) == Some(self.ours) {
+                editor.set_opening(self.before, cx);
+            }
+        };
+        if self.drawn_in.entity_id() == cx.entity_id() {
+            close(note, cx);
+        } else {
+            self.drawn_in.update(cx, close).ok();
+        }
+    }
 }
 
 pub(super) fn is_made(note: &Entity<Editor>, cx: &App) -> bool {
@@ -29,22 +49,33 @@ pub(super) fn is_made(note: &Entity<Editor>, cx: &App) -> bool {
         .is_some_and(|rooms| rooms.0.contains_key(&note.entity_id()))
 }
 
-/// Opens the page for words `height` high under `line`, or under all of its `step` on a page set
+/// Whether the page was scrolled for the words.
+pub(super) fn has_moved(note: EntityId, cx: &App) -> bool {
+    cx.try_global::<Rooms>()
+        .and_then(|rooms| rooms.0.get(&note))
+        .is_some_and(|room| room.has_moved)
+}
+
+/// Opens the page for the words under `line`, or under all of its step on a page set
 /// like a book. It does so on the next frame, as the page is being drawn now; `is_wanted` says then
 /// whether the words are still there.
 pub(super) fn make(
     note: &Entity<Editor>,
     line: &Thing,
-    step: Option<BookStep>,
-    height: Pixels,
+    place: super::paper::Placement,
     is_wanted: impl FnOnce() -> bool + 'static,
     window: &Window,
     cx: &App,
 ) {
-    let text = note.read(cx).buffer().read(cx).snapshot(cx);
+    let step = place.step;
     let below = step.map_or_else(
         || {
-            // In the last row of the line: its end can be the start of the next one.
+            // The light follows the start even when a narrower page wraps the end onto another row.
+            if line.kind == ThingKind::Text {
+                return line.range.start;
+            }
+            // Stay inside a block, even where it ends at the start of the next line.
+            let text = note.read(cx).buffer().read(cx).snapshot(cx);
             let start = line.range.start.to_offset(&text).0;
             let end = line.range.end.to_offset(&text).0;
             let width = text
@@ -55,11 +86,19 @@ pub(super) fn make(
         },
         |step| step.formula,
     );
-    let height = height + super::paper::GAP + AFTER;
-    let editor = note.read(cx);
+    let (holder, below) = drawn_in(note, below, cx);
+    let height = place.field.size.height + super::paper::GAP + AFTER;
+    let page_height = place.page.size.height;
+    let overflow = (place.field.bottom() + AFTER - place.page.bottom())
+        .min(place.lit.top() - place.page.top());
+    let editor = holder.read(cx);
     let is_open = cx.try_global::<Rooms>().is_some_and(|rooms| {
         rooms.0.get(&note.entity_id()).is_some_and(|room| {
-            room.height == height && room.ours.0 == below && editor.opening(cx) == Some(room.ours)
+            room.height == height
+                && room.drawn_in == holder
+                && room.page_height == page_height
+                && room.ours.0 == below
+                && editor.opening(cx) == Some(room.ours)
         })
     });
     // Under a widget that has the line inside it, the room would be for nothing.
@@ -74,27 +113,55 @@ pub(super) fn make(
         return;
     }
     let note = note.downgrade();
+    let holder = holder.downgrade();
     window.on_next_frame(move |window, cx| {
-        let Some(note) = note.upgrade() else {
+        let Some((note, holder)) = note.upgrade().zip(holder.upgrade()) else {
             return;
         };
         if !is_wanted() {
             return;
         }
-        note.update(cx, |note, cx| {
-            let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
+        let id = note.entity_id();
+        let is_elsewhere = cx
+            .try_global::<Rooms>()
+            .and_then(|rooms| rooms.0.get(&id))
+            .is_some_and(|room| room.drawn_in != holder);
+        let has_moved = has_moved(id, cx);
+        if is_elsewhere {
+            note.update(cx, give_back);
+        }
+        holder.update(cx, |editor, cx| {
+            let row = editor
+                .style(cx)
+                .text
+                .line_height_in_pixels(window.rem_size());
             let ours = (below, height / row);
-            let before = note.opening(cx);
-            let id = cx.entity_id();
+            let before = editor.opening(cx);
+            let drawn_in = cx.weak_entity();
             let rooms = cx.default_global::<Rooms>();
             let room = rooms.0.entry(id).or_insert(Room {
+                drawn_in,
                 ours,
                 height,
+                page_height,
                 before,
+                has_moved,
             });
             room.ours = ours;
             room.height = height;
-            note.set_opening(Some(ours), cx);
+            room.page_height = page_height;
+            room.has_moved |= overflow > px(0.);
+            editor.set_opening(Some(ours), cx);
+        });
+        note.update(cx, |note, cx| {
+            let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
+            // At the foot of the page, bring the new space into sight too.
+            if overflow > px(0.) {
+                let mut scroll = note.scroll_position(cx);
+                let map = note.display_snapshot(cx);
+                scroll.y = map.row_after_visual_offset(scroll.y, f64::from(overflow / row));
+                note.set_scroll_position(scroll, window, cx);
+            }
         });
     });
 }
@@ -107,10 +174,8 @@ pub(super) fn give_back(note: &mut Editor, cx: &mut gpui::Context<Editor>) {
         .is_some_and(|rooms| rooms.0.contains_key(&id))
         .then(|| cx.global_mut::<Rooms>().0.remove(&id))
         .flatten();
-    if let Some(room) = room
-        && note.opening(cx) == Some(room.ours)
-    {
-        note.set_opening(room.before, cx);
+    if let Some(room) = room {
+        room.close(note, cx);
     }
 }
 
