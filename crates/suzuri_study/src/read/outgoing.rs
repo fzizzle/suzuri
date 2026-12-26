@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+
 /// A piece of the note, and what is sent in its place.
 pub type Change = (Range<usize>, String);
 
@@ -132,12 +134,29 @@ fn omissions(
         .map(|range| (range.clone(), String::new()))
         .collect::<Vec<_>>();
     let mut formulas = formulas.peekable();
+    // Four spaces can also belong to a nested list or to a formula.
+    // Ask the Markdown reader only where indentation could start code.
+    let mut indented = (text.contains("    ") || text.contains('\t'))
+        .then(|| Parser::new_ext(text, Options::ENABLE_MATH).into_offset_iter())
+        .into_iter()
+        .flatten()
+        .filter_map(|(event, range)| match event {
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)) => Some(range),
+            _ => None,
+        })
+        .peekable();
     let mut at = 0;
     if let Some(end) = end_of_properties(text) {
         changes.push((0..end, String::new()));
         at = end;
     }
     while let Some(character) = text[at..].chars().next() {
+        while indented.next_if(|range| range.end <= at).is_some() {}
+        if let Some(range) = indented.next_if(|range| range.start <= at) {
+            changes.push((at..range.end, String::new()));
+            at = range.end;
+            continue;
+        }
         while formulas.next_if(|(range, _)| range.start <= at).is_some() {}
         if let Some((range, display)) = formulas.peek() {
             let dollars = if *display { 2 } else { 1 };

@@ -19312,6 +19312,7 @@ dependencies = [
  "multi_buffer",
  "pretty_assertions",
  "project",
+ "pulldown-cmark 0.13.6",
  "resvg",
  "serde",
  "serde_json",

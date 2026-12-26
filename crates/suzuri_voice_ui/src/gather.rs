@@ -1153,6 +1153,18 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn private_voice_indented_code_stays_here(cx: &mut TestAppContext) {
+        let note = "# Beam\n\n    secret = 5\n    print(secret)\n\n- Load\n    - A steel bar\n\n$$\n    F = k x\n$$\n\n`secret`\n\n~~~rust\nsecret\n~~~";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        let source = vault.gather().await;
+        assert!(!source.text.contains("secret"), "{source:?}");
+        assert!(
+            source.text.contains("F = k x") && source.text.contains("A steel bar"),
+            "{source:?}"
+        );
+    }
+
+    #[gpui::test]
     async fn removing_a_comment_does_not_make_a_figure(cx: &mut TestAppContext) {
         let mut vault = Vault::open(
             cx,
