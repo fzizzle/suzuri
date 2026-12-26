@@ -132,9 +132,11 @@ fn check_edge(
     for command in commands {
         let action = command.as_any();
         let backward = action.is::<Backspace>()
+            || action.is::<DeleteToBeginningOfLine>()
             || action.is::<DeleteToPreviousWordStart>()
             || action.is::<DeleteToPreviousSubwordStart>();
         let forward = action.is::<Delete>()
+            || action.is::<DeleteToEndOfLine>()
             || action.is::<DeleteToNextWordEnd>()
             || action.is::<DeleteToNextSubwordEnd>();
         let protects = match at {
@@ -322,12 +324,7 @@ async fn test_deleting_below_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
             cx.update(|window, cx| window.dispatch_action(command.boxed_clone(), cx));
             cx.executor().run_until_parked();
         }
-        let expected = if command.as_any().is::<DeleteToBeginningOfLine>() {
-            "$$\nx\n$$ after"
-        } else {
-            "$$\nx\n$$\n after"
-        };
-        assert_eq!(cx.buffer_text(), expected, "{}", command.name());
+        assert_eq!(cx.buffer_text(), "$$\nx\n$$\n after", "{}", command.name());
     }
 }
 

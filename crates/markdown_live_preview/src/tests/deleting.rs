@@ -45,6 +45,24 @@ fn erase(vault: &mut Vault, forward: bool, word: bool) {
 }
 
 #[gpui::test]
+async fn deleting_to_the_start_or_end_of_a_line_keeps_a_drawn_fence(cx: &mut TestAppContext) {
+    let source = "# Before\n$$\nx\n$$\n# After\n";
+    let mut vault = open(cx, source).await;
+    let after = source.find("# After").expect("after");
+    select(&mut vault, after..after);
+    vault
+        .cx
+        .dispatch_action(editor::actions::DeleteToBeginningOfLine::default());
+    draw(&mut vault);
+    assert_eq!(saved(&mut vault).await, source);
+    let before = "# Before".len();
+    select(&mut vault, before..before);
+    vault.cx.dispatch_action(editor::actions::DeleteToEndOfLine);
+    draw(&mut vault);
+    assert_eq!(saved(&mut vault).await, source);
+}
+
+#[gpui::test]
 async fn the_properties_survive_deletion_at_either_edge(cx: &mut TestAppContext) {
     let source = "---\ntitle: Test\n---\n# First\n";
     let mut vault = open(cx, source).await;

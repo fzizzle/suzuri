@@ -585,10 +585,14 @@ fn attach_live_preview(
         ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::Backtab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::DeleteLine>(editor, cx),
-        deleting::guard_word::<editor::actions::DeleteToPreviousWordStart>(editor, false, cx),
-        deleting::guard_word::<editor::actions::DeleteToNextWordEnd>(editor, true, cx),
-        deleting::guard_word::<editor::actions::DeleteToPreviousSubwordStart>(editor, false, cx),
-        deleting::guard_word::<editor::actions::DeleteToNextSubwordEnd>(editor, true, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToBeginningOfLine>(editor, false, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToEndOfLine>(editor, true, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToPreviousWordStart>(editor, false, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToNextWordEnd>(editor, true, cx),
+        deleting::guard_deletion::<editor::actions::DeleteToPreviousSubwordStart>(
+            editor, false, cx,
+        ),
+        deleting::guard_deletion::<editor::actions::DeleteToNextSubwordEnd>(editor, true, cx),
     ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and

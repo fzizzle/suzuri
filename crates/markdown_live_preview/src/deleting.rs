@@ -13,7 +13,7 @@ use crate::{
     selection_offset_ranges, still_page,
 };
 
-pub(crate) fn guard_word<A: Action>(
+pub(crate) fn guard_deletion<A: Action>(
     editor: &mut Editor,
     forward: bool,
     cx: &mut Context<Editor>,
