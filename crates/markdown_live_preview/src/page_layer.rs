@@ -85,6 +85,11 @@ pub trait PageLayer: 'static {
         false
     }
 
+    /// While a line is being written, its paper takes the place of the blank sheet.
+    fn draws_sheet(&self, _cx: &App) -> bool {
+        false
+    }
+
     /// Whether it ends the page itself, with a whole line and a word about what follows. Then
     /// nothing at the foot is covered because it belongs to the next screen.
     fn ends_the_page(&self) -> bool {
@@ -142,6 +147,9 @@ pub trait PageLayer: 'static {
     fn drawn_beside(&self, _cx: &App) -> Vec<gpui::Bounds<Pixels>> {
         Vec::new()
     }
+
+    /// Another view of the page is taking the place of the question.
+    fn close_question(&self, _window: &mut Window, _cx: &mut App) {}
 
     /// Escape was pressed. Returns whether that put something away.
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool;
@@ -322,6 +330,34 @@ pub fn note_editors(cx: &App) -> Vec<Entity<Editor>> {
         .flat_map(|editors| editors.0.iter())
         .filter_map(|editor| editor.upgrade())
         .collect()
+}
+
+/// The offer to install the printer, or a message about a sheet.
+pub struct SheetToast;
+
+/// Put away the previous question and the messages of the page before studying.
+/// Warnings about other work, such as a failure to save, stay.
+pub fn prepare_for_study(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    if let Some(layer) = &layers(editor.read(cx)).0[LayerOwner::Asked as usize] {
+        layer.close_question(window, cx);
+    }
+    if let Some(workspace) = editor.read(cx).workspace() {
+        // The workspace itself can be opening the stand or asking how long the exam is.
+        cx.defer(move |cx| {
+            use workspace::notifications::NotificationId;
+            workspace.update(cx, |workspace, cx| {
+                workspace.dismiss_toast(&NotificationId::unique::<SheetToast>(), cx);
+                for name in [
+                    "markdown-live-preview-wikilink",
+                    "markdown-live-preview-link",
+                    "markdown-live-preview-diagram",
+                    "the-stand",
+                ] {
+                    workspace.dismiss_toast(&NotificationId::Named(name.into()), cx);
+                }
+            });
+        });
+    }
 }
 
 /// Puts away what the layer of `owner` has, as Escape on it would. Returns whether it had
@@ -556,6 +592,33 @@ pub struct TextColumn {
 }
 
 impl TextColumn {
+    /// Paper reaches a little beyond each side of the text.
+    pub fn sheet_sides(&self, area: Bounds<Pixels>) -> (Pixels, Pixels) {
+        let beside = px(44.);
+        let start = area.left() + self.left;
+        (
+            (start - beside).max(area.left()),
+            (start + self.width + beside).min(area.right()),
+        )
+    }
+
+    /// The same paper before and after the first letter.
+    pub fn sheet_paper(&self, area: Bounds<Pixels>, edge: Pixels, cx: &App) -> gpui::Div {
+        let colors = cx.theme().colors();
+        let ink = colors.editor_foreground;
+        let (left, right) = self.sheet_sides(area);
+        div()
+            .absolute()
+            .left(left - area.left())
+            .top(edge)
+            .w(right - left)
+            .h((area.size.height - edge).max(px(0.)))
+            .overflow_hidden()
+            .bg(colors.editor_background.blend(ink.opacity(0.035)))
+            .border_t_1()
+            .border_color(colors.editor_background.blend(ink.opacity(0.14)))
+    }
+
     /// The font of the note, which on a page is another one than in writing.
     pub fn font(&self, cx: &App) -> Font {
         self.look.font(cx)
@@ -755,7 +818,7 @@ pub(crate) fn sheet_words(editor: &Editor, window: &Window, cx: &App) -> [String
     let down = key(&zed_actions::editor::MoveDown, "down");
     let lift = key(&ToggleSheet, "f7");
     [
-        format!("{down} shows more. So does a click below."),
+        format!("{down} or a click shows more."),
         format!("{lift} lifts the sheet."),
     ]
 }
@@ -769,13 +832,18 @@ fn draw_sheet(
     let note = editor.read(cx);
     let addon = note.addon::<LivePreviewAddon>()?;
     addon.sheet.as_ref()?;
-    if is_partly_off_page(note) {
+    if is_partly_off_page(note)
+        || addon.page_layer.0[LayerOwner::Lines as usize]
+            .as_ref()
+            .is_some_and(|layer| layer.draws_sheet(cx))
+    {
         return None;
     }
     let foot = page.text_bounds.size.height - addon.covered_foot.get();
     let drawn = note.drawn_text()?;
     let map = drawn.snapshot();
     let end = f64::from(map.max_point().row().0) + 1.;
+    let column = text_column(page, editor, window, cx);
     let top = map.visual_viewport_y(end, page.top_row, page.line_height);
     let note_to_uncover = editor.downgrade();
     let next = move |window: &mut Window, cx: &mut App| {
@@ -788,22 +856,26 @@ fn draw_sheet(
             .ok();
     };
     let click = next.clone();
-    let surface = div().size_full().overflow_hidden().child(
-        div()
-            .id("sheet")
-            .absolute()
-            .top(top.max(px(0.)))
-            .bottom_0()
-            .w_full()
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-            })
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                click(window, cx);
-            }),
-    );
+    let surface = div()
+        .size_full()
+        .overflow_hidden()
+        .child(column.sheet_paper(page.text_bounds, top, cx))
+        .child(
+            div()
+                .id("sheet")
+                .absolute()
+                .top(top.max(px(0.)))
+                .bottom_0()
+                .w_full()
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    click(window, cx);
+                }),
+        );
     let Some(hint) = addon.sheet_hint.as_ref() else {
         return Some(surface.into_any_element());
     };
@@ -816,6 +888,7 @@ fn draw_sheet(
     let words = |cx: &App| {
         let note = editor.downgrade();
         h_flex()
+            .pt_1()
             .flex_wrap()
             .gap_x_2()
             .text_sm()

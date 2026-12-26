@@ -274,6 +274,40 @@ impl OpenPathDelegate {
         resolve_relative_path(path, &self.relative_to, self.path_style)
     }
 
+    /// SUZURI: Asks before a folder is made that nobody may have meant: `what?/is this` names one.
+    fn ask_for_folder(
+        &mut self,
+        folder: &str,
+        chosen: OpenPathPromptResult,
+        window: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) {
+        self.should_dismiss = false;
+        let folder = folder.trim_end_matches(self.path_style.separators_ch());
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("There is no folder “{folder}”. Make it?"),
+            None,
+            &["Make it", "Cancel"],
+            cx,
+        );
+        self.replace_prompt = cx.spawn_in(window, async move |picker, cx| {
+            let answer = answer.await.ok();
+            picker
+                .update(cx, |picker, cx| {
+                    picker.delegate.should_dismiss = true;
+                    if answer != Some(0) {
+                        return;
+                    }
+                    if let Some(on_confirm) = picker.delegate.on_confirm.take() {
+                        on_confirm(Some(chosen));
+                    }
+                    cx.emit(gpui::DismissEvent);
+                })
+                .ok();
+        });
+    }
+
     fn current_dir(&self) -> &'static str {
         match self.path_style {
             PathStyle::Unix => "./",
@@ -310,6 +344,8 @@ enum DirectoryState {
         parent_path: String,
         user_input: Option<UserInput>,
         entries: Vec<CandidateInfo>,
+        /// SUZURI: The folder that was typed is not there.
+        is_folder_missing: bool,
     },
     None {
         create: bool,
@@ -353,7 +389,7 @@ impl OpenPathPrompt {
 
     /// Directory that `./` and `../` queries resolve against: the active file's directory
     /// when opening, otherwise the first project root (or its parent directory when the root
-    /// is a single file, even one not saved yet), falling back to the process cwd, or to the
+    /// is a single file, even one not saved yet), falling back to the home directory, or to the
     /// remote home directory for a remote project, whose lister must never be asked for a client
     /// path.
     ///
@@ -366,7 +402,13 @@ impl OpenPathPrompt {
         creating_path: bool,
         cx: &App,
     ) -> RelativeBase {
-        let current_dir = || std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        // SUZURI: the folder that the line proposes when none is open. The one that Suzuri was
+        // started in shows nowhere.
+        let current_dir = || {
+            std::env::home_dir()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
         let project = workspace.project().read(cx);
         if matches!(lister, DirectoryLister::Local(..)) && !project.is_local() {
             return RelativeBase::resolved(current_dir());
@@ -507,7 +549,12 @@ impl PickerDelegate for OpenPathDelegate {
     ) -> Task<()> {
         let lister = &self.lister;
         let input_is_empty = query.is_empty();
-        let (dir, suffix) = get_dir_and_suffix(query, self.path_style);
+        // SUZURI: a name alone is one in the folder that the line has proposed.
+        let (dir, suffix) = if is_name_alone(&query, self.path_style) {
+            (String::new(), query)
+        } else {
+            get_dir_and_suffix(query, self.path_style)
+        };
         let resolved_dir = self.resolve_path(&dir);
         let query = match &self.directory_state {
             DirectoryState::List { parent_path, .. } => {
@@ -590,12 +637,14 @@ impl PickerDelegate for OpenPathDelegate {
                                         })
                                     };
                                     DirectoryState::Create {
+                                        is_folder_missing: false,
                                         entries,
                                         parent_path: dir.clone(),
                                         user_input,
                                     }
                                 }
-                                Err(_) => DirectoryState::Create {
+                                Err(error) => DirectoryState::Create {
+                                    is_folder_missing: is_not_there(&error),
                                     entries: Vec::new(),
                                     parent_path: dir.clone(),
                                     user_input: Some(UserInput {
@@ -691,6 +740,7 @@ impl PickerDelegate for OpenPathDelegate {
                             },
                             DirectoryState::None { create: true }
                             | DirectoryState::Create { .. } => DirectoryState::Create {
+                                is_folder_missing: false,
                                 parent_path: dir.clone(),
                                 user_input: None,
                                 entries: new_entries,
@@ -762,6 +812,7 @@ impl PickerDelegate for OpenPathDelegate {
                         }
                     }
                     DirectoryState::None { create: true } => DirectoryState::Create {
+                        is_folder_missing: false,
                         entries: new_entries,
                         parent_path: dir.clone(),
                         user_input: Some(UserInput {
@@ -770,12 +821,18 @@ impl PickerDelegate for OpenPathDelegate {
                             is_dir: false,
                         }),
                     },
-                    DirectoryState::Create { user_input, .. } => {
+                    DirectoryState::Create {
+                        user_input,
+                        is_folder_missing,
+                        ..
+                    } => {
+                        let is_folder_missing = *is_folder_missing;
                         let (new_id, exists, is_dir) = user_input
                             .as_ref()
                             .map(|input| (input.file.id, input.exists, input.is_dir))
                             .unwrap_or_else(|| (0, false, false));
                         DirectoryState::Create {
+                            is_folder_missing,
                             entries: new_entries,
                             parent_path: dir.clone(),
                             user_input: Some(UserInput {
@@ -908,6 +965,7 @@ impl PickerDelegate for OpenPathDelegate {
             DirectoryState::Create {
                 parent_path,
                 user_input,
+                is_folder_missing,
                 ..
             } => match user_input {
                 None => return,
@@ -952,6 +1010,14 @@ impl PickerDelegate for OpenPathDelegate {
                                 })
                                 .ok();
                         });
+                        return;
+                    } else if *is_folder_missing {
+                        let chosen = OpenPathPromptResult {
+                            paths: vec![prompted_path],
+                            open_in_new_window,
+                        };
+                        let folder = parent_path.clone();
+                        self.ask_for_folder(&folder, chosen, window, cx);
                         return;
                     } else if let Some(on_confirm) = self.on_confirm.take() {
                         on_confirm(Some(OpenPathPromptResult {
@@ -1098,7 +1164,10 @@ impl PickerDelegate for OpenPathDelegate {
                                     )
                                     .into_any_element()
                             } else {
-                                StyledText::new(format!("{label} (create)"))
+                                let refused = refused_signs(&label, self.path_style)
+                                    .map(|signs| format!(", but some computers refuse {signs}"))
+                                    .unwrap_or_default();
+                                StyledText::new(format!("{label} (create{refused})"))
                                     .with_default_highlights(
                                         &window.text_style(),
                                         vec![(
@@ -1200,8 +1269,52 @@ fn path_candidates(
         .collect()
 }
 
-/// Resolves `./`, `../`, `.` and `..` queries against `relative_to`, using `path_style`
-/// so that remote paths are interpreted according to the remote OS rather than the local one.
+/// SUZURI: Whether `query` is a name without a folder in front of it.
+fn is_name_alone(query: &str, path_style: PathStyle) -> bool {
+    !matches!(query, "" | "." | ".." | "~")
+        && !query.contains(path_style.separators_ch())
+        && !(path_style.is_windows() && starts_with_drive(query))
+}
+
+/// SUZURI: `C:`, and also `C:name`, which Windows itself knows the folder of.
+fn starts_with_drive(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.get(1) == Some(&b':') && bytes[0].is_ascii_alphabetic()
+}
+
+/// SUZURI: Whether a path says itself where it begins, at the root or at home.
+fn has_beginning(path: &str, path_style: PathStyle) -> bool {
+    let is_at_home = path
+        .strip_prefix('~')
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(path_style.separators_ch()));
+    is_at_home
+        || path_style.has_root(Path::new(path))
+        || path_style.is_windows() && starts_with_drive(path)
+}
+
+/// SUZURI: The signs in the name of a file that this computer takes and another one, that the
+/// notes are taken to, does not.
+fn refused_signs(name: &str, path_style: PathStyle) -> Option<String> {
+    let refused: &[char] = match path_style {
+        PathStyle::Unix => &['<', '>', ':', '"', '|', '?', '*', '\\'],
+        PathStyle::Windows => return None,
+    };
+    let signs = refused.iter().filter(|sign| name.contains(**sign));
+    let signs = signs.map(char::to_string).collect::<Vec<_>>().join(" ");
+    (!signs.is_empty()).then_some(signs)
+}
+
+/// SUZURI: Whether a folder could not be listed because it is not there. One that may not be looked
+/// into is.
+fn is_not_there(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_none_or(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Resolves every query that does not begin at the root or at home against `relative_to`, using
+/// `path_style` so that remote paths are interpreted according to the remote OS rather than the
+/// local one. The file system would take the others from the folder Suzuri was started in.
 fn resolve_relative_path(path: &str, relative_to: &Path, path_style: PathStyle) -> String {
     let parent = || match path_style.parent(relative_to) {
         // A single-component base like `~` has no lexical parent, so let the host resolve `..`.
@@ -1240,8 +1353,14 @@ fn resolve_relative_path(path: &str, relative_to: &Path, path_style: PathStyle) 
         relative_to.to_string_lossy().into_owned()
     } else if path == ".." {
         parent().to_string_lossy().into_owned()
-    } else {
+    } else if has_beginning(path, path_style) {
         path.to_string()
+    } else {
+        let mut joined = join(relative_to, path);
+        if !joined.ends_with(path_style.separators_ch()) {
+            joined.push_str(path_style.primary_separator());
+        }
+        joined
     }
 }
 
@@ -1281,7 +1400,9 @@ fn get_dir_and_suffix(query: String, path_style: PathStyle) -> (String, String) 
             } else {
                 (query, String::new())
             };
-            let is_relative = dir == "./" || dir == ".\\";
+            // `a\b` is in the folder `a`, and `\b` at the root.
+            let is_relative =
+                dir.len() == 2 && dir.ends_with(['/', '\\']) && !dir.starts_with(['/', '\\']);
             if dir.len() < 3 && !is_relative {
                 dir = "C:\\".to_string();
             }
@@ -1296,7 +1417,10 @@ mod tests {
 
     use util::paths::PathStyle;
 
-    use super::{REMOTE_HOME, get_dir_and_suffix, parent_directory_query, resolve_relative_path};
+    use super::{
+        REMOTE_HOME, get_dir_and_suffix, parent_directory_query, refused_signs,
+        resolve_relative_path,
+    };
 
     #[test]
     fn test_resolve_relative_path_with_windows_style() {
@@ -1391,7 +1515,11 @@ mod tests {
         let relative_to = Path::new("/tmp/repro");
         // `\` is an ordinary file name character on Unix, so these name entries literally.
         for query in [".\\nested/", "..\\nested/", ".\\", "..\\"] {
-            assert_eq!(resolve_relative_path(query, relative_to, unix), query);
+            let in_folder = format!("/tmp/repro/{}", query.trim_end_matches('/'));
+            assert_eq!(
+                resolve_relative_path(query, relative_to, unix),
+                format!("{in_folder}/")
+            );
         }
     }
 
@@ -1452,6 +1580,53 @@ mod tests {
             parent_directory_query("C:\\a\\b\\", relative_to, windows),
             "C:\\a\\"
         );
+    }
+
+    #[test]
+    fn test_what_has_no_beginning_is_in_the_folder_of_the_line() {
+        let unix = PathStyle::Unix;
+        let notes = Path::new("/disk/me/notes");
+        for (typed, folder) in [
+            ("", "/disk/me/notes/"),
+            ("Lectures/", "/disk/me/notes/Lectures/"),
+            ("what?/", "/disk/me/notes/what?/"),
+            ("~me/", "/disk/me/notes/~me/"),
+            ("~/", "~/"),
+            ("~/Desktop/", "~/Desktop/"),
+            ("/elsewhere/", "/elsewhere/"),
+            // Only a name on this computer.
+            (r"C:\notes/", r"/disk/me/notes/C:\notes/"),
+        ] {
+            assert_eq!(resolve_relative_path(typed, notes, unix), folder, "{typed}");
+        }
+
+        let windows = PathStyle::Windows;
+        let notes = Path::new(r"D:\me\notes");
+        for (typed, folder) in [
+            ("", r"D:\me\notes\"),
+            (r"Lectures\", r"D:\me\notes\Lectures\"),
+            ("Lectures/", r"D:\me\notes\Lectures/"),
+            (r"~\", r"~\"),
+            (r"C:\", r"C:\"),
+            (r"C:one\", r"C:one\"),
+            (r"\\server\share\", r"\\server\share\"),
+        ] {
+            let resolved = resolve_relative_path(typed, notes, windows);
+            assert_eq!(resolved, folder, "{typed}");
+        }
+        // A folder with a name of one letter is no drive.
+        assert_eq!(
+            get_dir_and_suffix(r"a\one".into(), windows),
+            (r"a\".to_string(), "one".to_string())
+        );
+    }
+
+    #[test]
+    fn test_signs_that_another_computer_refuses() {
+        let refused = |name| refused_signs(name, PathStyle::Unix);
+        assert_eq!(refused("is:this*.md").as_deref(), Some(": *"));
+        assert_eq!(refused(r"C:\notes.md").as_deref(), Some(r": \"));
+        assert_eq!(refused("Loads & springs, 2nd (new).md"), None);
     }
 
     #[test]

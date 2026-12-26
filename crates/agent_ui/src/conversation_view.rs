@@ -1017,6 +1017,15 @@ enum ServerState {
     Connected(ConnectedServerState),
 }
 
+/// SUZURI: what stands over the ways to sign in, which the agent itself gives.
+fn title_signed_out(agent: &AgentId, other: impl Into<SharedString>) -> SharedString {
+    if agent.as_ref() == agent_servers::CLAUDE_AGENT_ID {
+        "Claude is not signed in on this computer.".into()
+    } else {
+        other.into()
+    }
+}
+
 /// SUZURI: see `ConversationView::last_seen`.
 struct LastSeen {
     had_messages: bool,
@@ -3117,6 +3126,8 @@ impl ConversationView {
             .collect::<Vec<_>>();
 
         let agent_display_name = self.agent_display_name(connection.as_ref(), cx);
+        // SUZURI
+        let is_claude = self.agent.agent_id().as_ref() == agent_servers::CLAUDE_AGENT_ID;
 
         let show_fallback_description =
             auth_methods.len() > 1 && description.is_none() && pending_auth_method.is_none();
@@ -3160,7 +3171,11 @@ impl ConversationView {
         if pending_auth_method.is_some() {
             return Callout::new()
                 .icon(IconName::Info)
-                .title(format!("Authenticating to {}…", agent_display_name))
+                .title(if is_claude {
+                    "Signing in to Claude…".to_string()
+                } else {
+                    format!("Authenticating to {}…", agent_display_name)
+                })
                 .actions_slot(
                     Icon::new(IconName::ArrowCircle)
                         .size(IconSize::Small)
@@ -3173,7 +3188,10 @@ impl ConversationView {
 
         Callout::new()
             .icon(IconName::Info)
-            .title(format!("Authenticate to {}", agent_display_name))
+            .title(title_signed_out(
+                &self.agent.agent_id(),
+                format!("Authenticate to {}", agent_display_name),
+            ))
             .when(auth_methods.len() == 1, |this| {
                 this.actions_slot(auth_buttons())
             })
@@ -10126,6 +10144,17 @@ pub(crate) mod tests {
             cx.run_until_parked();
             document.read_with(cx, |document, _| assert_literal(document, message));
         }
+    }
+
+    // SUZURI
+    #[test]
+    fn a_claude_that_is_signed_out_is_told_in_plain_words() {
+        let title = |id: &'static str| title_signed_out(&AgentId::new(id), "Authenticate to it");
+        assert_eq!(
+            title(agent_servers::CLAUDE_AGENT_ID),
+            "Claude is not signed in on this computer."
+        );
+        assert_eq!(title("another"), "Authenticate to it");
     }
 
     #[gpui::test]

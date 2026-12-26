@@ -114,6 +114,24 @@ fn build_at(
         (None, Some(markers)) => thing_at(markers, offset, map.buffer_snapshot()),
         (None, None) => Thing::Line,
     };
+    // Below the last visible row the editor reports the end of that row. Even on
+    // the row itself, copying a whole formula could give away its covered steps.
+    if let Some(sheet) = editor.addon::<LivePreviewAddon>()?.sheet.as_ref() {
+        let edge = sheet.first_covered(map.buffer_snapshot());
+        let on_sheet = editor
+            .drawn_text()
+            .is_some_and(|text| text.row_at(window.mouse_position().y).is_none());
+        let partly_hidden = matches!(&thing, Thing::Formula {block: Some(block), ..}
+            if block.end.0 > edge || (block.end.0 == edge && sheet.shown_rows.is_some()));
+        if on_sheet || offset.0 > edge || partly_hidden {
+            let ways_on = WaysOn::new(editor, cx);
+            let note = cx.weak_entity();
+            let focus = editor.focus_handle(cx);
+            return Some(ContextMenu::build(window, cx, move |menu, _, _| {
+                ways_on.lines(cover_line(menu.context(focus), true, None, note))
+            }));
+        }
+    }
     let is_widget = matches!(thing, Thing::Widget(_));
     let is_read = reading::is_reading(editor);
     // With the cursor in it a formula is shown as it is written, which can be a lot longer, and

@@ -2408,6 +2408,17 @@ impl PageLayer for AskedLayer {
         }
     }
 
+    fn close_question(&self, window: &mut Window, cx: &mut App) {
+        self.note
+            .update(cx, |note, cx| {
+                note.go_home(window, cx);
+                if note.going.take().is_some() {
+                    note.changed(cx);
+                }
+            })
+            .ok();
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
         self.note
             .update(cx, |note, cx| note.put_away(window, cx))

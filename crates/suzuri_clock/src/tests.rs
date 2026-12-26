@@ -3573,16 +3573,22 @@ async fn the_mouse_can_read_more_and_mark_an_answer_at_the_foot(cx: &mut TestApp
     cx.simulate_resize(size(px(700.), px(500.)));
     begin(cx);
     draw(cx);
-    let on = cx.debug_bounds("exam-on").expect("go on");
+    assert!(!is_drawn("exam-on", cx));
     let close = cx.debug_bounds("exam-close").expect("end");
     let more = cx.debug_bounds(MORE).expect("the rest");
-    assert_eq!(on.top(), close.top());
-    assert_eq!(on.top(), more.top());
-    assert!(on.right() <= close.left() && close.right() <= more.left() && more.right() <= px(700.));
+    assert_eq!(more.top(), close.top());
+    assert!(more.right() <= close.left() && close.right() <= px(700.));
     let before = view(&note, cx).2.y;
     click_words(MORE, cx);
     wait(Duration::from_secs(1), cx);
     assert!(view(&note, cx).2.y > before);
+    for _ in 0..6 {
+        if !is_drawn(MORE, cx) {
+            break;
+        }
+        click_words(MORE, cx);
+        wait(Duration::from_secs(1), cx);
+    }
     click_words("exam-on", cx);
     click_words("exam-on", cx);
     assert!(page(&note, cx).contains("namely"));
@@ -3626,4 +3632,194 @@ async fn a_double_click_turns_one_page_and_gives_the_note_the_keys(cx: &mut Test
     let close = cx.debug_bounds("exam-close").expect("end").center();
     double(close, cx);
     assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+}
+
+#[gpui::test]
+async fn closing_the_menu_does_not_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let at = note.read_with(cx, |note, _| note.last_bounds().expect("page").center());
+    right_click(at, cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_some());
+    cx.simulate_click(
+        at - gpui::point(px(100.), px(100.)),
+        gpui::Modifiers::none(),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert!(page(&note, cx).contains("flies"));
+    right_click(at, cx);
+    click_words("exam-on", cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert!(page(&note, cx).contains("flies"));
+    click_words("exam-on", cx);
+    assert!(page(&note, cx).contains("comes"));
+}
+
+#[gpui::test]
+async fn the_exam_card_leaves_the_drawing_whole(cx: &mut TestAppContext) {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="460" height="360"><circle cx="180" cy="180" r="170"/></svg>"#;
+    let text = format!("{svg}\n\n{LIST}\n\n{}", "Extra lines.\n\n".repeat(25));
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    let note = desk.read("note.md", cx).await;
+    let drawing = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            markdown_live_preview::things_on_page(&note, cx)
+                .into_iter()
+                .find(|(thing, _)| thing.kind == markdown_live_preview::ThingKind::Picture)
+                .expect("a drawing")
+                .1
+        })
+    };
+    for _ in 0..4 {
+        draw(cx);
+    }
+    for row in [0., 5.] {
+        note.update_in(cx, |note, window, cx| {
+            note.set_scroll_position(gpui::point(0., row), window, cx)
+        });
+        draw(cx);
+        let before = drawing(cx);
+        cx.dispatch_action(AnExam);
+        for _ in 0..5 {
+            draw(cx);
+        }
+        let card = cx.debug_bounds(PROMPT).expect("length of exam");
+        let picture = drawing(cx);
+        assert!(
+            picture.bottom() <= card.top() || picture.top() >= card.bottom(),
+            "{picture:?} cut by {card:?}"
+        );
+        assert!(card.bottom() <= px(900.));
+        click_words("exam-cancel", cx);
+        assert_eq!(drawing(cx), before);
+    }
+}
+
+#[gpui::test]
+async fn the_number_on_the_thread_takes_me_to_that_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    for width in [1500., 500.] {
+        cx.simulate_resize(size(px(width), px(900.)));
+        draw(cx);
+        let thread = cx.debug_bounds(THREAD).expect("time line");
+        assert_eq!(thread.size.height > thread.size.width, width > 1000.);
+        click_words("exam-question-2", cx);
+        assert!(page(&note, cx).contains("Which"), "{width}");
+        click_words("exam-question-0", cx);
+        assert!(page(&note, cx).contains("flies"), "{width}");
+        assert!(!page(&note, cx).contains("namely"));
+    }
+}
+
+#[gpui::test]
+async fn the_last_answer_offers_more_before_returning_to_the_note(cx: &mut TestAppContext) {
+    let parts = (1..=3)
+        .map(|part| {
+            format!(
+                "### Part {part}\n\n{}",
+                "One more line of working.\n\n".repeat(12)
+            )
+        })
+        .collect::<String>();
+    let text = format!(
+        "# A bench\n\n## Question 1\n\nHow high is it?\n\n**Answer.** Count the legs.\n\n{parts}"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    for width in [1280., 700.] {
+        cx.simulate_resize(size(px(width), px(600.)));
+        begin(cx);
+        tap("space", cx);
+        tap("space", cx);
+        wait(Duration::from_secs(1), cx);
+        assert!(page(&note, cx).contains("Part 3"));
+        let more = cx.debug_bounds(MORE).expect("more working below");
+        let mark = cx.debug_bounds("exam-mark").expect("mark");
+        assert!(
+            more.right() <= mark.left(),
+            "{more:?} should come before {mark:?}"
+        );
+        assert!(!is_drawn("exam-on", cx), "there is no next answer");
+        let finish = cx.debug_bounds("exam-close").expect("Escape closes");
+        assert!(
+            finish.right() <= px(width) - more.left(),
+            "{more:?}, {finish:?}"
+        );
+        let before = view(&note, cx).2.y;
+        click_words(MORE, cx);
+        wait(Duration::from_secs(1), cx);
+        assert!(takes_exam(&note, cx) && view(&note, cx).2.y > before);
+        for _ in 0..10 {
+            if !is_drawn(MORE, cx) {
+                break;
+            }
+            tap("space", cx);
+            wait(Duration::from_secs(1), cx);
+        }
+        assert!(!is_drawn(MORE, cx));
+        assert!(takes_exam(&note, cx));
+        tap("space", cx);
+        assert!(!takes_exam(&note, cx));
+    }
+}
+
+#[gpui::test]
+async fn read_the_first_question_before_going_on(cx: &mut TestAppContext) {
+    let given = "The throw starts at the edge of a field.\n\n".repeat(26);
+    let text = LIST.replace("A ball leaves the ground at an angle.\n\n", &given);
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    begin(cx);
+    wait(Duration::from_secs(1), cx);
+    let at = note.read_with(cx, |note, _| note.last_bounds().expect("page").center());
+    assert!(is_drawn(MORE, cx));
+    for turn in 0..8 {
+        if !is_drawn(MORE, cx) {
+            break;
+        }
+        let before = view(&note, cx).2.y;
+        if turn % 2 == 0 {
+            cx.simulate_click(at, gpui::Modifiers::none());
+            draw(cx);
+        } else {
+            tap("space", cx);
+        }
+        wait(Duration::from_secs(1), cx);
+        assert!(
+            page(&note, cx).contains("flies"),
+            "passed over question one"
+        );
+        assert!(view(&note, cx).2.y > before, "still at {before}");
+    }
+    assert!(!is_drawn(MORE, cx));
+    tap("space", cx);
+    assert!(page(&note, cx).contains("comes"));
+}
+
+#[gpui::test]
+async fn escape_again_fits_beside_the_way_back_to_the_statement(cx: &mut TestAppContext) {
+    let given = "The throw starts at the edge of a field.\n\n".repeat(26);
+    let text = LIST.replace("A ball leaves the ground at an angle.\n\n", &given);
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let _note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    cx.update(|window, _| window.set_rem_size(px(24.)));
+    begin(cx);
+    tap("down", cx);
+    for _ in 0..8 {
+        draw(cx);
+    }
+    tap("escape", cx);
+    let start = cx.debug_bounds(ABOVE).expect("back to the statement");
+    let end = cx.debug_bounds("exam-close").expect("end the exam");
+    assert!(
+        start.top() == end.top() && end.right() <= px(700.) - start.left(),
+        "{start:?} {end:?}"
+    );
 }

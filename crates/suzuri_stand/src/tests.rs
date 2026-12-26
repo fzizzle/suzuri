@@ -1711,3 +1711,92 @@ async fn the_mouse_menu_on_the_stand(cx: &mut TestAppContext) {
     assert!(!is_open(cx));
     assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
 }
+
+#[gpui::test]
+async fn closing_the_menu_does_not_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let at = cx.debug_bounds("stand").expect("page").center();
+    right_click(at, cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_some());
+    cx.simulate_click(
+        at - gpui::point(px(100.), px(100.)),
+        gpui::Modifiers::none(),
+    );
+    draw(cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert_eq!(shown(cx), (vec![1], false, false));
+    right_click(at, cx);
+    click_words("stand-on", cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    assert_eq!(shown(cx), (vec![1], false, false));
+    click_words("stand-on", cx);
+    assert_eq!(shown(cx), (vec![1], true, false));
+}
+
+#[gpui::test]
+async fn opening_the_stand_closes_the_question_at_the_foot(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    cx.update(|_, cx| {
+        command_palette_hooks::init(cx);
+        suzuri_asked::init(cx);
+    });
+    resize(700., 900., cx);
+    let note = desk.read("Rod.md", cx).await;
+    choose_text(&note, r"\sigma = \frac{F}{S}", cx);
+    cx.dispatch_action(suzuri_asked::AskHere);
+    draw(cx);
+    key("enter", cx);
+    assert!(cx.debug_bounds("asked-question").is_some());
+    cx.deactivate_window();
+    open_stand(cx);
+    assert!(is_open(cx));
+    cx.update(|window, _| window.activate_window());
+    draw(cx);
+    assert!(cx.debug_bounds("asked-question").is_none());
+    click_words("stand-close", cx);
+    assert!(cx.debug_bounds("asked-question").is_none());
+}
+
+#[gpui::test]
+async fn the_stand_says_when_the_next_click_will_close_it(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    for _ in 1..TAPS.len() {
+        click_words("stand-on", cx);
+    }
+    assert_eq!(shown(cx), (vec![3], false, true));
+    let at = cx.debug_bounds("stand").expect("page").center();
+    right_click(at, cx);
+    assert!(cx.debug_bounds("MENU_ITEM-Next").is_none());
+    click_words("MENU_ITEM-Back", cx);
+    click_words("stand-on", cx);
+    click_words("stand-finish", cx);
+    assert!(!is_open(cx));
+}
+
+#[gpui::test]
+async fn the_sheet_still_says_how_to_lift_it_after_the_stand(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    resize(1280., 900., cx);
+    let note = desk.read("Rod.md", cx).await;
+    choose_text(&note, r"\sigma = \frac{F}{S}", cx);
+    key("f7 down", cx);
+    let edge = covered(&note, cx);
+    assert!(edge.is_some() && cx.debug_bounds("sheet-lift").is_some());
+    open_stand(cx);
+    assert!(is_open(cx));
+    click_words("stand-close", cx);
+    assert_eq!(covered(&note, cx), edge);
+    let lift = cx
+        .debug_bounds("sheet-lift")
+        .expect("the sheet still lies here");
+    assert!(
+        lift.bottom() <= px(900.) && lift.top() >= px(0.),
+        "{lift:?}"
+    );
+    click_words("sheet-lift", cx);
+    assert!(covered(&note, cx).is_none());
+}
