@@ -1781,7 +1781,11 @@ impl ExamLayer {
         let close = if !running {
             format!("{escape} closes.")
         } else if exam.line == Some(Line::AsksToEnd) {
-            format!("{escape} again ends the exam.")
+            if short {
+                format!("{escape} again to end.")
+            } else {
+                format!("{escape} again ends the exam.")
+            }
         } else if short {
             format!("{escape} ends it.")
         } else {

@@ -3801,3 +3801,25 @@ async fn read_the_first_question_before_going_on(cx: &mut TestAppContext) {
     tap("space", cx);
     assert!(page(&note, cx).contains("comes"));
 }
+
+#[gpui::test]
+async fn escape_again_fits_beside_the_way_back_to_the_statement(cx: &mut TestAppContext) {
+    let given = "The throw starts at the edge of a field.\n\n".repeat(26);
+    let text = LIST.replace("A ball leaves the ground at an angle.\n\n", &given);
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let _note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    cx.update(|window, _| window.set_rem_size(px(24.)));
+    begin(cx);
+    tap("down", cx);
+    for _ in 0..8 {
+        draw(cx);
+    }
+    tap("escape", cx);
+    let start = cx.debug_bounds(ABOVE).expect("back to the statement");
+    let end = cx.debug_bounds("exam-close").expect("end the exam");
+    assert!(
+        start.top() == end.top() && end.right() <= px(700.) - start.left(),
+        "{start:?} {end:?}"
+    );
+}
