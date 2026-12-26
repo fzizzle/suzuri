@@ -207,6 +207,19 @@ async fn test_a_page_begins_under_a_pinned_question(cx: &mut TestAppContext) {
     assert!(missed.is_empty(), "{missed:?}");
 }
 
+/// Moving the cursor to a last line already in sight must not push the
+/// first line of the page out of sight to make room below the cursor.
+#[gpui::test]
+async fn test_page_down_keeps_the_last_page_in_place(cx: &mut TestAppContext) {
+    let note = format!("{}End of the run.", "One more line.\n".repeat(21));
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    assert_eq!(seen(&mut vault).len(), 22);
+    let before = scrolled(&mut vault);
+    press(&mut vault, "pagedown");
+    assert_eq!(cursor_row(&mut vault), 21);
+    assert_eq!(scrolled(&mut vault), before);
+}
+
 /// Where the reader had scrolled to between two pages, nothing is skipped on the way back either.
 #[gpui::test]
 async fn test_a_page_back_ends_with_what_was_not_seen(cx: &mut TestAppContext) {

@@ -134,7 +134,18 @@ fn turn_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -
             return true;
         }
         let end = last.to_point(&map);
-        editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+        // Fitting the cursor adds a margin below it, which can push the
+        // first formula under the strip. Only scroll if the end itself
+        // is out of sight, for instance after many blank lines.
+        let row = f64::from(last.row().0);
+        let effects = if map.visual_y_for_row(row) >= seen.top + seen.covered - NEAR
+            && map.visual_y_for_row(row + 1.) <= seen.foot() + NEAR
+        {
+            SelectionEffects::no_scroll()
+        } else {
+            SelectionEffects::default()
+        };
+        editor.change_selections(effects, window, cx, |selections| {
             selections.select_ranges([end..end]);
         });
         return true;
