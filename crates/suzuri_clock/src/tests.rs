@@ -2713,3 +2713,19 @@ fn what_stands_under_a_heading_for_data_shows() {
     let note = "## Exercise 3\n\nFind the elongation.\n\n### Data analysis\n\nIt is namely 7.\n";
     assert!(!asked(note)[0].shown.contains("namely"));
 }
+
+#[test]
+fn a_drawing_that_was_asked_for_is_covered() {
+    for (question, is_given) in [
+        ("Sketch the bending moment diagram.", false),
+        (
+            "Sketch the bending moment along the beam. Justify it.",
+            false,
+        ),
+        ("Draw the forces on the figure below.", true),
+    ] {
+        let note = format!("## Question 1\n\n{question}\n\n![[beam.svg]]\n");
+        let shown = &asked(&note)[0].shown;
+        assert_eq!(shown.contains("beam.svg"), is_given, "{shown}");
+    }
+}

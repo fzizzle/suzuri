@@ -1113,9 +1113,16 @@ impl<'a> Reader<'a> {
         if self.has_answer {
             return false;
         }
-        let points_below =
-            self.leads != Leads::Nowhere || POINTING.iter().any(|word| self.words.contains(*word));
-        let asks_for = |words: &[&str]| words.iter().any(|word| self.words.contains(*word));
+        let asks_for = |words: &[&str]| words.iter().any(|word| self.all_words.contains(*word));
+        // In "Sketch the diagram of the moments" the diagram is the answer.
+        let is_drawn = kind == BlockKind::Picture && asks_for(DRAWINGS);
+        let points_below = POINTING.iter().any(|word| {
+            self.words.contains(*word) && !(is_drawn && self.quantities.contains(*word))
+        }) || match self.leads {
+            Leads::Nowhere => false,
+            Leads::ToFormula => !is_drawn,
+            Leads::ToAnything => true,
+        };
         match kind {
             BlockKind::Formula => self.shows_formula(self.get(&block.range)),
             BlockKind::Picture => {
