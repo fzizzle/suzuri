@@ -19055,6 +19055,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "tree-sitter-md",
+ "ui",
  "util",
  "workspace",
  "zlog",

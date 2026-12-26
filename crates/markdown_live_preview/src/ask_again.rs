@@ -806,16 +806,25 @@ impl QuestionBox {
             if let Some(step) = crate::book_step(&editor, chosen, cx) {
                 row = row.union(&step.bounds);
                 below = step.formula;
+            } else if chosen.kind == crate::ThingKind::Text {
+                below = chosen.range.end;
             }
             Self::open_at(editor, line, row, Some(below), window, cx);
             return;
         }
         let has_cell = cell.is_some();
         // The row of a table cannot be parted from the next one.
-        let below = (!has_cell).then(|| editor.read(cx).selections.newest_anchor().head());
-        let row = cell
+        let mut below = (!has_cell).then(|| editor.read(cx).selections.newest_anchor().head());
+        let mut row = cell
             .unwrap_or_else(|| editor.clone())
             .update(cx, |editor, cx| cursor_row_bounds(editor, window, cx));
+        // Not in the middle of what the reader asks about.
+        if let Some(at) = below
+            && let Some((end, bottom)) = crate::page::end_of_paragraph(&editor, at, cx)
+        {
+            below = Some(end);
+            row.size.height = row.size.height.max(bottom - row.top());
+        }
         if has_cell {
             // The cell closes once the box has the keyboard, which then has to
             // come back to the note.

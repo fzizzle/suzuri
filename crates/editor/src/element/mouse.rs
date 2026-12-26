@@ -559,6 +559,13 @@ impl EditorElement {
                                 / ScrollPixelOffset::from(line_height);
                             let mut scroll_position =
                                 point(x, y).clamp(&point(0., 0.), &position_map.scroll_max);
+                            // SUZURI
+                            if let Some(lowest) = editor
+                                .scroll_manager
+                                .lowest_for_wheel(current_scroll_position.y, &position_map.snapshot)
+                            {
+                                scroll_position.y = scroll_position.y.min(lowest);
+                            }
                             let forbid_vertical_scroll =
                                 editor.scroll_manager.forbid_vertical_scroll();
                             if forbid_vertical_scroll {

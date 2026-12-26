@@ -3,8 +3,9 @@ use std::{sync::Arc, time::Duration};
 use assets::Assets;
 use fs::FakeFs;
 use gpui::{
-    Action as _, Bounds, Entity, Hsla, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    Pixels, TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
+    Action as _, AppContext as _, Bounds, Entity, Hsla, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, Pixels, TestAppContext, UpdateGlobal as _, VisualTestContext, point,
+    px, size,
 };
 use pdf_viewer::lamp_pictures::{self, Lines};
 use project::Project;
@@ -399,7 +400,7 @@ async fn test_with_reduced_motion_the_light_changes_at_once(cx: &mut TestAppCont
 async fn test_the_light_goes_with_the_hand_and_rests_beside_the_passage(cx: &mut TestAppContext) {
     let mut page = open(LIGHT, cx).await;
     page.open_lamp();
-    let y = px(700.) - px(23.);
+    let y = px(700.) - px(45.);
     let page_width = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(700.)));
     // The line is in the middle, and the hand starts beside the mark.
     let place = |x: Pixels| point(page_width.center().x + x, y);
@@ -424,6 +425,67 @@ async fn test_the_light_goes_with_the_hand_and_rests_beside_the_passage(cx: &mut
     assert!(!page.is_in_passage());
     let rest = page.at();
     assert!(rest == DAY_EDGE || rest == NIGHT_EDGE, "{rest}");
+}
+
+/// The lamp says how it is kept and left, and both can be done by a click on the words. A click on
+/// the page does neither, and does not move the place in the note.
+#[gpui::test]
+async fn test_the_lamp_is_kept_and_left_with_the_mouse(cx: &mut TestAppContext) {
+    let mut page = open(LIGHT, cx).await;
+    let editor = page.cx.update(|window, cx| {
+        let root = window.root::<MultiWorkspace>().flatten().expect("a window");
+        let workspace = root.read(cx).workspace().clone();
+        workspace.update(cx, |workspace, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = editor::Editor::multi_line(window, cx);
+                editor.set_text("A first line of the note.\nAnd a second one.\n", window, cx);
+                editor
+            });
+            let item = Box::new(editor.clone());
+            workspace.add_item_to_active_pane(item, None, true, window, cx);
+            editor
+        })
+    });
+    page.wait(100);
+    let kept = |page: &mut Page| page.lamp.read_with(page.cx, |lamp, _| lamp.lit());
+    let is_open = |page: &mut Page| page.lamp.read_with(page.cx, |lamp, _| lamp.is_open());
+    let place = |page: &mut Page| {
+        editor.read_with(page.cx, |editor, _| {
+            editor.selections.newest_anchor().range()
+        })
+    };
+    let words = |page: &mut Page, words: &'static str| {
+        let bounds = page.cx.debug_bounds(words).expect("the lamp says it");
+        bounds.center()
+    };
+    let before = place(&mut page);
+    for is_kept in [false, true] {
+        page.open_lamp();
+        page.press("down");
+        page.wait(1500);
+        let at = page.at();
+        assert!(at > NOON);
+        for y in [20., 40., 300.] {
+            page.cx
+                .simulate_click(point(px(300.), px(y)), Modifiers::default());
+            page.wait(100);
+            assert!(is_open(&mut page), "{y}");
+            assert_eq!(
+                (place(&mut page), kept(&mut page)),
+                (before.clone(), None),
+                "{y}"
+            );
+        }
+        let at_words = words(&mut page, if is_kept { "lamp-keep" } else { "lamp-leave" });
+        page.cx.simulate_click(at_words, Modifiers::default());
+        page.wait(1500);
+        assert!(!is_open(&mut page));
+        let goes_to = if is_kept { at } else { NOON };
+        assert_eq!(
+            (page.at(), kept(&mut page)),
+            (goes_to, is_kept.then_some(at))
+        );
+    }
 }
 
 /// Text on each selection of `theme` can be read, and the selection is seen on the page.

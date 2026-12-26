@@ -392,6 +392,76 @@ async fn test_a_note_that_is_seen_as_a_whole_has_no_edge(cx: &mut TestAppContext
     assert_eq!(vault.cx.debug_bounds(EDGE), None);
 }
 
+fn wheel(vault: &mut Vault, lines: f32, times: usize) {
+    for _ in 0..times {
+        scroll(
+            vault,
+            ScrollDelta::Lines(point(0., -lines)),
+            TouchPhase::Moved,
+        );
+    }
+    rest(vault);
+}
+
+/// Where the last line of the page ends, as a part of the height of the page.
+#[track_caller]
+fn assert_ends_at_the_middle(vault: &mut Vault, last: &str) {
+    let line = line_of(vault, last);
+    let page = active(vault).read_with(vault.cx, |editor, _| {
+        *editor.last_bounds().expect("the note is drawn")
+    });
+    let middle = f32::from(page.center().y);
+    assert!(
+        line.start < middle && line.end > middle - 45. && line.end < middle + 45.,
+        "{line:?} on {page:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_the_wheel_stops_when_the_last_line_is_at_the_middle(cx: &mut TestAppContext) {
+    let note = course(2, false) + "The end of the course.";
+    // As it is written, then as it is read.
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    for _ in 0..2 {
+        wheel(&mut vault, 20., 60);
+        assert_ends_at_the_middle(&mut vault, "The end of the course.");
+        let end = scrolled(&mut vault);
+        wheel(&mut vault, 3., 5);
+        assert_eq!(scrolled(&mut vault), end);
+        fingers(&mut vault, -200., 5);
+        rest(&mut vault);
+        assert!(scrolled(&mut vault) <= end + 0.05);
+
+        // It turns back at once.
+        wheel(&mut vault, -3., 1);
+        assert!(scrolled(&mut vault) < end - 1.);
+
+        // What led further than that is not taken back by the wheel.
+        active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+            let row = editor.display_snapshot(cx).max_point().row();
+            let place = point(0., f64::from(row.0));
+            editor.set_scroll_position(place, window, cx);
+        });
+        rest(&mut vault);
+        let further = scrolled(&mut vault);
+        assert!(further > end + 2., "{further} after {end}");
+        wheel(&mut vault, 3., 1);
+        assert_eq!(scrolled(&mut vault), further);
+        wheel(&mut vault, -3., 1);
+        assert!(scrolled(&mut vault) < further - 1.);
+
+        wheel(&mut vault, -20., 5);
+        switch(&mut vault);
+    }
+}
+
+#[gpui::test]
+async fn test_the_wheel_leaves_a_short_note_where_it_is(cx: &mut TestAppContext) {
+    let mut vault = read(cx, &[("Note.md", "# Short\n\nwords\n")], "Note.md").await;
+    wheel(&mut vault, 3., 5);
+    assert_eq!(scrolled(&mut vault), 0.);
+}
+
 #[gpui::test]
 async fn test_a_page_that_is_let_go_settles(cx: &mut TestAppContext) {
     let mut vault = open(cx, &course(3, false)).await;

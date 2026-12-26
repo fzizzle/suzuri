@@ -1561,13 +1561,13 @@ pub(crate) fn pieces(text: &str, blocks: &[Range<usize>]) -> Vec<Range<usize>> {
         .collect()
 }
 
-struct ListMarker {
+pub(crate) struct ListMarker {
     /// Whether it starts a list right under a line of text. A line of prose
     /// that happens to open with `1987.` does not.
     interrupts_paragraph: bool,
 }
 
-fn list_marker(line: &str) -> Option<ListMarker> {
+pub(crate) fn list_marker(line: &str) -> Option<ListMarker> {
     let line = line.trim();
     if let Some(rest) = line.strip_prefix(['-', '*', '+']) {
         // `- - -` is a rule.

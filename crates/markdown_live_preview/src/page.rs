@@ -36,7 +36,7 @@ use crate::{
         self, chosen_row, is_reading, marks_result, measures::Measures, page::background,
         selected_on_page,
     },
-    sheet::pieces,
+    sheet::{list_marker, pieces},
 };
 
 /// The highest line that is left out at the foot of a page rather than cut, by the height of the
@@ -189,7 +189,7 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
     })
 }
 
-/// The last line above the sheet, the line being attended to, or the line at reading height.
+/// The last paragraph above the sheet, the one being attended to, or the one at reading height.
 pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     // The evening shows one line over all else, and what covers a part of the note keeps the keys.
     if crate::is_partly_off_page(editor.read(cx)) {
@@ -217,7 +217,7 @@ pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     }) {
         let range = page.offsets(&thing.range);
         let at = offset.clamp(range.start, range.end);
-        return Some(page.text_line(thing, at, None));
+        return Some(page.paragraph(thing, at, None));
     }
 
     let bounds = page.drawn.as_ref()?.bounds();
@@ -228,10 +228,10 @@ pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     let bounds = page.visible_bounds(&thing)?;
     let y = eye.clamp(bounds.top(), bounds.bottom() - px(0.5));
     let offset = thing.range.start.to_offset(&page.snapshot).0;
-    Some(page.text_line(thing, offset, Some(y)))
+    Some(page.paragraph(thing, offset, Some(y)))
 }
 
-/// The line at a saved source position, using the current layout of the note.
+/// The paragraph at a saved source position, using the current layout of the note.
 pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<Thing> {
     let page = Page::new(editor, cx)?;
     if page.is_covered(&at) || crate::is_partly_off_page(editor.read(cx)) {
@@ -247,10 +247,11 @@ pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<
         let end = edge(page.snapshot.line_len(MultiBufferRow(row)));
         page.thing(start..end, ThingKind::Text)
     };
-    Some(page.text_line(thing, offset, None))
+    Some(page.paragraph(thing, offset, None))
 }
 
-/// Like `bounds_of`, with the whole drawn formula kept when a row was chosen.
+/// Like `bounds_of`, with the whole drawn formula kept when a row was chosen, and down to the end of
+/// a text even when that is below the page.
 pub fn evening_line_bounds(
     editor: &Entity<Editor>,
     line: &Thing,
@@ -258,16 +259,39 @@ pub fn evening_line_bounds(
 ) -> Option<Bounds<Pixels>> {
     let page = Page::new(editor, cx)?;
     let line = page.whole_formula(line.clone());
-    page.visible_bounds_with(&line, true).or_else(|| {
-        if !page.offsets(&line.range).is_empty() {
-            return None;
+    if let Some(mut bounds) = page.visible_bounds_with(&line, true) {
+        if line.kind == ThingKind::Text
+            && let Some(bottom) = page.bottom_of_text(&line)
+        {
+            bounds.size.height = bounds.size.height.max(bottom - bounds.top());
         }
-        let drawn = page.drawn.as_ref()?;
-        let row = line.range.start.to_display_point(drawn.snapshot()).row();
-        let mut bounds = drawn.row_bounds(row)?.intersect(&drawn.bounds());
-        bounds.size.width = px(1.);
-        Some(bounds)
-    })
+        return Some(bounds);
+    }
+    if !page.offsets(&line.range).is_empty() {
+        return None;
+    }
+    let drawn = page.drawn.as_ref()?;
+    let row = line.range.start.to_display_point(drawn.snapshot()).row();
+    let mut bounds = drawn.row_bounds(row)?.intersect(&drawn.bounds());
+    bounds.size.width = px(1.);
+    Some(bounds)
+}
+
+/// Where the paragraph around `at` ends, in the note and in the window. `None` when that is no
+/// text, as in a heading or in a formula that is open.
+pub(crate) fn end_of_paragraph(
+    editor: &Entity<Editor>,
+    at: Anchor,
+    cx: &App,
+) -> Option<(Anchor, Pixels)> {
+    let page = Page::new(editor, cx)?;
+    let at = at.to_offset(&page.snapshot).0;
+    let text = page.containing(at..at)?;
+    if text.kind != ThingKind::Text {
+        return None;
+    }
+    let text = page.paragraph(text, at, None);
+    Some((text.range.end, page.bottom_of_text(&text)?))
 }
 
 /// The editor that draws what is at `at`, and that place in it. What is written in a callout has an
@@ -1886,7 +1910,8 @@ impl<'a> Page<'a> {
         if bounds.size.height <= px(0.5) {
             return None;
         }
-        if row.kind == ThingKind::Text {
+        // The reason beside a formula has its line right beside it too, not beyond the formula.
+        if row.kind == ThingKind::Text && !self.is_beside_formula(row) {
             let left = self.column_left(row)?;
             bounds.size.width = (bounds.right() - left).max(px(0.));
             bounds.origin.x = left;
@@ -1956,10 +1981,12 @@ impl<'a> Page<'a> {
         let end = MultiBufferOffset(text.end.min(end));
         let last = self.snapshot.reversed_chars_at(end).next()?;
         let thing = self.thing(text, ThingKind::Text);
-        Some(self.text_line(thing, end.0 - last.len_utf8(), None))
+        Some(self.paragraph(thing, end.0 - last.len_utf8(), None))
     }
 
-    fn text_line(&self, thing: Thing, at: usize, y: Option<Pixels>) -> Thing {
+    /// Of a text, the paragraph with `at` in it, or with what is drawn at `y`. A list item can have
+    /// formulas and items of its own inside it, and those are none of its paragraphs.
+    fn paragraph(&self, thing: Thing, at: usize, y: Option<Pixels>) -> Thing {
         if thing.kind != ThingKind::Text {
             return thing;
         }
@@ -1973,50 +2000,53 @@ impl<'a> Page<'a> {
                 .range(&(at..at))
                 .map_or_else(|| body.page.offsets(&inside.range).start, |at| at.start);
             return body
-                .thing_outside(body.page.text_line(inside, at, y))
+                .thing_outside(body.page.paragraph(inside, at, y))
                 .unwrap_or(thing);
         }
 
-        let position = MultiBufferOffset(at).to_point(&self.snapshot);
-        let row_range = text::Point::new(position.row, 0)
-            .to_offset(&self.snapshot)
-            .0
-            ..text::Point::new(
-                position.row,
-                self.snapshot.line_len(MultiBufferRow(position.row)),
-            )
-            .to_offset(&self.snapshot)
-            .0;
-        let visual_range = self.drawn.as_ref().and_then(|drawn| {
-            let map = drawn.snapshot();
-            let anchor = self.snapshot.anchor_after(MultiBufferOffset(at));
-            let row = y
-                .and_then(|y| drawn.row_at(y))
-                .unwrap_or_else(|| anchor.to_display_point(map).row());
-            if map.is_block_line(row) {
-                return None;
-            }
-            let at_column = |column, bias| {
-                let point = map.display_point_to_point(DisplayPoint::new(row, column), bias);
-                map.buffer_snapshot()
-                    .anchor_before(point)
-                    .to_offset(&self.snapshot)
-                    .0
+        let at = y
+            .and_then(|y| self.offset_of_row(self.drawn.as_ref()?.row_at(y)?))
+            .unwrap_or(at)
+            .clamp(range.start, range.end);
+        let row_of = |offset| MultiBufferOffset(offset).to_point(&self.snapshot).row;
+        let line = |row| {
+            let end = text::Point::new(row, self.snapshot.line_len(MultiBufferRow(row)));
+            text::Point::new(row, 0).to_offset(&self.snapshot).0..end.to_offset(&self.snapshot).0
+        };
+        let goes_on_at = |row| {
+            let above = line(row - 1);
+            let line = line(row);
+            let is_text = |line: &Range<usize>| {
+                !self.source(line.clone()).trim().is_empty() && self.block_around(line).is_none()
             };
-            Some(at_column(0, Bias::Right)..at_column(map.line_len(row), Bias::Left))
-        });
-        let narrowed = visual_range.unwrap_or(row_range);
-        let start = range.start.max(narrowed.start);
-        let end = range.end.min(narrowed.end);
+            is_text(&above) && is_text(&line) && list_marker(&self.source(line)).is_none()
+        };
+        let mut first = row_of(at);
+        while first > row_of(range.start) && goes_on_at(first) {
+            first -= 1;
+        }
+        let mut last = row_of(at);
+        while last < row_of(range.end) && goes_on_at(last + 1) {
+            last += 1;
+        }
+        let start = range.start.max(line(first).start);
+        let end = range.end.min(line(last).end);
         if start < end {
-            Thing {
-                range: self.snapshot.anchor_after(MultiBufferOffset(start))
-                    ..self.snapshot.anchor_before(MultiBufferOffset(end)),
-                kind: ThingKind::Text,
-            }
+            self.thing(start..end, ThingKind::Text)
         } else {
             thing
         }
+    }
+
+    /// Where a text ends in the window, also when that is below what is visible.
+    fn bottom_of_text(&self, text: &Thing) -> Option<Pixels> {
+        if let Some((body, inside)) = self.in_body(text) {
+            return body.page.bottom_of_text(&inside);
+        }
+        let drawn = self.drawn.as_ref()?;
+        let map = drawn.snapshot();
+        let row = text.range.end.to_display_point(map).row();
+        (!map.is_block_line(row)).then(|| drawn.height_of_row(row).end)
     }
 
     /// What a step of a book takes of the page, and where its formula ends in the note.
@@ -2068,7 +2098,7 @@ impl<'a> Page<'a> {
         self.visible_bounds_with(thing, false)
     }
 
-    fn visible_bounds_with(&self, thing: &Thing, one_text_row: bool) -> Option<Bounds<Pixels>> {
+    fn visible_bounds_with(&self, thing: &Thing, with_list_mark: bool) -> Option<Bounds<Pixels>> {
         if self.is_covered(&thing.range.start) {
             return None;
         }
@@ -2080,11 +2110,11 @@ impl<'a> Page<'a> {
         let bounds = match (body, thing.kind) {
             (Some(body), _) => body
                 .page
-                .visible_bounds_with(&body.thing_inside(thing)?, one_text_row),
+                .visible_bounds_with(&body.thing_inside(thing)?, with_list_mark),
             (None, ThingKind::FormulaRow { .. }) => self.row_bounds(&thing.range),
-            (None, ThingKind::Text) if one_text_row => self
-                .evening_text_row_bounds(thing)
-                .or_else(|| self.whole_bounds(&thing.range)),
+            (None, ThingKind::Text) if with_list_mark => self
+                .whole_bounds(&thing.range)
+                .map(|bounds| self.with_list_mark(thing, bounds)),
             (None, _) => self.whole_bounds(&thing.range),
         }?;
         let mut seen = self.drawn.as_ref()?.bounds();
@@ -2097,15 +2127,14 @@ impl<'a> Page<'a> {
         (visible.size.height > px(0.5) && visible.size.width > px(0.)).then_some(visible)
     }
 
-    fn evening_text_row_bounds(&self, thing: &Thing) -> Option<Bounds<Pixels>> {
-        let drawn = self.drawn.as_ref()?;
+    fn with_list_mark(&self, thing: &Thing, mut bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        let Some(drawn) = &self.drawn else {
+            return bounds;
+        };
         let map = drawn.snapshot();
-        if !thing.range.start.is_valid(map.buffer_snapshot()) {
-            return None;
-        }
-        let row = thing.range.start.to_display_point(map).row();
-        let mut bounds = drawn.row_bounds(row)?;
         if let Some(markers) = &self.addon.markers
+            && thing.range.start.is_valid(map.buffer_snapshot())
+            && let row = thing.range.start.to_display_point(map).row()
             && markers
                 .list_items
                 .binary_search_by_key(&row, |item| item.words_start().to_display_point(map).row())
@@ -2116,7 +2145,7 @@ impl<'a> Page<'a> {
             bounds.size.width = bounds.right() - left;
             bounds.origin.x = left;
         }
-        Some(bounds)
+        bounds
     }
 
     /// The row where it is written if the formula is open, else in the drawing.

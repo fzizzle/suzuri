@@ -1062,7 +1062,7 @@ async fn study_keys_work_in_quarto_notes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_words_follow_the_lit_row_when_a_list_item_wraps(cx: &mut TestAppContext) {
+async fn the_words_stand_after_the_whole_of_a_list_item(cx: &mut TestAppContext) {
     let item = "Measure each of the intervals twice and compare the readings. ".repeat(5);
     let note = format!("# Intervals\n\nTwo checks.\n\n- {item}\n- Write the sum.\n");
     let (desk, cx) = Desk::with_note(&note, cx).await;
@@ -1080,19 +1080,28 @@ async fn the_words_follow_the_lit_row_when_a_list_item_wraps(cx: &mut TestAppCon
         narrow(cx);
         let rows = rows_of(&desk.note, &item, cx);
         assert!(rows.len() > 1, "{rows:?}");
+        let is_after_the_item = |field: Bounds<Pixels>, cx: &mut VisualTestContext| {
+            let rows = rows_of(&desk.note, &item, cx);
+            let last = rows.last().expect("the item is drawn");
+            let next = rows_of(&desk.note, "Write the sum.", cx);
+            assert!(
+                last.bottom() <= field.top() && field.bottom() <= next[0].top(),
+                "{field:?} between {last:?} and {next:?}"
+            );
+            let together = rows
+                .windows(2)
+                .all(|pair| pair[1].top() - pair[0].bottom() < pair[0].size.height / 2.);
+            assert!(together, "{rows:?}");
+        };
         let field = |cx: &mut VisualTestContext| {
             input.read_with(cx, |input, _| input.drawn_text().expect("drawn").bounds())
         };
         let empty = field(cx);
-        assert!(
-            rows[0].bottom() <= empty.top() && empty.bottom() <= rows[1].top(),
-            "{empty:?} between {:?}",
-            &rows[..2]
-        );
+        is_after_the_item(empty, cx);
         cx.simulate_input("Check each sum against the length of the whole interval.");
         frames(cx);
-        let rows = rows_of(&desk.note, &item, cx);
-        assert!(field(cx).bottom() <= rows[1].top());
+        let filled = field(cx);
+        is_after_the_item(filled, cx);
     }
     cx.simulate_keystrokes("escape");
     frames(cx);
@@ -1105,11 +1114,75 @@ async fn the_words_follow_the_lit_row_when_a_list_item_wraps(cx: &mut TestAppCon
     frames(cx);
     narrow(cx);
     let rows = rows_of(&note, &item, cx);
+    let last = rows.last().expect("the item is drawn");
+    let next = rows_of(&note, "Write the sum.", cx);
     assert!(
-        rows[1].top() - rows[0].bottom() > rows[0].size.height,
-        "{:?}",
-        &rows[..2]
+        next[0].top() - last.bottom() > last.size.height,
+        "{last:?} and {next:?}"
     );
+    assert!(rows[1].top() - rows[0].bottom() < rows[0].size.height);
+}
+
+/// A paragraph goes on over the lines of the note, up to a formula or the next item.
+#[gpui::test]
+async fn the_light_is_on_a_whole_paragraph(cx: &mut TestAppContext) {
+    let source = "# Count\n\nRead the scale\nand write down\nwhat it says.\n\n1. Take the sum of\n   both readings.\n2. Put it in\n   $$\n   x = 3\n   $$\n   and look again.\n";
+    let (desk, cx) = Desk::with_note(source, cx).await;
+    for (row, lit) in [
+        (3, "Read the scale\nand write down\nwhat it says."),
+        (6, "1. Take the sum of\n   both readings."),
+        (7, "1. Take the sum of\n   both readings."),
+        (8, "2. Put it in"),
+        (12, "and look again."),
+    ] {
+        desk.at(row, cx);
+        let line = cx.update(|_, cx| {
+            let line = evening_line(&desk.note, cx).expect("a line");
+            let text = desk.note.read(cx).buffer().read(cx).snapshot(cx);
+            text.text_for_range(line.range).collect::<String>()
+        });
+        assert_eq!(line.trim(), lit, "from line {row}");
+    }
+}
+
+/// The page shows the start of a paragraph that was over its top, and the field after the end of
+/// one that is longer than the page.
+#[gpui::test]
+async fn the_words_are_in_sight_after_a_long_paragraph(cx: &mut TestAppContext) {
+    for lines in [8, 60] {
+        let long = "Read the scale.\n".repeat(lines);
+        let source = format!("Before it.\n\n{long}\n{}", "After it.\n\n".repeat(40));
+        let (desk, cx) = Desk::with_note(&source, cx).await;
+        desk.at(lines as u32, cx);
+        desk.note.update_in(cx, |note, window, cx| {
+            note.set_scroll_position(gpui::point(0., lines as f64 - 2.), window, cx);
+        });
+        frames(cx);
+        cx.dispatch_action(GoodNight);
+        frames(cx);
+        cx.simulate_input("Check again.");
+        frames(cx);
+        let evening = desk.evening(cx).expect("the evening comes");
+        let (field, page) = cx.update(|_, cx| {
+            let input = evening.read(cx).input.read(cx);
+            let page = desk.note.read(cx).drawn_text().expect("page").bounds();
+            (input.drawn_text().expect("words").bounds(), page)
+        });
+        let rows = rows_of(&desk.note, long.trim_end(), cx);
+        let last = rows.last().expect("its end is drawn");
+        assert!(
+            last.bottom() <= field.top() && field.bottom() <= page.bottom(),
+            "{lines}: {field:?} after {last:?} in {page:?}"
+        );
+        let next = rows_of(&desk.note, "After it.", cx);
+        assert!(next.first().is_none_or(|next| field.bottom() <= next.top()));
+        if lines == 8 {
+            assert!(rows[0].top() >= page.top(), "{rows:?}");
+        }
+        drop(evening);
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+    }
 }
 
 #[gpui::test]

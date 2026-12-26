@@ -505,7 +505,7 @@ impl Page {
         let width = self
             .cx
             .update_window(self.window, |_, window, _| window.viewport_size())?;
-        let y = width.height - px(23.);
+        let y = width.height - px(45.);
         let noon = width.width - px(44.) - px(51.);
         let place = |at: f32| point(noon - (width.width - px(190.)) * at, y);
         self.input(MouseDownEvent {

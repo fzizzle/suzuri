@@ -168,6 +168,8 @@ pub struct ScrollManager {
     pub(crate) opened_at: Option<crate::note_place::OpenedAt>,
     // SUZURI: Until anything scrolls. See `held_line.rs`.
     pub(crate) held_line: Option<crate::held_line::HeldLine>,
+    // SUZURI: See `Editor::set_wheel_stops_at_end`.
+    wheel_stops_at_end: bool,
 }
 
 impl ScrollManager {
@@ -191,8 +193,9 @@ impl ScrollManager {
             forbid_vertical_scroll: false,
             minimap_thumb_state: None,
             _save_scroll_position_task: Task::ready(()),
-            opened_at: None, // SUZURI
-            held_line: None, // SUZURI
+            opened_at: None,           // SUZURI
+            held_line: None,           // SUZURI
+            wheel_stops_at_end: false, // SUZURI
         }
     }
 
@@ -564,6 +567,19 @@ impl ScrollManager {
     pub fn forbid_vertical_scroll(&self) -> bool {
         self.forbid_vertical_scroll
     }
+
+    // SUZURI: How far down the wheel and the fingers take the page from `from`. What led further
+    // than its end, like a jump to the last heading, is not taken back.
+    pub(crate) fn lowest_for_wheel(
+        &self,
+        from: ScrollOffset,
+        map: &DisplaySnapshot,
+    ) -> Option<f64> {
+        let visible = self
+            .visible_line_count
+            .filter(|_| self.wheel_stops_at_end)?;
+        Some(map.max_scroll_row(visible, visible / 2.).max(from))
+    }
 }
 
 impl Editor {
@@ -573,6 +589,12 @@ impl Editor {
 
     pub fn set_forbid_vertical_scroll(&mut self, forbid: bool) {
         self.scroll_manager.set_forbid_vertical_scroll(forbid);
+    }
+
+    // SUZURI: The wheel and the fingers stop when the last line stands at the middle of the page,
+    // and do not go on until the page is empty.
+    pub fn set_wheel_stops_at_end(&mut self, stops: bool) {
+        self.scroll_manager.wheel_stops_at_end = stops;
     }
 
     pub fn scroll_top_display_point(&self, snapshot: &DisplaySnapshot, cx: &App) -> DisplayPoint {

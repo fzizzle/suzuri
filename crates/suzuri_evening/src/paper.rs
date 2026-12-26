@@ -312,24 +312,30 @@ impl Paper {
         frame
     }
 
+    /// Returns whether the page is about to move.
     fn keep_visible(
         &self,
         page: &TextOverlayContext,
         line: Option<Bounds<Pixels>>,
         note: &Entity<Editor>,
         window: &Window,
-    ) {
+        cx: &App,
+    ) -> bool {
         if self.line_removed.get()
             // Once it is drawn, the room for the words takes care of the lower edge.
             || line.is_some_and(|line| line.top() > page.text_bounds.top())
+            || line.is_some() && room::has_moved(note.entity_id(), cx)
             || self.tried_scroll.get() == Some(page.text_bounds.size)
         {
-            return;
+            return false;
         }
         self.tried_scroll.set(Some(page.text_bounds.size));
         let note = note.downgrade();
-        let line = self.line.range.start;
+        let start = self.line.range.start;
         let room = f64::from(page.text_bounds.size.height / page.line_height);
+        // Of a paragraph that is partly in sight, only what is missing comes back, and not under a
+        // pinned question.
+        let above = if line.is_some() { 4. } else { room * 0.38 };
         let active = self.active.clone();
         window.on_next_frame(move |window, cx| {
             if active.get()
@@ -337,15 +343,15 @@ impl Paper {
             {
                 note.update(cx, |note, cx| {
                     let map = note.display_snapshot(cx);
-                    let row = f64::from(line.to_display_point(&map).row().0);
-                    let top =
-                        map.row_for_visual_y((map.visual_y_for_row(row) - room * 0.38).max(0.));
+                    let row = f64::from(start.to_display_point(&map).row().0);
+                    let top = map.row_for_visual_y((map.visual_y_for_row(row) - above).max(0.));
                     let mut scroll = note.scroll_position(cx);
                     scroll.y = top;
                     note.set_scroll_position(scroll, window, cx);
                 });
             }
         });
+        true
     }
 }
 
@@ -372,8 +378,10 @@ impl PageLayer for Paper {
         let (font, font_size) = text_font(note, cx);
         self.face.replace(Some((font.clone(), font_size)));
         let line = evening_line_bounds(note, &self.line, cx);
-        if self.active.get() {
-            self.keep_visible(page, line, note, window);
+        if self.active.get() && self.keep_visible(page, line, note, window, cx) {
+            // Room for the words is made where the line comes to stand.
+            self.place.set(None);
+            return LayerElements::default();
         }
         let boxes = tinted_boxes(note, cx);
         let step = book_step(note, &self.line, cx);
