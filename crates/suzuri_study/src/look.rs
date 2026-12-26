@@ -413,6 +413,8 @@ impl Naming {
 #[derive(PartialEq)]
 struct NamesFor {
     picture: Bounds<Pixels>,
+    seen: Bounds<Pixels>,
+    area: Bounds<Pixels>,
     scale: u32,
     formulas: FormulaSizes,
     figure: Option<Bounds<f32>>,
@@ -2218,6 +2220,8 @@ impl NoteStudy {
             let texts = words.values().flat_map(Words::texts).collect::<Vec<_>>();
             let names_for = NamesFor {
                 picture: target.picture,
+                seen: target.seen,
+                area: text,
                 scale: scale.to_bits(),
                 formulas: formula_sizes(&texts, &[], cx),
                 figure: figure.as_ref().map(|shown| shown.picture),

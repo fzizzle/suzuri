@@ -992,3 +992,72 @@ async fn near_the_top_names_stand_above_in_one_line(cx: &mut TestAppContext) {
     assert!(names.iter().any(|name| name.size.height > px(40.)));
     desk.look_away();
 }
+
+#[gpui::test]
+async fn shortening_the_window_while_space_is_down_keeps_names_in_sight(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, BEAM, Some(BEAM_NAMES)).await;
+    desk.cx.simulate_resize(size(px(700.), px(1200.)));
+    desk.wait(300);
+    let formula = desk.formula(1);
+    desk.look_at(1);
+    let names = desk.named_at();
+    assert!(names.iter().any(|name| name.top() > formula.bottom()));
+    let foot = formula.bottom() + px(42.);
+    desk.cx.simulate_resize(size(px(700.), foot));
+    desk.wait(300);
+    assert_eq!(desk.names().map(|(at, ..)| at), Some(1));
+    let names = desk.named_at();
+    assert_eq!(names.len(), 3);
+    assert!(
+        names
+            .iter()
+            .all(|name| name.top() >= px(0.) && name.bottom() <= foot),
+        "{foot:?}: {names:?}"
+    );
+    desk.assert_lines_are_clear(1, "after resizing");
+    desk.look_away();
+}
+
+#[gpui::test]
+async fn names_go_with_the_page_even_when_space_is_pressed_again(cx: &mut TestAppContext) {
+    let text = format!("{BEAM}{}", "The rest of the board.\n\n".repeat(1500));
+    let mut desk = Desk::open(cx, &text, Some(BEAM_NAMES)).await;
+    let note = desk.note();
+    let editor = desk.editor.clone();
+    desk.point_at_formula(0);
+    desk.down("space", false);
+    desk.wait(200);
+    desk.wait(220);
+    assert!(desk.names().is_some());
+    desk.up("space");
+    desk.wait(55);
+    desk.down("space", false);
+    desk.wait(700);
+    assert_eq!(desk.named_at().len(), 3);
+    desk.assert_lines_are_clear(0, "opened again");
+    desk.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_scroll_position(point(0., 2.), window, cx);
+        });
+    });
+    desk.wait(300);
+    assert!(desk.scrolled() > 0.);
+    assert!(desk.cx.read(|cx| note.read(cx).holds_nothing()));
+    desk.look_away();
+    desk.look_at(0);
+    assert!(desk.names().is_some());
+    desk.cx.update(|_, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(MultiBufferOffset(0)..MultiBufferOffset(0), "More.\n\n")],
+                    None,
+                    cx,
+                )
+            })
+        })
+    });
+    desk.wait(300);
+    assert!(desk.cx.read(|cx| note.read(cx).holds_nothing()));
+    desk.look_away();
+}
