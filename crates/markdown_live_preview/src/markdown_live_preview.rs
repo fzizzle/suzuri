@@ -1328,12 +1328,33 @@ fn step_past_edge_widget_on<A: Action>(
 ) -> Subscription {
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, window, cx| {
-        let is_vertical = TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveUp>()
-            || TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveDown>();
+        let is_vertical = [
+            TypeId::of::<zed_actions::editor::MoveUp>(),
+            TypeId::of::<zed_actions::editor::MoveDown>(),
+            TypeId::of::<editor::actions::SelectUp>(),
+            TypeId::of::<editor::actions::SelectDown>(),
+        ]
+        .contains(&TypeId::of::<A>());
         let mut cell = None;
         let is_done = weak_editor
             .update(cx, |editor, cx| {
-                cell = cell_to_enter(step, is_vertical, editor, cx);
+                if let Some(table) = table_reached(step, is_vertical, editor, cx) {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    if step.extends_selection {
+                        // Shift selects the drawing, leaving the keys in the note.
+                        let mut selection = editor
+                            .selections
+                            .newest_anchor()
+                            .map(|anchor| anchor.to_offset(&snapshot));
+                        let end = if step.onward { table.end } else { table.start };
+                        selection.set_head(end.to_offset(&snapshot), language::SelectionGoal::None);
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select(vec![selection])
+                        });
+                        return true;
+                    }
+                    cell = cell_to_enter(table.start, step.onward, &snapshot);
+                }
                 cell.is_some() || step_past_edge_widget(step, editor, window, cx)
             })
             .unwrap_or(false);
@@ -1448,7 +1469,7 @@ fn step_past_edge_widget(
 }
 
 /// The near end of a table, when the next step reaches it.
-fn cell_to_enter(
+fn table_reached(
     step: Step,
     is_vertical: bool,
     editor: &mut Editor,
@@ -1456,7 +1477,7 @@ fn cell_to_enter(
 ) -> Option<Range<Anchor>> {
     use editor::{DisplayPoint, RowExt as _, display_map::ToDisplayPoint as _, movement};
 
-    if step.extends_selection || editor.selections.count() != 1 {
+    if editor.selections.count() != 1 {
         return None;
     }
     let addon = editor.addon::<LivePreviewAddon>()?;
@@ -1481,7 +1502,9 @@ fn cell_to_enter(
     let snapshot = map.buffer_snapshot();
     let selection = editor.selections.newest_anchor();
     let cursor = selection.head().to_point(snapshot);
-    if selection.tail().to_point(snapshot) != cursor {
+    if selection.tail().to_point(snapshot) != cursor
+        && (!step.extends_selection || step.onward == selection.reversed)
+    {
         return None;
     }
     // Leaving the outermost cell at an end of the note parks the cursor
@@ -1516,12 +1539,20 @@ fn cell_to_enter(
             rows.contains(&reached.row) && !rows.contains(&cursor.row)
         })
     })?;
-    let (_, structure) = parse_table_at(snapshot, table.start.to_offset(snapshot))?;
+    Some(table.clone())
+}
+
+fn cell_to_enter(
+    start: Anchor,
+    onward: bool,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<Range<Anchor>> {
+    let (_, structure) = parse_table_at(snapshot, start.to_offset(snapshot))?;
     let mut cells = structure
         .cells_in_order()
         .into_iter()
         .filter(|cell| *cell != (Anchor::Min..Anchor::Min));
-    if step.onward {
+    if onward {
         cells.next()
     } else {
         cells.next_back()

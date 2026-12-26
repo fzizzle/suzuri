@@ -930,3 +930,55 @@ async fn arrows_keep_the_column_across_short_rows_and_commit_the_last_cell(
             .replace(" x ", " Q ")
     );
 }
+
+#[gpui::test]
+async fn shift_at_a_table_keeps_the_selection_in_the_note(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    for (from, step) in [
+        (
+            NOTE.find('|').expect("table") - 1,
+            &editor::actions::SelectRight as &dyn gpui::Action,
+        ),
+        (
+            NOTE.rfind('|').expect("table") + 2,
+            &editor::actions::SelectLeft,
+        ),
+        (
+            NOTE.find('|').expect("table") - 1,
+            &editor::actions::SelectDown,
+        ),
+        (
+            NOTE.rfind('|').expect("table") + 2,
+            &editor::actions::SelectUp,
+        ),
+    ] {
+        put_cursor(&mut vault, from);
+        vault
+            .cx
+            .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
+        draw(&mut vault);
+        assert!(active_text(&mut vault).is_none());
+        let shown = vault.editor.update(vault.cx, |editor, cx| {
+            let selection = editor
+                .selections
+                .newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
+            selection.start.0..selection.end.0
+        });
+        assert!(!shown.is_empty());
+        vault.cx.dispatch_action(editor::actions::Copy);
+        draw(&mut vault);
+        let copied = vault
+            .cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("copy");
+        assert_eq!(copied, &NOTE[shown.clone()], "{from} {shown:?}");
+        type_text(&mut vault, "z");
+        let mut wanted = NOTE.to_string();
+        wanted.replace_range(shown, "z");
+        assert_eq!(text(&mut vault), wanted);
+        vault.cx.dispatch_action(editor::actions::Undo);
+        draw(&mut vault);
+        assert_eq!(text(&mut vault), NOTE);
+    }
+}
