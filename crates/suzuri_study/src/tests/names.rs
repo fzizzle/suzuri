@@ -204,6 +204,67 @@ async fn no_two_hairlines_of_a_row_touch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn pointing_inside_a_quantity_finds_the_mark_on_that_sign(cx: &mut TestAppContext) {
+    let note = r"$$
+\abs*{\vb*{x}} + \vb a*b = y
+$$
+
+$$
+\SI{3e5}{\square m} = y
+$$
+
+$$
+\numrange{3e2}{5e7} = y
+$$";
+    let file = r#"{"study":1,"list":["x  offset","a  first","b  second","y  result","@start  first digit","m  metre"],"rows":[
+        {"row":"\\SI{@start{3}e5}{\\square m} = y"},
+        {"row":"\\numrange{@start{3}e2}{5e7} = y"}
+    ]}"#;
+    let mut desk = Desk::open(cx, note, Some(file)).await;
+    let mut seen = Vec::new();
+    for (formula, sign) in [(0, "x"), (0, "a*"), (1, "3"), (1, "m}"), (2, "3")] {
+        desk.look_at(formula);
+        let editor = desk.editor.clone();
+        let drawn = desk
+            .cx
+            .update(|_, cx| formulas_on_page(&editor, cx).remove(formula));
+        let at = drawn.source.find(sign).expect("sign in the formula");
+        let place = math_render::sign_places(&drawn.source, math_render::MathStyle::Display)
+            .expect("drawn")
+            .into_iter()
+            .find(|p| p.source == (at..at + 1))
+            .expect("sign drawn");
+        let size = math_render::render_to_svg(
+            &drawn.source,
+            math_render::MathStyle::Display,
+            &math_render::MathTheme::default(),
+        )
+        .expect("drawn");
+        let scale = drawn.picture.size.width / size.width_em;
+        let point = drawn.picture.origin
+            + point(
+                scale * ((place.left_em + place.right_em) / 2.),
+                scale * ((place.top_em + place.bottom_em) / 2.),
+            );
+        desk.cx.simulate_mouse_move(point, None, Modifiers::none());
+        desk.draw();
+        desk.wait(250);
+        seen.push(desk.names());
+        desk.look_away();
+    }
+    assert_eq!(
+        seen,
+        [
+            Some((0, Some(0), 4)),
+            Some((0, Some(1), 4)),
+            Some((1, Some(0), 3)),
+            Some((1, Some(1), 3)),
+            Some((2, Some(0), 2))
+        ]
+    );
+}
+
+#[gpui::test]
 async fn lines_do_not_cross_when_a_sign_stands_twice(cx: &mut TestAppContext) {
     let names = r#"{"study": 1, "list": ["x  a first", "y  a second", "z  a third"], "rows": []}"#;
     // In the second one the line of `x` goes to where it stands last, past that of `y`.
@@ -811,65 +872,4 @@ async fn the_page_stays_where_no_name_comes(cx: &mut TestAppContext) {
         }
         desk.look_away();
     }
-}
-
-#[gpui::test]
-async fn pointing_inside_a_quantity_finds_the_mark_on_that_sign(cx: &mut TestAppContext) {
-    let note = r"$$
-\abs*{\vb*{x}} + \vb a*b = y
-$$
-
-$$
-\SI{3e5}{\square m} = y
-$$
-
-$$
-\numrange{3e2}{5e7} = y
-$$";
-    let file = r#"{"study":1,"list":["x  offset","a  first","b  second","y  result","@start  first digit","m  metre"],"rows":[
-        {"row":"\\SI{@start{3}e5}{\\square m} = y"},
-        {"row":"\\numrange{@start{3}e2}{5e7} = y"}
-    ]}"#;
-    let mut desk = Desk::open(cx, note, Some(file)).await;
-    let mut seen = Vec::new();
-    for (formula, sign) in [(0, "x"), (0, "a*"), (1, "3"), (1, "m}"), (2, "3")] {
-        desk.look_at(formula);
-        let editor = desk.editor.clone();
-        let drawn = desk
-            .cx
-            .update(|_, cx| formulas_on_page(&editor, cx).remove(formula));
-        let at = drawn.source.find(sign).expect("sign in the formula");
-        let place = math_render::sign_places(&drawn.source, math_render::MathStyle::Display)
-            .expect("drawn")
-            .into_iter()
-            .find(|p| p.source == (at..at + 1))
-            .expect("sign drawn");
-        let size = math_render::render_to_svg(
-            &drawn.source,
-            math_render::MathStyle::Display,
-            &math_render::MathTheme::default(),
-        )
-        .expect("drawn");
-        let scale = drawn.picture.size.width / size.width_em;
-        let point = drawn.picture.origin
-            + point(
-                scale * ((place.left_em + place.right_em) / 2.),
-                scale * ((place.top_em + place.bottom_em) / 2.),
-            );
-        desk.cx.simulate_mouse_move(point, None, Modifiers::none());
-        desk.draw();
-        desk.wait(250);
-        seen.push(desk.names());
-        desk.look_away();
-    }
-    assert_eq!(
-        seen,
-        [
-            Some((0, Some(0), 4)),
-            Some((0, Some(1), 4)),
-            Some((1, Some(0), 3)),
-            Some((1, Some(1), 3)),
-            Some((2, Some(0), 2))
-        ]
-    );
 }
