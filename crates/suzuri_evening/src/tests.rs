@@ -1102,3 +1102,36 @@ async fn the_words_lie_on_nothing_in_a_callout(cx: &mut TestAppContext) {
     });
     assert!(field.bottom() <= next.top(), "{field:?} on {next:?}");
 }
+
+/// Stands for the tool that shows one step at a time over all of the page.
+struct OverThePage(Rc<std::cell::Cell<bool>>);
+
+impl markdown_live_preview::PageLayer for OverThePage {
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> markdown_live_preview::LayerElements {
+        Default::default()
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        self.0.take()
+    }
+}
+
+#[gpui::test]
+async fn the_evening_does_not_come_over_a_page_that_nobody_sees(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let is_open = Rc::new(std::cell::Cell::new(true));
+    desk.note.update(cx, |note, cx| {
+        let layer = Rc::new(OverThePage(is_open.clone()));
+        set_page_layer(note, LayerOwner::Stand, Some(layer), cx);
+    });
+    cx.dispatch_action(GoodNight);
+    draw(cx);
+    assert!(desk.evening(cx).is_some());
+    assert!(!is_open.get(), "what lay over the page is closed first");
+}
