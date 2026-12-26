@@ -728,7 +728,13 @@ fn flat_label(words: &Words, look: Look, has_value: bool, window: &Window, cx: &
         .when_some(slanted.clone(), |label, slanted| label.font(slanted))
         .text_size(size)
         .line_height(size * 1.27)
-        .children(words.means.as_ref().map(|means| text(means, look.ink)))
+        .children(
+            words
+                .means
+                .as_ref()
+                .or(words.sub.as_ref())
+                .map(|words| text(words, look.ink)),
+        )
         .children(value.map(|value| text(value, look.quiet)))
 }
 
@@ -1194,6 +1200,13 @@ impl Bench<'_> {
     ) -> Option<OneSide> {
         if labels.is_empty() {
             return None;
+        }
+        // A value on its own cannot be left out to save room.
+        for &label in labels {
+            let words = self.words.get(&self.parts.labels[label].entry)?;
+            if !has_value && words.means.is_none() && words.sub.is_none() {
+                return None;
+            }
         }
         let entries = self.parts.labels.iter().map(|label| label.entry);
         let natural = entries

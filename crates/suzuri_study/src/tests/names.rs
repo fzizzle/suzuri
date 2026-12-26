@@ -1126,3 +1126,23 @@ async fn a_wide_name_at_the_top_has_room_for_its_words(cx: &mut TestAppContext) 
     assert!(labels[1].bottom() < px(900.));
     desk.look_away();
 }
+
+/// A label may have only a second line beside a link to a figure.
+#[gpui::test]
+async fn a_short_line_above_the_formula_never_drops_the_only_words(cx: &mut TestAppContext) {
+    let note = "## A cut\n\nThe wall holds up the board:\n\n$$\nR = \\frac{q}{2}\n$$\n";
+    let names = r#"{"study":1,"list":["R  reaction",
+        "q  fig: board  sub: the weight of the board and the two loads that it carries all the way from one end to the other, between the two supports at the walls"],"rows":[]}"#;
+    let mut desk = Desk::open(cx, note, Some(names)).await;
+    desk.set_like_a_book(true);
+    desk.cx.simulate_resize(size(px(700.), px(900.)));
+    desk.wait(300);
+    desk.look_at(0);
+    let labels = desk.named_at();
+    assert_eq!(labels.len(), 2);
+    assert!(
+        labels[1].size.height > px(12.) && labels[1].size.width > px(20.),
+        "{labels:?}"
+    );
+    desk.look_away();
+}
