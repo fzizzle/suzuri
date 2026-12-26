@@ -215,10 +215,26 @@ fn written(text: &str, changes: &[Change], range: Range<usize>) -> String {
 
 /// All that is not sent as it stands, in the order of the note.
 fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
-    let text = &reading.text;
-    let covered = covered.iter().map(|range| (range.clone(), String::new()));
-    let mut changes = covered.collect::<Vec<Change>>();
-    let mut formulas = reading.study.formulas.iter().peekable();
+    omissions(&reading.text, &reading.study.formulas, covered, true)
+}
+
+/// Captions may contain comments, code or paths of their own. Never expand
+/// another link inside a caption.
+fn fragment(text: &str) -> String {
+    written(text, &omissions(text, &[], &[], false), 0..text.len())
+}
+
+fn omissions(
+    text: &str,
+    formulas: &[suzuri_study::Formula],
+    covered: &[Range<usize>],
+    keep_captions: bool,
+) -> Vec<Change> {
+    let mut changes = covered
+        .iter()
+        .map(|range| (range.clone(), String::new()))
+        .collect::<Vec<_>>();
+    let mut formulas = formulas.iter().peekable();
     let mut at = 0;
     if let Some(end) = end_of_properties(text) {
         changes.push((0..end, String::new()));
@@ -238,18 +254,18 @@ fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
         }
         let rest = &text[at..];
         let starts_line = at == 0 || text.as_bytes()[at - 1] == b'\n';
-        if let Some(length) = length_of_code(rest).filter(|_| starts_line) {
+        if starts_line && let Some(length) = length_of_code(rest) {
             changes.push((at..at + length, String::new()));
             at += length;
             continue;
         }
-        if let Some(length) = length_of_reference(rest).filter(|_| starts_line) {
+        if starts_line && let Some(length) = length_of_reference(rest) {
             changes.push((at..at + length, String::new()));
             at += length;
             continue;
         }
         let starts_word = !text[..at].ends_with(|before: char| before.is_alphanumeric());
-        if let Some(length) = length_of_address(rest).filter(|_| starts_word) {
+        if starts_word && let Some(length) = length_of_address(rest) {
             changes.push((at..at + length, String::new()));
             at += length;
             continue;
@@ -279,7 +295,17 @@ fn changes(reading: &Reading, covered: &[Range<usize>]) -> Vec<Change> {
                 }
             },
             '!' | '[' => match link(rest) {
-                Some(link) => link,
+                Some((length, caption)) => {
+                    let overlaps = covered
+                        .iter()
+                        .any(|range| range.start < at + length && range.end > at);
+                    let words = if keep_captions && !overlaps {
+                        fragment(&caption).trim().to_string()
+                    } else {
+                        String::new()
+                    };
+                    (length, words)
+                }
                 None => {
                     at += 1;
                     continue;
@@ -455,7 +481,7 @@ fn link(rest: &str) -> Option<(usize, String)> {
     let address = inside[end + 1..].strip_prefix('(')?;
     let length = marks + 1 + end + 2 + end_of_address(address)?;
     let words = if is_picture { "" } else { &inside[..end] };
-    Some((length, without_code(words)))
+    Some((length, words.to_string()))
 }
 
 /// The end of the brackets around the address of a link, which can have brackets in it.
@@ -474,9 +500,4 @@ fn end_of_address(address: &str) -> Option<usize> {
         }
     }
     None
-}
-
-fn without_code(words: &str) -> String {
-    let words = words.split('`').step_by(2).collect::<Vec<_>>();
-    words.join("").trim().to_string()
 }

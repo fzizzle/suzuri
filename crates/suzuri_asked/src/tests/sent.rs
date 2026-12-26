@@ -299,3 +299,12 @@ fn outgoing_formula_uses_only_the_visible_part() {
     let sent = asked(note, "x =", &[at..at + 6]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
+
+#[test]
+fn outgoing_links_cannot_restore_hidden_words() {
+    let note =
+        "[first secret-a](foo) and [second %%secret-b%%](foo), [[else|<!-- secret-c -->]]\n\n$x$";
+    let at = note.find("secret-a").expect("answer");
+    let sent = asked(note, "x$", &[at..at + 8]);
+    assert!(!message(&sent).contains("secret"), "{sent:?}");
+}
