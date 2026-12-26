@@ -1193,21 +1193,37 @@ fn holds_only_there(after: &str) -> bool {
 /// The unit that these words begin with.
 fn unit_after(words: &str) -> &str {
     let written = words.trim_start_matches([' ', '\u{a0}']);
+    let mut end = 0;
     let mut depth = 0;
-    let end = written.find(|character: char| {
+    for (at, character) in written.char_indices().chain([(written.len(), ' ')]) {
         match character {
             '(' => depth += 1,
+            ')' if depth == 0 => break,
             ')' => depth -= 1,
             _ => {}
         }
-        depth < 0
-            || depth == 0
-                && (character.is_whitespace() || matches!(character, ',' | ';' | ':' | '|'))
-    });
-    let word = written[..end.unwrap_or(written.len())].trim_end_matches('.');
+        if depth != 0 || !character.is_whitespace() && !matches!(character, ',' | ';' | ':' | '|') {
+            continue;
+        }
+        let word = written[end..at].trim();
+        if word.is_empty() || matches!(word, "/" | "·" | "*") {
+            continue;
+        }
+        if !is_unit(word.trim_end_matches('.')) {
+            break;
+        }
+        end = at;
+        if !character.is_whitespace() || word.ends_with('.') {
+            break;
+        }
+    }
+    written[..end].trim_end_matches('.')
+}
+
+fn is_unit(word: &str) -> bool {
     let parts = word.split(['/', '·', '*', ' ', '(', ')']);
     let mut parts = parts.filter(|part| !part.is_empty()).peekable();
-    let is_unit = parts.peek().is_some()
+    let known = parts.peek().is_some()
         && !word.starts_with('(')
         && parts.all(|part| {
             let part = part.trim_end_matches(|character: char| {
@@ -1216,7 +1232,7 @@ fn unit_after(words: &str) -> &str {
             });
             UNITS.contains(&part)
         });
-    if is_unit { word } else { "" }
+    known
 }
 
 /// The columns that have one of the signs in a cell.

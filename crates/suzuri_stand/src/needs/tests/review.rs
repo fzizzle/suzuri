@@ -49,3 +49,12 @@ fn a_later_value_at_the_same_point_replaces_the_first() {
         "{rows:?}"
     );
 }
+
+#[test]
+fn a_compound_unit_does_not_stop_at_the_first_space() {
+    for unit in ["N m", "kg m/s²", "kN / m"] {
+        let note = format!("Given $P = 37$ {unit}.\n\n**Step 1: Double.**\n\n$$\nQ = 2P\n$$");
+        let rows = side(&note);
+        assert!(rows[0].contains(unit), "{unit} {rows:?}");
+    }
+}
