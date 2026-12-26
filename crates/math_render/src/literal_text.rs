@@ -528,6 +528,9 @@ mod tests {
         r"\si",
         r"\unit",
         r"\SI",
+        r"\numrange",
+        r"\SIrange",
+        r"\qtyrange",
         r"\qty",
         r"\dv",
         r"\pdv",
@@ -687,10 +690,21 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "shows a fault: the two ends of a range run together as one number"]
     fn a_range_keeps_its_two_numbers_apart() {
-        for written in [r"\numrange{1}{5}", r"\SIrange{10}{20}{\celsius}"] {
-            assert!(rendered(written).unknown.is_empty(), "{written}");
+        for (written, long) in [
+            (r"\numrange{1}{5}", r"{1}\text{ to }{5}"),
+            (
+                r"\SIrange{10}{20}{\celsius}",
+                r"{10}\text{ to }{20}\,\mathrm{\celsius}",
+            ),
+            (
+                r"\qtyrange{1e-3}{5e-3}{\square\metre}",
+                r"{1\times 10^{-3}}\text{ to }{5\times 10^{-3}}\,\mathrm{\metre^{2}}",
+            ),
+        ] {
+            let formula = rendered(written);
+            assert!(formula.unknown.is_empty(), "{written}");
+            assert_eq!(formula.svg, drawn(long), "{written}");
         }
     }
 }

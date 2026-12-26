@@ -29,6 +29,8 @@ pub(crate) fn definition(name: &str) -> Option<MacroDefinition> {
         "num" => Some(quantity::<true, false>()),
         "si" | "unit" => Some(quantity::<false, true>()),
         "SI" => Some(quantity::<true, true>()),
+        "numrange" => Some(range::<false>()),
+        "SIrange" | "qtyrange" => Some(range::<true>()),
         "qty" => Some(amount()),
         "dv" => Some(derivative::<false>()),
         "pdv" => Some(derivative::<true>()),
@@ -394,6 +396,81 @@ fn quantity<const NUMBER: bool, const UNIT: bool>() -> MacroDefinition {
             for piece in read_unit(&texts) {
                 match piece {
                     Piece::Original(index) => written.push(unit[index].clone()),
+                    Piece::Word(text) => written.push(word(text)),
+                }
+            }
+            written.push(word("}"));
+        }
+        written.reverse();
+        Ok(written)
+    })
+}
+
+/// `\numrange{1}{5}`, `\SIrange{10}{20}{\celsius}` and `\qtyrange{10}{20}{\celsius}`:
+/// two numbers joined by "to", with an optional upright unit at the end.
+fn range<const UNIT: bool>() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        if expander.future().text == "[" {
+            expander.pop_token();
+            expander.consume_arg(Some(&["]"]))?;
+        }
+        let mut first = expander.consume_arg(None)?.tokens;
+        let mut second = expander.consume_arg(None)?.tokens;
+        let unit = if UNIT {
+            Some(expander.consume_arg(None)?.tokens)
+        } else {
+            None
+        };
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        let mut written = Vec::new();
+        for (index, number) in [&mut first, &mut second].into_iter().enumerate() {
+            if index == 1 {
+                written.extend([
+                    word(r"\text"),
+                    word("{"),
+                    word(" "),
+                    word("t"),
+                    word("o"),
+                    word(" "),
+                    word("}"),
+                ]);
+            }
+            number.reverse();
+            let texts = number
+                .iter()
+                .map(|token| token.text.as_str())
+                .collect::<Vec<_>>();
+            written.push(word("{"));
+            match read_number(&texts) {
+                Some(pieces) => {
+                    for piece in pieces {
+                        match piece {
+                            Piece::Original(at) => written.push(number[at].clone()),
+                            Piece::Word(text) => written.push(word(text)),
+                        }
+                    }
+                }
+                None => written.extend(number.iter().cloned()),
+            }
+            written.push(word("}"));
+        }
+        if let Some(mut unit) = unit {
+            unit.reverse();
+            let texts = unit
+                .iter()
+                .map(|token| token.text.as_str())
+                .collect::<Vec<_>>();
+            written.extend([word(r"\,"), word(r"\mathrm"), word("{")]);
+            for piece in read_unit(&texts) {
+                match piece {
+                    Piece::Original(at) => written.push(unit[at].clone()),
                     Piece::Word(text) => written.push(word(text)),
                 }
             }
