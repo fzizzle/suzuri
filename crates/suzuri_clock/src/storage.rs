@@ -240,6 +240,26 @@ impl ExamsDb {
         .await
     }
 
+    /// The exam and what was marked in it, once its note is at another path.
+    pub(crate) async fn move_exam(&self, from: String, to: String, id: Option<Uuid>) -> Result<()> {
+        self.write(move |connection| {
+            for statement in [
+                "UPDATE OR REPLACE suzuri_exam_under_way SET abs_path = ?
+                WHERE abs_path = ? AND exam_id IS ?",
+                "UPDATE suzuri_exam_differed SET abs_path = ?
+                WHERE abs_path = ? AND exam_id IS ?",
+            ] {
+                connection.exec_bound::<(String, String, Option<Uuid>)>(statement)?((
+                    to.clone(),
+                    from.clone(),
+                    id,
+                ))?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     query! {
         fn under_way_row(abs_path: String) -> Result<Option<(Option<Uuid>, Course, Asked, Option<String>)>> {
             SELECT exam_id, started_at, seconds, question, answers, line, previous_line, heading, row, shown

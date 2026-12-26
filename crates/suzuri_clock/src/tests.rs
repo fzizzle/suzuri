@@ -2818,3 +2818,44 @@ async fn escape_still_ends_the_exam_after_its_tab_was_moved(cx: &mut TestAppCont
     tap("escape", cx);
     assert!(!takes_exam(&first, cx), "Escape reaches the exam");
 }
+
+fn files(desk: &Desk, cx: &mut VisualTestContext) -> Arc<dyn fs::Fs> {
+    desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    })
+}
+
+#[gpui::test]
+async fn a_note_that_is_renamed_keeps_its_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let files = files(&desk, cx);
+    let (from, to) = (path!("/notes/note.md"), path!("/notes/other.md"));
+    files
+        .rename(from.as_ref(), to.as_ref(), Default::default())
+        .await
+        .expect("rename the note");
+    for _ in 0..3 {
+        draw(cx);
+    }
+    for _ in 0..4 {
+        tap("space", cx);
+    }
+    tap("tab", cx);
+    assert!(page(&note, cx).contains("second zero") && is_drawn(PAPER, cx));
+    desk.close(note, cx);
+    let note = desk.open("other.md", cx).await;
+    assert!(takes_exam(&note, cx), "the exam goes on under the new name");
+    assert!(page(&note, cx).contains("second zero"));
+    assert!(is_drawn(PAPER, cx), "what was marked is marked still");
+    tap("escape", cx);
+    desk.close(note, cx);
+    set_clock(DAY, cx);
+    let note = desk.open("other.md", cx).await;
+    let is_covered = note.update(cx, |note, cx| covered_from(note, cx).is_some());
+    assert!(
+        !takes_exam(&note, cx) && is_covered,
+        "it comes back the next day"
+    );
+}

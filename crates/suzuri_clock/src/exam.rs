@@ -183,6 +183,8 @@ struct Exam {
     id: Option<Uuid>,
     /// Whether it has ended, for the other columns that show its cover.
     has_ended: Rc<Cell<bool>>,
+    /// The path under which it is kept.
+    kept_at: Option<String>,
     questions: Vec<ExamQuestion>,
     /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
@@ -500,6 +502,7 @@ fn take_up(
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
+    let kept_at = path(editor, cx);
     let seen = (timing.gone(cx), cx.background_executor().now());
     let id = match &reached.resuming {
         Some(saved) => saved.id,
@@ -522,6 +525,7 @@ fn take_up(
     exams.exam = Some(Exam {
         id,
         has_ended: Rc::default(),
+        kept_at,
         questions,
         asked,
         is_lost: false,
@@ -909,6 +913,24 @@ fn save_exam(editor: &Editor, starting: bool, cx: &App) {
     });
 }
 
+/// The note has another name or another folder now, and its exam goes with it.
+fn keep_at_new_path(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let path = path(editor, cx);
+    let Some(exam) = exam_mut(editor).filter(|exam| path.is_some() && exam.kept_at != path) else {
+        return;
+    };
+    let id = exam.id;
+    let before = std::mem::replace(&mut exam.kept_at, path.clone());
+    let Some(database) = ExamsDb::try_global(cx) else {
+        return;
+    };
+    if let Some((before, path)) = before.zip(path) {
+        db::write_and_log(cx, move || async move {
+            database.move_exam(before, path, id).await
+        });
+    }
+}
+
 fn forget_under_way(editor: &Editor, id: Option<Uuid>, cx: &App) {
     if let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) {
         db::write_and_log(cx, move || async move { database.end(path, id).await });
@@ -1266,6 +1288,7 @@ pub(crate) fn register(
             editor::EditorEvent::BufferEdited => {
                 find_again(editor, true, window, cx);
             }
+            editor::EditorEvent::FileHandleChanged => keep_at_new_path(editor, cx),
             _ => {}
         }),
         cx.on_blur(&focus_handle, window, |editor, window, cx| {
