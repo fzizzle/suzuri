@@ -1384,7 +1384,6 @@ async fn assert_survives(fs: &FakeFs, editor: &Entity<Editor>, line: &str, cx: &
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: autosave of a note opened alone loses the other version"]
 async fn notes_safe_alone_with_the_same_time(cx: &mut TestAppContext) {
     let fs = notes(cx, NOTE).await;
     let (_workspace, editor, mut cx) = open_window(fs.clone(), PATH.as_ref(), "", cx).await;

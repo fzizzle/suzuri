@@ -260,7 +260,7 @@ pub fn note_of_second_file(path: &Path) -> Option<PathBuf> {
 /// A note, or the file with the names of its formulas.
 pub fn is_note(path: &Path) -> bool {
     path.extension().is_some_and(|extension| {
-        ["md", "markdown", "study"]
+        ["md", "markdown", "qmd", "study"]
             .iter()
             .any(|note| extension.eq_ignore_ascii_case(note))
     })
