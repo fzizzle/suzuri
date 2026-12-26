@@ -1,0 +1,256 @@
+//! How long the words of the evening stay, and how they are found again.
+
+use gpui::{Modifiers, MouseMoveEvent, ScrollDelta, ScrollEvent, point};
+use markdown_live_preview::{evening_line_at, evening_line_bounds};
+
+use super::*;
+
+/// Three notches of the wheel over the middle of the page.
+fn wheel(lines: f32, cx: &mut VisualTestContext) {
+    let position = point(px(450.), px(300.));
+    cx.simulate_event(MouseMoveEvent {
+        position,
+        ..Default::default()
+    });
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -lines)),
+        ..Default::default()
+    });
+    frames(cx);
+}
+
+fn wait(milliseconds: u64, cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(Duration::from_millis(milliseconds));
+    frames(cx);
+}
+
+/// The foot of the line that the words are under.
+fn foot_of_line(note: &Entity<Editor>, row: u32, cx: &mut VisualTestContext) -> Option<Pixels> {
+    cx.update(|_, cx| {
+        let text = note.read(cx).buffer().read(cx).snapshot(cx);
+        let at = text.anchor_before(Point::new(row, 0));
+        let line = evening_line_at(note, at, cx)?;
+        Some(evening_line_bounds(note, &line, cx)?.bottom())
+    })
+}
+
+fn foot_of_page(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Pixels {
+    note.read_with(cx, |note, _| {
+        note.drawn_text().expect("a page").bounds().bottom()
+    })
+}
+
+#[gpui::test]
+async fn the_words_stay_while_the_page_is_read(cx: &mut TestAppContext) {
+    let source = format!("{NOTE}\n{}", "Read the scale.\n\n".repeat(60));
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    cx.dispatch_action(ToggleReadingMode);
+    frames(cx);
+    assert!(has_room(&note, cx));
+
+    wheel(3., cx);
+    wait(200, cx);
+    assert!(has_room(&note, cx), "they are on the page after the wheel");
+    wheel(40., cx);
+    wheel(-80., cx);
+    assert!(has_room(&note, cx), "and when the reader is back");
+    cx.simulate_keystrokes("f13");
+    wait(200, cx);
+    assert!(has_room(&note, cx), "a key does not take them away");
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui::test]
+async fn the_words_are_in_sight_when_the_note_opens(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n\n".repeat(80);
+    for (row, long) in [(60, false), (36, true), (158, true)] {
+        let (desk, cx) = Desk::with_note(&source, cx).await;
+        // The page is left at its top, with the line far below it.
+        desk.note.update_in(cx, |note, window, cx| {
+            let text = note.buffer().read(cx).snapshot(cx);
+            let line = Spot::new(Point::new(row, 0), &text);
+            let words = "Check it. ".repeat(if long { 30 } else { 1 });
+            note.set_evening_place(Some(line), Some(words), window, cx);
+        });
+        desk.close(cx).await;
+        let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+        for _ in 0..12 {
+            frames(cx);
+        }
+        assert!(has_room(&note, cx), "{row}");
+        let bottom = foot_of_line(&note, row, cx).expect("the line is on the page");
+        let page = foot_of_page(&note, cx);
+        let least = px(if long { 90. } else { 40. });
+        assert!(page - bottom > least, "{row}: {bottom:?} of {page:?}");
+    }
+}
+
+#[gpui::test]
+async fn a_page_that_somebody_moved_is_left_there(cx: &mut TestAppContext) {
+    let source = "Read the scale.\n\n".repeat(80);
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    // As a link to a heading does.
+    note.update_in(cx, |note, window, cx| {
+        note.set_scroll_position(point(0., 70.), window, cx);
+    });
+    for _ in 0..12 {
+        frames(cx);
+    }
+    let y = note.update(cx, |note, cx| note.scroll_position(cx).y);
+    assert!(y > 60., "{y}");
+}
+
+#[gpui::test]
+async fn escape_puts_the_words_away_and_the_line_brings_them_back(cx: &mut TestAppContext) {
+    let source = format!("{NOTE}\n{}", "Read the scale.\n\n".repeat(60));
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    assert!(!is_offered(cx), "nothing was left here");
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    let words =
+        |cx: &mut VisualTestContext| note.read_with(cx, |note, cx| note.evening_place(cx).1);
+
+    // Out of sight they do not hear Escape.
+    wheel(40., cx);
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    assert_eq!(words(cx).as_deref(), Some("Check the sum."));
+    wheel(-80., cx);
+    assert!(has_room(&note, cx));
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    assert!(!has_room(&note, cx));
+    assert_eq!(words(cx), None);
+
+    // From far away in the note.
+    wheel(40., cx);
+    assert!(foot_of_line(&note, 4, cx).is_none());
+    assert!(is_offered(cx));
+    cx.dispatch_action(GoodNightWords);
+    for _ in 0..4 {
+        frames(cx);
+    }
+    assert!(has_room(&note, cx) && foot_of_line(&note, 4, cx).is_some());
+    wait(5000, cx);
+    assert!(has_room(&note, cx));
+
+    // They do not come by themselves the next time, and can still be had.
+    drop(note);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    frames(cx);
+    assert!(!has_room(&note, cx) && is_offered(cx));
+}
+
+fn is_offered(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| window.is_action_available(&GoodNightWords, cx))
+}
+
+#[gpui::test]
+async fn words_go_when_the_note_is_written_in_and_can_be_had_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    cx.simulate_keystrokes("x");
+    wait(200, cx);
+    assert!(!has_room(&note, cx));
+    cx.dispatch_action(GoodNightWords);
+    frames(cx);
+    assert!(has_room(&note, cx));
+}
+
+#[gpui::test]
+async fn a_click_on_the_way_out_puts_the_words_away(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    let foot = foot_of_line(&note, 4, cx).expect("on the page");
+    let line = rows_of(&note, "Compare the two readings.", cx)[0];
+    // On the words themselves, and then on the small line below them.
+    for (rows, stays) in [(1.0, true), (1.75, false)] {
+        let at = point(line.left() + px(20.), foot + line.size.height * rows);
+        cx.simulate_click(at, Modifiers::default());
+        wait(200, cx);
+        assert_eq!(has_room(&note, cx), stays, "{rows}");
+    }
+}
+
+#[gpui::test]
+async fn what_is_open_hears_escape_before_the_words(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    let is_open = Rc::new(std::cell::Cell::new(true));
+    note.update(cx, |note, cx| {
+        let layer = Rc::new(OverThePage(is_open.clone()));
+        set_page_layer(note, LayerOwner::Study, Some(layer), cx);
+    });
+    frames(cx);
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    assert!(!is_open.get() && has_room(&note, cx));
+    cx.simulate_keystrokes("escape");
+    wait(200, cx);
+    assert!(!has_room(&note, cx));
+}
+
+#[gpui::test]
+async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.keep_words(cx);
+    desk.close(cx).await;
+    let note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    let opening = |cx: &mut VisualTestContext| note.read_with(cx, |note, cx| note.opening(cx));
+    let ours = opening(cx);
+    assert!(ours.is_some());
+
+    // For what asks for the room in the page, which gives it back.
+    let theirs = note.read_with(cx, |note, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        Some((text.anchor_after(Point::new(2, 0)), 3.))
+    });
+    note.update(cx, |note, cx| note.set_opening(theirs, cx));
+    wait(100, cx);
+    assert_eq!(opening(cx), theirs);
+    note.update(cx, |note, cx| note.set_opening(ours, cx));
+    wait(100, cx);
+    assert_eq!(opening(cx), ours);
+
+    // For what keeps a part of the note off the page.
+    keep_off(&note, cx);
+    frames(cx);
+    assert!(!has_room(&note, cx));
+    note.update_in(cx, |note, window, cx| {
+        markdown_live_preview::hide_on_page(note, Vec::new(), window, cx);
+    });
+    frames(cx);
+    frames(cx);
+    assert!(has_room(&note, cx));
+
+    // And for another good night, that is not said in the end.
+    cx.dispatch_action(GoodNight);
+    frames(cx);
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+    assert!(desk.evening(cx).is_none());
+    assert!(has_room(&note, cx));
+}

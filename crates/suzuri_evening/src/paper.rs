@@ -5,11 +5,10 @@ use std::{
 
 use editor::{Editor, TextOverlayContext, display_map::ToDisplayPoint as _};
 use gpui::{
-    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, DispatchPhase, Entity, Font,
-    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, MouseDownEvent, ParentElement as _,
-    Pixels, Point, ScrollEvent, SharedString, Size, Styled as _, Subscription, TextAlign, TextRun,
-    WeakEntity, Window, WrappedLine, canvas, div, fill, linear_color_stop, linear_gradient, point,
-    px, quad, size, transparent_black,
+    AnyElement, App, AvailableSpace, BorderStyle, Bounds, ContentMask, Entity, Font, FontStyle,
+    Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Point,
+    SharedString, Size, Styled as _, TextAlign, TextRun, WeakEntity, Window, WrappedLine, div,
+    fill, linear_color_stop, linear_gradient, point, px, quad, size, transparent_black,
 };
 use markdown_live_preview::{
     BookStep, LayerElements, PageLayer, Thing, TintedBox, book_step, evening_line_bounds,
@@ -19,7 +18,7 @@ use multi_buffer::ToOffset as _;
 use theme::ActiveTheme as _;
 use util::ResultExt as _;
 
-use crate::room;
+use crate::room::{self, Moves};
 
 pub(super) const GAP: Pixels = px(10.);
 const INSET: Pixels = px(3.);
@@ -142,8 +141,6 @@ pub(super) struct Paper {
     tried_scroll: Cell<Option<Size<Pixels>>>,
     active: Rc<Cell<bool>>,
     original_scroll: Point<f64>,
-    resting_words: Rc<RefCell<Option<SharedString>>>,
-    dawn_keys: RefCell<Option<Subscription>>,
 }
 
 impl Paper {
@@ -159,8 +156,6 @@ impl Paper {
             tried_scroll: Cell::new(None),
             active: Rc::new(Cell::new(true)),
             original_scroll,
-            resting_words: Rc::default(),
-            dawn_keys: RefCell::default(),
         }
     }
 
@@ -198,25 +193,6 @@ impl Paper {
         if self.tried_scroll.get().is_some() || room::has_moved(cx.entity_id(), cx) {
             note.set_scroll_position(self.original_scroll, window, cx);
         }
-    }
-
-    pub fn leave_words(&self, words: SharedString, window: &Window, cx: &mut App) {
-        self.stop();
-        self.resting_words.replace(Some(words));
-        let words = Rc::downgrade(&self.resting_words);
-        let note = self.note.clone();
-        let id = window.window_handle();
-        self.dawn_keys
-            .replace(Some(cx.intercept_keystrokes(move |_, window, cx| {
-                if window.window_handle() == id
-                    && let Some(words) = words.upgrade()
-                    && words.take().is_some()
-                {
-                    // At once: what the key opens may want the room in the page.
-                    note.update(cx, room::give_back).ok();
-                    window.refresh();
-                }
-            })));
     }
 
     pub fn prepaint(
@@ -285,7 +261,15 @@ impl Paper {
                 {
                     let active = self.active.clone();
                     let is_wanted = move || active.get();
-                    room::make(&note, &self.line, place, is_wanted, window, cx);
+                    room::make(
+                        &note,
+                        &self.line,
+                        place,
+                        Moves::Freely,
+                        is_wanted,
+                        window,
+                        cx,
+                    );
                 }
                 if let Some(text) = input.read(cx).drawn_text() {
                     let caret = input
@@ -356,7 +340,6 @@ impl Paper {
 }
 
 impl PageLayer for Paper {
-    // At dawn the words can stay, but the sheet no longer hides the page.
     fn keeps_from_view(&self, _: &Editor) -> bool {
         self.active.get()
     }
@@ -368,17 +351,15 @@ impl PageLayer for Paper {
         window: &mut Window,
         cx: &mut App,
     ) -> LayerElements {
-        let resting = self.resting_words.borrow().clone();
-        if self.line_removed.get() || (!self.active.get() && resting.is_none()) {
+        if self.line_removed.get() || !self.active.get() {
             room::give_back_soon(note, window, cx);
             self.place.set(None);
-            self.dawn_keys.take();
             return LayerElements::default();
         }
         let (font, font_size) = text_font(note, cx);
         self.face.replace(Some((font.clone(), font_size)));
         let line = evening_line_bounds(note, &self.line, cx);
-        if self.active.get() && self.keep_visible(page, line, note, window, cx) {
+        if self.keep_visible(page, line, note, window, cx) {
             // Room for the words is made where the line comes to stand.
             self.place.set(None);
             return LayerElements::default();
@@ -389,46 +370,7 @@ impl PageLayer for Paper {
             .map(|line| placement(page, line, step, note, &boxes, &font, font_size, window, cx));
         self.place.set(place);
         self.boxes.replace(boxes);
-        let Some((words, mut place)) = resting.zip(place) else {
-            return LayerElements::default();
-        };
-        let ink = cx.theme().colors().editor_foreground;
-        let layout = place.set_words(|place| {
-            let layout = Words::shape(words.clone(), place, font.clone(), font_size, ink, window);
-            let height = layout.height();
-            (layout, height)
-        });
-        if place.wants_room() {
-            let resting = Rc::downgrade(&self.resting_words);
-            let is_wanted = move || {
-                resting
-                    .upgrade()
-                    .is_some_and(|words| words.borrow().is_some())
-            };
-            room::make(note, &self.line, place, is_wanted, window, cx);
-        }
-        let words = self.resting_words.clone();
-        LayerElements {
-            over_page: Some(
-                canvas(
-                    |_, _, _| {},
-                    move |_, _, window, cx| {
-                        paint_band(place, 1., window);
-                        layout.paint(place.field.origin, window, cx);
-                        let on_click = words.clone();
-                        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _| {
-                            clear_on_hand(&on_click, phase, window);
-                        });
-                        window.on_mouse_event(move |_: &ScrollEvent, phase, window, _| {
-                            clear_on_hand(&words, phase, window);
-                        });
-                    },
-                )
-                .size_full()
-                .into_any_element(),
-            ),
-            foot: None,
-        }
+        LayerElements::default()
     }
 
     fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
@@ -478,12 +420,6 @@ pub(super) fn placement(
         tint,
         has_sheet: sheet_is_laid(note.read(cx)),
         has_room: room::is_made(note, cx),
-    }
-}
-
-fn clear_on_hand(words: &RefCell<Option<SharedString>>, phase: DispatchPhase, window: &mut Window) {
-    if phase == DispatchPhase::Capture && words.take().is_some() {
-        window.refresh();
     }
 }
 
@@ -539,7 +475,7 @@ impl Words {
             .sum()
     }
 
-    fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
+    pub(super) fn bounds(&self, origin: Point<Pixels>) -> Bounds<Pixels> {
         let width = self
             .lines
             .iter()

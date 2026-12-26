@@ -150,6 +150,7 @@ static TABLE: &[Row] = &[
     first(Deed::Command("paper::Print"), Group::Study),
     first(Deed::Command("markdown::AskMeLater"), Group::Study),
     first(Deed::Command("study::GoodNight"), Group::Study),
+    later(Deed::Command("study::GoodNightWords"), Group::Study),
     hint(&LOOK_AT_ROW, Group::Study),
     hint(&ASK_HERE, Group::Study),
     first(Deed::Command("agent::FocusAgent"), Group::Study),

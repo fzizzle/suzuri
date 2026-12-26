@@ -18984,6 +18984,7 @@ dependencies = [
  "theme",
  "theme_settings",
  "tree-sitter-md",
+ "ui",
  "util",
  "workspace",
  "zed_actions",

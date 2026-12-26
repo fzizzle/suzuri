@@ -19,7 +19,7 @@ use gpui::{
     App, AppContext as _, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
     Focusable, FontStyle, InteractiveElement as _, KeyUpEvent, MouseDownEvent, ParentElement as _,
     Render, SharedString, Styled as _, Subscription, TextStyleRefinement, WeakEntity, Window,
-    actions, canvas, div,
+    actions, canvas, div, prelude::FluentBuilder as _,
 };
 use markdown_live_preview::{
     LayerOwner, Thing, dismiss_page_layer, evening_line, set_page_layer, text_font,
@@ -34,6 +34,8 @@ actions!(
     [
         /// Ends the evening at this line…
         GoodNight,
+        /// Shows the words that you left in this note at good night.
+        GoodNightWords,
     ]
 );
 
@@ -45,14 +47,16 @@ const CROSS_FADE: Duration = Duration::from_millis(240);
 pub fn init(cx: &mut App) {
     morning::init(cx);
     CommandPaletteFilter::update_global(cx, |filter, _| {
-        filter.show_action_types([&TypeId::of::<GoodNight>()]);
+        filter.show_action_types([&TypeId::of::<GoodNight>(), &TypeId::of::<GoodNightWords>()]);
     });
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action_renderer(|div, workspace, _, cx| {
-            if note_in_front(workspace, cx).is_none() {
+            let Some(note) = note_in_front(workspace, cx) else {
                 return div;
-            }
+            };
+            let has_words = note.read(cx).last_left_words(cx).is_some();
             div.on_action(cx.listener(start))
+                .when(has_words, |div| div.on_action(cx.listener(show_words)))
         });
     })
     .detach();
@@ -86,6 +90,18 @@ fn start(
     });
 }
 
+fn show_words(
+    workspace: &mut Workspace,
+    _: &GoodNightWords,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(note) = note_in_front(workspace, cx) else {
+        return;
+    };
+    note.update(cx, |note, cx| morning::call_back(note, window, cx));
+}
+
 enum Phase {
     Asking,
     Falling(Instant),
@@ -106,6 +122,8 @@ struct Evening {
     focus: FocusHandle,
     phase: Phase,
     before: Option<Confirmation>,
+    /// Words from an evening before, which this one lies over.
+    words_before: Option<morning::Resting>,
     words: SharedString,
     wake_key: Option<String>,
     reduce_motion: bool,
@@ -131,6 +149,7 @@ impl Evening {
         });
         let original_scroll = note.update(cx, |note, cx| note.scroll_position(cx));
         let paper = Rc::new(Paper::new(&note, line, original_scroll));
+        let words_before = note.update(cx, |note, _| morning::resting(note));
         note.update(cx, |editor, cx| {
             set_page_layer(editor, LayerOwner::Evening, Some(paper.clone()), cx);
         });
@@ -188,6 +207,7 @@ impl Evening {
             focus: cx.focus_handle(),
             phase: Phase::Asking,
             before: None,
+            words_before,
             words: SharedString::default(),
             wake_key: None,
             reduce_motion: cx.reduce_motion(),
@@ -362,17 +382,22 @@ impl ModalView for Evening {
             return DismissDecision::Dismiss(true);
         };
         note.update(cx, |note, cx| {
-            if matches!(self.phase, Phase::Dawn) && !self.words.is_empty() {
-                self.paper.leave_words(self.words.clone(), window, cx);
-                cx.notify();
-            } else {
-                self.paper.stop();
-                if matches!(self.phase, Phase::Asking) {
-                    self.paper.put_page_back(note, window, cx);
-                }
-                room::give_back(note, cx);
-                set_page_layer(note, LayerOwner::Evening, None, cx);
+            self.paper.stop();
+            let is_said = !matches!(self.phase, Phase::Asking);
+            if is_said
+                && !self.words.is_empty()
+                && let Some(line) = self.paper.line()
+            {
+                morning::rest(note, line, window, cx);
+                return;
             }
+            if !is_said {
+                self.paper.put_page_back(note, window, cx);
+            }
+            room::give_back(note, cx);
+            // What was there before is there again.
+            let before = self.words_before.take().filter(|_| !is_said);
+            morning::put_back(note, before, cx);
         });
         DismissDecision::Dismiss(true)
     }

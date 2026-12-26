@@ -85,6 +85,36 @@ pub struct NoteWork {
     pub words: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worked_at: Option<SystemTime>,
+    /// The words that were there before, kept for whoever wants them back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put_away: Option<LeftWords>,
+}
+
+/// Words left at a line of a note, and when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LeftWords {
+    pub at: Spot,
+    pub words: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_at: Option<SystemTime>,
+}
+
+impl NoteWork {
+    /// The words that are to be read there.
+    pub fn left_words(&self) -> Option<LeftWords> {
+        Some(LeftWords {
+            at: self.worked_on.clone()?,
+            words: self.words.clone()?,
+            left_at: self.worked_at,
+        })
+    }
+
+    fn put_words_away(&mut self) {
+        if let Some(words) = self.left_words() {
+            self.put_away = Some(words);
+        }
+        self.words = None;
+    }
 }
 
 /// The last visible piece and any visible rows of the formula at its foot.
@@ -607,6 +637,31 @@ impl Editor {
         self.scroll_manager.opened_at = Some(opened_at);
     }
 
+    /// Whether the page is where the note was opened, or at its very top.
+    pub fn is_as_opened(&self, cx: &App) -> bool {
+        let scroll = self.scroll_manager.shared_scroll_anchor(cx).scroll_anchor;
+        let text = self.buffer.read(cx).snapshot(cx);
+        self.scroll_manager.opened_at.is_some()
+            || (scroll.anchor.to_point(&text) == Point::zero() && scroll.offset.y <= 0.)
+    }
+
+    /// Opens the note so many lines further down than it was left, as for words that wait for the
+    /// reader there. That does not count as moving it either.
+    pub fn open_further_down(&mut self, lines: f64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_manager.opened_at.is_none() {
+            // Nothing holds a note that opens at its very top.
+            let scroll = self
+                .scroll_manager
+                .native_anchor(&self.display_snapshot(cx), cx);
+            self.scroll_manager.opened_at = Some(OpenedAt { scroll, text: None });
+        }
+        self.correct_opened_place(lines, window, cx);
+        if let Some(opened_at) = &mut self.scroll_manager.opened_at {
+            // The top line is what holds the place from now on.
+            opened_at.text = None;
+        }
+    }
+
     /// Says that the page is on its way to somewhere else.
     pub fn leave_opened_place(&mut self) {
         self.scroll_manager.opened_at = None;
@@ -649,6 +704,13 @@ impl Editor {
         (work.worked_on, work.words)
     }
 
+    /// The words that were last left in the note, whether they are still to be read or were put
+    /// away.
+    pub fn last_left_words(&self, cx: &App) -> Option<LeftWords> {
+        let work = self.note_work(cx);
+        work.left_words().or(work.put_away)
+    }
+
     pub fn note_work(&self, cx: &App) -> NoteWork {
         self.page_marks(cx).unwrap_or_default().work
     }
@@ -682,11 +744,14 @@ impl Editor {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let mut before = self.note_work(cx);
+        before.put_words_away();
         self.set_note_work(
             NoteWork {
                 worked_at: worked_on.as_ref().map(|_| SystemTime::now()),
                 worked_on,
                 words: words.filter(|words| !words.trim().is_empty()),
+                put_away: before.put_away,
             },
             window,
             cx,
@@ -706,13 +771,15 @@ impl Editor {
         }
     }
 
-    pub fn take_evening_words(
+    /// Takes the words off the page. They can be had back from [`NoteWork::put_away`].
+    pub fn put_evening_words_away(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let mut work = self.note_work(cx);
-        let words = work.words.take()?;
+        let words = work.words.clone()?;
+        work.put_words_away();
         self.set_note_work(work, window, cx);
         Some(words)
     }
@@ -755,11 +822,9 @@ impl Editor {
         let map = self.display_snapshot(cx);
         let cursor = self.selections.newest::<Point>(&map).head();
         let mut marks = self.page_marks(cx).unwrap_or_default();
-        marks.work = NoteWork {
-            worked_on: Some(Spot::new(cursor, map.buffer_snapshot())),
-            words: None,
-            worked_at: Some(SystemTime::now()),
-        };
+        marks.work.put_words_away();
+        marks.work.worked_on = Some(Spot::new(cursor, map.buffer_snapshot()));
+        marks.work.worked_at = Some(SystemTime::now());
         store::stage_marks(path, marks, cx);
         self.place.save_soon.take();
         self.place_changed(window, cx);

@@ -225,6 +225,12 @@ pub static WISHES: &[Wish] = &[
         &["good night"],
         &["bonne nuit"],
     ),
+    of_note(
+        Deed::Command("study::GoodNightWords"),
+        "shows the words that you left in this note at good night",
+        &["good night words", "evening words"],
+        &["mots du soir"],
+    ),
     wish(
         Deed::Command("lamp::TheLamp"),
         "shows the lamp, to make the page lighter or darker",
@@ -945,6 +951,7 @@ mod tests {
             ("sheet", Deed::Command("markdown::ToggleSheet")),
             ("the sheet", Deed::Command("markdown::ToggleSheet")),
             ("good night", Deed::Command("study::GoodNight")),
+            ("evening words", Deed::Command("study::GoodNightWords")),
             ("Practice exam", Deed::Command("clock::AnExam")),
             ("examen", Deed::Command("clock::AnExam")),
             ("the stand", Deed::Command("stand::TheStand")),
