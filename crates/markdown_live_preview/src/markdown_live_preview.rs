@@ -62,7 +62,7 @@ use callout_title::CalloutTitle;
 use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
 pub use display_lines::unclosed_dollars;
-use display_lines::{DisplayLine, display_line, pair_signs};
+use display_lines::{DisplayLine, display_line, is_list_marks, pair_signs};
 use formula_ink::FormulaInk;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
@@ -7681,6 +7681,15 @@ fn table_line(snapshot: &MultiBufferSnapshot, row: u32) -> (String, MultiBufferO
     (snapshot.text_for_range(start..end).collect(), start)
 }
 
+/// Where the first cell of a row begins, after the space before it or the mark of a list.
+fn row_edge(line: &str) -> usize {
+    let bar = line.find('|').unwrap_or(0);
+    if is_list_marks(&line[..bar]) {
+        return bar;
+    }
+    line.len() - line.trim_start().len()
+}
+
 /// Parses the pipe table containing `near` straight from buffer text. Widget
 /// click handlers must use this instead of the syntax tree: reparses are
 /// asynchronous, so right after an edit the tree describes text that no
@@ -7730,7 +7739,14 @@ fn parse_table_rows(
 ) -> Option<(Range<MultiBufferOffset>, TableStructure)> {
     let split_row = |row| {
         let (text, start) = table_line(snapshot, row);
-        let (cells, recovered) = split_table_row_text(&text, alignments.len());
+        // A table can begin in the line of a list's mark.
+        let edge = if row == header_row {
+            row_edge(&text)
+        } else {
+            0
+        };
+        let (text, start) = (&text[edge..], start + edge);
+        let (cells, recovered) = split_table_row_text(text, alignments.len());
         let cells: Vec<_> = cells
             .into_iter()
             .map(|range| {
@@ -7900,8 +7916,17 @@ fn apply_table_structural_change(
         row.resize(columns, String::new());
     }
 
-    let format_row = |cells: &[String]| -> String {
-        let mut line = String::from("|");
+    // Without the space before it, a table in a list would leave the list.
+    let header_row = table_offsets.start.to_point(&snapshot).row;
+    let edge_of = |row| {
+        let (mut line, _) = table_line(&snapshot, row);
+        line.truncate(row_edge(&line));
+        line
+    };
+    let (header_edge, edge) = (edge_of(header_row), edge_of(header_row + 1));
+
+    let format_row = |edge: &str, cells: &[String]| -> String {
+        let mut line = format!("{edge}|");
         for cell in cells {
             line.push(' ');
             if cell.is_empty() {
@@ -7914,7 +7939,7 @@ fn apply_table_structural_change(
         line
     };
     let delimiter: String = {
-        let mut line = String::from("|");
+        let mut line = format!("{edge}|");
         for alignment in &alignments {
             let marker = match alignment {
                 CellAlignment::None => " --- ",
@@ -7928,12 +7953,12 @@ fn apply_table_structural_change(
         line
     };
 
-    let mut source = format_row(&header);
+    let mut source = format_row(&header_edge, &header);
     source.push('\n');
     source.push_str(&delimiter);
     for row in &rows {
         source.push('\n');
-        source.push_str(&format_row(row));
+        source.push_str(&format_row(&edge, row));
     }
 
     editor.buffer().update(cx, |multibuffer, cx| {

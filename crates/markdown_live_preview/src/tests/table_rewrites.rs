@@ -96,3 +96,135 @@ fn a_long_row_keeps_its_formulas() {
     assert_eq!(written_cells("| $5 | 10$ | yes |", 2), ["$5 | 10$", "yes"]);
 }
 
+fn change_table(cx: &mut EditorTestContext, change: TableStructuralChange) {
+    cx.update_editor(|editor, _, cx| {
+        let table = extract_markers(editor, cx)
+            .expect("markers")
+            .blocks
+            .iter()
+            .find(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+            .expect("table")
+            .range
+            .clone();
+        apply_table_structural_change(editor, &table, change, cx);
+    });
+    cx.executor().run_until_parked();
+}
+
+#[gpui::test(iterations = 3)]
+async fn a_change_moves_whole_cells_and_leaves_the_rest(
+    cx: &mut TestAppContext,
+    mut random: StdRng,
+) {
+    let mut cx = markdown_test_context(cx).await;
+    for _ in 0..20 {
+        let columns = random.random_range(2..5);
+        let mut rows = Vec::new();
+        for _ in 0..random.random_range(2..6) {
+            let cells = random.random_range(1..=columns);
+            let cells = (0..cells).map(|_| CELLS[random.random_range(0..CELLS.len())]);
+            rows.push(cells.map(str::to_string).collect::<Vec<_>>());
+        }
+        let header = (0..columns)
+            .map(|column| format!("h{column}"))
+            .collect::<Vec<_>>();
+        let (before, edge, after) = [
+            ("Top $5 | x\n\n", "", "\n\nEnd | $5\n"),
+            ("- item\n\n", "  ", "\n\n- next\n"),
+            ("1. item\n   - inner\n\n", "     ", "\n   - next\n"),
+        ][random.random_range(0..3)];
+        let line = |cells: &[String]| {
+            let cells = cells.iter().map(|cell| {
+                if cell.is_empty() {
+                    "  |".to_string()
+                } else {
+                    format!(" {cell} |")
+                }
+            });
+            format!(
+                "{edge}|{}",
+                cells
+                    .map(|cell| if cell == "  |" { "   |".into() } else { cell })
+                    .collect::<String>()
+            )
+        };
+        let note = |header: &[String], rows: &[Vec<String>]| {
+            let marks = vec!["---".to_string(); header.len()];
+            let lines = [line(header), line(&marks)]
+                .into_iter()
+                .chain(rows.iter().map(|row| line(row)));
+            format!("{before}{}{after}", lines.collect::<Vec<_>>().join("\n"))
+        };
+        cx.set_state(&format!("ˇ{}", note(&header, &rows)));
+        cx.executor().run_until_parked();
+
+        let (from, to) = (
+            random.random_range(0..rows.len()),
+            random.random_range(0..rows.len()),
+        );
+        let (left, right) = (
+            random.random_range(0..columns),
+            random.random_range(0..columns),
+        );
+        let change = match random.random_range(0..7) {
+            0 => TableStructuralChange::AddColumn,
+            1 => TableStructuralChange::AddRow,
+            2 => TableStructuralChange::MoveRow { from, to },
+            3 => TableStructuralChange::MoveColumn {
+                from: left,
+                to: right,
+            },
+            4 => TableStructuralChange::DeleteRow(from),
+            5 => TableStructuralChange::DeleteColumn(left),
+            _ => TableStructuralChange::Normalize,
+        };
+        let old = note(&header, &rows);
+        let mut grid = vec![header];
+        grid.append(&mut rows);
+        grid.iter_mut()
+            .for_each(|row| row.resize(columns, String::new()));
+        match change {
+            TableStructuralChange::AddColumn => {
+                grid.iter_mut().for_each(|row| row.push(String::new()))
+            }
+            TableStructuralChange::AddRow => grid.push(vec![String::new(); columns]),
+            TableStructuralChange::MoveRow { from, to } => {
+                let row = grid.remove(from + 1);
+                grid.insert(to + 1, row);
+            }
+            TableStructuralChange::MoveColumn { from, to } => grid.iter_mut().for_each(|row| {
+                let cell = row.remove(from);
+                row.insert(to, cell);
+            }),
+            TableStructuralChange::DeleteRow(row) => {
+                grid.remove(row + 1);
+            }
+            TableStructuralChange::DeleteColumn(column) => grid.iter_mut().for_each(|row| {
+                row.remove(column);
+            }),
+            TableStructuralChange::Normalize => {}
+        }
+        change_table(&mut cx, change);
+        assert_eq!(cx.buffer_text(), note(&grid[0], &grid[1..]), "{old}");
+    }
+}
+
+#[gpui::test]
+async fn a_table_in_the_line_of_a_list_mark_keeps_the_mark(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    show(
+        "- | a | b |\n  | --- | --- |\n  | 1 | $|x|$ |\n- next",
+        &mut cx,
+    );
+    assert_eq!(cell_blocks(&mut cx).len(), 3);
+    change_table(
+        &mut cx,
+        TableStructuralChange::MoveColumn { from: 0, to: 1 },
+    );
+    let text = cx.buffer_text();
+    assert!(
+        text.contains("- | b | a |\n  | --- | --- |\n  | $|x|$ | 1 |\n- next"),
+        "{text}"
+    );
+}
+
