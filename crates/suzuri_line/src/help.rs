@@ -138,6 +138,8 @@ static TABLE: &[Row] = &[
     first(Deed::List(List::Recent), Group::Read),
     first(Deed::Command("pane::GoBack"), Group::Read),
     first(Deed::Command("pane::SplitRight"), Group::Read),
+    first(Deed::Command("workspace::ActivateNextPane"), Group::Read),
+    first(Deed::Command("pane::JoinAll"), Group::Read),
     later(Deed::Command("pane::GoForward"), Group::Read),
     later(Deed::Command("note_graph::OpenLocalGraph"), Group::Read),
     // Study
@@ -149,6 +151,8 @@ static TABLE: &[Row] = &[
     first(Deed::Command("study::GoodNight"), Group::Study),
     hint(&LOOK_AT_ROW, Group::Study),
     hint(&ASK_HERE, Group::Study),
+    first(Deed::Command("agent::FocusAgent"), Group::Study),
+    later(Deed::Command("agent::Toggle"), Group::Study),
     later(Deed::Cover, Group::Study),
     later(Deed::Uncover, Group::Study),
     // Look
@@ -192,9 +196,12 @@ static TABLE: &[Row] = &[
     later(Deed::Command("pane::ReopenClosedItem"), Group::Files),
 ];
 
-/// What follows `?` or the word "help". None if help is not asked for.
+/// What follows `?` or "help". The word "keys" alone asks for the same list.
 pub fn asked(typed: &str) -> Option<&str> {
     let trimmed = typed.trim_start();
+    if trimmed.trim_end().eq_ignore_ascii_case("keys") {
+        return Some("");
+    }
     if HINTS
         .iter()
         .any(|hint| hint.word.eq_ignore_ascii_case(trimmed.trim_end()))

@@ -1955,6 +1955,15 @@
       "ctrl-p": ["the_line::Open", { "only_around_notes": true }],
     },
   },
+  // SUZURI: From the file finder (also opened by Ctrl+E outside the note), find a
+  // note without accepting the file that the finder happened to select.
+  {
+    "context": "FileFinder || (FileFinder > Picker > Editor)",
+    "use_key_equivalents": true,
+    "bindings": {
+      "ctrl-p": ["the_line::Open", { "only_around_notes": true }],
+    },
+  },
   // SUZURI: Ctrl+P again closes the line. Without this, menu::SelectPrevious moves up in it.
   {
     "context": "TheLine > Editor",

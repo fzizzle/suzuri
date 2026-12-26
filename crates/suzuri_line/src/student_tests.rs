@@ -8,6 +8,9 @@ use workspace::{CloseActiveItem, GoBack, NewFile};
 
 use super::*;
 
+#[path = "side_tests.rs"]
+mod side;
+
 const GAUGES: &str = path!("/course/Gauges.md");
 
 const VESSELS: &str = path!("/course/Vessels.md");

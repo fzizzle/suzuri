@@ -308,6 +308,18 @@ pub static WISHES: &[Wish] = &[
         &["save as"],
         &["enregistrer sous"],
     ),
+    wish(
+        Deed::Command("agent::FocusAgent"),
+        "goes to the chat",
+        &["chat", "claude"],
+        &["discussion"],
+    ),
+    wish(
+        Deed::Command("agent::Toggle"),
+        "closes the chat",
+        &["close chat"],
+        &["fermer la discussion"],
+    ),
     of_note(
         Deed::Command("pane::CloseActiveItem"),
         "closes this note",
@@ -368,6 +380,18 @@ pub static WISHES: &[Wish] = &[
         &["sync", "sync now", "synchronise", "synchronize"],
         &["synchroniser"],
     ),
+    wish(
+        Deed::Command("workspace::ActivateNextPane"),
+        "goes to the next column",
+        &["other side", "next column"],
+        &["autre cote"],
+    ),
+    wish(
+        Deed::Command("pane::JoinAll"),
+        "brings the notes into one column",
+        &["one column"],
+        &["une colonne"],
+    ),
     of_note(
         Deed::Command("pane::SplitRight"),
         "shows this note twice, side by side",
@@ -394,8 +418,8 @@ pub static WISHES: &[Wish] = &[
     ),
     wish(
         Deed::Command("zed::OpenKeymap"),
-        "shows the keys",
-        &["keys", "shortcuts", "keyboard shortcuts"],
+        "opens the table of all keys",
+        &["all keys", "shortcuts", "keyboard shortcuts"],
         &["raccourcis", "touches"],
     ),
     wish(
