@@ -428,6 +428,7 @@ fn attach_live_preview(
     if callout.is_none() {
         subscriptions.extend(reading::register_keys(editor, window, cx));
         subscriptions.extend(open_row::register(editor, cx));
+        subscriptions.extend(cell_steps::register_note(editor, cx));
     }
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
@@ -437,6 +438,15 @@ fn attach_live_preview(
                 }
             }
             EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
+            // A step back or on can put another row where the selected one was.
+            EditorEvent::Edited { .. } => {
+                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+                    && (addon.selected_cells.take().is_some()
+                        | addon.selected_table_unit.take().is_some())
+                {
+                    cx.notify();
+                }
+            }
             EditorEvent::SelectionsChanged { .. } => {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                     let resizing = addon
@@ -579,11 +589,16 @@ fn attach_live_preview(
                         return true;
                     }
                     if keys_away_from_cursor(editor, cx) {
+                        if copied_cells::paste_over_selected(editor, window, cx) {
+                            return true;
+                        }
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         return type_over_selected_cells(editor, text.as_deref(), window, cx);
                     }
                     if let Some(room) = beside::room_at_cursor(editor, cx)
-                        && cx.read_from_clipboard().is_some()
+                        && let Some(copied) = cx.read_from_clipboard()
+                        && !(room.is_below
+                            && copied.text().is_some_and(|text| beside::goes_on(&text)))
                     {
                         room.make(editor, window, cx);
                     }
@@ -1820,15 +1835,9 @@ impl Addon for LivePreviewAddon {
     }
 }
 
-// Trees of sections recovered after empty table rows. Each tree starts
-// at zero, so an edit above it only changes the offset of its root.
-type TableSections = HashMap<Arc<str>, tree_sitter::Tree>;
-
-#[cfg(test)]
-thread_local! { static SECTION_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
 struct MarkerSet {
-    table_sections: TableSections,
+    /// The note as it was read around its empty table rows, if there are any.
+    read_again: Option<empty_rows::ReadAgain>,
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
     /// Those with text beside them, which is not replaced: they are drawn under it. In the order
@@ -2235,6 +2244,16 @@ enum CellAlignment {
     Right,
 }
 
+impl CellAlignment {
+    fn side(self) -> gpui::TextAlign {
+        match self {
+            Self::Center => gpui::TextAlign::Center,
+            Self::Right => gpui::TextAlign::Right,
+            Self::Left | Self::None => gpui::TextAlign::Left,
+        }
+    }
+}
+
 impl TableStructure {
     /// All cell ranges in reading order, for Tab navigation.
     fn cells_in_order(&self) -> Vec<Range<Anchor>> {
@@ -2318,6 +2337,10 @@ struct ActiveTableCell {
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
     source: field_source::FieldSource,
+    /// The last step of the note when the cell was opened. Undo and Redo go on from there.
+    opened_after: Option<text::TransactionId>,
+    /// The step that added this cell with Tab, and the cell the key was pressed in.
+    came_from: Option<(text::TransactionId, Range<Anchor>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -6925,6 +6948,10 @@ fn start_cell_edit(
     }
 
     let is_header = structure.header.contains(&cell_range);
+    let side = structure
+        .position_where(|cell| cell == &cell_range)
+        .and_then(|(_, column)| structure.alignments.get(column))
+        .map(|alignment| alignment.side());
     let cell_editor = cx.new(|cx| {
         // Not a single line, which scrolls sideways and shows only the end of
         // what is written. Its line breaks are never made: Enter ends the cell.
@@ -6936,6 +6963,7 @@ fn start_cell_edit(
         if is_header {
             style.font_weight = Some(FontWeight::BOLD);
         }
+        style.text_align = side;
         editor.set_text_style_refinement(style);
         // A table escape is not a TeX command. Only a backslash the reader
         // puts back into this field can mean a double bar.
@@ -7029,6 +7057,7 @@ fn start_cell_edit(
 
     cell_editor.update(cx, |editor, cx| {
         subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
+        subscriptions.extend(cell_steps::register(&weak_editor, editor, cx));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
@@ -7057,6 +7086,19 @@ fn start_cell_edit(
             },
         ));
         let weak = weak_editor.clone();
+        subscriptions.push(editor.register_action::<editor::actions::Paste>(
+            move |_, window, cx| {
+                let is_pasted = weak
+                    .update(cx, |editor, cx| {
+                        copied_cells::paste_at_open_cell(editor, window, cx)
+                    })
+                    .unwrap_or(false);
+                if !is_pasted {
+                    cx.propagate();
+                }
+            },
+        ));
+        let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
@@ -7071,6 +7113,11 @@ fn start_cell_edit(
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
+        let opened_after = editor.buffer().update(cx, |buffer, cx| {
+            // What is written elsewhere from now on is a step of its own.
+            buffer.finalize_last_transaction(cx);
+            buffer.last_transaction_id(cx)
+        });
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.selected_table_unit = None;
             addon.selected_cells = None;
@@ -7079,6 +7126,8 @@ fn start_cell_edit(
                 cell_range,
                 source: field_source::FieldSource::new(&snapshot, start..end),
                 editor: cell_editor,
+                opened_after,
+                came_from: None,
                 _subscriptions: subscriptions,
             });
         }
@@ -7454,35 +7503,32 @@ fn selected_cells_in_table(
     Some((selection.grid_rows(), selection.columns(), structure))
 }
 
-/// Copies the dragged cell rectangle as tab-separated rows, which
-/// spreadsheets paste as cells. Returns false when no cells are selected.
+/// Copies the dragged cell rectangle. Returns false when no cells are selected.
 fn copy_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
-    let Some(text) = editor.read_with(cx, |editor, cx| {
+    let Some(cells) = editor.read_with(cx, |editor, cx| {
         let (grid_rows, columns, structure) = selected_cells_in_table(editor, cx)?;
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let text = grid_rows
+        let cells = grid_rows
             .map(|grid_row| {
                 columns
                     .clone()
                     .map(|column| {
                         structure
                             .cell_at((grid_row, column))
-                            .map(|range| table_cell_text(range, &snapshot))
+                            .map(|range| table_cell_source(range, &snapshot))
                             .unwrap_or_default()
                     })
                     .collect::<Vec<_>>()
-                    .join("\t")
             })
-            .collect::<Vec<_>>()
-            .join("\n");
-        Some(text)
+            .collect::<Vec<_>>();
+        Some(cells)
     }) else {
         return false;
     };
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    copied_cells::copy(cells, cx);
     true
 }
 
@@ -7587,59 +7633,54 @@ fn ignore_with_selected_cells<A: Action>(
     })
 }
 
-/// Copies the row/column currently selected via its handle, tab-separated so
-/// spreadsheets paste it as cells. Returns false when there is no selection
-/// so the caller can propagate.
+/// Copies the row/column currently selected via its handle. Returns false when
+/// there is no selection so the caller can propagate.
 fn copy_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
-    let Some(text) = editor.read_with(cx, |editor, cx| {
+    let Some(cells) = editor.read_with(cx, |editor, cx| {
         let selection = editor
             .addon::<LivePreviewAddon>()?
             .selected_table_unit
             .as_ref()?;
         let (_, structure) = fresh_table_at(editor, &selection.table_range, cx)?;
         let snapshot = editor.buffer().read(cx).snapshot(cx);
-        Some(table_unit_text(&structure, selection.unit, &snapshot))
+        Some(table_unit_cells(&structure, selection.unit, &snapshot))
     }) else {
         return false;
     };
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    copied_cells::copy(cells, cx);
     true
 }
 
-/// A cell's text as a reader sees it: trimmed, with GFM pipe escapes undone.
-fn table_cell_text(range: &Range<Anchor>, snapshot: &MultiBufferSnapshot) -> String {
+/// What is written in a cell, without the spaces around it.
+fn table_cell_source(range: &Range<Anchor>, snapshot: &MultiBufferSnapshot) -> String {
     let start = range.start.to_offset(snapshot);
     let end = range.end.to_offset(snapshot).max(start);
-    snapshot
-        .text_for_range(start..end)
-        .collect::<String>()
-        .trim()
-        .replace("\\|", "|")
+    let source = snapshot.text_for_range(start..end).collect::<String>();
+    source.trim().to_string()
 }
 
-/// A row's cells joined by tabs, or a column's cells (header first) joined by
-/// newlines.
-fn table_unit_text(
+/// The cells of a row, or those of a column with its header, each in a row of
+/// its own.
+fn table_unit_cells(
     structure: &TableStructure,
     unit: TableUnit,
     snapshot: &MultiBufferSnapshot,
-) -> String {
-    let cell_text = |range: &Range<Anchor>| table_cell_text(range, snapshot);
+) -> Vec<Vec<String>> {
+    let source = |range: &Range<Anchor>| table_cell_source(range, snapshot);
     match unit {
         TableUnit::Row(row) => structure
             .rows
             .get(row)
-            .map(|cells| cells.iter().map(cell_text).collect::<Vec<_>>().join("\t"))
-            .unwrap_or_default(),
+            .map(|cells| cells.iter().map(source).collect())
+            .into_iter()
+            .collect(),
         TableUnit::Column(column) => std::iter::once(&structure.header)
             .chain(&structure.rows)
-            .filter_map(|cells| cells.get(column))
-            .map(cell_text)
-            .collect::<Vec<_>>()
-            .join("\n"),
+            .filter_map(|cells| Some(vec![source(cells.get(column)?)]))
+            .collect(),
     }
 }
 
@@ -8130,6 +8171,10 @@ fn parse_table_rows(
 enum TableStructuralChange {
     AddColumn,
     AddRow,
+    /// Before the column that is there now.
+    InsertColumn(usize),
+    /// Above the row that is there now.
+    InsertRow(usize),
     MoveRow {
         from: usize,
         to: usize,
@@ -8140,6 +8185,11 @@ enum TableStructuralChange {
     },
     DeleteRow(usize),
     DeleteColumn(usize),
+    /// Makes room for at least so many rows below the header, and columns.
+    Grow {
+        rows: usize,
+        columns: usize,
+    },
     /// Rewrites the table without structural additions, materializing any
     /// cells the source omitted.
     Normalize,
@@ -8200,6 +8250,17 @@ fn apply_table_structural_change(
         TableStructuralChange::AddRow => {
             rows.push(vec![String::new(); header.len()]);
         }
+        TableStructuralChange::InsertColumn(index) => {
+            let index = index.min(header.len());
+            header.insert(index, String::new());
+            alignments.insert(index.min(alignments.len()), CellAlignment::None);
+            for row in &mut rows {
+                row.insert(index.min(row.len()), String::new());
+            }
+        }
+        TableStructuralChange::InsertRow(index) => {
+            rows.insert(index.min(rows.len()), vec![String::new(); header.len()]);
+        }
         TableStructuralChange::MoveRow { from, to } => {
             if from < rows.len() && to < rows.len() {
                 let row = rows.remove(from);
@@ -8241,6 +8302,13 @@ fn apply_table_structural_change(
                     row.remove(index);
                 }
             }
+        }
+        TableStructuralChange::Grow {
+            rows: least_rows,
+            columns,
+        } => {
+            header.resize(columns.max(header.len()), String::new());
+            rows.resize(least_rows.max(rows.len()), Vec::new());
         }
         TableStructuralChange::Normalize => {}
     }
@@ -8319,6 +8387,8 @@ fn add_and_edit(
             let cell = match change {
                 TableStructuralChange::AddRow => structure.rows.last()?.first(),
                 TableStructuralChange::AddColumn => structure.header.last(),
+                TableStructuralChange::InsertRow(index) => structure.rows.get(index)?.first(),
+                TableStructuralChange::InsertColumn(index) => structure.header.get(index),
                 _ => None,
             };
             cell.cloned()
@@ -8459,11 +8529,7 @@ fn closes_before_digit(text: &str, close_end: usize) -> bool {
 /// only this puts the lines of a text that wraps where the column asks.
 fn aligned(style: &MarkdownStyle, alignment: CellAlignment) -> MarkdownStyle {
     let mut style = style.clone();
-    style.base_text_style.text_align = match alignment {
-        CellAlignment::Center => gpui::TextAlign::Center,
-        CellAlignment::Right => gpui::TextAlign::Right,
-        CellAlignment::Left | CellAlignment::None => gpui::TextAlign::Left,
-    };
+    style.base_text_style.text_align = alignment.side();
     style
 }
 
@@ -9349,15 +9415,52 @@ fn render_table_block(
                     })
                 });
 
+            let menu_place = note_menu::PlaceInTable {
+                table: table_range.clone(),
+                part: note_menu::PartOfTable::Cell(position),
+            };
             if is_active && let Some(active_editor) = active_editor.clone() {
-                cell = cell.child(div().w_full().child(active_editor));
+                let menu_editor = editor.clone();
+                let menu_range = cell_range.clone();
+                cell = cell
+                    // The cell has a menu of its own as an editor, which knows of no table.
+                    .capture_any_mouse_down(move |event, window, cx| {
+                        if event.button != MouseButton::Right {
+                            return;
+                        }
+                        let place = menu_place.clone();
+                        note_menu::open_for_cell(
+                            &menu_editor,
+                            &menu_range,
+                            place,
+                            None,
+                            event,
+                            window,
+                            cx,
+                        );
+                    })
+                    .child(div().w_full().child(active_editor));
             } else if is_sentinel {
                 // Clicking a cell the source omitted first rewrites the table
                 // in normalized form so the cell exists to edit.
                 let weak = editor.clone();
                 let normalize_range = table_range.clone();
+                let menu_editor = editor.clone();
+                let menu_range = table_range.start..table_range.start;
                 cell = cell
                     .cursor_text()
+                    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                        let place = menu_place.clone();
+                        note_menu::open_for_cell(
+                            &menu_editor,
+                            &menu_range,
+                            place,
+                            None,
+                            event,
+                            window,
+                            cx,
+                        );
+                    })
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
                         if !editable {
@@ -9467,6 +9570,7 @@ fn render_table_block(
                         note_menu::open_for_cell(
                             &menu_editor,
                             &menu_range,
+                            menu_place.clone(),
                             drawn,
                             event,
                             window,
@@ -9546,6 +9650,25 @@ fn render_table_block(
                 .log_err();
             }
         };
+        let open_unit_menu = |unit: TableUnit| {
+            let weak = editor.clone();
+            let table = table_range.clone();
+            let place = match unit {
+                TableUnit::Row(row) => structure.rows.get(row).and_then(|cells| cells.first()),
+                TableUnit::Column(column) => structure.header.get(column),
+            };
+            let place = place
+                .filter(|cell| **cell != (Anchor::Min..Anchor::Min))
+                .cloned()
+                .unwrap_or(table.start..table.start);
+            move |event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+                let part = note_menu::PlaceInTable {
+                    table: table.clone(),
+                    part: note_menu::PartOfTable::Unit(unit),
+                };
+                note_menu::open_for_cell(&weak, &place, part, None, event, window, cx);
+            }
+        };
         let handle_pill = |selected: bool| {
             div()
                 .rounded_sm()
@@ -9586,6 +9709,10 @@ fn render_table_block(
                         )
                         .on_mouse_down(MouseButton::Left, record_press.clone())
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Column(column)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            open_unit_menu(TableUnit::Column(column)),
+                        )
                         .on_drag_move::<TableColumnDrag>({
                             let weak = editor.clone();
                             let strip_table_range = table_range.clone();
@@ -9636,6 +9763,10 @@ fn render_table_block(
                         .child(handle_pill(selected).w(gpui::px(4.)).h_full())
                         .on_mouse_down(MouseButton::Left, record_press.clone())
                         .on_mouse_up(MouseButton::Left, select_unit(TableUnit::Row(row_index)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            open_unit_menu(TableUnit::Row(row_index)),
+                        )
                         .on_drag(
                             TableRowDrag {
                                 table_start: table_range.start,
@@ -13771,11 +13902,6 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let text = buffer_snapshot.text();
 
     let mut extraction = Extraction {
-        previous_sections: editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.markers.as_ref())
-            .map(|markers| &markers.table_sections),
-        table_sections: TableSections::default(),
         text: &text,
         snapshot: &multibuffer_snapshot,
         prose_regions: Vec::new(),
@@ -13812,17 +13938,28 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
 
     let mut block_roots = Vec::new();
     let mut inline_roots = Vec::new();
-    let mut retry_dollars = Vec::new();
-    let mut delimiters = Vec::new();
     for layer in buffer_snapshot.syntax_layers() {
         match layer.language.name().as_ref() {
             MARKDOWN => block_roots.push(layer.node()),
-            MARKDOWN_INLINE => {
-                collect_math_delimiters(layer.node(), &text, &mut delimiters, &mut retry_dollars);
-                inline_roots.push(layer.node());
-            }
+            MARKDOWN_INLINE => inline_roots.push(layer.node()),
             _ => {}
         }
+    }
+    let read_again = empty_rows::read_again(
+        &text,
+        &block_roots,
+        &inline_roots,
+        editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.markers.as_ref()?.read_again.as_ref()),
+    );
+    if let Some(read_again) = &read_again {
+        read_again.replace(&mut block_roots, &mut inline_roots);
+    }
+    let mut retry_dollars = Vec::new();
+    let mut delimiters = Vec::new();
+    for root in &inline_roots {
+        collect_math_delimiters(*root, &text, &mut delimiters, &mut retry_dollars);
     }
     delimiters.sort_by_key(|(range, _)| range.start);
     let (displays, unclosed) = extraction.claim_display_lines(&block_roots, &inline_roots);
@@ -13875,7 +14012,6 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
-        table_sections,
         inline,
         mut blocks,
         pictures,
@@ -13944,7 +14080,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     );
 
     Some(MarkerSet {
-        table_sections,
+        read_again,
         inline,
         blocks,
         pictures,
@@ -13986,8 +14122,6 @@ fn order_spans(spans: &mut Vec<Range<usize>>) {
 }
 
 struct Extraction<'a> {
-    previous_sections: Option<&'a TableSections>,
-    table_sections: TableSections,
     text: &'a str,
     snapshot: &'a MultiBufferSnapshot,
     /// Prose regions (the block grammar's `inline` nodes), and the code spans
@@ -14760,34 +14894,6 @@ impl Extraction<'_> {
         (self.bracket_math.clone(), unclosed)
     }
 
-    fn table_section(
-        &mut self,
-        node: tree_sitter::Node,
-        range: tree_sitter::Range,
-    ) -> Option<tree_sitter::Tree> {
-        let section = self.text.get(range.start_byte..range.end_byte)?;
-        if let Some(tree) = self.table_sections.get(section) {
-            return Some(tree.clone());
-        }
-        // Keep only sections still present, matched by their exact bytes.
-        let (key, tree) = if let Some((key, tree)) = self
-            .previous_sections
-            .and_then(|sections| sections.get_key_value(section))
-        {
-            (key.clone(), tree.clone())
-        } else {
-            #[cfg(test)]
-            SECTION_PARSES.set(SECTION_PARSES.get() + 1);
-            let tree = language::with_parser(|parser| {
-                parser.set_language(&node.language()).ok()?;
-                parser.parse(section, None)
-            })?;
-            (Arc::from(section), tree)
-        };
-        self.table_sections.insert(key, tree.clone());
-        Some(tree)
-    }
-
     fn walk_block_layer(
         &mut self,
         root: tree_sitter::Node,
@@ -14839,40 +14945,6 @@ impl Extraction<'_> {
                     push_children(node, &mut stack);
                 }
                 "pipe_table" => {
-                    // An empty row can make the parser put the end of one table
-                    // and everything up to the next header in a single error.
-                    // Read just the part after the table we already drew.
-                    if node.has_error()
-                        && let Some(last) = self.last_table_end_row
-                        && node.start_position().row <= last as usize
-                        && node.end_position().row > last as usize + 1
-                    {
-                        let mut range = node.range();
-                        range.start_byte = Point::new(last + 1, 0).to_offset(self.snapshot).0;
-                        range.start_point = tree_sitter::Point::new(last as usize + 1, 0);
-                        // A table in a fenced example can stop the error just
-                        // before the closing fence. The old tree then mistakes
-                        // that fence for the start of another code block.
-                        let following = stack.last().filter(|next| {
-                            next.kind() == "fenced_code_block"
-                                && self.text[range.start_byte..range.end_byte]
-                                    .lines()
-                                    .any(|line| question_strip::fence_marker(line).is_some())
-                        });
-                        if let Some(next) = following {
-                            range.end_byte = next.end_byte();
-                            range.end_point = next.end_position();
-                        }
-                        if let Some(tree) = self.table_section(node, range) {
-                            if following.is_some() {
-                                stack.pop();
-                            }
-                            let root =
-                                tree.root_node_with_offset(range.start_byte, range.start_point);
-                            self.walk_block_layer(root, delimiters, in_display);
-                            continue;
-                        }
-                    }
                     // Tree-sitter can end a table early at an all-empty row.
                     if let Some((range, table)) =
                         parse_table_at(self.snapshot, MultiBufferOffset(node.start_byte()))
@@ -16870,12 +16942,15 @@ mod beside;
 mod book_picture;
 mod callout_title;
 mod cell_bars;
+mod cell_steps;
 mod cell_text;
 mod column;
 mod comments;
+mod copied_cells;
 mod deleting;
 mod diagram_tab;
 mod display_lines;
+mod empty_rows;
 mod equation_numbers;
 mod field_source;
 mod formula_ink;

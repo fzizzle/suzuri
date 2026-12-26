@@ -559,7 +559,7 @@ async fn tab_after_the_last_cell_and_undo_return_to_the_table(cx: &mut TestAppCo
     desk.one_key("z");
     assert_eq!(
         desk.look().text,
-        note.replace(" 8 |\n\n", " 8a |\n| 9 | 10 |\nz\n")
+        note.replace(" 8 |\n\n", " 8a |\n| 9 | 10 |\n\nz\n\n")
     );
 }
 

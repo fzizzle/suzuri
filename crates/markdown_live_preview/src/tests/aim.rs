@@ -865,7 +865,7 @@ async fn enter_and_escape_from_a_cell_put_the_cursor_below_the_table(cx: &mut Te
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
         let note = super::beside::finished_note(&mut vault);
-        assert!(note.contains("|\nQQ\n## End"), "{note}");
+        assert!(note.contains("|\n\nQQ\n\n## End"), "{note}");
         assert_eq!(note.contains('A'), !cancel);
     }
 }
@@ -886,7 +886,7 @@ async fn tab_in_the_last_table_cell_adds_one_row(cx: &mut TestAppContext) {
     column::draw(&mut vault);
     vault.cx.simulate_input("11");
     let note = super::beside::finished_note(&mut vault);
-    assert!(note.contains("| 9 | 10 |\n11\n## End"), "{note}");
+    assert!(note.contains("| 9 | 10 |\n\n11\n\n## End"), "{note}");
     assert!(note.contains("Force $F = 6$"), "{note}");
 }
 
@@ -1062,7 +1062,7 @@ async fn returning_to_the_same_line_below_a_table_takes_the_keys_back(cx: &mut T
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
         let note = super::beside::finished_note(&mut vault);
-        assert!(note.contains("|\nQQ\n## End"), "{add}: {note}");
+        assert!(note.contains("|\n\nQQ\n\n## End"), "{add}: {note}");
     }
 }
 

@@ -208,40 +208,13 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
         cx,
     );
 
-    // Only the untouched first field of this row may undo the addition.
-    // A later edit in another view must never be taken back here.
-    let weak = note.clone();
-    note.update(cx, |editor, cx| {
-        let added = editor.buffer().update(cx, |buffer, cx| {
-            buffer.finalize_last_transaction(cx);
-            buffer.last_transaction_id(cx)
-        })?;
+    // Undo goes back to where Tab was pressed.
+    note.update(cx, |editor, _| {
         let active = editor
             .addon_mut::<LivePreviewAddon>()?
             .active_cell
             .as_mut()?;
-        let undo = active.editor.update(cx, |field, cx| {
-            let empty = field.buffer().read(cx).last_transaction_id(cx);
-            field.register_action::<editor::actions::Undo>(move |_, window, cx| {
-                let undone = weak.update(cx, |editor, cx| {
-                    let field = active_cell_editor(editor)?;
-                    if !crate::field_source::can_write(editor, cx)
-                        || field.read(cx).buffer().read(cx).last_transaction_id(cx) != empty
-                        || editor.buffer().read(cx).last_transaction_id(cx) != Some(added)
-                    {
-                        return None;
-                    }
-                    editor.addon_mut::<LivePreviewAddon>()?.active_cell = None;
-                    editor.buffer().update(cx, |buffer, cx| buffer.undo(cx))
-                });
-                if let Ok(Some(_)) = undone {
-                    enter(&weak, previous.clone(), false, window, cx);
-                } else {
-                    cx.propagate();
-                }
-            })
-        });
-        active._subscriptions.push(undo);
+        active.came_from = active.opened_after.map(|added| (added, previous));
         Some(())
     })
     .ok();

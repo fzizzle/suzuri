@@ -167,7 +167,7 @@ async fn a_change_moves_whole_cells_and_leaves_the_rest(
             random.random_range(0..columns),
             random.random_range(0..columns),
         );
-        let change = match random.random_range(0..7) {
+        let change = match random.random_range(0..10) {
             0 => TableStructuralChange::AddColumn,
             1 => TableStructuralChange::AddRow,
             2 => TableStructuralChange::MoveRow { from, to },
@@ -177,6 +177,12 @@ async fn a_change_moves_whole_cells_and_leaves_the_rest(
             },
             4 => TableStructuralChange::DeleteRow(from),
             5 => TableStructuralChange::DeleteColumn(left),
+            6 => TableStructuralChange::InsertRow(from),
+            7 => TableStructuralChange::InsertColumn(left),
+            8 => TableStructuralChange::Grow {
+                rows: from + to,
+                columns: left + right,
+            },
             _ => TableStructuralChange::Normalize,
         };
         let old = note(&header, &rows);
@@ -203,6 +209,18 @@ async fn a_change_moves_whole_cells_and_leaves_the_rest(
             TableStructuralChange::DeleteColumn(column) => grid.iter_mut().for_each(|row| {
                 row.remove(column);
             }),
+            TableStructuralChange::InsertRow(row) => {
+                grid.insert(row + 1, vec![String::new(); columns]);
+            }
+            TableStructuralChange::InsertColumn(column) => grid.iter_mut().for_each(|row| {
+                row.insert(column, String::new());
+            }),
+            TableStructuralChange::Grow { rows, columns } => {
+                let columns = columns.max(grid[0].len());
+                grid.resize(grid.len().max(rows + 1), Vec::new());
+                grid.iter_mut()
+                    .for_each(|row| row.resize(columns, String::new()));
+            }
             TableStructuralChange::Normalize => {}
         }
         change_table(&mut cx, change);

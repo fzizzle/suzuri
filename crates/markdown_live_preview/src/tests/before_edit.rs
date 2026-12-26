@@ -353,7 +353,22 @@ async fn test_editing_below_a_widget_leaves_it_alone(cx: &mut TestAppContext) {
     let mut cx = context_with_formatting(cx).await;
     let notes =
         [WIDGETS[0], WIDGETS[4], WIDGETS[5]].map(|widget| format!("aa\n\n{widget}\nˇ\nafter\n"));
-    assert_same_as_in_the_source(&notes, commands_beside_a_widget(), None, &mut cx);
+    let (tables, others): (Vec<_>, Vec<_>) =
+        notes.into_iter().partition(|note| note.contains("| - |"));
+    assert_same_as_in_the_source(&others, commands_beside_a_widget(), None, &mut cx);
+
+    // Text right under a table would be one more row of it, so it gets lines around it.
+    let [table] = &tables[..] else {
+        panic!("one of them is a table");
+    };
+    let letter = HandleInput("x".into());
+    let mut commands = commands_beside_a_widget();
+    commands.retain(|command| !command.partial_eq(&letter) && !command.partial_eq(&Paste));
+    assert_same_as_in_the_source(&[table], commands, None, &mut cx);
+    for (command, text) in [(&letter as &dyn gpui::Action, "x"), (&Paste, "clip")] {
+        let (note, _) = run(table, command, true, &mut cx);
+        assert_eq!(note, table.replace('ˇ', &format!("\n{text}\n")));
+    }
 }
 
 /// With no line break after it, a line goes with the one above it.

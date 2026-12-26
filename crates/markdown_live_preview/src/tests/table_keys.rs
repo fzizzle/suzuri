@@ -4,22 +4,23 @@ use super::beside::{finished_note, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
+use crate::empty_rows::WHOLE_READS;
 use editor::actions::{
-    Backspace, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft, MoveRight,
-    Newline, NewlineBelow, Paste,
+    Backspace, Copy, Cut, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft,
+    MoveRight, Newline, NewlineBelow, Paste, Undo,
 };
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, point, px};
 use zed_actions::editor::{MoveDown, MoveUp};
 
-const NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nend\n";
+pub(super) const NOTE: &str = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\nend\n";
 
-fn click(vault: &mut Vault, selector: &'static str) {
+pub(super) fn click(vault: &mut Vault, selector: &'static str) {
     let at = bounds(vault, selector).center();
     vault.cx.simulate_click(at, Modifiers::none());
     draw(vault);
 }
 
-fn text(vault: &mut Vault) -> String {
+pub(super) fn text(vault: &mut Vault) -> String {
     vault
         .editor
         .read_with(vault.cx, |editor, cx| editor.text(cx))
@@ -33,7 +34,7 @@ fn selected_unit(vault: &mut Vault) -> Option<TableUnit> {
 }
 
 /// Selects the cells of the first row that are not the header, and the ones below them.
-fn drag_over_cells(vault: &mut Vault) {
+pub(super) fn drag_over_cells(vault: &mut Vault) {
     let from = bounds(vault, "mdlp-cell-0-0").center();
     let to = bounds(vault, "mdlp-cell-1-1").center();
     let button = MouseButton::Left;
@@ -66,10 +67,117 @@ async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) 
     assert_eq!(text(&mut vault), NOTE);
     vault
         .cx
-        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("two\nlines".into())));
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("two words".into())));
     vault.cx.dispatch_action(Paste);
     draw(&mut vault);
-    assert_eq!(finished_note(&mut vault), replaced("two lines"));
+    assert_eq!(finished_note(&mut vault), replaced("two words"));
+}
+
+fn copy_text(vault: &mut Vault, text: &str) {
+    let item = ClipboardItem::new_string(text.into());
+    vault.cx.update(|_, cx| cx.write_to_clipboard(item));
+}
+
+fn copied_text(vault: &mut Vault) -> String {
+    let item = vault.cx.read_from_clipboard();
+    item.and_then(|item| item.text()).unwrap_or_default()
+}
+
+pub(super) fn act(vault: &mut Vault, action: impl gpui::Action) {
+    vault.cx.dispatch_action(action);
+    draw(vault);
+}
+
+/// The cells land where the cursor is, each in a cell of its own.
+#[gpui::test]
+async fn cells_that_were_cut_are_pasted_as_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let note = NOTE.replace("| 1 | 2 |", r"| $\|x\|$ | a\|b |");
+    set_note(&mut vault, &note);
+    drag_over_cells(&mut vault);
+    act(&mut vault, Cut);
+    let empty = NOTE
+        .replace("| 1 | 2 |", "|  |  |")
+        .replace("| 3 | 4 |", "|  |  |");
+    assert_eq!(text(&mut vault), empty);
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, Paste);
+    assert_eq!(finished_note(&mut vault), note);
+
+    // What was pasted is selected, so it can be seen and taken along.
+    copy_text(&mut vault, "");
+    act(&mut vault, Copy);
+    assert_eq!(copied_text(&mut vault), "$|x|$\ta|b\n3\t4");
+
+    // One step back takes all of it away.
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), empty);
+}
+
+#[gpui::test]
+async fn a_table_grows_for_the_cells_pasted_at_its_edge(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-1-1");
+    act(&mut vault, Paste);
+    let grown = "top\n\n| a | b |   |\n| --- | --- | --- |\n| 1 | 2 |   |\n| 3 | 1 | 2 |\n|   | 3 | 4 |\n\nend\n";
+    assert_eq!(finished_note(&mut vault), grown);
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), NOTE);
+
+    // A short row gets the cells it leaves out.
+    let short = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 |\n\nend\n";
+    set_note(&mut vault, short);
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "5\t6\r\n7\t8\r\n");
+    act(&mut vault, Paste);
+    let filled = "top\n\n| a | b |\n| --- | --- |\n| 5 | 6 |\n| 7 | 8 |\n\nend\n";
+    assert_eq!(finished_note(&mut vault), filled);
+}
+
+/// A row has its cells beside each other, a column has them below each other.
+#[gpui::test]
+async fn a_copied_row_or_column_is_pasted_as_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-row-handle-1");
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, Paste);
+    let note = NOTE.replace("| 1 | 2 |", "| 3 | 4 |");
+    assert_eq!(finished_note(&mut vault), note);
+
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-column-handle-0");
+    act(&mut vault, Copy);
+    click(&mut vault, "mdlp-cell-h-1");
+    act(&mut vault, Paste);
+    let note = "top\n\n| a | a |\n| - | - |\n| 1 | 1 |\n| 3 | 3 |\n\nend\n";
+    assert_eq!(finished_note(&mut vault), note);
+}
+
+/// Words with tabs and lines are cells only for cells that are selected.
+#[gpui::test]
+async fn words_with_tabs_are_cells_only_over_selected_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    drag_over_cells(&mut vault);
+    copy_text(&mut vault, "x|y\tz\n\tw\n");
+    act(&mut vault, Paste);
+    let note = NOTE
+        .replace("| 1 | 2 |", r"| x\|y | z |")
+        .replace("| 3 | 4 |", "|  | w |");
+    assert_eq!(finished_note(&mut vault), note);
+
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-cell-0-1");
+    act(&mut vault, editor::actions::MoveToEnd);
+    copy_text(&mut vault, "x\ty\nz");
+    act(&mut vault, Paste);
+    let finished = finished_note(&mut vault);
+    assert_eq!(finished, NOTE.replace("| 1 | 2 |", "| 1 | 2x\ty z |"));
 }
 
 #[gpui::test]
@@ -119,7 +227,7 @@ async fn test_typing_goes_to_the_cursor_once_no_table_is_drawn(cx: &mut TestAppC
     assert_eq!(text(&mut vault), format!("x{NOTE}"));
 }
 
-fn put_cursor(vault: &mut Vault, place: usize) {
+pub(super) fn put_cursor(vault: &mut Vault, place: usize) {
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         editor.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges([MultiBufferOffset(place)..MultiBufferOffset(place)]);
@@ -364,7 +472,9 @@ async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
         }
         type_text(&mut vault, "z");
         let mut expected = NOTE.to_string();
-        expected.insert(from, 'z');
+        // Words need an empty line between them and a table.
+        let written = if from == above { "z" } else { "\nz\n" };
+        expected.insert_str(from, written);
         assert_eq!(
             super::deleting::saved(&mut vault).await,
             expected,
@@ -388,7 +498,7 @@ async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
     }
     type_text(&mut vault, "y");
     let mut expected = NOTE.to_string();
-    expected.insert(below, 'y');
+    expected.insert_str(below, "\ny\n");
     assert_eq!(
         super::deleting::saved(&mut vault).await,
         expected.replace("b", "xb")
@@ -836,7 +946,7 @@ async fn an_arrow_stays_in_a_field_with_more_than_one_cursor(cx: &mut TestAppCon
     assert_eq!(finished_note(&mut vault), source.replace("ABC", "AzBCz"));
 }
 
-fn active_text(vault: &mut Vault) -> Option<String> {
+pub(super) fn active_text(vault: &mut Vault) -> Option<String> {
     vault.editor.read_with(vault.cx, |editor, cx| {
         active_cell_editor(editor).map(|field| field.read(cx).text(cx))
     })
@@ -1037,11 +1147,11 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
     let note = format!(
         "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n|   |   |\n\nend\n\n{between}## Next\n\n| c | d |\n| --- | --- |\n| one<br>two | $z$ |"
     );
-    SECTION_PARSES.set(0);
+    WHOLE_READS.set(0);
     super::drawing_faults::show(&note, &mut cx);
-    assert!(SECTION_PARSES.get() > 0);
+    assert!(WHOLE_READS.get() > 0);
     for letter in ["é\n", "文"] {
-        SECTION_PARSES.set(0);
+        WHOLE_READS.set(0);
         cx.simulate_input(letter);
         cx.executor().run_until_parked();
         let tables = cx.update_editor(|editor, _, cx| {
@@ -1053,7 +1163,7 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
                 .count()
         });
         assert_eq!(tables, 2);
-        assert_eq!(SECTION_PARSES.get(), 0);
+        assert_eq!(WHOLE_READS.get(), 0);
     }
     // An edit inside that very section must replace the old tree.
     cx.update_editor(|editor, _, cx| {
@@ -1070,7 +1180,6 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
         });
     });
     cx.executor().run_until_parked();
-    assert!(SECTION_PARSES.get() > 0);
     cx.update_editor(|editor, _, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let markers = extract_markers(editor, cx).expect("parsed");
@@ -1177,6 +1286,193 @@ async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut Tes
             assert!(finished.contains("| β |   |"), "{finished}");
         } else {
             assert!(finished.contains("| a | b | β |"), "{finished}");
+        }
+    }
+}
+
+/// Other programs take a line right under a table for one more row of it.
+#[gpui::test]
+async fn what_is_typed_under_a_table_is_no_row_of_it(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    click(&mut vault, "mdlp-cell-1-1");
+    act(&mut vault, Newline);
+    type_text(&mut vault, "xy");
+    let note = NOTE.replace("\n\nend", "\n\nxy\n\nend");
+    assert_eq!(text(&mut vault), note);
+
+    let last = NOTE.replace("\nend\n", "");
+    set_note(&mut vault, &last);
+    click(&mut vault, "mdlp-cell-1-1");
+    act(&mut vault, Newline);
+    copy_text(&mut vault, "word");
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), format!("{last}\nword"));
+
+    // A row of its own is still one.
+    set_note(&mut vault, &last);
+    put_cursor(&mut vault, last.len());
+    copy_text(&mut vault, "| 5 | 6 |");
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), format!("{last}| 5 | 6 |"));
+}
+
+/// The mark was on the row that was moved, and undo puts that row back somewhere else.
+#[gpui::test]
+async fn undo_leaves_no_mark_on_another_row(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    set_note(&mut vault, NOTE);
+    let from = bounds(&mut vault, "mdlp-row-handle-0").center();
+    let to = bounds(&mut vault, "mdlp-cell-1-0");
+    let to = to.center() + point(px(0.), to.size.height * 0.3);
+    let (left, none) = (MouseButton::Left, Modifiers::none());
+    vault.cx.simulate_mouse_down(from, left, none);
+    vault
+        .cx
+        .simulate_mouse_move(from + point(px(0.), px(6.)), left, none);
+    vault.cx.simulate_mouse_move(to, left, none);
+    vault.cx.simulate_mouse_up(to, left, none);
+    draw(&mut vault);
+    let moved = text(&mut vault);
+    assert!(moved.find("| 3") < moved.find("| 1"), "{moved}");
+    assert_eq!(selected_unit(&mut vault), Some(TableUnit::Row(1)));
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(selected_unit(&mut vault), None);
+    click(&mut vault, "mdlp-row-handle-1");
+    act(&mut vault, editor::actions::Redo);
+    assert_eq!(text(&mut vault), moved);
+    assert_eq!(selected_unit(&mut vault), None);
+}
+
+/// The words stay where they are drawn when the cell is opened.
+#[gpui::test]
+async fn a_cell_is_written_on_the_side_it_is_drawn_on(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let wide = "a long heading above it";
+    let note = format!("top\n\n| {wide} | {wide} | {wide} |\n| --: | :-: | :-- |\n| 1 | 2 | 3 |\n");
+    set_note(&mut vault, &note);
+    for (selector, side) in [
+        ("mdlp-cell-0-0", gpui::TextAlign::Right),
+        ("mdlp-cell-0-1", gpui::TextAlign::Center),
+        ("mdlp-cell-0-2", gpui::TextAlign::Left),
+    ] {
+        click(&mut vault, selector);
+        let field = cell_editor(&mut vault);
+        let align = field.update_in(vault.cx, |field, _, cx| field.style(cx).text.text_align);
+        assert_eq!(align, side, "{selector}");
+    }
+}
+
+/// The grammar gives up at a row without a word, but the page below is no part of that row.
+#[gpui::test]
+async fn an_empty_row_leaves_the_page_below_drawn(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let empty = "| a | b |\n| --- | --- |\n| 1 | 2 |\n|   |   |";
+    let filled = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| x |   |";
+    let below = "\n\n## Next *one*\n\nWords **here** and [a link](https://example.com).\n\n> [!tip]- Folded\n> *inside\n> it*\n\n- [ ] task `code`\n- item $x$\n\n```rust\n|  |\n```";
+    let quoted = |table: &str| format!("> {}\n>\n> more *words*", table.replace('\n', "\n> "));
+    let listed = |table: &str| format!("- item\n\n  {}\n- next", table.replace('\n', "\n  "));
+    let mut kinds = Vec::new();
+    let wraps: [&dyn Fn(&str) -> String; 6] = [
+        &|table| table.to_string(),
+        &quoted,
+        &listed,
+        &|table| format!("{table}\n|  |  |\n| 3 | 4 |"),
+        &|table| format!("{table}\n\nWords.\n\n{table}"),
+        &|table| table.replace("|   |   |", "||").replace("| x |   |", "|x"),
+    ];
+    for wrap in wraps {
+        // What is drawn below the row is the same with and without a word in it.
+        let [seen, wanted] = [empty, filled].map(|table| {
+            let source = format!("{}{below}", wrap(table));
+            super::drawing_faults::show(&source, &mut cx);
+            cx.update_editor(|editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let markers = extract_markers(editor, cx).expect("parsed");
+                let place = |range: &Range<Anchor>| {
+                    range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0
+                };
+                let places = |ranges: &[Range<Anchor>]| {
+                    let mut places = ranges.iter().map(place).collect::<Vec<_>>();
+                    places.sort_by_key(|range| (range.start, range.end));
+                    places
+                };
+                let blocks = markers.blocks.iter();
+                let inline = markers.inline.iter().map(|marker| marker.range.clone());
+                (
+                    blocks
+                        .map(|block| {
+                            let kind = std::mem::discriminant(&block.kind);
+                            (kind, place(&block.range))
+                        })
+                        .collect::<Vec<_>>(),
+                    places(&inline.collect::<Vec<_>>()),
+                    [
+                        places(&markers.bold),
+                        places(&markers.italic),
+                        places(&markers.link_text),
+                        places(&markers.code),
+                    ],
+                )
+            })
+        });
+        assert!(wanted.0.len() > 3 && wanted.2.iter().all(|places| !places.is_empty()));
+        kinds.push((wrap(""), seen == wanted, format!("{seen:?}\n{wanted:?}")));
+    }
+    kinds.retain(|(_, is_same, _)| !is_same);
+    assert!(kinds.is_empty(), "{kinds:#?}");
+}
+
+/// What is drawn after many changes to a table and steps back and on is what the note says.
+#[gpui::test]
+async fn many_steps_back_and_on_leave_the_page_drawn(cx: &mut TestAppContext) {
+    use rand::{Rng as _, SeedableRng as _};
+    let below = "\n\n## Next\n\n> [!tip]- Folded\n> inside\n\n- [ ] task\n\nend\n";
+    let note = format!("{}{below}", NOTE.trim_end_matches("\n\nend\n"));
+    let mut vault = open(cx, "").await;
+    for seed in 0..12 {
+        let mut random = rand::rngs::StdRng::seed_from_u64(seed);
+        let mut done = Vec::new();
+        set_note(&mut vault, &note);
+        // One step back too many takes the whole note away, and the table with it.
+        let click_if_drawn = |vault: &mut Vault, selector| {
+            if text(vault).contains("| a") {
+                click(vault, selector);
+            }
+        };
+        for _ in 0..25 {
+            let step = random.random_range(0..9);
+            done.push(step);
+            match step {
+                0 => click_if_drawn(&mut vault, "mdlp-add-row"),
+                1 => type_text(&mut vault, "a"),
+                2 => act(&mut vault, editor::actions::Tab),
+                3 => act(&mut vault, editor::actions::Cancel),
+                4 => click_if_drawn(&mut vault, "mdlp-cell-0-0"),
+                5 | 6 => {
+                    act(&mut vault, editor::actions::Cancel);
+                    act(&mut vault, Undo);
+                }
+                7 => act(&mut vault, editor::actions::Redo),
+                _ => act(&mut vault, Newline),
+            }
+            let (written, drawn) = vault.editor.update(vault.cx, |editor, cx| {
+                let drawn = editor.display_snapshot(cx).text();
+                (editor.text(cx), drawn)
+            });
+            if written.contains("\n\n> [!tip]- Folded\n") {
+                assert!(
+                    !drawn.contains("[!tip]"),
+                    "{seed} {done:?}\n{written}\n{drawn}"
+                );
+            }
+            if written.contains("\n\n## Next\n") {
+                assert!(
+                    !drawn.contains("## Next"),
+                    "{seed} {done:?}\n{written}\n{drawn}"
+                );
+            }
         }
     }
 }

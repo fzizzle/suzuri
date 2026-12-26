@@ -8,7 +8,7 @@ use crate::reading::ToggleReadingMode;
 use gpui::{MouseButton, VisualTestContext};
 
 /// The lines a menu can have, those of the editor's own among them.
-const LINES: [&str; 25] = [
+const LINES: [&str; 32] = [
     "MENU_ITEM-Go to Definition",
     "MENU_ITEM-Go to Declaration",
     "MENU_ITEM-Go to Type Definition",
@@ -34,6 +34,13 @@ const LINES: [&str; 25] = [
     "MENU_ITEM-Copy Permalink to Line",
     "MENU_ITEM-View File History",
     "MENU_ITEM-Show Incoming Calls",
+    "MENU_ITEM-Row",
+    "MENU_ITEM-Column",
+    "MENU_ITEM-Add Above",
+    "MENU_ITEM-Add Below",
+    "MENU_ITEM-Add Before",
+    "MENU_ITEM-Add After",
+    "MENU_ITEM-Delete",
 ];
 
 /// The lines of the open menu, from the top down.
@@ -482,7 +489,8 @@ async fn test_a_table_is_not_cut_by_its_menu(cx: &mut TestAppContext) {
     let mut cx = open(&note, cx).await;
     for cell in ["mdlp-cell-h-1", "mdlp-cell-0-0", "mdlp-cell-1-0"] {
         right_click_on(cell, &mut cx.cx);
-        assert_eq!(lines(&mut cx.cx), ["Cover the Page Below"]);
+        let expected = ["Copy", "Row", "Column", "Cover the Page Below"];
+        assert_eq!(lines(&mut cx.cx), expected);
         cx.assert_editor_state(&note);
         close_menu(&mut cx.cx);
     }
@@ -499,6 +507,167 @@ async fn test_a_table_is_not_cut_by_its_menu(cx: &mut TestAppContext) {
     choose("MENU_ITEM-Copy", &mut cx.cx);
     let expected = format!("top\n\n{TABLE}\nen");
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some(expected.as_str()));
+}
+
+/// Opens the menu of a cell and chooses `line` in the part of it that is called `part`.
+fn choose_for_cell(
+    cell: &'static str,
+    part: &'static str,
+    line: &'static str,
+    cx: &mut VisualTestContext,
+) {
+    right_click_on(cell, cx);
+    let part = cx.debug_bounds(part).expect("a line of the menu").center();
+    cx.simulate_mouse_move(part, None, Modifiers::none());
+    draw(cx);
+    choose(line, cx);
+}
+
+/// All that can be done to a row or a column is a right click away.
+#[gpui::test]
+async fn the_menu_of_a_cell_changes_its_table(cx: &mut TestAppContext) {
+    let table = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n";
+    let note = |table: &str| format!("top\n\n{table}\nend\n");
+    let mut cx = open(&format!("topˇ\n\n{table}\nend\n"), cx).await;
+    let (row, column) = ("MENU_ITEM-Row", "MENU_ITEM-Column");
+    // What is typed next goes into the new row or column.
+    for (cell, part, line, expected) in [
+        (
+            "mdlp-cell-1-1",
+            row,
+            "MENU_ITEM-Add Above",
+            "| a | b |\n| --- | --- |\n| 1 | 2 |\n| x |   |\n| 3 | 4 |\n",
+        ),
+        (
+            "mdlp-cell-0-1",
+            row,
+            "MENU_ITEM-Add Below",
+            "| a | b |\n| --- | --- |\n| 1 | 2 |\n| x |   |\n| 3 | 4 |\n",
+        ),
+        (
+            "mdlp-cell-h-0",
+            row,
+            "MENU_ITEM-Add Below",
+            "| a | b |\n| --- | --- |\n| x |   |\n| 1 | 2 |\n| 3 | 4 |\n",
+        ),
+        (
+            "mdlp-cell-1-1",
+            column,
+            "MENU_ITEM-Add Before",
+            "| a | x | b |\n| --- | --- | --- |\n| 1 |   | 2 |\n| 3 |   | 4 |\n",
+        ),
+        (
+            "mdlp-cell-1-1",
+            column,
+            "MENU_ITEM-Add After",
+            "| a | b | x |\n| --- | --- | --- |\n| 1 | 2 |   |\n| 3 | 4 |   |\n",
+        ),
+        (
+            "mdlp-cell-0-0",
+            row,
+            "MENU_ITEM-Delete",
+            "| a | b |\n| --- | --- |\n| 3 | 4 |\n",
+        ),
+        (
+            "mdlp-cell-0-0",
+            column,
+            "MENU_ITEM-Delete",
+            "| b |\n| --- |\n| 2 |\n| 4 |\n",
+        ),
+    ] {
+        cx.set_state(&format!("topˇ\n\n{table}\nend\n"));
+        draw(&mut cx.cx);
+        choose_for_cell(cell, part, line, &mut cx.cx);
+        cx.cx.simulate_input("x");
+        cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
+        draw(&mut cx.cx);
+        assert_eq!(cx.buffer_text(), note(expected), "{cell} {line}");
+    }
+}
+
+/// The header stays the first row, and a table keeps its last column.
+#[gpui::test]
+async fn the_menu_of_a_cell_offers_only_what_can_be_done(cx: &mut TestAppContext) {
+    let note = "topˇ\n\n| Name |\n| --- |\n| one |\n\nend\n";
+    let mut cx = open(note, cx).await;
+    for (cell, part, expected) in [
+        ("mdlp-cell-h-0", "MENU_ITEM-Row", &["Add Below"] as &[&str]),
+        (
+            "mdlp-cell-0-0",
+            "MENU_ITEM-Row",
+            &["Add Above", "Add Below", "Delete"],
+        ),
+        (
+            "mdlp-cell-0-0",
+            "MENU_ITEM-Column",
+            &["Add Before", "Add After"],
+        ),
+    ] {
+        right_click_on(cell, &mut cx.cx);
+        let whole = lines(&mut cx.cx);
+        assert_eq!(whole, ["Copy", "Row", "Column", "Cover the Page Below"]);
+        let part = cx.cx.debug_bounds(part).expect("it is drawn").center();
+        cx.cx.simulate_mouse_move(part, None, Modifiers::none());
+        draw(&mut cx.cx);
+        let mut opened = lines(&mut cx.cx);
+        opened.retain(|line| !whole.contains(line));
+        assert_eq!(opened, expected, "{cell}");
+        cx.update_editor(|editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([MultiBufferOffset(1)..MultiBufferOffset(1)]);
+            });
+        });
+        cx.set_state(note);
+        draw(&mut cx.cx);
+    }
+    cx.assert_editor_state(note);
+}
+
+/// A cell that is being written has the same menu, and nothing of what was typed is lost.
+#[gpui::test]
+async fn an_open_cell_has_the_menu_of_its_table(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("topˇ\n\n{TABLE}\nend\n"), cx).await;
+    let cell = cx.cx.debug_bounds("mdlp-cell-0-0").expect("it is drawn");
+    click(cell.center(), MouseButton::Left, &mut cx.cx);
+    cx.cx.simulate_input("x");
+    draw(&mut cx.cx);
+    right_click_on("mdlp-cell-0-0", &mut cx.cx);
+    let expected = ["Copy", "Row", "Column", "Cover the Page Below"];
+    assert_eq!(lines(&mut cx.cx), expected);
+    choose("MENU_ITEM-Copy", &mut cx.cx);
+    let copied = clipboard(&mut cx.cx).expect("the cell was copied");
+    assert!(copied.contains('x') && copied.len() == 4, "{copied}");
+    assert!(cx.buffer_text().contains(&copied));
+
+    // One cell is pasted at the cursor of another, as its words.
+    let cell = cx.cx.debug_bounds("mdlp-cell-1-0").expect("it is drawn");
+    click(cell.center(), MouseButton::Left, &mut cx.cx);
+    cx.dispatch_action(editor::actions::MoveToEnd);
+    cx.dispatch_action(editor::actions::Paste);
+    cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
+    let text = cx.buffer_text();
+    assert!(text.contains(&format!("| two{copied} |")), "{text}");
+}
+
+/// The grip of a row or a column is the row or the column.
+#[gpui::test]
+async fn a_grip_has_the_menu_of_its_row_or_column(cx: &mut TestAppContext) {
+    let mut cx = open(&format!("topˇ\n\n{TABLE}\nend\n"), cx).await;
+    right_click_on("mdlp-row-handle-1", &mut cx.cx);
+    let expected = ["Cut", "Copy", "Row", "Cover the Page Below"];
+    assert_eq!(lines(&mut cx.cx), expected);
+    choose("MENU_ITEM-Copy", &mut cx.cx);
+    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("two\t[[two]]"));
+
+    right_click_on("mdlp-column-handle-1", &mut cx.cx);
+    let expected = ["Cut", "Copy", "Column", "Cover the Page Below"];
+    assert_eq!(lines(&mut cx.cx), expected);
+    choose("MENU_ITEM-Cut", &mut cx.cx);
+    let text = cx.buffer_text();
+    assert!(
+        !text.contains("Value") && text.contains("| two |"),
+        "{text}"
+    );
 }
 
 fn first_table(addon: &LivePreviewAddon) -> Range<Anchor> {
@@ -527,14 +696,18 @@ async fn test_a_selected_row_or_column_is_cut_and_copied(cx: &mut TestAppContext
     let mut cx = open(&note, cx).await;
     select_unit(TableUnit::Column(0), &mut cx);
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Cover the Page Below"]);
+    assert_eq!(
+        lines(&mut cx.cx),
+        ["Cut", "Copy", "Column", "Cover the Page Below"]
+    );
     choose("MENU_ITEM-Copy", &mut cx.cx);
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("Name\none\ntwo"));
     cx.assert_editor_state(&note);
 
     // Also on something with lines of its own.
     right_click_on("mdlp-formula-k-1", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Copy LaTeX"]);
+    let expected = ["Cut", "Copy", "Column", "Copy LaTeX"];
+    assert_eq!(lines(&mut cx.cx), expected);
     close_menu(&mut cx.cx);
 
     select_unit(TableUnit::Row(0), &mut cx);
@@ -544,7 +717,8 @@ async fn test_a_selected_row_or_column_is_cut_and_copied(cx: &mut TestAppContext
     let text = cx.buffer_text();
     assert!(!text.contains("one") && text.contains("| two |"), "{text}");
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Cover the Page Below"]);
+    let nothing_selected = ["Copy", "Row", "Column", "Cover the Page Below"];
+    assert_eq!(lines(&mut cx.cx), nothing_selected);
     close_menu(&mut cx.cx);
 
     // What is selected in one table is not offered in another.
@@ -552,7 +726,7 @@ async fn test_a_selected_row_or_column_is_cut_and_copied(cx: &mut TestAppContext
     draw(&mut cx.cx);
     select_unit(TableUnit::Row(0), &mut cx);
     right_click_on("mdlp-cell-1-0", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Cover the Page Below"]);
+    assert_eq!(lines(&mut cx.cx), nothing_selected);
 }
 
 #[gpui::test]
@@ -616,14 +790,20 @@ async fn test_the_only_column_of_a_table_is_not_cut(cx: &mut TestAppContext) {
     let mut cx = open(note, cx).await;
     select_unit(TableUnit::Column(0), &mut cx);
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Copy", "Cover the Page Below"]);
+    assert_eq!(
+        lines(&mut cx.cx),
+        ["Copy", "Column", "Cover the Page Below"]
+    );
     choose("MENU_ITEM-Copy", &mut cx.cx);
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("Name\none"));
 
     // Its rows are.
     select_unit(TableUnit::Row(0), &mut cx);
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Cut", "Copy", "Cover the Page Below"]);
+    assert_eq!(
+        lines(&mut cx.cx),
+        ["Cut", "Copy", "Row", "Cover the Page Below"]
+    );
 }
 
 #[gpui::test]
@@ -697,15 +877,22 @@ async fn the_menu_of_what_is_in_a_cell(is_reading: bool, cx: &mut TestAppContext
         cx.dispatch_action(ToggleReadingMode);
         draw(&mut cx.cx);
     }
+    // A page is not written on.
+    let of_the_table: &[&str] = if is_reading {
+        &[]
+    } else {
+        &["Copy", "Row", "Column"]
+    };
     right_click_on("mdlp-formula-k-1", &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Copy LaTeX"]);
+    assert_eq!(lines(&mut cx.cx), [of_the_table, &["Copy LaTeX"]].concat());
     choose("MENU_ITEM-Copy LaTeX", &mut cx.cx);
     assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("k-1"));
 
     let cell = cx.cx.debug_bounds("mdlp-cell-1-1").expect("it is drawn");
     let link = gpui::point(cell.left() + gpui::px(14.), cell.center().y);
     click(link, MouseButton::Right, &mut cx.cx);
-    assert_eq!(lines(&mut cx.cx), ["Open", "Open Beside"]);
+    let expected = [of_the_table, &["Open", "Open Beside"]].concat();
+    assert_eq!(lines(&mut cx.cx), expected);
     assert_eq!(cx.buffer_text(), format!("top\n\n{TABLE}\nend\n"));
 }
 

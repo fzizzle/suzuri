@@ -20,9 +20,11 @@ use workspace::GoToItemBefore;
 
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
-    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again, callout_parent,
-    copy_selected_in_table, cut_selected_in_table, fresh_table_at, note_editor, open_link_in,
-    range_in_note, reading, sheet,
+    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableCellPosition, TableStructuralChange,
+    TableUnit, TableUnitSelection, ToggleSheet, add_and_edit, apply_table_structural_change,
+    ask_again, callout_parent, commit_active_cell, copied_cells, copy_selected_in_table,
+    cut_selected_in_table, field_source, fresh_table_at, note_editor, open_link_in, range_in_note,
+    reading, refocus_main_editor, sheet, table_cell_source,
 };
 
 /// What was clicked.
@@ -348,11 +350,26 @@ fn is_of_another_note(body: &WeakEntity<Editor>, cx: &App) -> bool {
         .is_some_and(|parent| !parent.edits_parent() || is_of_another_note(&parent.editor, cx))
 }
 
+/// Where in a table a right click was.
+#[derive(Clone)]
+pub(crate) struct PlaceInTable {
+    pub(crate) table: Range<Anchor>,
+    pub(crate) part: PartOfTable,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PartOfTable {
+    Cell(TableCellPosition),
+    /// The handle of a row or a column.
+    Unit(TableUnit),
+}
+
 /// The menu of a right click in a cell of a table, which knows what the editor does not: which
 /// cell it was, and what is drawn there.
 pub(crate) fn open_for_cell(
     editor: &WeakEntity<Editor>,
     cell: &Range<Anchor>,
+    place: PlaceInTable,
     drawn: Option<Thing>,
     event: &MouseDownEvent,
     window: &mut Window,
@@ -380,6 +397,14 @@ pub(crate) fn open_for_cell(
                 open_in_note(cell.start, window, cx);
                 return;
             }
+            let has_table_lines = !is_body && !is_read && field_source::can_write(editor, cx);
+            let chosen_words = has_table_lines
+                .then(|| close_cell(editor, &place, window, cx))
+                .flatten();
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+                return;
+            };
 
             let is_of_this_table = |table: &Range<Anchor>| {
                 let start = cell.start.to_offset(&snapshot);
@@ -397,6 +422,13 @@ pub(crate) fn open_for_cell(
                 .as_ref()
                 .filter(|selected| is_of_this_table(&selected.table_range));
             let has_selected = has_cells || unit.is_some();
+            // What is selected as a whole has lines for that alone.
+            let table_lines = (has_table_lines && !has_cells)
+                .then(|| {
+                    let part = unit.map_or(place.part, |unit| PartOfTable::Unit(unit.unit));
+                    TableLines::new(editor, place.table.clone(), part, chosen_words, cx)
+                })
+                .flatten();
             // The only column of a table cannot be deleted.
             let can_cut = !is_read
                 && !editor.read_only(cx)
@@ -408,6 +440,7 @@ pub(crate) fn open_for_cell(
                     }));
             let can_copy =
                 has_selected || !is_body && is_read && reading::has_selected_text(editor, cx);
+            let has_first_lines = can_copy || table_lines.is_some();
             let is_plain = drawn.is_none();
             let can_cover =
                 is_plain && (has_sheet || sheet::sheet_below(editor, cell.start, cx).is_some());
@@ -438,8 +471,9 @@ pub(crate) fn open_for_cell(
                     .when(can_copy && !has_selected, |menu| {
                         menu.action("Copy", Box::new(Copy))
                     })
+                    .when_some(table_lines, |menu, table| table.lines(menu))
                     .when(
-                        can_copy && (!is_plain || can_cover || ask.is_some()),
+                        has_first_lines && (!is_plain || can_cover || ask.is_some()),
                         |menu| menu.separator(),
                     );
                 let menu = match drawn {
@@ -466,6 +500,182 @@ pub(crate) fn open_for_cell(
                 addon.cursor_left_behind = true;
             }
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
+            cx.notify();
+        })
+        .log_err();
+}
+
+/// The menu takes the keys from the open cell, so what is in it is written first. Returns the words
+/// that are selected in it, if it is the cell that was clicked. A handle that was clicked selects
+/// its row or column.
+fn close_cell(
+    editor: &mut Editor,
+    place: &PlaceInTable,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<String> {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let active = addon.active_cell.as_ref().map(|active| {
+        let start = active.cell_range.start.to_offset(&snapshot);
+        (active.editor.clone(), start)
+    });
+    let words = active.zip(match place.part {
+        PartOfTable::Cell(position) => fresh_table_at(editor, &place.table, cx)
+            .and_then(|(_, table)| Some(table.cell_at(position)?.start.to_offset(&snapshot))),
+        PartOfTable::Unit(_) => None,
+    });
+    let words = words.filter(|((_, open), clicked)| open == clicked);
+    let words = words.and_then(|((field, _), _)| {
+        let field = field.read(cx);
+        let snapshot = field.buffer().read(cx).snapshot(cx);
+        let selection = field.selections.newest_anchor();
+        let words: String = snapshot
+            .text_for_range(selection.start..selection.end)
+            .collect();
+        (!words.is_empty()).then_some(words)
+    });
+    commit_active_cell(editor, cx);
+    refocus_main_editor(editor, window, cx);
+    if let PartOfTable::Unit(unit) = place.part
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        addon.selected_cells = None;
+        addon.selected_table_unit = Some(TableUnitSelection {
+            table_range: place.table.clone(),
+            unit,
+        });
+    }
+    cx.notify();
+    words
+}
+
+/// What the menu can do to the table it was opened in.
+struct TableLines {
+    editor: WeakEntity<Editor>,
+    table: Range<Anchor>,
+    /// What "Copy" copies, if nothing in the table is selected.
+    copied: Option<Copied>,
+    /// The row to change, counted with the header, if there is one.
+    row: Option<usize>,
+    column: Option<usize>,
+    can_delete_column: bool,
+}
+
+enum Copied {
+    Words(String),
+    Cell(String),
+}
+
+impl TableLines {
+    fn new(
+        editor: &Editor,
+        table: Range<Anchor>,
+        part: PartOfTable,
+        words: Option<String>,
+        cx: &Context<Editor>,
+    ) -> Option<Self> {
+        let (_, structure) = fresh_table_at(editor, &table, cx)?;
+        let (row, column) = match part {
+            PartOfTable::Cell((row, column)) => (Some(row), Some(column)),
+            PartOfTable::Unit(TableUnit::Row(row)) => (Some(row + 1), None),
+            PartOfTable::Unit(TableUnit::Column(column)) => (None, Some(column)),
+        };
+        let cell = row
+            .zip(column)
+            .filter(|position| structure.has_cell_at(*position))
+            .and_then(|position| structure.cell_at(position))
+            .map(|cell| table_cell_source(cell, &editor.buffer().read(cx).snapshot(cx)));
+        Some(Self {
+            editor: cx.weak_entity(),
+            table,
+            copied: words.map(Copied::Words).or(cell.map(Copied::Cell)),
+            row,
+            column,
+            can_delete_column: structure.header.len() > 1,
+        })
+    }
+
+    fn lines(self, menu: ContextMenu) -> ContextMenu {
+        let Self {
+            editor,
+            table,
+            copied,
+            row,
+            column,
+            can_delete_column,
+        } = self;
+        let change = move |change: TableStructuralChange| {
+            let (editor, table) = (editor.clone(), table.clone());
+            move |window: &mut Window, cx: &mut App| {
+                change_table(&editor, &table, change, window, cx)
+            }
+        };
+        let change_row = change.clone();
+        menu.when_some(copied, |menu, copied| {
+            menu.entry("Copy", Some(Box::new(Copy)), move |_, cx| match &copied {
+                Copied::Words(words) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(words.clone()))
+                }
+                Copied::Cell(source) => copied_cells::copy(vec![vec![source.clone()]], cx),
+            })
+        })
+        .when_some(row, |menu, row| {
+            menu.submenu("Row", move |menu, _, _| {
+                // The header is no row of the table's own, and has none above it.
+                let above = row.checked_sub(1);
+                menu.when_some(above, |menu, index| {
+                    let add = change_row(TableStructuralChange::InsertRow(index));
+                    menu.entry("Add Above", None, add)
+                })
+                .entry(
+                    "Add Below",
+                    None,
+                    change_row(TableStructuralChange::InsertRow(row)),
+                )
+                .when_some(above, |menu, index| {
+                    let delete = change_row(TableStructuralChange::DeleteRow(index));
+                    menu.entry("Delete", None, delete)
+                })
+            })
+        })
+        .when_some(column, |menu, column| {
+            menu.submenu("Column", move |menu, _, _| {
+                let before = change(TableStructuralChange::InsertColumn(column));
+                let after = change(TableStructuralChange::InsertColumn(column + 1));
+                menu.entry("Add Before", None, before)
+                    .entry("Add After", None, after)
+                    .when(can_delete_column, |menu| {
+                        let delete = change(TableStructuralChange::DeleteColumn(column));
+                        menu.entry("Delete", None, delete)
+                    })
+            })
+        })
+    }
+}
+
+/// A new row or column gets the cursor.
+fn change_table(
+    editor: &WeakEntity<Editor>,
+    table: &Range<Anchor>,
+    change: TableStructuralChange,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if matches!(
+        change,
+        TableStructuralChange::InsertRow(_) | TableStructuralChange::InsertColumn(_)
+    ) {
+        add_and_edit(editor, table, change, window, cx);
+        return;
+    }
+    editor
+        .update(cx, |editor, cx| {
+            apply_table_structural_change(editor, table, change, cx);
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.selected_cells = None;
+                addon.selected_table_unit = None;
+            }
             cx.notify();
         })
         .log_err();
