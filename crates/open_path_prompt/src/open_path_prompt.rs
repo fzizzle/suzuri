@@ -301,8 +301,14 @@ impl OpenPathDelegate {
         cx: &mut Context<Picker<Self>>,
     ) {
         self.should_dismiss = false;
-        let folder = folder.trim_end_matches(self.path_style.separators_ch());
-        let make_folder = missing.then(|| {
+        let folder = if folder.is_empty() {
+            self.relative_to.display().to_string()
+        } else {
+            folder
+                .trim_end_matches(self.path_style.separators_ch())
+                .to_string()
+        };
+        let ask = move |window: &mut Window, cx: &mut App| {
             window.prompt(
                 gpui::PromptLevel::Warning,
                 &format!("There is no folder “{folder}”. Make it?"),
@@ -310,11 +316,27 @@ impl OpenPathDelegate {
                 &["Make it", "Cancel"],
                 cx,
             )
-        });
+        };
+        let make_folder = missing.then(|| ask(window, cx));
+        let parent = self
+            .path_style
+            .parent(&path)
+            .filter(|_| !missing)
+            .map(|path| self.path_is_dir(path, cx));
         let cancelled = self.cancel_flag.clone();
         self.replace_prompt = cx.spawn_in(window, async move |picker, cx| {
             let agreed = async {
-                if let Some(question) = make_folder
+                // A folder that was listed while typing may have gone away since.
+                let question = match make_folder {
+                    Some(question) => Some(question),
+                    None => match parent?.await.ok()? {
+                        Some(true) => None,
+                        Some(false) => return None,
+                        None if cancelled.load(atomic::Ordering::Acquire) => return None,
+                        None => Some(cx.update(ask).ok()?),
+                    },
+                };
+                if let Some(question) = question
                     && question.await.ok()? != 0
                 {
                     return None;
