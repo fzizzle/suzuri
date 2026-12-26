@@ -2079,3 +2079,20 @@ async fn test_a_selection_starting_after_a_drawing_leaves_it_alone(cx: &mut Test
         assert!(!is_marked(drawn, &mut vault));
     }
 }
+
+#[gpui::test]
+async fn test_a_line_within_a_drawing_copies_the_painted_block(cx: &mut TestAppContext) {
+    let source = "top\n\n$$\nM = F L\n$$\n\nlast";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.selections.set_line_mode(true);
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([Point::new(3, 0)..Point::new(3, 1)]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(is_marked(drawn, &mut vault));
+    assert_eq!(copied(&mut vault).as_deref(), Some("$$\nM = F L\n$$\n"));
+}
