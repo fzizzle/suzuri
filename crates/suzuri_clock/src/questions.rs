@@ -646,6 +646,23 @@ impl Note<'_> {
 
     fn named_in_section(&self, section: &Range<usize>, title: &str) -> Vec<Found> {
         let lines = self.lines_in(section);
+        if let Some((line, level, title)) = self.headings_in(section).next()
+            && title
+                .strip_prefix(['Q', 'q'])
+                .is_some_and(|rest| rest.starts_with(|first: char| first.is_ascii_digit()))
+            && asks(self.text_in(&(line.end..self.marked_answer(section).unwrap_or(section.end))))
+        {
+            return vec![Found {
+                title: title.to_string(),
+                title_until: line.end,
+                named_until: line.end,
+                range: line.start..self.end_of_answers(section),
+                given: self.given_above(line.start, level),
+                numbered_level: numbered_level(Some((level, title))),
+                level,
+                list_until: None,
+            }];
+        }
         let mut openings: Vec<&Line> = lines
             .iter()
             .filter(|line| line.bold_question().is_some())

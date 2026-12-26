@@ -276,3 +276,14 @@ fn heading_parts() {
         ],
     );
 }
+
+#[test]
+fn short_headings() {
+    exercise(
+        "## Q1\n\nFind the shear.\n\n## Q2\n\nCompute the rotation.\n\n## Solutions\n\n### 1. Shear\n\n17 kN\n\n### 2. Rotation\n\n0.03 rad\n",
+        &[
+            ("1", "Find the shear.", "17 kN"),
+            ("2", "Compute the rotation.", "0.03 rad"),
+        ],
+    );
+}
