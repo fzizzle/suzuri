@@ -2398,3 +2398,59 @@ async fn study_keys_keep_the_proposed_time(cx: &mut TestAppContext) {
         assert_eq!(text.as_deref(), Some("45"), "{system}");
     }
 }
+
+async fn two_columns(
+    cx: &mut TestAppContext,
+) -> (Desk, Entity<Editor>, Entity<Editor>, &mut VisualTestContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("space", cx);
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let second = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .items_of_type::<Editor>(cx)
+            .find(|view| *view != first)
+            .expect("second view")
+    });
+    assert!(!page(&second, cx).contains("namely"));
+    (desk, first, second, cx)
+}
+
+#[gpui::test]
+async fn closing_the_owner_keeps_the_exam_in_the_remaining_column(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    draw(cx);
+    desk.close(first, cx);
+    for _ in 0..4 {
+        draw(cx);
+    }
+    let shown = page(&second, cx);
+    assert!(
+        !shown.contains("namely") && shown.contains("Compute"),
+        "{shown}"
+    );
+    assert!(takes_exam(&second, cx));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&second, cx));
+}
+
+#[gpui::test]
+async fn writing_in_the_second_column_cannot_expose_an_answer(cx: &mut TestAppContext) {
+    let (_desk, first, second, cx) = two_columns(cx).await;
+    cx.dispatch_action(ToggleReadingMode);
+    for _ in 0..6 {
+        draw(cx);
+    }
+    for note in [&first, &second] {
+        let shown = page(note, cx);
+        assert!(!shown.contains("namely"), "{shown}");
+    }
+}

@@ -5,7 +5,7 @@
 
 use std::{
     any::TypeId,
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::BTreeSet,
     ops::Range,
     rc::{Rc, Weak},
@@ -182,7 +182,7 @@ enum Press {
 struct Exam {
     id: Option<Uuid>,
     /// A split column borrows this exam only while its owner is alive.
-    life: Rc<()>,
+    owner: Rc<RefCell<WeakEntity<Editor>>>,
     questions: Vec<ExamQuestion>,
     /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
@@ -413,7 +413,8 @@ impl Place {
 #[derive(Default)]
 pub(crate) struct Exams {
     exam: Option<Exam>,
-    following: Option<Weak<()>>,
+    following: Option<Weak<RefCell<WeakEntity<Editor>>>>,
+    watching_column: Option<Subscription>,
     /// Said at the foot of a note without an exam.
     said: Option<Said>,
     /// Each editor looks up once what is kept about its note.
@@ -515,7 +516,7 @@ fn take_up(
     exams.following = None;
     exams.exam = Some(Exam {
         id,
-        life: Rc::new(()),
+        owner: Rc::new(RefCell::new(cx.weak_entity())),
         questions,
         asked,
         is_lost: false,
@@ -536,6 +537,7 @@ fn take_up(
         _clock: None,
         _awake: awake,
     });
+    watch_column(editor, window, cx);
     if tick(editor, cx) {
         let clock = run_clock(timing, window, cx);
         if let Some(exam) = exam_mut(editor) {
@@ -546,6 +548,62 @@ fn take_up(
     note_compared(editor, cx);
     save_exam(editor, reached.resuming.is_none(), cx);
     show(editor, true, window, cx);
+}
+
+/// If the reader closes just this column, move the live exam to another
+/// view of the same buffer before it loses the borrowed cover.
+fn watch_column(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(workspace) = editor.workspace() else {
+        return;
+    };
+    let subscription = cx.subscribe_in(
+        &workspace,
+        window,
+        |editor, workspace, event, window, cx| {
+            let workspace::Event::ItemRemoved { item_id } = event else {
+                return;
+            };
+            if *item_id != cx.entity_id() || exam(editor).is_none() {
+                return;
+            }
+            let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
+                return;
+            };
+            let next = workspace
+                .read(cx)
+                .items_of_type::<Editor>(cx)
+                .find(|other| {
+                    other.entity_id() != cx.entity_id()
+                        && exam(other.read(cx)).is_none()
+                        && other.read(cx).buffer().read(cx).as_singleton().as_ref() == Some(&buffer)
+                });
+            let Some(next) = next else { return };
+            let Some(mut moving) = editor
+                .addon_mut::<Exams>()
+                .and_then(|exams| exams.exam.take())
+            else {
+                return;
+            };
+            set_page_layer(editor, LayerOwner::Exam, None, cx);
+            hide_on_page(editor, Vec::new(), window, cx);
+            next.update(cx, |editor, cx| {
+                *moving.owner.borrow_mut() = cx.weak_entity();
+                moving.place_before = Place::take(editor, window, cx);
+                moving.press = None;
+                moving._clock =
+                    (moving.stage == Stage::Running).then(|| run_clock(moving.timing, window, cx));
+                if let Some(exams) = editor.addon_mut::<Exams>() {
+                    exams.following = None;
+                    exams.exam = Some(moving);
+                }
+                watch_column(editor, window, cx);
+                show(editor, true, window, cx);
+            });
+        },
+    );
+    if let Some(exams) = editor.addon_mut::<Exams>() {
+        exams.watching_column = Some(subscription);
+    }
 }
 
 /// Draws the thread anew from time to time, and ends the exam when it has burned down.
@@ -998,15 +1056,17 @@ fn resume(
             && owned.window == window.window_handle()
             && let Some(exams) = editor.addon_mut::<Exams>()
         {
-            let life = Rc::downgrade(&owned.life);
-            exams.following = Some(life.clone());
-            let owner = owner.downgrade();
+            let owner = Rc::downgrade(&owned.owner);
+            exams.following = Some(owner.clone());
+            let here = cx.entity_id();
             editor
                 .register_action::<editor::actions::Cancel>(move |_, window, cx| {
-                    if life.upgrade().is_none()
-                        || !owner
-                            .update(cx, |editor, cx| dismiss(editor, window, cx))
-                            .unwrap_or(false)
+                    let owner = owner.upgrade().and_then(|owner| owner.borrow().upgrade());
+                    if !owner
+                        .filter(|owner| owner.entity_id() != here)
+                        .is_some_and(|owner| {
+                            owner.update(cx, |editor, cx| dismiss(editor, window, cx))
+                        })
                     {
                         cx.propagate();
                     }
