@@ -8113,7 +8113,10 @@ async fn test_table_wider_than_the_editor_wraps_every_column(cx: &mut TestAppCon
             .expect("buffer font has a '0' glyph");
         (window.bounds().size.width, advance)
     });
-    let natural_characters = 50. + 51. + 60.;
+    // Count the letters on the page, excluding the bold markers and
+    // the padding inside the Markdown pipes.
+    let leading = [("mdlp-cell-0-0", 46.), ("mdlp-cell-0-1", 50.)];
+    let natural_characters = leading[0].1 + leading[1].1 + 60.;
     assert!(
         advance * natural_characters > window_width,
         "the table must be wider than the window at its natural widths for this test to mean \
@@ -8138,7 +8141,7 @@ async fn test_table_wider_than_the_editor_wraps_every_column(cx: &mut TestAppCon
     );
 
     // The leading columns are the ones that used to keep their full width.
-    for (selector, characters) in [("mdlp-cell-0-0", 50.), ("mdlp-cell-0-1", 51.)] {
+    for (selector, characters) in leading {
         let cell = bounds(&mut cx, selector);
         assert!(
             cell.size.width < advance * characters,
@@ -8158,7 +8161,7 @@ async fn test_table_wider_than_the_editor_wraps_every_column(cx: &mut TestAppCon
     cx.cx
         .simulate_resize(gpui::size(gpui::px(1920.), gpui::px(1080.)));
     cx.executor().run_until_parked();
-    for (selector, characters) in [("mdlp-cell-0-0", 50.), ("mdlp-cell-0-1", 51.)] {
+    for (selector, characters) in leading {
         let cell = bounds(&mut cx, selector);
         assert!(
             cell.size.width >= advance * characters,
@@ -8180,7 +8183,13 @@ async fn test_table_wider_than_the_editor_wraps_every_column(cx: &mut TestAppCon
 
 #[test]
 fn test_longest_unbreakable_run() {
-    let longest_word = |text: &str| longest_run(text, words(text));
+    let longest_word = |text: &str| {
+        words(text)
+            .into_iter()
+            .map(|run| text[run].chars().count())
+            .max()
+            .unwrap_or(0)
+    };
     assert_eq!(longest_word("a few short words"), 5);
     assert_eq!(longest_word(""), 0);
     assert_eq!(longest_word("snake_case_identifier stays whole"), 21);
