@@ -25,9 +25,8 @@ struct Cover {
 
 /// A preview or a quoted passage can include anything in the note, even a hidden answer.
 pub fn note_is_covered(editor: &Editor, cx: &App) -> bool {
-    if sheet::is_laid(editor) || page_layer::is_partly_off_page(editor) {
-        return true;
-    }
+    // A preview can keep its source editor alive after its tab closes.
+    // Only the covers still in use count.
     let Some(buffer) = editor.buffer().read(cx).as_singleton() else {
         return false;
     };

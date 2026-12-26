@@ -2436,6 +2436,42 @@ mod tests {
             .expect("window");
         assert!(shows_answer(cx));
     }
+
+    #[gpui::test]
+    async fn preview_recovers_when_its_covered_editor_closes(cx: &mut TestAppContext) {
+        let (project, _, window) =
+            markdown_workspace(cx, json!({"rod.md": "# Rod\n\nA walrus answer.\n"}), false).await;
+        cx.update(markdown_live_preview::init);
+        let item = open_project_file(cx, &project, &window, "rod.md", None, true).await;
+        let note = cx.update(|cx| item.act_as::<Editor>(cx).expect("note"));
+        let preview = open_preview_for_active_editor(cx, &window);
+        window
+            .update(cx, |_, window, cx| {
+                note.update(cx, |note, cx| {
+                    let text = note.buffer().read(cx).snapshot(cx);
+                    let from = text.anchor_before(editor::MultiBufferOffset(0));
+                    markdown_live_preview::lay_sheet(note, from, window, cx);
+                });
+            })
+            .expect("window");
+        cx.run_until_parked();
+        assert!(preview.read_with(cx, |view, _| view.covered));
+        let close = window
+            .update(cx, |root, window, cx| {
+                root.workspace().update(cx, |workspace, cx| {
+                    workspace.active_pane().update(cx, |pane, cx| {
+                        pane.close_item_by_id(note.entity_id(), SaveIntent::Skip, window, cx)
+                    })
+                })
+            })
+            .expect("window");
+        close.await.expect("closed");
+        cx.run_until_parked();
+        assert!(preview.read_with(cx, |view, cx| {
+            view.markdown.read(cx).source().contains("walrus")
+        }));
+    }
+
     #[gpui::test]
     async fn preview_tab_tooltip_matches_source_file_path(cx: &mut TestAppContext) {
         let (project, _, multi_workspace) = markdown_workspace(
