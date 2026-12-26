@@ -1458,3 +1458,98 @@ async fn composed_input_in_a_drawn_row_replaces_the_marked_text(cx: &mut TestApp
         assert_eq!(text(&mut cx), committed_text);
     }
 }
+
+/// Check the bytes at each step, including the first undo after walking away.
+#[gpui::test]
+async fn row_steps_round_trip_at_a_fixed_seed(cx: &mut TestAppContext) {
+    use rand::SeedableRng as _;
+    let mut random = StdRng::seed_from_u64(0x5eed_741);
+    cx.update(markdown_writing::init);
+    let mut cx = open("ˇ", cx).await;
+    for drawn in [false, true] {
+        turn(drawn, &mut cx);
+        for environment in [
+            "aligned", "align", "align*", "split", "gathered", "cases", "matrix", "",
+        ] {
+            let formula = match environment {
+                "" => "a = 1".to_string(),
+                "cases" | "matrix" => {
+                    format!("\n\\begin{{{environment}}}\na & 1\n\\end{{{environment}}}\n")
+                }
+                "gathered" => "\n\\begin{gathered}\na = 1\n\\end{gathered}\n".to_string(),
+                _ => format!("\n\\begin{{{environment}}}\na &= 1\n\\end{{{environment}}}\n"),
+            };
+            let source = note(&formula);
+            cx.set_state(&source);
+            settle(&mut cx);
+            go_behind("1", 0, &mut cx);
+            let original = source.replace('ˇ', "");
+            for _ in 0..6 {
+                match random.random_range(0..4) {
+                    0 => act(MoveRight, &mut cx),
+                    1 => act(MoveLeft, &mut cx),
+                    2 => act(MoveUp, &mut cx),
+                    _ => act(MoveDown, &mut cx),
+                }
+                assert_eq!(text(&mut cx).as_bytes(), original.as_bytes());
+            }
+            go_behind("1", 0, &mut cx);
+            let mut steps = vec![original];
+            act(Newline, &mut cx);
+            let entered = text(&mut cx);
+            if entered != steps[0] {
+                steps.push(entered);
+            }
+            for _ in 0..8 {
+                let letters = ["é", "a", "3", "β", "7", "k"];
+                let letter = letters[random.random_range(0..letters.len())];
+                match random.random_range(0..6) {
+                    0 => act(MoveLeft, &mut cx),
+                    1 => act(MoveRight, &mut cx),
+                    2 => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(letter.into()));
+                        act(Paste, &mut cx);
+                    }
+                    3 if steps.len() > 3 => act(Backspace, &mut cx),
+                    _ => write(letter, &mut cx),
+                }
+                let after = text(&mut cx);
+                if steps.last() != Some(&after) {
+                    steps.push(after);
+                }
+            }
+            cx.update_editor(|editor, _, cx| {
+                let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+                editor
+                    .project()
+                    .unwrap()
+                    .update(cx, |project, cx| project.save_buffer(buffer, cx))
+            })
+            .await
+            .unwrap();
+            go_to(0, &mut cx);
+            settle(&mut cx);
+            assert_eq!(
+                text(&mut cx),
+                *steps.last().unwrap(),
+                "{environment} when leaving"
+            );
+            for expected in steps.iter().rev().skip(1) {
+                act(Undo, &mut cx);
+                assert_eq!(
+                    &text(&mut cx),
+                    expected,
+                    "{environment}, drawn={drawn}, undo, {steps:?}"
+                );
+            }
+            for expected in steps.iter().skip(1) {
+                act(Redo, &mut cx);
+                assert_eq!(
+                    &text(&mut cx),
+                    expected,
+                    "{environment}, drawn={drawn}, redo, {steps:?}"
+                );
+            }
+        }
+    }
+}

@@ -1214,4 +1214,31 @@ mod tests {
             assert_eq!(rows_now(&mut cx), written);
         }
     }
+
+    #[gpui::test]
+    async fn source_rows_in_lists_and_callouts_keep_their_prefixes(cx: &mut gpui::TestAppContext) {
+        let mut cx = markdown_editor(cx).await;
+        for (opening, prefix) in [("> [!note]", "> "), ("- part", "  "), ("> - part", ">   ")] {
+            for environment in ["aligned", "align", "align*", "split"] {
+                let before = format!(
+                    "{opening}\n{prefix}$$\n{prefix}\\begin{{{environment}}}\n{prefix}a &= 1 \\tag{{i}}ˇ\n{prefix}\\end{{{environment}}}\n{prefix}$$"
+                );
+                for typed in [true, false] {
+                    cx.set_state(&before);
+                    cx.executor().run_until_parked();
+                    let row = r"b &= \text{x & y}";
+                    write("\n", &mut cx);
+                    if typed {
+                        write(row, &mut cx);
+                    } else {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(row.into()));
+                        cx.dispatch_action(Paste);
+                        cx.executor().run_until_parked();
+                    }
+                    let expected = before.replace('ˇ', &format!(" \\\\\n{prefix}{row}"));
+                    assert_eq!(cx.buffer_text(), expected, "typed={typed}");
+                }
+            }
+        }
+    }
 }
