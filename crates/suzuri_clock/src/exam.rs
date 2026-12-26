@@ -21,11 +21,11 @@ use editor::{
 use gpui::{
     Animation, AnimationExt as _, AnyElement, AnyWindowHandle, App, Context, DispatchPhase, Entity,
     Focusable as _, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString,
-    Subscription, Task, WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
+    Subscription, Task, WeakEntity, Window, actions, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
-    covered_from, drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled,
+    covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
     lay_sheet_again, line_cut_at, note_editors, note_path,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
@@ -66,20 +66,6 @@ pub(crate) const MORE: &str = "suzuri-exam-more";
 /// The sign that the statement stands above the page.
 pub(crate) const ABOVE: &str = "suzuri-exam-above";
 
-/// Beside another line at the foot, which says how to go on already.
-const MORE_FOLLOWS: &str = "more ↓";
-/// A MacBook has no key of its own for a page down.
-const REST: &str = if cfg!(target_os = "macos") {
-    "**Fn+Down** shows the rest."
-} else {
-    "**Page Down** shows the rest."
-};
-/// Where a question stands alone, since what is given for it does not fit above it.
-const STATEMENT: &str = if cfg!(target_os = "macos") {
-    "**Fn+Up** shows the statement."
-} else {
-    "**Page Up** shows the statement."
-};
 /// Where a line stands at the foot during an exam.
 pub(crate) const SLOT: &str = "suzuri-exam-slot";
 pub(crate) const FOOT: &str = "suzuri-exam-foot";
@@ -141,20 +127,6 @@ enum Line {
     NoAnswer,
     /// Something was typed, and there is no place for it.
     OnPaper,
-}
-
-impl Line {
-    fn text(self) -> &'static str {
-        match self {
-            Self::AsksToEnd => "**Esc** once more ends the exam.",
-            Self::EndsWithEscape => "**Esc** ends the exam.",
-            Self::WasLast => "That was the last question. **Space** brings the answers.",
-            Self::HowToMark => "**Tab** if yours was different. **Space** goes on.",
-            Self::ComesTomorrow => "Tomorrow the note opens here.",
-            Self::NoAnswer => "The note has no answer to this one.",
-            Self::OnPaper => "Answer on paper. **Space** goes on.",
-        }
-    }
 }
 
 /// How far an exam has come.
@@ -428,9 +400,8 @@ pub(crate) struct Exams {
     said: Option<Said>,
     /// Each editor looks up once what is kept about its note.
     looked_up: bool,
-    /// How high the foot was drawn last, and the line in it. A foot has one line at most.
+    /// How high the foot was drawn last.
     foot_height: FootHeight,
-    line_height: Rc<Cell<Pixels>>,
 }
 
 enum Said {
@@ -1700,6 +1671,75 @@ impl ExamLayer {
         }
     }
 
+    fn directions(&self, exam: &Exam, short: bool, cx: &App) -> gpui::Div {
+        let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
+        let space = key("space");
+        let escape = key("escape");
+        let running = exam.stage == Stage::Running;
+        let mut line = h_flex()
+            .gap_2()
+            .text_sm()
+            .text_color(cx.theme().colors().text_muted);
+        if exam.line.is_some() || exam.stage == Stage::Over {
+            line = line.debug_selector(|| LINE.into());
+        }
+        let message = match (exam.stage, exam.line) {
+            (Stage::Over, _) => Some("Time is up."),
+            (_, Some(Line::WasLast)) => Some("Last question."),
+            (_, Some(Line::NoAnswer)) => Some("No answer in the note."),
+            (_, Some(Line::OnPaper)) => Some("Answer on paper."),
+            (_, Some(Line::ComesTomorrow)) => Some("Here again tomorrow."),
+            _ => None,
+        };
+        if let Some(message) = message {
+            line = line.child(message);
+        }
+        if exam.has_answer_on_page() && exam.question().is_some_and(|q| !q.answer.is_empty()) {
+            let mark = if exam.differed.contains(&exam.current) {
+                "undo"
+            } else if short {
+                "different"
+            } else {
+                "if yours was different"
+            };
+            line = line.child(hint_words(
+                "exam-mark",
+                format!("{} {mark}.", key("tab")),
+                cx,
+                self.action(|editor, _, cx| mark_different(editor, cx)),
+            ));
+        }
+        if !exam.is_lost {
+            let on = if exam.stage == Stage::Over || exam.line == Some(Line::WasLast) {
+                format!("{space} for answers.")
+            } else if exam.line.is_some() || !running {
+                format!("{space} goes on.")
+            } else if short {
+                format!("Click or {space} to go on.")
+            } else {
+                format!("Click or press {space} to go on.")
+            };
+            line = line.child(hint_words("exam-on", on, cx, self.action(go_on)));
+        }
+        let close = if !running {
+            format!("{escape} closes.")
+        } else if exam.line == Some(Line::AsksToEnd) {
+            format!("{escape} again ends the exam.")
+        } else if short {
+            format!("{escape} ends it.")
+        } else {
+            format!("{escape} ends the exam.")
+        };
+        line.child(hint_words(
+            "exam-close",
+            close,
+            cx,
+            self.action(|editor, window, cx| {
+                dismiss(editor, window, cx);
+            }),
+        ))
+    }
+
     fn mouse(&self, page: gpui::Div, height: Pixels, exam: &Exam) -> AnyElement {
         let on = self.action(go_on);
         let back = self.action(|editor, window, cx| walk(editor, false, window, cx));
@@ -1789,10 +1829,6 @@ impl PageLayer for ExamLayer {
         );
         let words = matches!(exam.press, Some(Press::ShowsTime))
             .then(|| SharedString::from(left_in_words(left, exam.timing.length)));
-        let text = match exam.stage {
-            Stage::Over => Some("The time is over. **Space** brings the answers."),
-            _ => exam.line.map(Line::text),
-        };
         let is_beside = column.left >= BESIDE_TEXT + px(24.);
         let words_are_beside = is_beside && column.left >= WORDS_BESIDE_TEXT;
         let (words_beside, words_below) = if words_are_beside {
@@ -1815,74 +1851,56 @@ impl PageLayer for ExamLayer {
         };
 
         let over_page = self.mouse(over_page, page.text_bounds.size.height, exam);
-        let (foot_height, line_height) = (exams.foot_height.clone(), exams.line_height.clone());
-        let part_asked = part_asked(editor.read(cx));
-        let is_below_statement = !exam.has_answer_on_page()
-            && exam.own_part().is_some()
-            && editor.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
-        // Nothing but the thread is there without a line.
+        let foot_height = exams.foot_height.clone();
         let top_of_line = page.text_bounds.bottom() - foot_height.get();
-        let top_without = top_of_line + line_height.get();
-        let said = words_below
+        let part_asked = part_asked(editor.read(cx));
+        let has_statement = !exam.has_answer_on_page() && exam.own_part().is_some();
+        let short = page.text_bounds.size.width - column.left < px(660.);
+        let directions = words_below
             .map(|words| paint::words_at_foot(words, cx))
-            .or_else(|| text.map(|text| line_of_keys(text, cx).debug_selector(|| LINE.into())));
-        // The sign itself must not be why there is a sign.
-        let end_of_page = match said {
-            Some(_) => top_of_line,
-            None => top_without,
-        };
+            .unwrap_or_else(|| self.directions(exam, short, cx));
         let is_more = part_asked
             .and_then(|part| asked_end(editor, part, window, cx))
-            .is_some_and(|end| end > end_of_page + px(1.));
-        let line = match said {
-            Some(said) => {
-                let more = is_more.then(|| {
-                    let color = cx.theme().colors().text_muted;
-                    div()
-                        .debug_selector(|| MORE.into())
-                        .flex_none()
-                        .text_color(color)
-                        .child(MORE_FOLLOWS)
-                });
-                Some(h_flex().gap_6().child(said.min_w_0()).children(more))
-            }
-            None if is_more => {
-                let rest = line_of_keys(REST, cx).debug_selector(|| MORE.into());
-                Some(h_flex().child(rest))
-            }
-            None => is_below_statement.then(|| {
-                let above = line_of_keys(STATEMENT, cx).debug_selector(|| ABOVE.into());
-                h_flex().child(above)
-            }),
-        };
-        let has_foot = line.is_some() || lying.is_some();
-        if line.is_none() && has_foot {
-            line_height.set(px(0.));
+            .is_some_and(|end| end > top_of_line + px(1.));
+        let above =
+            has_statement && editor.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
+        let mut line = h_flex().text_sm().gap_2().child(directions);
+        if is_more || above {
+            let focus = editor.focus_handle(cx);
+            let (id, name, what) = if is_more {
+                (MORE, "pagedown", "more")
+            } else {
+                (ABOVE, "pageup", "statement")
+            };
+            let key = if cfg!(target_os = "macos") {
+                let arrow = if is_more { "down" } else { "up" };
+                format!(
+                    "Fn+{}",
+                    ui::text_for_keystroke(&Default::default(), arrow, cx)
+                )
+            } else {
+                ui::text_for_keystroke(&Default::default(), name, cx)
+            };
+            let words = format!("{key} for {what}.");
+            line = line.child(hint_words(id, words, cx, move |window, cx| {
+                if is_more {
+                    focus.dispatch_action(&editor::actions::MovePageDown::default(), window, cx);
+                } else {
+                    focus.dispatch_action(&editor::actions::MovePageUp::default(), window, cx);
+                }
+            }));
         }
-        let line = line.map(|line| {
-            let measure = canvas(
-                move |bounds, _, _| line_height.set(bounds.size.height),
-                |_, _, _, _| {},
-            );
-            div()
-                .relative()
-                .w_full()
-                .child(line_at_foot(line, SLOT, column, cx))
-                .child(measure.absolute().inset_0())
-        });
-        let foot = has_foot.then(|| {
-            let foot = v_flex()
-                .debug_selector(|| FOOT.into())
-                .w_full()
-                .font(column.font(cx))
-                .children(line)
-                .children(lying);
-            let room = line_cut_at(editor, top_of_line, cx);
-            foot_below_line(foot.into_any_element(), foot_height, room, cx)
-        });
+        let foot = v_flex()
+            .debug_selector(|| FOOT.into())
+            .w_full()
+            .font(column.font(cx))
+            .child(line_at_foot(line, SLOT, column, cx))
+            .children(lying);
+        let room = line_cut_at(editor, top_of_line, cx);
+        let foot = foot_below_line(foot.into_any_element(), foot_height, room, cx);
         LayerElements {
             over_page: Some(over_page),
-            foot,
+            foot: Some(foot),
         }
     }
 

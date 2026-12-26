@@ -3452,3 +3452,48 @@ async fn the_mouse_turns_the_exam_page_and_its_menu_asks_before_ending(cx: &mut 
     assert!(!takes_exam(&note, cx));
     assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
 }
+
+#[gpui::test]
+async fn the_mouse_can_use_the_foot_from_the_first_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    begin(cx);
+    click_words("exam-on", cx);
+    assert!(page(&note, cx).contains("comes"));
+    click_words("exam-close", cx);
+    assert!(takes_exam(&note, cx) && is_drawn(LINE, cx));
+    click_words("exam-close", cx);
+    assert!(!takes_exam(&note, cx));
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+}
+
+#[gpui::test]
+async fn the_mouse_can_read_more_and_mark_an_answer_at_the_foot(cx: &mut TestAppContext) {
+    let given = "A description of the bench.\n\n".repeat(16);
+    let text = format!(
+        "# A bench\n\n## Question 1\n\n{given}How high is it?\n\n**Answer.** It is namely low.\n"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    cx.simulate_resize(size(px(700.), px(500.)));
+    begin(cx);
+    draw(cx);
+    let on = cx.debug_bounds("exam-on").expect("go on");
+    let close = cx.debug_bounds("exam-close").expect("end");
+    let more = cx.debug_bounds(MORE).expect("the rest");
+    assert_eq!(on.top(), close.top());
+    assert_eq!(on.top(), more.top());
+    assert!(on.right() <= close.left() && close.right() <= more.left() && more.right() <= px(700.));
+    let before = view(&note, cx).2.y;
+    click_words(MORE, cx);
+    wait(Duration::from_secs(1), cx);
+    assert!(view(&note, cx).2.y > before);
+    click_words("exam-on", cx);
+    click_words("exam-on", cx);
+    assert!(page(&note, cx).contains("namely"));
+    click_words("exam-mark", cx);
+    assert!(is_drawn(PAPER, cx));
+    click_words("exam-close", cx);
+    assert!(!takes_exam(&note, cx));
+}
