@@ -11,7 +11,9 @@ use markdown_live_preview::{Question, note_questions, question_text::asks, witho
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use suzuri_study::parts::Parts;
 
-use crate::results::{formula_tells, results, table_tells, tells, without_results};
+use crate::results::{
+    Wording, asks_to_show, formula_tells, results, table_tells, tells, without_results,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Exercise {
@@ -186,10 +188,20 @@ fn named_steps(blocks: &[Block], questions: &[Question]) -> Vec<Vec<Opening>> {
         let goes_on = groups.last_mut().filter(|group| {
             group.last().is_some_and(|last| {
                 let between = blocks[last.block].start()..block.start();
+                if questions
+                    .iter()
+                    .any(|question| between.contains(&question.source.start))
+                {
+                    return false;
+                }
+                // A new part of the same question can start again at Step 1.
                 last.number < number
-                    && !questions
-                        .iter()
-                        .any(|question| between.contains(&question.source.start))
+                    || questions.windows(2).any(|pair| {
+                        pair[0].source == pair[1].source
+                            && pair[0].source.end <= between.start
+                            && between.start < pair[0].scope_end
+                            && (pair[0].scope_end..pair[1].scope_end).contains(&between.end)
+                    })
             })
         });
         match goes_on {
@@ -521,7 +533,7 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
             }
         }
         if !later.is_empty() {
-            step.title = without_results(&step.title, later);
+            step.title = without_results(&step.title, later, Wording::Title);
             step.say.retain(safe);
             step.worked.retain(|piece| !is_text(piece) || safe(piece));
             step.clue
@@ -530,22 +542,29 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
         let own = results(&step.worked);
         later.retain(|result| !own.contains(result));
         later.extend(own);
-        step.ask = crate::results::question_without_results(&step.ask, later);
+        step.ask = without_results(&step.ask, later, Wording::QuietLine);
     }
     let is_question = !exercise.told.is_empty();
-    exercise.question.retain_mut(|piece| match &mut piece.kind {
-        PieceKind::Text(text) if is_question => {
-            *text = crate::results::question_without_results(text, later);
-            true
+    let mut proof_follows = false;
+    exercise.question.retain_mut(|piece| {
+        let target = std::mem::take(&mut proof_follows);
+        match &mut piece.kind {
+            PieceKind::Text(text) if is_question => {
+                proof_follows = asks_to_show(text);
+                *text = without_results(text, later, Wording::Statement);
+                true
+            }
+            PieceKind::Text(text) => !tells(text, later),
+            PieceKind::Formula(latex) if is_question => {
+                if !target {
+                    crate::results::hide_formula(latex, later, true);
+                }
+                true
+            }
+            PieceKind::Formula(latex) => !formula_tells(latex, later),
+            PieceKind::Table(rows) => !table_tells(rows, later),
+            _ => true,
         }
-        PieceKind::Text(text) => !tells(text, later),
-        PieceKind::Formula(latex) if is_question => {
-            crate::results::hide_formula(latex, later, true);
-            true
-        }
-        PieceKind::Formula(latex) => !formula_tells(latex, later),
-        PieceKind::Table(rows) => !table_tells(rows, later),
-        _ => true,
     });
 }
 
@@ -754,7 +773,7 @@ fn read_task(mut main: Vec<Piece>, mut asides: Vec<Aside>, title: &str, start: u
     Step {
         label: String::new(),
         goes_on: false,
-        title: without_results(title, &found),
+        title: without_results(title, &found, Wording::Title),
         ask: String::new(),
         range: start..start,
         say,

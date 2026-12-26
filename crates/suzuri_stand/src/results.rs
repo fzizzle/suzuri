@@ -203,7 +203,9 @@ fn lefts(statements: &[Statement]) -> Vec<Left> {
 fn equations(markdown: &str) -> Vec<(Range<usize>, String)> {
     let mut formulas = inline_formulas(markdown).into_iter().peekable();
     let mut equations = Vec::new();
+    let mut start = 0;
     while let Some((mut range, mut latex)) = formulas.next() {
+        equations.extend(in_words(markdown, start..range.start));
         if let Some(after) = markdown[range.end..].trim_start().strip_prefix('=') {
             let after = after.trim_start();
             let at = markdown.len() - after.len();
@@ -218,9 +220,32 @@ fn equations(markdown: &str) -> Vec<(Range<usize>, String)> {
                 }
             }
         }
+        start = range.end;
         equations.push((range, latex));
     }
+    equations.extend(in_words(markdown, start..markdown.len()));
     equations
+}
+
+/// A single sign and a number can both be plain text, as in "Find D. (D = 385 mm)".
+fn in_words(markdown: &str, gap: Range<usize>) -> impl Iterator<Item = (Range<usize>, String)> {
+    let words = &markdown[gap.clone()];
+    words.match_indices('=').filter_map(move |(at, _)| {
+        let before = words[..at].trim_end();
+        let sign = before
+            .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()?;
+        if sign.chars().count() != 1 || !sign.starts_with(char::is_alphabetic) {
+            return None;
+        }
+        let after = words[at + 1..].trim_start();
+        let number = number_at(after).trim_end_matches([',', '.']);
+        if number.is_empty() || !after.starts_with(number) {
+            return None;
+        }
+        let range = gap.start + before.len() - sign.len()..gap.end - after.len() + number.len();
+        Some((range.clone(), markdown[range].to_string()))
+    })
 }
 
 /// Whether a formula in this text says one of the results.
@@ -258,23 +283,51 @@ fn nominal(value: &str) -> &str {
         .map_or(value, |(before, _)| before)
 }
 
-/// Keep just the sign in a step title.
-pub(crate) fn without_results(markdown: &str, results: &[Found]) -> String {
-    hide_values(markdown, results, false)
+#[derive(Clone, Copy)]
+pub(crate) enum Wording {
+    Title,
+    QuietLine,
+    Statement,
 }
 
-pub(crate) fn question_without_results(markdown: &str, results: &[Found]) -> String {
-    hide_values(markdown, results, true)
+/// A proof names its target in the statement. This applies only to the
+/// formula introduced by these words, not to the rest of the paragraph.
+pub(crate) fn asks_to_show(before: &str) -> bool {
+    let before =
+        before.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '*' | '_'));
+    let mut words = before
+        .split_whitespace()
+        .rev()
+        .take(2)
+        .map(|word| word.trim_matches(['*', '_']).to_lowercase());
+    match words.next().as_deref() {
+        Some("prove" | "verify" | "vérifier" | "verifier") => true,
+        Some("that") => matches!(
+            words.next().as_deref(),
+            Some("show" | "prove" | "verify" | "check")
+        ),
+        Some("que") => matches!(
+            words.next().as_deref(),
+            Some("montrer" | "vérifier" | "verifier")
+        ),
+        _ => false,
+    }
 }
 
-fn hide_values(markdown: &str, results: &[Found], question: bool) -> String {
+pub(crate) fn without_results(markdown: &str, results: &[Found], wording: Wording) -> String {
     let mut text = markdown.to_string();
     for (range, mut latex) in equations(markdown).into_iter().rev() {
+        if matches!(wording, Wording::Statement) && asks_to_show(&markdown[..range.start]) {
+            continue;
+        }
+        let question = !matches!(wording, Wording::Title);
         if hide_formula(&mut latex, results, question) {
             let dollars = if markdown[range.clone()].starts_with("$$") {
                 "$$"
-            } else {
+            } else if markdown[range.clone()].starts_with('$') {
                 "$"
+            } else {
+                ""
             };
             text.replace_range(range, &format!("{dollars}{latex}{dollars}"));
         }
