@@ -413,13 +413,15 @@ pub(crate) fn begin(
     editor: &mut Editor,
     questions: Vec<ExamQuestion>,
     timing: Timing,
-    current: usize,
+    resume_at: Option<usize>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
-    let current = current.min(questions.len().saturating_sub(1));
+    let current = resume_at
+        .unwrap_or(0)
+        .min(questions.len().saturating_sub(1));
     let awake = cx.prevent_idle_sleep("A practice exam is under way");
     let awake = cx.spawn(async move |_, _| {
         if let Some(_guard) = awake.await.log_err() {
@@ -454,7 +456,9 @@ pub(crate) fn begin(
             exam._clock = Some(clock);
         }
     }
-    keep_under_way(editor, cx);
+    if resume_at.is_none() {
+        save_start(editor, timing, cx);
+    }
     show(editor, true, window, cx);
 }
 
@@ -644,7 +648,8 @@ fn show_answers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
     exam.stage = Stage::Answers;
     exam._clock = None;
     exam._awake = None;
-    forget_under_way(editor, cx);
+    let started_at = seconds(exam.timing.started_at);
+    forget_under_way(editor, started_at, cx);
     // What differed the last time has been asked again now.
     keep_differed(editor, cx);
     go_to(editor, 0, window, cx);
@@ -680,7 +685,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     };
     // Showing the answers already ended this exam. Another window may have begun a new one.
     if !exam.shows_answer() {
-        forget_under_way(editor, cx);
+        forget_under_way(editor, seconds(exam.timing.started_at), cx);
     }
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
@@ -692,6 +697,19 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 
 // --- What is kept ---
 
+/// Only a new exam can replace the one kept for this note.
+fn save_start(editor: &Editor, timing: Timing, cx: &App) {
+    let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) else {
+        return;
+    };
+    let started_at = seconds(timing.started_at);
+    let length = timing.length.as_secs() as i64;
+    db::write_and_log(cx, move || async move {
+        database.save_under_way(path, started_at, length, 0).await
+    });
+}
+
+/// Another window may have started a later exam on the same note.
 fn keep_under_way(editor: &Editor, cx: &App) {
     let Some(exam) = exam(editor).filter(|exam| !exam.shows_answer()) else {
         return;
@@ -700,18 +718,18 @@ fn keep_under_way(editor: &Editor, cx: &App) {
         return;
     };
     let started_at = seconds(exam.timing.started_at);
-    let length = exam.timing.length.as_secs() as i64;
     let question = exam.current as i64;
     db::write_and_log(cx, move || async move {
-        database
-            .save_under_way(path, started_at, length, question)
-            .await
+        database.keep_place(question, path, started_at).await
     });
 }
 
-fn forget_under_way(editor: &Editor, cx: &App) {
+fn forget_under_way(editor: &Editor, started_at: i64, cx: &App) {
     if let Some((path, database)) = path(editor, cx).zip(ExamsDb::try_global(cx)) {
-        db::write_and_log(cx, move || async move { database.end(path).await });
+        db::write_and_log(
+            cx,
+            move || async move { database.end(path, started_at).await },
+        );
     }
 }
 
@@ -784,12 +802,12 @@ fn resume(
     let is_of_today = seconds(now(cx)) < next_day(under_way.started_at);
     let questions = questions::find(&editor.text(cx));
     if questions.is_empty() || (timing.left(cx).is_zero() && !is_of_today) {
-        forget_under_way(editor, cx);
+        forget_under_way(editor, under_way.started_at, cx);
         return false;
     }
     read(editor, window, cx);
     let current = under_way.question.max(0) as usize;
-    begin(editor, questions, timing, current, window, cx);
+    begin(editor, questions, timing, Some(current), window, cx);
     true
 }
 

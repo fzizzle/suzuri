@@ -140,8 +140,14 @@ impl ExamsDb {
     }
 
     query! {
-        pub(crate) async fn end(abs_path: String) -> Result<()> {
-            DELETE FROM suzuri_exam_under_way WHERE abs_path = ?
+        pub(crate) async fn keep_place(question: i64, abs_path: String, started_at: i64) -> Result<()> {
+            UPDATE suzuri_exam_under_way SET question = ? WHERE abs_path = ? AND started_at = ?
+        }
+    }
+
+    query! {
+        pub(crate) async fn end(abs_path: String, started_at: i64) -> Result<()> {
+            DELETE FROM suzuri_exam_under_way WHERE abs_path = ? AND started_at = ?
         }
     }
 

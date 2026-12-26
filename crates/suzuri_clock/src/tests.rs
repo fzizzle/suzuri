@@ -1670,3 +1670,29 @@ async fn test_exam_in_another_window_outlives_the_previous_answers(cx: &mut Test
     assert!(page(&note, other).contains("Compute"));
     assert!(!page(&note, other).contains("namely"));
 }
+
+#[gpui::test]
+async fn test_exam_in_an_older_window_cannot_replace_the_newer_place(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    let note = second.read("note.md", other).await;
+    begin(cx);
+    set_clock(MINUTE, other);
+    begin(other);
+    tap("space", other);
+    tap("down", cx);
+    tap("up", cx);
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(takes_exam(&note, other));
+    assert!(page(&note, other).contains("Compute"));
+    assert!(!page(&note, other).contains("namely"));
+}
