@@ -195,6 +195,21 @@ fn read_number_part(texts: &[&str], index: &mut usize, pieces: &mut Vec<Piece>) 
         return None;
     }
 
+    // Digits in parentheses give the uncertainty in the last places.
+    if has_digits && texts.get(*index) == Some(&"(") {
+        let start = *index;
+        *index += 1;
+        while texts.get(*index).is_some_and(|text| is_digits(text)) {
+            *index += 1;
+        }
+        if *index == start + 1 || texts.get(*index) != Some(&")") {
+            return None;
+        }
+        pieces.extend((start..=*index).map(Piece::Original));
+        *index += 1;
+        skip_spaces(texts, index);
+    }
+
     if matches!(texts.get(*index), Some(&"e" | &"E")) {
         let power = *index;
         *index += 1;
