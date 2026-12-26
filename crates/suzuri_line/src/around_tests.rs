@@ -113,6 +113,37 @@ async fn test_back_with_every_note_closed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_wish_waits_for_a_word_of_an_unsaved_note(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    begin_note(&desk, "# Nightingale\n\nIt sings.\n", cx);
+    desk.open_note(cx).await;
+    ask(&desk, "nigh", cx);
+    let line = desk.line(cx).expect("the line");
+    assert!(
+        line.read_with(cx, |line, _| line.wish.is_none()),
+        "{}",
+        desk.foot(cx)
+    );
+}
+
+#[gpui::test]
+async fn test_an_unsaved_note_is_found_in_this_column(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    let left = begin_note(&desk, "# Loose thought\n\nText.\n", cx);
+    ask(&desk, "side by side", cx);
+    press("enter", cx);
+    wait(800, cx);
+    let right = active(&desk, cx);
+    assert_ne!(left, right);
+    ask(&desk, "loose thought", cx);
+    press("enter", cx);
+    wait(800, cx);
+    assert_eq!(active(&desk, cx), right);
+}
+
+#[gpui::test]
 async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let note = desk.open_note(cx).await;

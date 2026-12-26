@@ -420,11 +420,19 @@ impl TheLine {
         let kept_here = self.here_covered(cx);
         let course = self.searchable_course(&kept_off.paths, kept_here.as_deref(), cx);
         let files = self.reader.read(cx).files().clone();
+        let unsaved = self.unsaved_names(&kept_off, cx);
         let note = self.page.as_ref().map(|page| page.note.clone());
         let read = wishes::read(
             &typed,
             note.is_some(),
-            |start| course.has_word_beginning(start) || files.has_word_beginning(start),
+            |start| {
+                course.has_word_beginning(start)
+                    || files.has_word_beginning(start)
+                    || unsaved.iter().any(|(_, name)| {
+                        let mut words = words_of(name).into_iter();
+                        words.any(|(_, word)| word.starts_with(start))
+                    })
+            },
             |deed| wishes::is_possible(deed, note.as_ref(), window, cx),
         );
         let Some(read) = read else {
@@ -595,20 +603,36 @@ impl TheLine {
     }
 
     fn unsaved_notes(&self, typed: &str, cx: &App) -> Vec<Row> {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return Vec::new();
-        };
         let query = words_of(typed);
         if query.is_empty() {
             return Vec::new();
         }
+        self.unsaved_names(&self.kept_off, cx)
+            .into_iter()
+            .filter(|(_, name)| {
+                let words = words_of(name);
+                query
+                    .iter()
+                    .all(|(_, part)| words.iter().any(|(_, word)| word.starts_with(part)))
+            })
+            .map(|(note, name)| crate::row::unsaved_row(note, &name))
+            .collect()
+    }
+
+    /// The open notes that are not saved yet, each once and by its first words. Of two views the
+    /// one in this column is meant.
+    fn unsaved_names(&self, kept_off: &KeptOff, cx: &App) -> Vec<(EntityId, String)> {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return Vec::new();
+        };
+        let workspace = workspace.read(cx);
         let mut seen = HashSet::default();
-        workspace
-            .read(cx)
-            .items_of_type::<Editor>(cx)
+        let pane = workspace.active_pane().read(cx);
+        pane.items_of_type::<Editor>()
+            .chain(workspace.items_of_type::<Editor>(cx))
             .filter_map(|editor| {
                 let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-                if self.kept_off.unsaved.contains(&buffer.entity_id())
+                if kept_off.unsaved.contains(&buffer.entity_id())
                     || !seen.insert(buffer.entity_id())
                 {
                     return None;
@@ -624,11 +648,7 @@ impl TheLine {
                     .take(500)
                     .collect::<String>();
                 let name = suzuri_notes::name_from_line(&first)?;
-                let words = words_of(&name);
-                query
-                    .iter()
-                    .all(|(_, part)| words.iter().any(|(_, word)| word.starts_with(part)))
-                    .then(|| crate::row::unsaved_row(editor.entity_id(), &name))
+                Some((editor.entity_id(), name))
             })
             .collect()
     }
