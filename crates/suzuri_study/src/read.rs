@@ -126,22 +126,86 @@ pub struct Step {
 pub struct SheetWords {
     above: String,
     below: String,
+    /// The covered paragraphs: the formulas in each, and its words.
+    paragraphs: Vec<(String, String)>,
 }
 
 impl SheetWords {
     pub fn new(note: &str, from: usize) -> Self {
         let (above, below) = note.split_at(note.floor_char_boundary(from));
+        // The answers that the reader kept only repeat what was read already.
+        let below = below
+            .split_inclusive('\n')
+            .filter(|line| !line.trim_start().starts_with("[^sz-ask-"))
+            .collect::<String>()
+            .replace("$$", "$");
+        // The sheet can begin in the middle of a formula.
+        let mut is_formula = above.replace("$$", "$").matches('$').count() % 2 == 1;
+        let paragraphs = below
+            .split("\n\n")
+            .map(|paragraph| {
+                let mut formulas = String::new();
+                for (index, part) in paragraph.split('$').enumerate() {
+                    is_formula ^= index > 0;
+                    if is_formula {
+                        formulas.push_str(part);
+                        formulas.push('\n');
+                    }
+                }
+                (formulas, plain(paragraph))
+            })
+            .collect();
         Self {
             above: plain(above),
-            below: plain(below),
+            below: plain(&below),
+            paragraphs,
         }
     }
 
+    /// Whether the words are said under the sheet and nowhere above it.
     pub fn hides(&self, words: &str) -> bool {
         let words = plain(words);
         let words = words.trim_end_matches(['.', ':']).trim_end();
-        !words.is_empty() && self.below.contains(words) && !self.above.contains(words)
+        has_words(&self.below, words) && !has_words(&self.above, words)
     }
+
+    /// Whether it is said under the sheet, and nowhere above it, that the sign means this. One of
+    /// the words alone is no answer.
+    pub fn hides_meaning(&self, sign: &str, words: &str) -> bool {
+        if sign.starts_with('@') {
+            return self.hides(words);
+        }
+        let words = plain(words);
+        let words = words.trim_end_matches(['.', ':']).trim_end();
+        !has_words(&self.above, words)
+            && self
+                .paragraphs
+                .iter()
+                .any(|(formulas, said)| has_words(said, words) && has_sign(formulas, sign))
+    }
+}
+
+/// Whether whole words are in the text, and not only a part of longer ones.
+fn has_words(text: &str, words: &str) -> bool {
+    let is_part = |sign: Option<char>| sign.is_some_and(char::is_alphanumeric);
+    !words.is_empty()
+        && text.match_indices(words).any(|(at, _)| {
+            !is_part(text[..at].chars().next_back())
+                && !is_part(text[at + words.len()..].chars().next())
+        })
+}
+
+/// Letters side by side are signs of their own, but those of a command are not.
+fn has_sign(formulas: &str, sign: &str) -> bool {
+    let sign = sign.trim();
+    !sign.is_empty()
+        && formulas.match_indices(sign).any(|(at, _)| {
+            if sign.starts_with('\\') {
+                return !formulas[at + sign.len()..].starts_with(char::is_alphabetic);
+            }
+            let before = formulas[..at].trim_end_matches(char::is_alphabetic);
+            !before.ends_with('\\')
+        })
 }
 
 fn plain(text: &str) -> String {
@@ -168,12 +232,13 @@ impl Study {
             .retain(|reason| before(&Place::Row(reason.row)) && !words.hides(&reason.says));
         // Marks in the formulas refer to names by index.
         for name in &mut visible.names {
-            if words.hides(&name.means) {
+            let sign = &name.written;
+            if words.hides_meaning(sign, &name.means) {
                 name.means.clear();
                 name.fig = None;
             }
-            name.value.take_if(|value| words.hides(value));
-            name.sub.take_if(|sub| words.hides(sub));
+            name.value.take_if(|value| words.hides_meaning(sign, value));
+            name.sub.take_if(|sub| words.hides_meaning(sign, sub));
         }
         visible
     }

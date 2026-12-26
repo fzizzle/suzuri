@@ -230,8 +230,7 @@ impl Reading {
     /// A disagreement further down must not hide an answer the reader can still see.
     pub fn above_sheet(&self, sign: &Sign, at: usize, from: usize) -> Option<Reply> {
         let reply = self.says(sign, at, from);
-        if matches!(reply, Reply::Says(_) | Reply::Elsewhere(_)) && !self.under_sheet(&reply, from)
-        {
+        if matches!(reply, Reply::Says(_) | Reply::Elsewhere(_)) {
             return Some(reply);
         }
         let reply = self.answer(sign, at);
@@ -304,17 +303,22 @@ impl Reading {
     }
 
     fn says(&self, sign: &Sign, at: usize, end: usize) -> Reply {
-        let from_list = |entry: usize| {
-            let words = self.study.names[entry].means.clone();
-            Reply::Says(Answer {
-                tex: sign.tex.clone(),
-                place: self.find_words(&words),
-                words,
+        let sheet = (end < self.text.len()).then(|| suzuri_study::SheetWords::new(&self.text, end));
+        let visible = |entry: usize| {
+            let name = &self.study.names[entry];
+            let is_hidden = sheet
+                .as_ref()
+                .is_some_and(|sheet| sheet.hides_meaning(&name.written, &name.means));
+            (!is_hidden).then(|| {
+                Reply::Says(Answer {
+                    tex: sign.tex.clone(),
+                    // Nobody is led under the sheet.
+                    place: self
+                        .find_words(&name.means)
+                        .filter(|place| place.end <= end),
+                    words: name.means.clone(),
+                })
             })
-        };
-        let visible = |entry| {
-            let answer = from_list(entry);
-            (end >= self.text.len() || !self.under_sheet(&answer, end)).then_some(answer)
         };
         if let Some(answer) = sign.entry.and_then(visible) {
             return answer;
