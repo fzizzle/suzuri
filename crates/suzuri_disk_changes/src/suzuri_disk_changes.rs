@@ -747,7 +747,18 @@ impl Keeper {
                 ))
             })?;
             if let Some((project, pane)) = save {
-                Pane::save_item(project, pane, item.as_ref(), intent, cx).await?;
+                if let Err(error) = Pane::save_item(project, pane, item.as_ref(), intent, cx).await
+                {
+                    if !error.root_cause().is::<DoesNotFit>() {
+                        return Err(error);
+                    }
+                    // With autosave off there will be no second attempt to offer UTF-8.
+                    keeper.update(cx, |keeper, cx| {
+                        if item.is_dirty(cx) {
+                            keeper.tell(key, Notice::not_saved(&error), cx);
+                        }
+                    })?;
+                }
             }
             anyhow::Ok(())
         })
@@ -870,13 +881,16 @@ impl Keeper {
     /// It has every character, and is what other programs take a note to be in.
     fn save_as_utf8(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.notes.get(&key).and_then(|note| note.item.upgrade());
-        if let Some(buffer) = item.and_then(|item| note_buffer(item.as_ref(), cx)) {
+        if let Some(item) = item
+            && let Some(buffer) = note_buffer(item.as_ref(), cx)
+        {
             buffer.update(cx, |buffer, _| {
                 buffer.set_encoding(encoding_rs::UTF_8);
                 buffer.set_has_bom(false);
             });
+            self.withdraw_notice(key, cx);
+            self.save_by_hand(item, SaveIntent::SaveWithoutFormat, window, cx);
         }
-        self.try_again(key, window, cx);
     }
 
     fn take_in_again(&mut self, key: EntityId, window: &mut Window, cx: &mut Context<Self>) {

@@ -1568,3 +1568,43 @@ async fn closing_without_saving_closes_the_tab(cx: &mut TestAppContext) {
     assert!(!has_tabs(&workspace, &cx));
     assert_eq!(file(&fs).await, NOTE);
 }
+
+#[gpui::test]
+async fn last_look_explicit_utf8_save_with_autosave_off(cx: &mut TestAppContext) {
+    let fs = notes(cx, NOTE).await;
+    let original = "La poutre est chargée et le problème reste entier après la mise à l'épreuve.\n";
+    let bytes = original
+        .chars()
+        .map(|letter| letter as u8)
+        .collect::<Vec<_>>();
+    fs.write(PATH.as_ref(), &bytes).await.unwrap();
+    let (workspace, editor, mut window) =
+        open_window(fs.clone(), path!("/notes").as_ref(), "note.md", cx).await;
+    assert_eq!(page(&editor, &window), original);
+    window.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::Off);
+            })
+        })
+    });
+    write(&editor, "poutre", "poutre $θ = π$", &mut window);
+    window.dispatch_action(Save { save_intent: None });
+    wait(SETTLED, &window);
+    // Letters that the old encoding does not have cannot be put into the file as it is.
+    assert!(is_told(&workspace, &editor, &window));
+    assert_eq!(fs.load_bytes(PATH.as_ref()).await.unwrap(), bytes);
+    answer(
+        &editor,
+        offered("Save as UTF-8", &editor, &window),
+        &mut window,
+    );
+    wait(SETTLED, &window);
+    assert!(!is_told(&workspace, &editor, &window));
+    assert!(!editor.read_with(&window, |editor, cx| editor.is_dirty(cx)));
+    let (_workspace, reopened, cx) = open_window(fs, path!("/notes").as_ref(), "note.md", cx).await;
+    assert_eq!(
+        page(&reopened, &cx),
+        original.replace("poutre", "poutre $θ = π$")
+    );
+}
