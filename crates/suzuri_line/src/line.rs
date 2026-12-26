@@ -44,7 +44,7 @@ use crate::{
     help,
     note::{Note, Part, parts},
     page::{OpenPage, go_to},
-    reader::{CourseReader, open_file, path_of, reader_of},
+    reader::{CourseReader, is_note, open_file, path_of, reader_of},
     reply::Reply,
     row::{Foot, Row, RowKey, Target, help_row, said, visited_row, with_keys, words},
     wishes::{self, Deed, Granted, List, Outcome, Wish},
@@ -1163,7 +1163,52 @@ impl TheLine {
         }
     }
 
+    /// Goes to a row whose file is still there. One that was deleted a moment ago can be in the
+    /// list, and opening it would make an empty note of its name.
     fn go(&mut self, index: usize, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        let path = match &row.target {
+            Target::Place { path, .. } | Target::File { path, .. } => path.clone(),
+            _ => return self.go_to_row(index, opens, window, cx),
+        };
+        let key = row.key.clone();
+        let fs = self.fs.clone();
+        self.going = Some(cx.spawn_in(window, async move |this, cx| {
+            let is_there = fs.is_file(&path).await;
+            this.update_in(cx, |this, window, cx| {
+                // What is still open has its text, and can be gone to.
+                if !is_there && !this.is_open(&path, cx) {
+                    this.going = None;
+                    this.help_notice = Some(if is_note(&path) {
+                        "This note is no longer there."
+                    } else {
+                        "This file is no longer there."
+                    });
+                    cx.notify();
+                } else if this.rows.get(index).is_some_and(|row| row.key == key) {
+                    this.go_to_row(index, opens, window, cx);
+                }
+            })
+            .log_err();
+        }));
+    }
+
+    fn is_open(&self, path: &Path, cx: &App) -> bool {
+        self.workspace.upgrade().is_some_and(|workspace| {
+            let mut notes = workspace.read(cx).items_of_type::<Editor>(cx);
+            notes.any(|note| path_of(&note, cx).as_deref() == Some(path))
+        })
+    }
+
+    fn go_to_row(
+        &mut self,
+        index: usize,
+        opens: Opens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.ask_anew_if_kept_off_changed(window, cx) {
             return;
         }

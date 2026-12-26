@@ -276,6 +276,68 @@ async fn test_a_deleted_note_is_gone_from_the_lists(cx: &mut TestAppContext) {
     assert!(!ask(&desk, "hoop", cx).contains(&"Vessels".to_string()));
 }
 
+#[gpui::test]
+async fn test_enter_on_a_note_deleted_just_now_says_so(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let mut faults = Vec::new();
+    for (typed, key) in [
+        ("recent", "enter"),
+        ("recent", "secondary-enter"),
+        ("vessels", "enter"),
+        ("quokka", "enter"),
+        ("quokka", "secondary-enter"),
+    ] {
+        let text = format!("{THREE_HEADINGS}\nA quokka.\n");
+        add(&desk, VESSELS, &text, cx).await;
+        let vessels = open_at(&desk, VESSELS, cx).await;
+        let kiln = desk.open_note(cx).await;
+        // Closed, so that nothing of it is left but the file.
+        desk.workspace.update_in(cx, |workspace, window, cx| {
+            let pane = workspace.active_pane().clone();
+            let id = vessels.entity_id();
+            let closed = pane.update(cx, |pane, cx| {
+                pane.close_item_by_id(id, workspace::SaveIntent::Skip, window, cx)
+            });
+            closed.detach();
+        });
+        drop(vessels);
+        wait(1000, cx);
+        let found = ask(&desk, typed, cx);
+        assert_eq!(
+            found.first().map(String::as_str),
+            Some("Vessels"),
+            "{typed}"
+        );
+        desk.file_system
+            .remove_file(Path::new(VESSELS), RemoveOptions::default())
+            .await
+            .expect("it is deleted");
+        cx.simulate_keystrokes(key);
+        let is_open = desk.line(cx).is_some();
+        let foot = if is_open {
+            desk.foot(cx)
+        } else {
+            String::new()
+        };
+        if foot != "This note is no longer there." {
+            faults.push(format!("{typed} {key} says {foot:?}"));
+        }
+        wait(1500, cx);
+        if active(&desk, cx) != kiln {
+            faults.push(format!("{typed} {key} opens something"));
+        }
+        if desk.file_system.is_file(Path::new(VESSELS)).await {
+            faults.push(format!("{typed} {key} makes the file"));
+        }
+        if desk.line(cx).is_some() {
+            close(cx);
+        }
+        cx.dispatch_action(workspace::CloseAllItemsAndPanes::default());
+        wait(800, cx);
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
 /// A pane at the side has no notes, so nothing is said of them in it.
 #[gpui::test]
 async fn test_an_empty_pane_at_the_side_says_nothing(cx: &mut TestAppContext) {
