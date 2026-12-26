@@ -626,3 +626,23 @@ async fn test_a_new_row_or_column_has_the_cursor(cx: &mut TestAppContext) {
             .replace("| 3 | 4 |", "| 3 | 4 |   |")
     );
 }
+
+#[gpui::test]
+async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    for add in ["mdlp-add-row", "mdlp-add-column"] {
+        set_note(&mut vault, NOTE);
+        click(&mut vault, "mdlp-cell-1-1");
+        type_text(&mut vault, "α");
+        click(&mut vault, add);
+        type_text(&mut vault, "β");
+        let finished = finished_note(&mut vault);
+        assert!(finished.contains('α'), "{finished}");
+        assert_eq!(finished.matches('β').count(), 1, "{finished}");
+        if add == "mdlp-add-row" {
+            assert!(finished.contains("| β |   |"), "{finished}");
+        } else {
+            assert!(finished.contains("| a | b | β |"), "{finished}");
+        }
+    }
+}

@@ -1566,3 +1566,28 @@ async fn backspace_after_an_authored_relation_only_removes_one_sign(cx: &mut Tes
     act(Undo, &mut cx);
     assert_eq!(text(&mut cx), before);
 }
+
+#[gpui::test]
+async fn several_cursors_keep_both_edits_in_a_formula(cx: &mut TestAppContext) {
+    cx.update(markdown_writing::init);
+    let mut cx = open("ˇ", cx).await;
+    for drawn in [true, false] {
+        turn(drawn, &mut cx);
+        let source = "$$\n\\begin{aligned}\nx &= 1ˇ \\\\\ny &= 2ˇ\n\\end{aligned}\n$$";
+        for paste in [true, false] {
+            cx.set_state(source);
+            settle(&mut cx);
+            if paste {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("é".into()));
+                act(Paste, &mut cx);
+            } else {
+                write("é", &mut cx);
+            }
+            assert_eq!(text(&mut cx), source.replace('ˇ', "é"));
+            act(Undo, &mut cx);
+            assert_eq!(text(&mut cx), source.replace('ˇ', ""));
+            act(Redo, &mut cx);
+            assert_eq!(text(&mut cx), source.replace('ˇ', "é"));
+        }
+    }
+}
