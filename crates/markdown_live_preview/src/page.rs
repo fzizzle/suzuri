@@ -4,7 +4,11 @@
 //! worked out when something is asked for: finding a thing reads the whole
 //! note, while [`bounds_of`] looks only at what is on screen.
 
-use std::{ops::Range, path::Path, sync::Arc};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use collections::HashMap;
 use editor::{
@@ -1479,6 +1483,39 @@ impl<'a> Page<'a> {
             .filter_map(|applied| Some((applied, self.place(applied)?)))
     }
 
+    /// The whole PDFs of which something is in sight, from top to bottom.
+    pub(crate) fn pdfs_in_sight(&self) -> Vec<PdfInSight> {
+        let Some(seen) = self.seen() else {
+            return Vec::new();
+        };
+        let own = self.drawn_blocks().filter_map(|(applied, place)| {
+            if !matches!(
+                applied.kind,
+                BlockRenderKind::PdfPage {
+                    whole_file: true,
+                    ..
+                }
+            ) || self.is_covered(&applied.range.start)
+            {
+                return None;
+            }
+            let Some(note_files::Lookup::Found(path)) = &applied.image_file else {
+                return None;
+            };
+            let ink = place.ink?;
+            let visible_height = ink.intersect(&seen).size.height;
+            (visible_height > px(0.5)).then(|| PdfInSight {
+                path: path.clone(),
+                hidden_above: seen.top() - ink.top(),
+                visible_height,
+            })
+        });
+        let inside = self
+            .drawn_bodies()
+            .flat_map(|body| body.page.pdfs_in_sight());
+        own.chain(inside).collect()
+    }
+
     /// The drawn body with the text of the callout or quote that is written in
     /// `block`. An embed has none, because its text is in no place of the note.
     fn body_around(&self, block: &Range<usize>) -> Option<Body<'a>> {
@@ -2162,6 +2199,14 @@ impl<'a> Page<'a> {
             .filter_map(|row| drawn.row_bounds(DisplayRow(row)))
             .reduce(|bounds, other| bounds.union(&other))
     }
+}
+
+/// A PDF that a note shows without naming one of its pages.
+pub(crate) struct PdfInSight {
+    pub path: PathBuf,
+    /// How much of the page is over the top of the note, or less than nothing.
+    pub hidden_above: Pixels,
+    pub visible_height: Pixels,
 }
 
 /// The text of a callout or a quote, which an editor of its own draws from a

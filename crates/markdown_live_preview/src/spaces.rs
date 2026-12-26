@@ -1,25 +1,13 @@
 //! The signs that have no picture of their own. An editor marks each with a grey box, since one of
 //! them in a program can be a trap. In a note they are wanted: a space that breaks no line stands
-//! between a number and its unit. So a wide space is a space here, and what has no width is not
-//! seen. On the line that is being edited both are marked, for whoever looks for one, and marking
-//! the spaces moves nothing.
+//! between a number and its unit. So a wide space is a space here, on the line that is being edited
+//! too, and what has no width is seen only there. The source view marks both.
 
 use std::ops::Range;
 
-use editor::{
-    Editor,
-    display_map::{HighlightKey, is_wide_space},
-};
-use gpui::{Context, HighlightStyle, UnderlineStyle};
-use multi_buffer::{MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _};
-use text::Point;
-use theme::ActiveTheme as _;
-use ui::prelude::*;
+use multi_buffer::ToOffset as _;
 
-use crate::{Extraction, SPACE, selection_row_ranges, still_page};
-
-/// More lines than this are selected to be moved or copied, not to look for a space.
-const MOST_ROWS: u32 = 200;
+use crate::Extraction;
 
 fn has_no_width(sign: char) -> bool {
     matches!(
@@ -80,70 +68,4 @@ impl Extraction<'_> {
             }
         }
     }
-}
-
-/// Marks the wide spaces of the line that is being edited, and only those.
-pub(crate) fn mark(editor: &mut Editor, cx: &mut Context<Editor>) {
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let is_drawn = editor
-        .addon::<crate::LivePreviewAddon>()
-        .is_some_and(|addon| addon.markers.is_some());
-    let ranges = if is_drawn && still_page::selections_open_source(editor) {
-        spaces_in_rows(&selection_row_ranges(editor, &snapshot), &snapshot)
-    } else {
-        Vec::new()
-    };
-    let key = HighlightKey::MarkdownLivePreview(SPACE);
-    if ranges.is_empty() {
-        if editor.text_highlights(key, cx).is_some() {
-            editor.clear_highlights(key, cx);
-        }
-        return;
-    }
-    let ranges = ranges
-        .into_iter()
-        .map(|range| snapshot.anchor_after(range.start)..snapshot.anchor_before(range.end))
-        .collect();
-    let status = cx.theme().status();
-    let style = HighlightStyle {
-        background_color: Some(status.hint_background),
-        underline: Some(UnderlineStyle {
-            color: Some(status.hint),
-            thickness: px(1.),
-            wavy: false,
-        }),
-        ..Default::default()
-    };
-    editor.highlight_text(key, ranges, style, cx);
-}
-
-fn spaces_in_rows(
-    rows: &[Range<u32>],
-    snapshot: &MultiBufferSnapshot,
-) -> Vec<Range<MultiBufferOffset>> {
-    let mut spaces = Vec::new();
-    let count = rows
-        .iter()
-        .map(|rows| rows.end - rows.start + 1)
-        .sum::<u32>();
-    if count > MOST_ROWS {
-        return spaces;
-    }
-    for rows in rows {
-        let end = Point::new(rows.end, snapshot.line_len(MultiBufferRow(rows.end)));
-        let mut offset = Point::new(rows.start, 0).to_offset(snapshot);
-        for chunk in snapshot.text_for_range(Point::new(rows.start, 0)..end) {
-            if !chunk.is_ascii() {
-                spaces.extend(
-                    chunk
-                        .match_indices(is_wide_space)
-                        .map(|(at, space)| offset + at..offset + at + space.len()),
-                );
-            }
-            offset += chunk.len();
-        }
-    }
-    spaces.sort_by_key(|range| range.start);
-    spaces.dedup();
-    spaces
 }

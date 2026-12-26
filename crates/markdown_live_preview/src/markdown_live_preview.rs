@@ -317,6 +317,7 @@ impl Settings for MarkdownLivePreviewSettings {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(register_editor).detach();
+    held_space::init(cx);
     reading::init(cx);
 }
 
@@ -448,8 +449,6 @@ fn attach_live_preview(
                 open_row::refresh(editor, cx);
                 if still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
-                } else {
-                    spaces::mark(editor, cx);
                 }
             }
             // The row is drawn as it is written at once, and not only when the note was read again.
@@ -2528,7 +2527,6 @@ const TAG: usize = 9;
 const CITATION_UNKNOWN: usize = 10;
 const CODE: usize = 11;
 /// 12 and 13 are [`reading::page::DONE`] and [`reading::book::REASON`].
-const SPACE: usize = 14;
 const HEADING_STYLE_BASE: usize = 100;
 const QUOTE_PARAGRAPH_GAP: usize = 199;
 
@@ -3010,7 +3008,6 @@ struct DesiredBlock<'a> {
 fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     before_edit::put_widgets_back(editor, cx);
     open_row::refresh(editor, cx);
-    spaces::mark(editor, cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
@@ -3166,6 +3163,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .iter()
         .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
         .collect();
+    let done_ranges = if is_reading {
+        reading::page::done_tasks(&markers, &snapshot)
+    } else {
+        Vec::new()
+    };
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
@@ -3226,13 +3228,20 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 .iter()
                 .any(|range| range.start <= offset && offset < range.end)
         };
+        let is_struck = done_ranges.iter().any(|done| {
+            done.start.cmp(&marker.range.start, &snapshot).is_le()
+                && marker.range.end.cmp(&done.end, &snapshot).is_le()
+        });
         let mut content_key = marker_content_key(&marker.kind);
         if is_marked {
             content_key ^= 0x9e37_79b9_7f4a_7c15;
         }
+        if is_struck {
+            content_key ^= 0x51ed_270b_0a1f_39c1;
+        }
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(marker, look, is_marked, weak_editor.clone()),
+            placeholder: fold_placeholder(marker, look, is_marked, is_struck, weak_editor.clone()),
             content_key: look.content_key(content_key),
         });
     }
@@ -3263,7 +3272,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(&marker, look, false, weak_editor.clone()),
+            placeholder: fold_placeholder(&marker, look, false, false, weak_editor.clone()),
             content_key: 0,
         });
     }
@@ -5551,6 +5560,8 @@ struct InlineMathLayout {
     /// The margin of the picture, top and bottom together, which only holds ink that reaches past
     /// the typeset formula.
     margin: Pixels,
+    /// Where the line through the words beside it goes on, from the top of the element.
+    strike: Pixels,
 }
 
 impl InlineMathLayout {
@@ -5593,12 +5604,16 @@ impl InlineMathLayout {
         } else {
             (gpui::px(0.), shift * -2.0)
         };
+        // As `gpui::paint_line` places it.
+        let text_strike = (ascent * 0.5 + text_baseline) * 0.5;
+        let strike = text_strike - (line_height - height - pad_top - pad_bottom) / 2.0;
         Self {
             width,
             height,
             pad_top,
             pad_bottom,
             margin: math_em * (2.0 * math_render::EDGE_EM as f32),
+            strike,
         }
     }
 
@@ -5626,6 +5641,7 @@ fn fold_placeholder(
     marker: &InlineMarker,
     look: Look,
     is_marked: bool,
+    is_struck: bool,
     editor: WeakEntity<Editor>,
 ) -> FoldPlaceholder {
     // Pure hides collapse to zero-width text; bullets and checkboxes keep the
@@ -5730,16 +5746,25 @@ fn fold_placeholder(
                 let destination = destination.clone();
                 let label = label.clone();
                 at_editor_font_size(move |font_size, cx| {
+                    let colors = cx.theme().colors();
+                    let words = div()
+                        .when(is_struck, |this| {
+                            let name = label.clone();
+                            this.debug_selector(move || format!("mdlp-struck-{name}"))
+                                .text_color(colors.text_muted)
+                                .line_through()
+                        })
+                        .child(label);
                     div()
                         .id(fold_id)
                         .debug_selector(|| "mdlp-link".into())
                         .cursor_pointer()
                         .font(look.font(cx))
                         .text_size(font_size)
-                        .text_color(cx.theme().colors().text_accent)
+                        .text_color(colors.text_accent)
                         .when(look.is_reading(), |this| this.underline())
                         .hover(|style| style.underline())
-                        .child(label)
+                        .child(words)
                         // Opening the note is the link's job, so it claims the
                         // press instead of letting the editor place the cursor
                         // (which would reveal the source under the pointer).
@@ -5766,7 +5791,12 @@ fn fold_placeholder(
                     div()
                         .font(look.font(cx))
                         .text_size(font_size)
-                        .text_color(colors.text)
+                        .text_color(if is_struck {
+                            colors.text_muted
+                        } else {
+                            colors.text
+                        })
+                        .when(is_struck, |this| this.line_through())
                         .bg(colors.editor_document_highlight_read_background)
                         .rounded_sm()
                         .child(rendered)
@@ -5804,7 +5834,8 @@ fn fold_placeholder(
                 let editor = editor.clone();
                 let range = range.clone();
                 let is_read = reading::is_read(&editor, cx);
-                let is_quiet = is_read && reading::book::is_quiet(&editor, &range.start, cx);
+                let is_quiet =
+                    is_struck || is_read && reading::book::is_quiet(&editor, &range.start, cx);
                 let text_color = page_layer::formula_color(&editor, &range, is_quiet, cx);
                 at_editor_font_size(move |font_size, cx| {
                     let key = MathKey {
@@ -5850,6 +5881,19 @@ fn fold_placeholder(
                                         .h(layout.height)
                                         .w(layout.width),
                                 )
+                                .when(is_struck, |this| {
+                                    let name = source.clone();
+                                    this.child(
+                                        div()
+                                            .debug_selector(move || format!("mdlp-struck-{name}"))
+                                            .absolute()
+                                            .top(layout.strike)
+                                            .left_0()
+                                            .w_full()
+                                            .h(gpui::px(1.))
+                                            .bg(text_color),
+                                    )
+                                })
                                 .children(number_check::unknown_word(
                                     fold_id,
                                     unknown.as_ref().filter(|_| !is_read),
@@ -6362,6 +6406,30 @@ fn wikilink_link_text(text: &str) -> Cow<'_, str> {
     })
 }
 
+/// What a wikilink without an alias shows: the names in its target, without the signs that make an
+/// address of them. `Note#Part` is `Note › Part`, `#Part` in the same note is `Part`, and the mark
+/// of a block (`#^id`), which nobody is meant to read, is left out.
+fn wikilink_words(target: &str) -> Cow<'_, str> {
+    let target = target.trim();
+    let Some((file, places)) = target.split_once('#') else {
+        return Cow::Borrowed(target);
+    };
+    let file = file.trim();
+    if let Some((_, page_index, false)) = pdf_page::pdf_embed_target(target) {
+        return Cow::Owned(format!("{file}, page {}", page_index + 1));
+    }
+    let names = std::iter::once(file)
+        .chain(places.split('#').map(str::trim))
+        .filter(|name| !name.is_empty() && !name.starts_with('^'))
+        .collect::<Vec<_>>();
+    match names.as_slice() {
+        [] if places.contains('^') => Cow::Borrowed("here"),
+        [] => Cow::Borrowed(target),
+        [name] => Cow::Borrowed(*name),
+        names => Cow::Owned(names.join(" \u{203a} ")),
+    }
+}
+
 /// Rewrites each `[[..]]` in `text` to `replacement(inner, display)`, where
 /// `display` is what concealment shows for it. Embeds (`![[..]]`) and code
 /// spans are left raw, matching `scan_wikilinks`.
@@ -6397,14 +6465,13 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
             continue;
         }
 
-        // `[[target|alias]]` shows the alias; everything else shows the inner
-        // text verbatim, so `[[Note#heading]]` keeps its heading.
+        // `[[target|alias]]` shows the alias.
         let display = match inner.find('|') {
-            Some(pipe) => &inner[pipe + 1..],
-            None => inner,
+            Some(pipe) => Cow::Borrowed(&inner[pipe + 1..]),
+            None => wikilink_words(inner),
         };
         out.push_str(&text[copied..open]);
-        out.push_str(&replacement(inner, display));
+        out.push_str(&replacement(inner, &display));
         copied = close + 2;
     }
     if copied == 0 {
@@ -14850,16 +14917,25 @@ impl Extraction<'_> {
                 // also colored as a link for when the cursor reveals the raw
                 // `[[..]]`.
                 let (target, label, label_start) = match inner.find('|') {
-                    Some(pipe) => (&inner[..pipe], &inner[pipe + 1..], start + 2 + pipe + 1),
-                    None => (inner, inner, start + 2),
+                    Some(pipe) => (
+                        &inner[..pipe],
+                        Cow::Borrowed(&inner[pipe + 1..]),
+                        start + 2 + pipe + 1,
+                    ),
+                    None => (inner, wikilink_words(inner), start + 2),
                 };
                 // The grammar takes the inner brackets for a link of their own.
                 replaced.push(start..end);
                 let range = self.anchor_range(label_start..end - 2);
                 self.link_text.push(range);
                 // As with a Markdown link, a formula in the label is drawn in the text.
-                if !cell_math_ranges(label).is_empty() {
-                    self.hide(start..label_start, start..end);
+                if !cell_math_ranges(&label).is_empty() {
+                    // The words around it are those of the file, so only the heading can show.
+                    let address = match inner.rfind('#') {
+                        Some(sign) if !inner.contains('|') => sign + 1,
+                        _ => 0,
+                    };
+                    self.hide(start..label_start + address, start..end);
                     self.hide(end - 2..end, start..end);
                     continue;
                 }
@@ -16329,6 +16405,7 @@ mod formula_text;
 mod found_piece;
 mod frames_page;
 mod heights;
+mod held_space;
 mod level_text;
 mod line_break;
 mod line_pictures;

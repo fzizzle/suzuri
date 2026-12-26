@@ -351,14 +351,12 @@ fn room_above_title(markers: &MarkerSet, snapshot: &MultiBufferSnapshot, cx: &Ap
     Some((above.round() / row).max(0.))
 }
 
-/// Mutes and strikes the text of the tasks that are done.
-pub(crate) fn mark_done_tasks(editor: &mut Editor, markers: &MarkerSet, cx: &mut Context<Editor>) {
-    if !is_reading(editor) {
-        return;
-    }
-    let key = HighlightKey::MarkdownLivePreview(DONE);
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let ranges = markers
+/// What is written in the tasks that are done.
+pub(crate) fn done_tasks(
+    markers: &MarkerSet,
+    snapshot: &MultiBufferSnapshot,
+) -> Vec<Range<Anchor>> {
+    markers
         .list_items
         .iter()
         .enumerate()
@@ -369,10 +367,21 @@ pub(crate) fn mark_done_tasks(editor: &mut Editor, markers: &MarkerSet, cx: &mut
                 .list_items
                 .get(index + 1)
                 .map(|next| next.marker.start)
-                .filter(|start| start.cmp(&item.range.end, &snapshot).is_lt());
+                .filter(|start| start.cmp(&item.range.end, snapshot).is_lt());
             item.marker.end..nested.unwrap_or(item.range.end)
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// Mutes and strikes the text of the tasks that are done. What is drawn in it, as formulas and
+/// links are, has a line of its own.
+pub(crate) fn mark_done_tasks(editor: &mut Editor, markers: &MarkerSet, cx: &mut Context<Editor>) {
+    if !is_reading(editor) {
+        return;
+    }
+    let key = HighlightKey::MarkdownLivePreview(DONE);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let ranges = done_tasks(markers, &snapshot);
     if ranges.is_empty() {
         editor.clear_highlights(key, cx);
         return;
