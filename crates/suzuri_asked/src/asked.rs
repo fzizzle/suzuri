@@ -890,10 +890,13 @@ impl NoteAsked {
                 | Stage::Trouble(_)
         );
         if sends && !question.has_stood(cx.background_executor().now()) {
-            if question.stage == Stage::Offered {
-                question.texts.answer = Some(formula_text("Enter again for Claude."));
-                self.changed(cx);
-            }
+            let again = match question.stage {
+                Stage::Offered => "Enter again for Claude.",
+                Stage::Chat(_) => "Enter again opens chat with folder access.",
+                _ => return,
+            };
+            question.texts.answer = Some(formula_text(again));
+            self.changed(cx);
             return;
         }
         match &question.stage {

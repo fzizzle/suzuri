@@ -246,3 +246,19 @@ async fn the_chat_says_which_note_it_is_about(cx: &mut TestAppContext) {
     let message = about.message();
     assert!(message.starts_with("The note: Swing.md\n"), "{message}");
 }
+
+#[gpui::test]
+async fn a_quick_enter_after_the_a_is_not_silent(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, NOTE).await;
+    let chats = Chats::new(&mut desk);
+    let at = desk.formula().center();
+    desk.point_at(at);
+    desk.keys("? enter");
+    desk.write("a");
+    let offer = desk.words_shown();
+    desk.keys("enter");
+    assert_eq!(chats.take(), []);
+    assert_ne!(desk.words_shown(), offer, "it asks for another press");
+    desk.say_yes();
+    assert_eq!(chats.take().len(), 1);
+}
