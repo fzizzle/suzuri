@@ -411,6 +411,9 @@ impl TheLine {
         if help::asked(&typed).is_some() {
             self.take_back(window, cx);
             self.wish = None;
+            // The row that the shorter word began at was not chosen by hand.
+            self.chosen = 0;
+            self.first = 0;
             return;
         }
         let kept_off = notes_kept_off(cx);
@@ -453,7 +456,7 @@ impl TheLine {
         self.wish = Some(ShownWish {
             wish: read.wish,
             rest: read.rest,
-            nothing: wishes::hindrance(read.wish.deed, note.as_ref(), cx),
+            nothing: wishes::hindrance(read.wish.deed, note.as_ref(), window, cx),
         });
         if wishes::is_quick(read.wish.deed) {
             self.grant(window, cx);
@@ -670,11 +673,17 @@ impl TheLine {
             .filter(|_| self.chosen > 0)
             .and_then(|chosen| rows.iter().position(|row| row.key == *chosen));
         // The help begins at the first thing that can be done now.
+        let typed = self.text(cx);
+        let typed = help::asked(&typed).unwrap_or_default();
         let first_choice = || {
             rows.iter()
-                .position(
-                    |row| !matches!(&row.target, Target::Help(item) if item.why_not.is_some()),
-                )
+                .position(|row| match &row.target {
+                    // A word typed whole is meant, and says itself why it cannot be done.
+                    Target::Help(item) => {
+                        item.why_not.is_none() || typed.eq_ignore_ascii_case(item.word)
+                    }
+                    _ => true,
+                })
                 .unwrap_or(0)
         };
         self.chosen = chosen.unwrap_or_else(first_choice);

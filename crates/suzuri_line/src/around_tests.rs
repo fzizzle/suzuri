@@ -129,6 +129,58 @@ async fn test_escape_gives_the_keys_back_to_the_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_word_that_would_do_nothing_says_why(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let kiln = desk.open_note(cx).await;
+    for (word, why) in [
+        ("other side", "There is only one column."),
+        ("one column", "There is only one column."),
+        ("back", "There is nothing to go back to."),
+        ("forward", "There is nothing to go forward to."),
+        // No chat is there, and that has nothing to do with reading.
+        ("chat", "Not here."),
+    ] {
+        ask(&desk, word, cx);
+        assert!(desk.foot(cx).starts_with(why), "{word}: {}", desk.foot(cx));
+        close(cx);
+        ask(&desk, &format!("? {word}"), cx);
+        assert_eq!(desk.foot(cx), why, "? {word}");
+        close(cx);
+    }
+    // With another column they do what they say.
+    ask(&desk, "side by side", cx);
+    press("enter", cx);
+    wait(800, cx);
+    ask(&desk, "autre côté", cx);
+    assert!(desk.foot(cx).contains("goes to the next column"));
+    press("enter", cx);
+    wait(800, cx);
+    assert_eq!(active(&desk, cx), kiln);
+}
+
+#[gpui::test]
+async fn test_the_same_in_french(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    add_chat(&desk, cx);
+    wait(300, cx);
+    for (typed, does) in [
+        ("discussion", "goes to the chat"),
+        ("Fermer la discussion", "closes the chat"),
+        ("fermer", "closes this note"),
+        ("côte à côte", "side by side"),
+        ("l'autre côté", "only one column"),
+        ("une colonne", "only one column"),
+        ("récents", "No other notes"),
+    ] {
+        ask(&desk, typed, cx);
+        assert!(desk.foot(cx).contains(does), "{typed}: {}", desk.foot(cx));
+        close(cx);
+    }
+    assert_eq!(ask(&desk, "Table des matières", cx), ["# Kiln"]);
+}
+
+#[gpui::test]
 async fn test_a_cover_in_one_column_counts_in_the_other(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.open_note(cx).await;

@@ -348,12 +348,14 @@ pub fn why_not_wish(
         return Some("Open a note first.");
     }
     if wishes::is_possible(wish.deed, note, window, cx) {
-        return wishes::hindrance(wish.deed, note, cx);
+        return wishes::hindrance(wish.deed, note, window, cx);
     }
     Some(match wish.deed {
         Deed::Uncover => "Nothing is covered.",
         Deed::Read(_) => "It is so already.",
-        _ if note.is_some_and(|note| !is_reading(note.read(cx))) => "Only in reading view.",
+        _ if wish.needs_note && note.is_some_and(|note| !is_reading(note.read(cx))) => {
+            "Only in reading view."
+        }
         _ => "Not here.",
     })
 }

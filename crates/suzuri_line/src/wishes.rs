@@ -855,10 +855,11 @@ pub fn action(deed: Deed, cx: &App) -> Option<Box<dyn Action>> {
     cx.build_action(name, None).ok()
 }
 
-/// Why a command that is known here is not done now: it would show what is covered.
+/// Why a command that is known here would do nothing now, or would show what is covered.
 pub fn hindrance(
     deed: Deed,
     note: Option<&Entity<Editor>>,
+    window: &Window,
     cx: &mut App,
 ) -> Option<&'static str> {
     let Deed::Command(name) = deed else {
@@ -869,7 +870,19 @@ pub fn hindrance(
         let is_covered = note.is_some_and(|note| crate::line::here_covered(note, cx).is_some());
         return is_covered.then_some("A part of this note is covered.");
     }
-    None
+    let workspace = Workspace::for_window(window, cx)?;
+    let workspace = workspace.read(cx);
+    let pane = workspace.active_pane().read(cx);
+    match name {
+        "workspace::ActivateNextPane" | "pane::JoinAll" if workspace.panes().len() < 2 => {
+            Some("There is only one column.")
+        }
+        "pane::GoBack" if !pane.can_navigate_backward() => Some("There is nothing to go back to."),
+        "pane::GoForward" if !pane.can_navigate_forward() => {
+            Some("There is nothing to go forward to.")
+        }
+        _ => None,
+    }
 }
 
 /// Whether it makes sense here and now.
