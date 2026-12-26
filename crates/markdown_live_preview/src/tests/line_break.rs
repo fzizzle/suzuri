@@ -361,3 +361,113 @@ async fn test_br_before_only_a_comment_or_an_id_leaves_no_empty_row(cx: &mut Tes
         read_it(&mut cx);
     }
 }
+
+/// A proportional font whose space is narrower than its digits, as in a serif face.
+struct NarrowSpaceTextSystem(gpui::NoopTextSystem);
+
+impl gpui::PlatformTextSystem for NarrowSpaceTextSystem {
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
+        self.0.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &gpui::Font) -> anyhow::Result<gpui::FontId> {
+        self.0.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        self.0.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> anyhow::Result<gpui::Bounds<f32>> {
+        self.0.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(
+        &self,
+        font_id: gpui::FontId,
+        glyph_id: gpui::GlyphId,
+    ) -> anyhow::Result<gpui::Size<f32>> {
+        self.0.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        self.0.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(
+        &self,
+        params: &gpui::RenderGlyphParams,
+    ) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
+        self.0.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        raster_bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(
+        &self,
+        text: &str,
+        font_size: gpui::Pixels,
+        runs: &[gpui::FontRun],
+    ) -> gpui::LineLayout {
+        let mut layout = self.0.layout_line(text, font_size, runs);
+        let width = layout.width;
+        let mut shift = px(0.);
+        for run in &mut layout.runs {
+            let glyphs = run.glyphs.iter().cloned().collect::<Vec<_>>();
+            let mut shaped = gpui::ShapedGlyphs::default();
+            for (index, glyph) in glyphs.iter().enumerate() {
+                let end = glyphs.get(index + 1).map_or(width, |next| next.position.x);
+                let mut moved = glyph.clone();
+                moved.position.x += shift;
+                shaped.push(moved);
+                if text.as_bytes().get(glyph.index) == Some(&b' ') {
+                    shift -= (end - glyph.position.x) * 0.5;
+                }
+            }
+            run.glyphs = shaped;
+        }
+        layout.width += shift;
+        layout
+    }
+
+    fn recommended_rendering_mode(
+        &self,
+        font_id: gpui::FontId,
+        font_size: gpui::Pixels,
+    ) -> gpui::TextRenderingMode {
+        self.0.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+#[test]
+fn test_line_after_br_in_numbered_item_aligns_in_writing_view() {
+    let cx = TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        Arc::new(NarrowSpaceTextSystem(gpui::NoopTextSystem)),
+    );
+    let mut test_cx = cx.clone();
+    cx.foreground_executor().clone().block_test(async move {
+        let note = "top\n\n\
+            1. First item.<br>Inline continuation.\n\
+            2. Second item,<br>\n   next line continuation.\n\
+            3. Third item.";
+        let mut cx = written(note, &mut test_cx).await;
+        assert_under("First", "Inline", &mut cx);
+        assert_under("Second", "next", &mut cx);
+    });
+}

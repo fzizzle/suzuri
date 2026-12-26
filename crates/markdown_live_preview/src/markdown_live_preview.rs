@@ -3250,6 +3250,16 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             });
         }
     }
+    if page_plan.is_none() {
+        list_hang::conceal_continuations(
+            &markers,
+            &joined_rows,
+            &selection_rows,
+            &snapshot,
+            cx,
+            &mut concealments,
+        );
+    }
     let is_plain_quote = editor
         .addon::<LivePreviewAddon>()
         .and_then(|addon| addon.callout.as_ref())
