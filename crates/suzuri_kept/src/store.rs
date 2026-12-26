@@ -641,8 +641,7 @@ impl Store {
         Ok(notes)
     }
 
-    /// Simulates an interrupted save from an earlier version.
-    #[cfg(test)]
+    /// Puts what a file has aside while the file is being written over, which can be interrupted.
     pub(crate) async fn put_aside(&self, fs: &dyn Fs, note: &Path, text: &[u8]) -> Result<PathBuf> {
         let _change = self.changes.lock().await;
         let folder = self.make_folder(fs, note).await?;

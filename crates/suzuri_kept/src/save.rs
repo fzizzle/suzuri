@@ -257,16 +257,16 @@ impl Saving<'_> {
             .write_beside(&beside, Some(self.note), self.bytes)
             .await;
         let Some(mtime) = written.map_err(say_gone)? else {
-            return self.keep_both().await;
+            return self.write_over().await;
         };
         match self.fs.change_places(&beside, self.note).await {
             Ok(()) => self.look_at_old(&beside, mtime).await,
             Err(error) => {
+                remove(self.fs, &beside).await?;
                 if error.kind() == io::ErrorKind::NotFound {
-                    remove(self.fs, &beside).await?;
                     return Err(say_gone(error));
                 }
-                self.move_into_place(&beside, mtime).await
+                self.write_over().await
             }
         }
     }
@@ -286,7 +286,7 @@ impl Saving<'_> {
     async fn make(&self, beside: &Path) -> Result<Saved> {
         let mtime = self.fs.write_beside(beside, None, self.bytes).await?;
         let mtime = mtime.context("The file could not be made")?;
-        match self.fs.move_aside(beside, self.note, None).await {
+        match self.fs.rename(beside, self.note, Default::default()).await {
             Ok(()) => Ok(Saved { mtime, kept: None }),
             Err(error) => {
                 // Somebody else made one at this very moment.
@@ -351,64 +351,60 @@ impl Saving<'_> {
         Ok(())
     }
 
-    /// The disk can move files but cannot exchange them. Only move to vacant
-    /// names, so a third writer can win the race without losing their text.
-    async fn move_into_place(&self, beside: &Path, mtime: MTime) -> Result<Saved> {
-        let name = self.note.file_name().unwrap_or_default();
-        // The backup must still be found if the process stops between moves.
-        self.store
-            .note_folder(
-                self.fs,
-                self.note.parent().context("The note has no folder")?,
-            )
-            .await?;
-        let label = format!("{}-backup", hash(name.as_encoded_bytes()));
-        let backup = fs::path_beside(self.note, &label);
-        let moved = self.fs.move_aside(self.note, &backup, Some(beside)).await;
-        if let Err(error) = moved {
-            remove(self.fs, beside).await?;
-            // If another file took the name before the old one could
-            // return, keep the old one too. Otherwise it is found at start.
-            if self.fs.is_file(&backup).await {
-                let old = self.fs.load_bytes(&backup).await?;
-                self.store
-                    .keep(self.fs, self.name, &old, None, Why::CameWhileSaving)
-                    .await?;
-            }
-            if self.fs.is_file(self.note).await {
-                return self.keep_both().await;
-            }
-            return Err(error);
-        }
-        let old = self.fs.load_bytes(&backup).await?;
-        let kept = if old != self.bytes && old != self.new.format.write(self.new.expected_text())? {
-            // A deletion or a change of encoding can be the whole edit.
-            Some(
-                self.store
-                    .keep(self.fs, self.name, &old, None, Why::CameWhileSaving)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        remove(self.fs, &backup).await?;
-        Ok(Saved { mtime, kept })
-    }
+    /// Where two files cannot change places, or the note would not be the same file afterwards: it
+    /// can have a second name or belong to somebody else. It stays there all the time, for whoever
+    /// watches it. What it had is put aside meanwhile, as the program can end in the middle.
+    async fn write_over(&self) -> Result<Saved> {
+        const TRIES: usize = 5;
 
-    /// A file with two names, for instance, cannot be replaced without
-    /// separating them. An in-place write could erase a concurrent edit.
-    async fn keep_both(&self) -> Result<Saved> {
-        let old = self.fs.load_bytes(self.note).await?;
-        if old != self.bytes && old != self.new.format.write(self.new.expected_text())? {
-            self.store
-                .keep(self.fs, self.name, &old, None, Why::CameWhileSaving)
-                .await?;
+        let mut kept = None;
+        for _ in 0..TRIES {
+            let (old, _) = self.fs.read_with_mtime(self.note).await.map_err(say_gone)?;
+            let unseen = self.unseen_in(&old);
+            if !unseen.is_nothing() {
+                kept = Some(self.keep(&old, &unseen).await?);
+            }
+            let aside = self.store.put_aside(self.fs, self.name, &old).await?;
+            let written = self.fs.overwrite_if(self.note, &old, self.bytes).await;
+            let error = match written {
+                Ok(Some(mtime)) => {
+                    remove(self.fs, &aside).await?;
+                    return Ok(Saved { mtime, kept });
+                }
+                // Somebody else has written it since it was read.
+                Ok(None) => {
+                    remove(self.fs, &aside).await?;
+                    continue;
+                }
+                Err(error) => error,
+            };
+            let is_as_before = match self.fs.load_bytes(self.note).await {
+                Ok(now) if now == old => true,
+                Ok(now) if is_half_written(&now, &old, self.bytes) => {
+                    let back = self.fs.overwrite_if(self.note, &now, &old).await;
+                    back.is_ok_and(|written| written.is_some())
+                }
+                _ => false,
+            };
+            // Else it is found at the next start.
+            if is_as_before {
+                remove(self.fs, &aside).await?;
+            }
+            return Err(say_gone(error));
         }
-        self.store
-            .keep(self.fs, self.name, self.bytes, None, Why::NotOpened)
-            .await?;
-        bail!("Your edits are kept separately. Save this note under another name.")
+        bail!("Another program is writing this file")
     }
+}
+
+/// Whether `now` is what is there when writing `new` over `old` stops in the middle, and not what
+/// another program has written.
+fn is_half_written(now: &[u8], old: &[u8], new: &[u8]) -> bool {
+    let same = now.iter().zip(new).take_while(|(now, new)| now == new);
+    let (start, rest) = now.split_at(same.count());
+    let old_rest = old.get(start.len()..).unwrap_or_default();
+    // The end of a longer text comes first.
+    let end = new.get(old.len().max(start.len())..).unwrap_or_default();
+    rest == old_rest || rest == [old_rest, end].concat()
 }
 
 fn say_gone(error: io::Error) -> anyhow::Error {
@@ -423,4 +419,30 @@ fn is_already_there(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<io::Error>()
         .is_some_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_a_text_is_told_from_that_of_another_program() {
+        for (old, new) in [
+            ("First.", "Second one."),
+            ("A longer text.", "Short."),
+            ("", "New."),
+        ] {
+            let (old, new) = (old.as_bytes(), new.as_bytes());
+            let with_end = [old, new.get(old.len()..).unwrap_or_default()].concat();
+            for there in [old, &with_end] {
+                for length in 0..=new.len().min(old.len()) {
+                    let now = [&new[..length], &there[length..]].concat();
+                    assert!(is_half_written(&now, old, new), "{now:?}");
+                }
+            }
+            for other in ["Winter.", "First. And more.", "Second one. And more."] {
+                assert!(!is_half_written(other.as_bytes(), old, new), "{other}");
+            }
+        }
+    }
 }

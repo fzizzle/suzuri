@@ -52,13 +52,7 @@ async fn clean_folder(
         }
         // Of a note that is gone too, it can be all there is.
         let note = note.map_or_else(|| folder.join("a note.md"), |note| folder.join(note));
-        if expected == "backup" {
-            let bytes = fs.load_bytes(&path).await?;
-            store.keep(fs, &note, &bytes, None, Why::LeftBehind).await?;
-            remove(fs, &path).await?;
-        } else {
-            look_at(fs, store, &path, &note).await?;
-        }
+        look_at(fs, store, &path, &note).await?;
     }
     Ok(())
 }

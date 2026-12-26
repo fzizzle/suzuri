@@ -127,13 +127,38 @@ async fn what_the_page_knows_is_not_kept(cx: &mut TestAppContext) {
     }
 }
 
+/// It comes after the file was read and before it is written, where two files cannot change places.
 #[gpui::test]
-async fn without_exchange_even_a_deletion_is_kept(cx: &mut TestAppContext) {
-    let fs = disk(cx, "").await;
-    fs.set_cannot_change_places(true);
-    let saved = save_page(&fs, &cx.executor(), Some(OLD)).await.unwrap();
-    assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
-    assert_eq!(text_of(&fs, &saved.kept.unwrap().path), "");
+async fn what_comes_right_before_writing_in_place_is_kept(cx: &mut TestAppContext) {
+    let mut found = 0;
+    for steps in 0..STEPS {
+        let fs = disk(cx, OLD).await;
+        fs.set_cannot_change_places(true);
+        let executor = cx.executor();
+        let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+        for _ in 0..steps {
+            if futures::poll!(saving.as_mut()).is_ready() {
+                assert!(found > 0, "nothing came in between");
+                return;
+            }
+        }
+        // Of what this one has, nothing is on the page.
+        fs.write(NOTE.as_ref(), THEIRS.as_bytes()).await.unwrap();
+        let saved = saving.await.unwrap();
+        // It is the last one if it came after the page was written.
+        if text_of(&fs, NOTE.as_ref()) == OURS {
+            assert_eq!(
+                text_of(&fs, &saved.kept.unwrap().path),
+                THEIRS,
+                "after {steps} steps"
+            );
+            found += 1;
+        } else {
+            assert_eq!(text_of(&fs, NOTE.as_ref()), THEIRS, "after {steps} steps");
+        }
+        assert_eq!(files_beside(&fs), 0);
+    }
+    panic!("more steps are needed");
 }
 
 #[gpui::test]
@@ -503,6 +528,16 @@ mod on_disk {
             save(self.fs.as_ref(), &self.executor, &self.store, note, new).await
         }
 
+        /// All files with a text of the note, also those that only the program knows of.
+        fn kept_files(&self) -> Vec<String> {
+            let folder = self.store.folder_of(&self.note());
+            let Ok(entries) = std::fs::read_dir(folder) else {
+                return Vec::new();
+            };
+            let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            names.filter(|name| name != ".note").collect()
+        }
+
         fn names(&self) -> Vec<String> {
             let entries = std::fs::read_dir(self.folder.path().join("notes")).unwrap();
             let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -529,7 +564,6 @@ mod on_disk {
         assert_eq!(read(&note), OURS);
         assert_eq!(disk.names(), ["note.md"]);
         let after = std::fs::metadata(&note).unwrap();
-        assert_ne!(after.ino(), before.ino(), "the files changed places");
         assert_eq!(after.mode(), before.mode());
         assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()));
         assert_eq!(after.modified().unwrap(), saved.mtime.timestamp_for_user());
@@ -541,6 +575,8 @@ mod on_disk {
             let length = getxattr(&note, "user.of_another_program", &mut value[..]).unwrap();
             assert_eq!(&value[..length], b"7");
         }
+        // Last, as a disk that cannot do this has to pass the rest too.
+        assert_ne!(after.ino(), before.ino(), "the files changed places");
     }
 
     #[gpui::test]
@@ -574,15 +610,25 @@ mod on_disk {
         let disk = Disk::new(cx);
         let other = disk.folder.path().join("other.md");
         std::fs::hard_link(disk.note(), &other).unwrap();
-        assert!(disk.save(&disk.note(), OURS, OLD).await.is_err());
-        assert_eq!(read(disk.note()), OLD);
-        assert_eq!(read(other), OLD);
-        let kept = disk
-            .store
-            .versions(disk.fs.as_ref(), &disk.note())
-            .await
-            .unwrap();
-        assert_eq!(read(&kept[0].path), OURS);
+        let before = std::fs::metadata(disk.note()).unwrap();
+        for (text, old) in [(OURS, OLD), (OLD, OURS), (OURS, OLD)] {
+            let saved = disk.save(&disk.note(), text, old).await.unwrap();
+            assert_eq!(saved.kept, None);
+            assert_eq!(
+                (read(disk.note()), read(&other)),
+                (text.into(), text.into())
+            );
+        }
+        let after = std::fs::metadata(&other).unwrap();
+        assert_eq!(after.ino(), before.ino(), "it is still the same file");
+        assert_eq!(disk.names(), ["note.md"]);
+        // Nothing is left of ordinary saving, however often it is done.
+        assert_eq!(disk.kept_files(), [""; 0]);
+
+        std::fs::write(&other, THEIRS).unwrap();
+        let saved = disk.save(&disk.note(), OLD, OURS).await.unwrap();
+        assert_eq!(read(&other), OLD);
+        assert_eq!(read(saved.kept.unwrap().path), THEIRS);
     }
 
     #[gpui::test]
@@ -608,26 +654,10 @@ mod on_disk {
         };
         std::fs::write(disk.note(), THEIRS).unwrap();
         set_mode(0o555);
-        let restricted = rustix::fs::access(&folder, rustix::fs::Access::WRITE_OK).is_err();
         let saved = disk.save(&disk.note(), OURS, OLD).await;
         set_mode(0o755);
-        if restricted {
-            assert!(saved.is_err());
-            assert_eq!(read(disk.note()), THEIRS);
-            let kept = disk
-                .store
-                .versions(disk.fs.as_ref(), &disk.note())
-                .await
-                .unwrap();
-            let texts = kept
-                .iter()
-                .map(|version| read(&version.path))
-                .collect::<Vec<_>>();
-            assert!(texts.contains(&OURS.to_owned()) && texts.contains(&THEIRS.to_owned()));
-        } else {
-            assert_eq!(read(disk.note()), OURS);
-            assert_eq!(read(saved.unwrap().kept.unwrap().path), THEIRS);
-        }
+        assert_eq!(read(disk.note()), OURS);
+        assert_eq!(read(saved.unwrap().kept.unwrap().path), THEIRS);
         assert_eq!(disk.names(), ["note.md"]);
     }
 
@@ -641,6 +671,22 @@ mod on_disk {
             let metadata = std::fs::metadata(disk.note()).unwrap();
             let modified = metadata.modified().unwrap();
             assert_eq!(modified, mtime.unwrap().timestamp_for_user());
+        }
+        // Only over what is expected there.
+        for (old, new, is_written) in [
+            (OURS, THEIRS, false),
+            (&OLD[..5], THEIRS, false),
+            (OLD, THEIRS, true),
+            (THEIRS, "a", true),
+            ("a", "", true),
+            ("", OURS, true),
+        ] {
+            let before = read(disk.note());
+            let note = disk.note();
+            let written = disk.fs.overwrite_if(&note, old.as_bytes(), new.as_bytes());
+            assert_eq!(written.await.unwrap().is_some(), is_written, "{old:?}");
+            let expected = if is_written { new } else { before.as_str() };
+            assert_eq!(read(disk.note()), expected);
         }
     }
 

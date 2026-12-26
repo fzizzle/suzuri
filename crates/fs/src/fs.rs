@@ -183,6 +183,15 @@ pub trait Fs: Send + Sync {
     async fn change_places(&self, one: &Path, other: &Path) -> io::Result<()>;
     /// Writes over a file that is there, and flushes it to the disk.
     async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime>;
+    /// The same, but only while the file has `old`. None if it has something else by now, which then
+    /// stays there. It is read right before it is written, so no more than a moment is left in which
+    /// another program could come in between.
+    async fn overwrite_if(
+        &self,
+        path: &Path,
+        old: &[u8],
+        content: &[u8],
+    ) -> io::Result<Option<MTime>>;
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)>;
     // SUZURI: end
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
@@ -1271,6 +1280,16 @@ impl Fs for RealFs {
     async fn overwrite(&self, path: &Path, content: &[u8]) -> io::Result<MTime> {
         let (path, content) = (path.to_owned(), content.to_owned());
         smol::unblock(move || change_places::overwrite(&path, &content)).await
+    }
+
+    async fn overwrite_if(
+        &self,
+        path: &Path,
+        old: &[u8],
+        content: &[u8],
+    ) -> io::Result<Option<MTime>> {
+        let (path, old, content) = (path.to_owned(), old.to_owned(), content.to_owned());
+        smol::unblock(move || change_places::overwrite_if(&path, &old, &content)).await
     }
 
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {
@@ -3824,6 +3843,21 @@ impl Fs for FakeFs {
         self.mtime_of(&path)?;
         self.write_unless_full(&path, content)?;
         self.mtime_of(&path)
+    }
+
+    async fn overwrite_if(
+        &self,
+        path: &Path,
+        old: &[u8],
+        content: &[u8],
+    ) -> io::Result<Option<MTime>> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        if self.read_file_sync(&path).map_err(not_found)? != old {
+            return Ok(None);
+        }
+        self.write_unless_full(&path, content)?;
+        self.mtime_of(&path).map(Some)
     }
 
     async fn read_with_mtime(&self, path: &Path) -> io::Result<(Vec<u8>, MTime)> {

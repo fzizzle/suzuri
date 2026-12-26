@@ -235,11 +235,29 @@ pub(crate) fn change_places(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+pub(crate) fn overwrite(path: &Path, content: &[u8]) -> io::Result<MTime> {
+    let file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let old_length = file.metadata()?.len();
+    write_into(file, old_length, content)
+}
+
+/// Only while the file has `old`. It is read right before it is written, as on a disk where two
+/// files cannot change places nothing can be looked at afterwards.
+pub(crate) fn overwrite_if(path: &Path, old: &[u8], content: &[u8]) -> io::Result<Option<MTime>> {
+    let mut options = std::fs::OpenOptions::new();
+    let mut file = options.read(true).write(true).open(path)?;
+    let mut there = Vec::with_capacity(old.len());
+    file.read_to_end(&mut there)?;
+    if there != old {
+        return Ok(None);
+    }
+    file.rewind()?;
+    write_into(file, old.len() as u64, content).map(Some)
+}
+
 /// The end of a longer text is written first, as the disk can be full: then the file is still what
 /// it was.
-pub(crate) fn overwrite(path: &Path, content: &[u8]) -> io::Result<MTime> {
-    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-    let old_length = file.metadata()?.len();
+fn write_into(mut file: std::fs::File, old_length: u64, content: &[u8]) -> io::Result<MTime> {
     let (start, end) = content.split_at(content.len().min(old_length as usize));
     if !end.is_empty() {
         file.seek(SeekFrom::Start(old_length))?;
