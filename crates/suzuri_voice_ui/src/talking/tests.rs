@@ -1397,3 +1397,17 @@ async fn an_exam_blocks_an_existing_talk(cx: &mut TestAppContext) {
     assert_eq!(desk.questions(), 1);
     assert_eq!(desk.sessions(), 1);
 }
+
+#[gpui::test]
+async fn a_voice_edit_is_filtered_before_the_next_question(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Why?");
+    desk.answer("Because.\n");
+    desk.change("slowly", "quickly %%secret%% /srv/secret/a");
+    desk.write("And now?");
+    let (_, question) = desk.asked().pop().expect("another question");
+    assert!(
+        question.contains("quickly") && !question.contains("secret"),
+        "{question}"
+    );
+}

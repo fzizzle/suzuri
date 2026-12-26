@@ -46,8 +46,9 @@ pub struct NoteView {
 pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Editor>) -> NoteView {
     let covered_from = covered_from(editor, cx).map(|start| start.row);
     let kept_from_view = rows_kept_from_view(editor, cx.entity_id(), cx);
+    let text = editor.buffer().read(cx).snapshot(cx).text();
     NoteView {
-        text: editor.buffer().read(cx).snapshot(cx).text(),
+        text: outgoing::for_talk(&text),
         situation: Situation {
             on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,

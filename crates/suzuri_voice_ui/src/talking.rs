@@ -686,7 +686,9 @@ impl Talking {
             return;
         };
         let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
-        let Some(row) = context.row_of(at.line, &snapshot.text()) else {
+        let Some(row) =
+            context.row_of(at.line, &suzuri_study::outgoing::for_talk(&snapshot.text()))
+        else {
             return;
         };
         let covered_from = note.update(cx, |note, cx| covered_from(note, cx));
