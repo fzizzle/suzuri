@@ -18,9 +18,13 @@ pub(crate) const MOST: usize = 12 * 1024;
 const MOST_HEADINGS: usize = 1024;
 const MOST_NAMES: usize = 2 * 1024;
 const MOST_ROW: usize = 600;
+/// More than for text, since half a matrix would be read as another one.
+pub(crate) const MOST_FORMULA: usize = 4 * 1024;
 /// Less than this of a part says nothing.
 const LEAST: usize = 200;
 const GAP: &str = "\n\n[…]\n\n";
+/// Where a line or a part was cut off.
+const CUT: &str = "[…]";
 
 /// The question about a sign, or about the row itself where `sign` is `None`. `at` is in the row.
 pub(crate) fn question(
@@ -36,7 +40,7 @@ pub(crate) fn question(
                 let mut changes = Vec::new();
                 omit_tex(&tex, 0..tex.len(), &mut changes);
                 About::Sign {
-                    tex: cut(&written(&tex, &changes, 0..tex.len()), MOST_ROW).to_string(),
+                    tex: cut(&written(&tex, &changes, 0..tex.len()), MOST_FORMULA),
                 }
             }
             None => About::Row,
@@ -56,21 +60,57 @@ fn row(reading: &Reading, changes: &[Change], at: usize) -> String {
         .row_at(at)
         .filter(|row| reading.study.formulas[row.formula].display);
     let line = formula.map_or_else(|| line_around(text, at), |row| row.range.clone());
-    let around = if line.len() <= MOST_ROW {
-        line
+    let most = if formula.is_some() {
+        MOST_FORMULA
     } else {
-        // Of a long paragraph the words around the sign.
-        let start = text.floor_char_boundary(at.saturating_sub(MOST_ROW / 2));
-        let end = text.floor_char_boundary(at + MOST_ROW / 2);
-        start.max(line.start)..end.min(line.end)
+        MOST_ROW
     };
-    let words = one_line(&written(text, changes, around));
-    let words = cut(&words, MOST_ROW);
+    let piece = piece_around(reading, &line, at, most);
+    let mut words = one_line(&written(text, changes, piece.clone()));
+    if piece.start > line.start {
+        words = format!("{CUT} {words}");
+    }
+    if piece.end < line.end {
+        words = format!("{words} {CUT}");
+    }
     if formula.is_some() {
         format!("$${words}$$")
     } else {
-        words.to_string()
+        words
     }
+}
+
+/// Of a long line the words around the sign, with whole formulas between them.
+fn piece_around(reading: &Reading, line: &Range<usize>, at: usize, most: usize) -> Range<usize> {
+    if line.len() <= most {
+        return line.clone();
+    }
+    let text = &reading.text;
+    let at = text.floor_char_boundary(at);
+    let mut start = line.start;
+    if at > line.start + most / 2 {
+        start = text.floor_char_boundary(at - most / 2);
+        start += text[start..at].find(' ').unwrap_or(0);
+    }
+    let mut end = line.end;
+    if at + most / 2 < line.end {
+        end = text.floor_char_boundary(at + most / 2);
+        end = text[at..end].rfind(' ').map_or(end, |space| at + space);
+    }
+    let formulas = reading.study.formulas.iter();
+    for formula in formulas.filter(|formula| !formula.display) {
+        let whole = formula.range.start.saturating_sub(1)..formula.range.end + 1;
+        if whole.len() > MOST_FORMULA {
+            continue;
+        }
+        if whole.contains(&start) {
+            start = whole.start;
+        }
+        if whole.start < end && end < whole.end {
+            end = whole.end;
+        }
+    }
+    start.max(line.start)..end.min(line.end)
 }
 
 fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
@@ -146,7 +186,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
             if left < LEAST {
                 break;
             }
-            part = cut(&part, left).to_string();
+            part = cut(&part, left);
         }
         room = room.saturating_sub(part.len() + GAP.len());
         taken.push((section, part));
@@ -168,23 +208,29 @@ fn context(reading: &Reading, changes: &[Change], at: usize) -> String {
     top
 }
 
-/// The start of a text, up to the end of a line where that is possible.
-fn cut(text: &str, most: usize) -> &str {
+/// The start of a text, up to the end of a line where that is possible, and a mark that there
+/// was more.
+fn cut(text: &str, most: usize) -> String {
     if text.len() <= most {
-        return text;
+        return text.to_string();
     }
-    let start = &text[..text.floor_char_boundary(most)];
-    let end = start.rfind('\n').or_else(|| start.rfind(' '));
-    &start[..end.unwrap_or(start.len())]
+    let start = &text[..text.floor_char_boundary(most.saturating_sub(CUT.len() + 1))];
+    if let Some(end) = start.rfind('\n') {
+        return format!("{}\n{CUT}", &start[..end]);
+    }
+    let end = start.rfind(' ').unwrap_or(start.len());
+    format!("{} {CUT}", &start[..end])
 }
 
 /// The lines nearest to the first one of `below`.
 fn around(above: &str, below: &str, most: usize) -> String {
     let mut above = above.lines().rev().peekable();
     let mut below = below.lines().peekable();
+    // With room for a mark at both ends.
+    let most = most.saturating_sub(2 * (CUT.len() + 1));
     let first = cut(below.next().unwrap_or(""), most);
-    let mut left = most - first.len();
-    let mut lines = VecDeque::from([first]);
+    let mut left = most.saturating_sub(first.len());
+    let mut lines = VecDeque::from([first.as_str()]);
     loop {
         let before = lines.len();
         if let Some(line) = below.next_if(|line| line.len() < left) {
@@ -198,6 +244,12 @@ fn around(above: &str, below: &str, most: usize) -> String {
         if lines.len() == before {
             break;
         }
+    }
+    if above.peek().is_some() {
+        lines.push_front(CUT);
+    }
+    if below.peek().is_some() {
+        lines.push_back(CUT);
     }
     Vec::from(lines).join("\n")
 }

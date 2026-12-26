@@ -10,7 +10,7 @@ use suzuri_study::shortened;
 use crate::{
     agent::{About, AgentReply, message, read_reply, trouble},
     read::Reading,
-    sent::{MOST, question},
+    sent::{MOST, MOST_FORMULA, question},
 };
 
 const BAR: &str = indoc! {r"
@@ -352,7 +352,7 @@ fn outgoing_row_and_sign_have_a_limit_too() {
     let long = "x".repeat(MOST * 2);
     let reading = Reading::new(format!("$$\n{long}\n$$"), None);
     let sent = question(&reading, Some(long), 3, &[]);
-    assert!(sent.row.len() <= 604 && message(&sent).len() < MOST * 2);
+    assert!(sent.row.len() <= MOST_FORMULA + 20 && message(&sent).len() < MOST * 2);
 }
 
 #[test]
@@ -490,4 +490,55 @@ fn what_a_name_means_is_sent_whole() {
     let covered = note.find("y = 3").expect("the second row");
     let context = question(&reading, None, 3, &[covered..note.len()]).context;
     assert!(!context.contains("secret"), "{context}");
+}
+
+#[test]
+fn a_long_formula_is_sent_whole_or_says_that_it_is_cut() {
+    let matrix = |rows: usize| {
+        let rows = (0..rows).map(|row| format!(r"a_{{{row}}} & b_{{{row}}}"));
+        let rows = rows.collect::<Vec<_>>().join(r" \\ ");
+        format!(r"\begin{{pmatrix}} {rows} \end{{pmatrix}}")
+    };
+    let about = |matrix: &str, at: &str| {
+        let note = format!("$$\nM = {matrix}\n$$");
+        let at = note.find(at).expect("it is in the note");
+        let reading = Reading::new(note, None);
+        let sent = question(&reading, Some(matrix.into()), at, &[]);
+        let About::Sign { tex } = sent.about else {
+            panic!("it is about a sign");
+        };
+        (sent.row, tex)
+    };
+    let whole = matrix(80);
+    assert_eq!(
+        about(&whole, "a_{70}"),
+        (format!("$$M = {whole}$$"), whole.clone())
+    );
+    // Too long: the part around the sign, and marks where it was cut.
+    let (row, tex) = about(&matrix(900), "a_{500}");
+    assert!(row.contains("a_{500}"), "{row}");
+    assert!(row.starts_with("$$[…]") && row.ends_with("[…]$$"), "{row}");
+    assert!(tex.ends_with("[…]") && row.len() < MOST && tex.len() < MOST);
+
+    // A formula in a long line of text is not cut in two.
+    let words = "so it is ".repeat(80);
+    let line = format!("{words}${whole}$ and $x$ {words}");
+    let reading = Reading::new(line.clone(), None);
+    let row = question(&reading, None, line.find("$ and").expect("the end"), &[]).row;
+    assert!(row.contains(&format!("${whole}$ and $x$")), "{row}");
+    assert!(row.starts_with("[…]") && row.ends_with("[…]"), "{row}");
+}
+
+#[test]
+fn a_part_that_is_cut_says_so() {
+    let rows = "x &= y + z + w \\\\\n".repeat(900);
+    let note = format!("# One\n\n$$\n\\begin{{aligned}}\n{rows}q &= 2\n\\end{{aligned}}\n$$\n");
+    let context = asked(&note, "q &=", &[]).context;
+    assert!(context.len() <= MOST && context.contains("q &= 2"));
+    assert!(context.contains("[…]\nx &= y"), "{context}");
+    assert!(context.ends_with("$$"));
+    let note =
+        format!("$q$ here.\n\n# Two\n\n$$\n\\begin{{aligned}}\n{rows}\\end{{aligned}}\n$$\n");
+    let context = asked(&note, "q$ here", &[]).context;
+    assert!(context.len() <= MOST && context.ends_with("\n[…]"));
 }
