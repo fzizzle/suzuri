@@ -33,7 +33,10 @@ use gpui::{
 };
 use multi_buffer::Anchor;
 
-use crate::{LivePreviewAddon, MarkdownLivePreviewSettings, column, recompute, set_callout_parent};
+use crate::{
+    LivePreviewAddon, MarkdownLivePreviewSettings, column, page_layer, recompute,
+    set_callout_parent,
+};
 use settings::Settings as _;
 use workspace::Workspace;
 
@@ -325,6 +328,14 @@ pub fn read(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) 
     }
 }
 
+/// Draws a note the way its window has it now, if a layer kept it from that until here. See
+/// [`crate::PageLayer::keeps_reading`].
+pub fn follow_window(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if is_behind(editor, cx) {
+        follow(editor, window, cx);
+    }
+}
+
 /// Switches the window of a note between reading and writing.
 fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(addon) = editor
@@ -395,7 +406,9 @@ fn should_read(addon: &LivePreviewAddon, cx: &App) -> bool {
     if let Some(parent) = &addon.callout {
         return parent.reading;
     }
-    is_note(addon) && addon.reading.opened_to_write != Some(true) && follows_reading(addon, cx)
+    is_note(addon)
+        && (page_layer::keeps_reading(addon)
+            || addon.reading.opened_to_write != Some(true) && follows_reading(addon, cx))
 }
 
 fn is_behind(editor: &Editor, cx: &App) -> bool {

@@ -703,25 +703,32 @@ async fn write_from_another_note(desk: &Desk, cx: &mut VisualTestContext) {
     desk.open("note.md", cx).await;
 }
 
+/// The answers stay covered, whatever the other notes of the window do. The note goes along with
+/// them once its exam is over.
 #[gpui::test]
-async fn test_the_note_can_be_written_during_an_exam(cx: &mut TestAppContext) {
+async fn test_another_note_does_not_uncover_the_answers(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST), ("other.md", ORDINARY)], cx).await;
     let note = desk.read("note.md", cx).await;
     begin(cx);
     tap("space", cx);
+    let shown = page(&note, cx);
     write_from_another_note(&desk, cx).await;
-    assert!(!is_drawn(THREAD, cx) && page(&note, cx).contains("namely"));
-    cx.dispatch_action(editor::actions::MoveToEnd);
+    assert!(note.read_with(cx, |note, _| is_reading(note)));
+    assert!(is_drawn(THREAD, cx) && takes_exam(&note, cx));
+    assert_eq!(page(&note, cx), shown);
+
+    // Its keys are still the exam's.
+    tap("down", cx);
     cx.simulate_input("x");
     draw(cx);
-    note.read_with(cx, |note, cx| {
-        assert_eq!(note.text(cx).len(), LIST.len() + 1)
-    });
-
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
-    assert!(is_drawn(THREAD, cx) && page(&note, cx).contains("how far"));
     assert!(!page(&note, cx).contains("namely"));
+    note.read_with(cx, |note, cx| assert_eq!(note.text(cx), LIST));
+
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx) && !is_drawn(THREAD, cx));
+    assert!(!note.read_with(cx, |note, _| is_reading(note)));
+    assert!(page(&note, cx).contains("namely"));
 }
 
 /// Only Escape ends an exam, and says so before it does. No other key brings the answers.
@@ -1245,22 +1252,11 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_none(), "it does not open");
 
-    // Nor while the note is written, when the exam has left the page and the note looks whole.
+    // Nor when the window writes.
     write_from_another_note(&desk, cx).await;
-    assert!(!note.read_with(cx, |note, _| is_reading(note)));
-    assert!(note.read_with(cx, |note, _| is_under_way(note)));
-    let is_offered =
-        cx.update(|window, cx| window.is_action_available(&suzuri_stand::TheStand, cx));
-    assert!(!is_offered);
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_none(), "nor from writing");
-    assert!(
-        !note.read_with(cx, |note, _| is_reading(note)),
-        "the view stays"
-    );
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
-    wait(Duration::from_secs(1), cx);
+    assert!(note.read_with(cx, |note, _| is_reading(note) && is_under_way(note)));
 
     // The keys are the exam's: after the last question Space brings the answers.
     let first = page(&note, cx);

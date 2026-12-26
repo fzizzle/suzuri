@@ -26,7 +26,7 @@ use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
     drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
     lay_sheet_again, line_cut_at,
-    reading::{ToggleReadingMode, is_reading, read},
+    reading::{ToggleReadingMode, follow_window, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
@@ -672,6 +672,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     exam.place_before.restore(editor, window, cx);
     // After the cursor is back, which would otherwise be under the sheet.
     lay_sheet_again(editor, window, cx);
+    follow_window(editor, window, cx);
 }
 
 // --- What is kept ---
@@ -1118,6 +1119,10 @@ impl PageLayer for ExamLayer {
     }
 
     fn ends_the_page(&self) -> bool {
+        true
+    }
+
+    fn keeps_reading(&self) -> bool {
         true
     }
 

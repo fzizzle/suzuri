@@ -91,6 +91,12 @@ pub trait PageLayer: 'static {
         false
     }
 
+    /// Whether the note stays a page to read while this layer is on it, also when its window goes
+    /// to writing from another note. Call [`crate::reading::follow_window`] once it is gone.
+    fn keeps_reading(&self) -> bool {
+        false
+    }
+
     /// The parts of the note that it covers now, besides what it keeps off the page with
     /// [`hide_on_page`]. See [`ranges_kept_from_view`].
     fn covered_ranges(&self, _editor: &Editor) -> Vec<Range<Anchor>> {
@@ -173,6 +179,12 @@ pub fn is_partly_off_page(editor: &Editor) -> bool {
                 .lowest_first()
                 .any(|layer| layer.keeps_from_view(editor))
     })
+}
+
+/// See [`PageLayer::keeps_reading`].
+pub(crate) fn keeps_reading(addon: &LivePreviewAddon) -> bool {
+    let mut layers = addon.page_layer.lowest_first();
+    layers.any(|layer| layer.keeps_reading())
 }
 
 /// See [`PageLayer::ends_the_page`].
