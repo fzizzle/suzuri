@@ -2457,10 +2457,13 @@ async fn closing_a_column_releases_its_exam_even_if_history_keeps_the_editor(
     for _ in 0..4 {
         draw(cx);
     }
-    assert!(page(&second, cx).contains("namely"));
-    assert!(
-        !takes_exam(&second, cx),
-        "the old view can no longer receive Escape"
+    tap("escape", cx);
+    tap("escape", cx);
+    let ends = [takes_exam(&first, cx), takes_exam(&second, cx)];
+    assert_eq!(
+        ends,
+        [false, false],
+        "the closed column has no exam of its own"
     );
 }
 
@@ -2728,4 +2731,90 @@ fn a_drawing_that_was_asked_for_is_covered() {
         let shown = &asked(&note)[0].shown;
         assert_eq!(shown.contains("beam.svg"), is_given, "{shown}");
     }
+}
+
+// --- An exam over time ---
+
+#[gpui::test]
+async fn escape_in_a_column_that_was_there_before_the_exam(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    cx.dispatch_action(workspace::SplitRight::default());
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let second = desk.workspace.read_with(cx, |workspace, cx| {
+        let mut views = workspace.items_of_type::<Editor>(cx);
+        views.find(|view| *view != first).expect("second view")
+    });
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    draw(cx);
+    begin(cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(takes_exam(&first, cx) && !page(&second, cx).contains("namely"));
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&second, true, true, window, cx);
+    });
+    draw(cx);
+    assert!(takes_exam(&second, cx), "no second exam begins here");
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(
+        !takes_exam(&first, cx),
+        "Escape ends what covers this column"
+    );
+    // Another one, begun in this column.
+    begin(cx);
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(!page(&first, cx).contains("namely"));
+    assert!(takes_exam(&first, cx) && takes_exam(&second, cx));
+}
+
+#[gpui::test]
+async fn the_exam_goes_on_in_the_column_that_is_left(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+    });
+    draw(cx);
+    desk.close(first, cx);
+    for _ in 0..6 {
+        draw(cx);
+    }
+    let shown = page(&second, cx);
+    assert!(takes_exam(&second, cx), "{shown}");
+    assert!(
+        shown.contains("Compute the diffusivity") && !shown.contains("namely"),
+        "{shown}"
+    );
+}
+
+#[gpui::test]
+async fn escape_still_ends_the_exam_after_its_tab_was_moved(cx: &mut TestAppContext) {
+    let (desk, first, second, cx) = two_columns(cx).await;
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&first, true, true, window, cx);
+        let from = workspace.active_pane().clone();
+        let to = workspace.split_pane(from.clone(), workspace::SplitDirection::Down, window, cx);
+        workspace::move_item(&from, &to, first.entity_id(), 0, true, window, cx);
+    });
+    for _ in 0..6 {
+        draw(cx);
+    }
+    desk.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate_item(&second, true, true, window, cx);
+    });
+    for _ in 0..3 {
+        draw(cx);
+    }
+    assert!(takes_exam(&first, cx) && !page(&second, cx).contains("namely"));
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx), "Escape reaches the exam");
 }

@@ -8,7 +8,7 @@ use std::{
     cell::Cell,
     collections::BTreeSet,
     ops::Range,
-    rc::{Rc, Weak},
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -24,9 +24,9 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
-    FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
-    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, lay_sheet_again,
-    line_cut_at, note_editors,
+    FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
+    covered_from, drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled,
+    lay_sheet_again, line_cut_at, note_editors,
     reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -181,8 +181,8 @@ enum Press {
 
 struct Exam {
     id: Option<Uuid>,
-    /// A split column borrows this exam only while its owner is alive.
-    life: Rc<()>,
+    /// Whether it has ended, for the other columns that show its cover.
+    has_ended: Rc<Cell<bool>>,
     questions: Vec<ExamQuestion>,
     /// What each of them asks of its own, as the text had it when they were found.
     asked: Vec<String>,
@@ -409,10 +409,10 @@ impl Place {
     }
 }
 
-/// Only while the owner is still open and still taking the same exam.
+/// The exam in another column of this window, which covers this one too.
 struct Following {
-    life: Weak<()>,
-    _closed: Subscription,
+    owner: WeakEntity<Editor>,
+    has_ended: Rc<Cell<bool>>,
     _cancel: Subscription,
 }
 
@@ -467,8 +467,7 @@ pub fn is_under_way(editor: &Editor) -> bool {
         || editor
             .addon::<Exams>()
             .and_then(|exams| exams.following.as_ref())
-            .and_then(|following| following.life.upgrade())
-            .is_some()
+            .is_some_and(|following| !following.has_ended.get())
 }
 
 /// The path of a note on this computer, under which things about it are kept.
@@ -522,7 +521,7 @@ fn take_up(
     exams.following = None;
     exams.exam = Some(Exam {
         id,
-        life: Rc::new(()),
+        has_ended: Rc::default(),
         questions,
         asked,
         is_lost: false,
@@ -856,6 +855,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     else {
         return;
     };
+    exam.has_ended.set(true);
     forget_under_way(editor, exam.id, cx);
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
@@ -978,6 +978,95 @@ pub(crate) fn look_up(editor: &mut Editor, window: &mut Window, cx: &mut Context
     .detach_and_log_err(cx);
 }
 
+/// The open view of the same note that takes an exam, in whatever window.
+fn owner_beside(editor: &Editor, cx: &Context<Editor>) -> Option<Entity<Editor>> {
+    let path = path(editor, cx)?;
+    note_editors(cx).into_iter().find(|other| {
+        other.entity_id() != cx.entity_id()
+            && exam(other.read(cx)).is_some()
+            && is_open(other, cx)
+            && self::path(other.read(cx), cx).as_ref() == Some(&path)
+    })
+}
+
+fn is_open(note: &Entity<Editor>, cx: &App) -> bool {
+    note.read(cx)
+        .workspace()
+        .is_some_and(|workspace| workspace.read(cx).pane_for(note).is_some())
+}
+
+/// A column has the cover of an exam in the one beside it. Escape ends that exam from here too,
+/// and when only this column is left, the exam goes on in it.
+fn follow_owner(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if exam(editor).is_some() {
+        return;
+    }
+    let owner = owner_beside(editor, cx).and_then(|owner| {
+        let exam = exam(owner.read(cx))?;
+        (exam.window == window.window_handle()).then(|| (owner.downgrade(), exam.has_ended.clone()))
+    });
+    let following = editor
+        .addon::<Exams>()
+        .and_then(|exams| exams.following.as_ref());
+    let Some((owner, has_ended)) = owner else {
+        if following.is_some() {
+            // A tab that moves to another pane is nowhere for a moment.
+            cx.defer_in(window, |editor, window, cx| {
+                if owner_beside(editor, cx).is_none() {
+                    take_over(editor, window, cx);
+                }
+            });
+        }
+        return;
+    };
+    if following.is_some_and(|following| Rc::ptr_eq(&following.has_ended, &has_ended)) {
+        return;
+    }
+    let weak_owner = owner.clone();
+    let has_exam_ended = has_ended.clone();
+    let cancel = editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
+        if has_exam_ended.get()
+            || !weak_owner
+                .update(cx, |editor, cx| dismiss(editor, window, cx))
+                .unwrap_or(false)
+        {
+            cx.propagate();
+        }
+    });
+    if let Some(exams) = editor.addon_mut::<Exams>() {
+        exams.following = Some(Following {
+            owner,
+            has_ended,
+            _cancel: cancel,
+        });
+        cx.notify();
+    }
+}
+
+/// The column with the exam was closed in the middle of it.
+fn take_over(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let Some(exams) = editor.addon_mut::<Exams>() else {
+        return;
+    };
+    let following = exams.following.take();
+    if let Some(following) = following.filter(|following| !following.has_ended.get()) {
+        exams.looked_up = false;
+        // The history can keep the closed column, and bring it back.
+        following
+            .owner
+            .update(cx, |owner, cx| {
+                if let Some(exams) = owner.addon_mut::<Exams>() {
+                    exams.exam = None;
+                }
+                set_page_layer(owner, LayerOwner::Exam, None, cx);
+                hide_on_page(owner, Vec::new(), window, cx);
+            })
+            .ok();
+        look_up(editor, window, cx);
+    }
+    cx.notify();
+}
+
 /// Returns false for an exam of another day, which nobody comes back to.
 fn resume(
     editor: &mut Editor,
@@ -988,54 +1077,10 @@ fn resume(
 ) -> bool {
     // A second view follows the live exam. Starting a second clock from the saved place
     // would leave it on that question even after the reader ends the exam.
-    if let Some(owner) = note_editors(cx).into_iter().find(|other| {
-        if other.entity_id() == cx.entity_id() {
-            return false;
-        }
-        let note = other.read(cx);
-        exam(note).is_some_and(|exam| exam.id == under_way.id)
-            && path(note, cx) == path(editor, cx)
-            && note
-                .workspace()
-                .is_some_and(|workspace| workspace.read(cx).pane_for(other).is_some())
-    }) {
-        // A split has the owner's cover from other_views. Give Escape to that
-        // same exam without starting a second clock or borrowing a later exam.
-        if let Some(owned) = exam(owner.read(cx))
-            && owned.window == window.window_handle()
-            && let Some(workspace) = owner.read(cx).workspace()
-        {
-            let life = Rc::downgrade(&owned.life);
-            let owner_id = owner.entity_id();
-            let closed = cx.subscribe_in(&workspace, window, move |editor, _, event, _, cx| {
-                // History can keep the editor alive after its cover is gone.
-                if let workspace::Event::ItemRemoved { item_id } = event
-                    && *item_id == owner_id
-                    && let Some(exams) = editor.addon_mut::<Exams>()
-                {
-                    exams.following = None;
-                    cx.notify();
-                }
-            });
-            let owner = owner.downgrade();
-            let active = life.clone();
-            let cancel = editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
-                if active.upgrade().is_none()
-                    || !owner
-                        .update(cx, |editor, cx| dismiss(editor, window, cx))
-                        .unwrap_or(false)
-                {
-                    cx.propagate();
-                }
-            });
-            if let Some(exams) = editor.addon_mut::<Exams>() {
-                exams.following = Some(Following {
-                    life,
-                    _closed: closed,
-                    _cancel: cancel,
-                });
-            }
-        }
+    if owner_beside(editor, cx)
+        .is_some_and(|owner| exam(owner.read(cx)).is_some_and(|exam| exam.id == under_way.id))
+    {
+        follow_owner(editor, window, cx);
         return true;
     }
     let timing = Timing {
@@ -1211,6 +1256,7 @@ pub(crate) fn register(
         cx.observe_in(&this, window, |editor, _, window, cx| {
             follow(editor, window, cx)
         }),
+        cx.observe_global_in::<NoteCovers>(window, follow_owner),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| match event {
             editor::EditorEvent::Reparsed(_) => {
                 find_again(editor, false, window, cx);
