@@ -13,6 +13,7 @@ use crate::names::{Group, letters_of};
 /// What stands on the page around a formula.
 pub(super) struct OnPage {
     pub(super) groups: Vec<Group>,
+    pub(super) formulas: Vec<Bounds<f32>>,
     /// The lines of the reason of the formula, if that stands over it.
     pub(super) lead: Vec<Bounds<f32>>,
 }
@@ -83,7 +84,16 @@ pub(super) fn on_page(
         }
     }
     groups.extend(of_formulas.into_iter().filter(|group| !group.is_empty()));
-    OnPage { groups, lead }
+    let formulas = formulas
+        .iter()
+        .filter(|other| other.picture != picture)
+        .map(|other| on_screen(other.picture, scale))
+        .collect();
+    OnPage {
+        groups,
+        lead,
+        formulas,
+    }
 }
 
 /// Whether a paragraph says how a formula comes about: it ends in a colon, and the formula is the

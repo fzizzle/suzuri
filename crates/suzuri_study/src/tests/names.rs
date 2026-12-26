@@ -519,7 +519,7 @@ async fn a_reason_beside_many_names_stays(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_reason_without_room_goes_whole(cx: &mut TestAppContext) {
+async fn a_long_reason_stays_when_the_names_move_past_it(cx: &mut TestAppContext) {
     let more = BESIDE.replace(
         r"R = \frac{qL}{2}",
         r"R = \frac{q L}{k} + \frac{s t}{u} + a b c d e f",
@@ -529,8 +529,8 @@ async fn a_reason_without_room_goes_whole(cx: &mut TestAppContext) {
         r#""a  the first one", "b  the second one", "c  the third one", "d  the fourth one",
     "e  the fifth one", "f  the last one", "R  push"#,
     );
-    let (_, goes) = whole_or_gone(&more, &[&names], cx).await;
-    assert!(goes > 0, "{goes}");
+    let (stays, goes) = whole_or_gone(&more, &[&names], cx).await;
+    assert!(stays > 0 && goes == 0, "{stays} {goes}");
 }
 
 /// How often the first reason of a note is left alone by the names, and how often it steps aside.
@@ -696,16 +696,16 @@ const PEAKED_NAMES: &str = r#"{"study": 1, "list": [
 ], "rows": []}"#;
 
 #[gpui::test]
-async fn no_dot_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
-    nothing_stays_of_the_rows(DOTTED, DOTTED_NAMES, cx).await;
+async fn the_dots_of_other_rows_stay_in_sight(cx: &mut TestAppContext) {
+    other_rows_stay(DOTTED, DOTTED_NAMES, cx).await;
 }
 
 #[gpui::test]
-async fn no_tip_stays_of_the_rows_that_step_aside(cx: &mut TestAppContext) {
-    nothing_stays_of_the_rows(PEAKED, PEAKED_NAMES, cx).await;
+async fn the_tips_of_other_rows_stay_in_sight(cx: &mut TestAppContext) {
+    other_rows_stay(PEAKED, PEAKED_NAMES, cx).await;
 }
 
-async fn nothing_stays_of_the_rows(note: &str, names: &str, cx: &mut TestAppContext) {
+async fn other_rows_stay(note: &str, names: &str, cx: &mut TestAppContext) {
     let filler = "A line before it.\n\n".repeat(6);
     let mut desk = Desk::open(cx, &format!("{filler}{note}"), Some(names)).await;
     let editor = desk.editor.clone();
@@ -731,12 +731,12 @@ async fn nothing_stays_of_the_rows(note: &str, names: &str, cx: &mut TestAppCont
             desk.look();
             assert!(desk.names().is_some(), "{text_size} {row}");
             let names = desk.named_at();
-            let is_named = |is_above: bool| {
-                let is_there =
-                    |name: &Bounds<Pixels>| (name.center().y < rows[row].center().y) == is_above;
-                names.iter().any(is_there)
-            };
-            for other in (0..3).filter(|&other| other != row && is_named(other < row)) {
+            assert!(!names.is_empty());
+            for other in (0..3).filter(|&other| other != row) {
+                assert!(
+                    !names.iter().any(|name| name.intersects(&rows[other])),
+                    "{text_size}: names of row {row} lie on row {other}"
+                );
                 let mut covered = Vec::new();
                 for ink in signs_of(other) {
                     for (across, down) in [(0., 0.), (1., 0.), (0.5, 0.5), (0., 1.), (1., 1.)] {
@@ -746,11 +746,9 @@ async fn nothing_stays_of_the_rows(note: &str, names: &str, cx: &mut TestAppCont
                         covered.push(desk.cover_at(at).is_some());
                     }
                 }
-                // The next one is where the names are. One after that can be out of their reach.
-                let is_next = other.abs_diff(row) == 1;
                 assert!(
-                    covered.iter().all(|one| *one == (covered[0] || is_next)),
-                    "{text_size}: of row {other} something is seen beside row {row}"
+                    covered.iter().all(|one| !*one),
+                    "{text_size}: part of row {other} is hidden beside row {row}"
                 );
             }
             desk.look_away();
@@ -778,7 +776,7 @@ impl Desk<'_> {
         self.names()?;
         let scale = self.cx.update(|window, _| window.scale_factor());
         let mut places = self.named_at();
-        for (points, _) in self.hairlines() {
+        for (points, _) in self.pieces_of_hairlines() {
             places.extend(points.windows(2).map(|ends| {
                 let ends = [ends[0], ends[1]].map(|at| at.map(|value| px(value / scale)));
                 let corner = |of: fn(Pixels, Pixels) -> Pixels| {
@@ -1039,6 +1037,7 @@ async fn a_sentence_goes_or_stays_as_a_whole(cx: &mut TestAppContext) {
                     if first.0 == 0. {
                         let over = |row: &Bounds<Pixels>| lit.iter().any(|lit| lit.intersects(row));
                         assert!(!rows.iter().any(over), "{said}: it is lit where it is gone");
+                        assert_eq!(step, formula, "{said}: a neighbouring reason is gone");
                         goes += 1;
                         continue;
                     }
@@ -1056,12 +1055,12 @@ async fn a_sentence_goes_or_stays_as_a_whole(cx: &mut TestAppContext) {
             }
         }
     }
-    assert!(stays > 4 && goes > 4, "{stays} {goes}");
+    assert!(stays > 20, "{stays} {goes}");
 }
 
-/// The names stand on the left, so what is written on the right has no need to go.
+/// The other steps stay dimmed, with their words and numbers.
 #[gpui::test]
-async fn only_what_a_name_touches_steps_aside(cx: &mut TestAppContext) {
+async fn names_leave_the_other_steps_in_sight(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, CUT, Some(CUT_NAMES)).await;
     desk.set_like_a_book(true);
     desk.cx.simulate_resize(size(px(1252.), px(1300.)));
@@ -1071,22 +1070,17 @@ async fn only_what_a_name_touches_steps_aside(cx: &mut TestAppContext) {
     assert!(rows[0][0].left() > formulas[0].right() && rows[1][0].left() > formulas[1].right());
 
     desk.look_at(0);
-    assert_eq!(desk.seen_of(formulas[1]), (0., 0.), "a name stands there");
-    for row in &rows[1] {
-        assert_eq!(desk.seen_of(*row), (0., 0.), "its words go with it");
-    }
-    for row in rows[2].iter().chain([&formulas[2]]) {
+    for row in rows[1].iter().chain(&rows[2]).chain(&formulas[1..]) {
         let seen = desk.seen_of(*row);
         assert!(0. < seen.0 && seen.1 < 0.6, "it is dimmed: {seen:?}");
     }
     desk.look_away();
 
-    // A formula goes with its number, which stands far from it.
+    // Its number, which stands far from the formula, stays too.
     desk.look_at(1);
     let names = desk.named_at();
-    assert!(names.iter().any(|name| name.intersects(&formulas[2])));
+    assert!(names.iter().all(|name| !name.intersects(&formulas[2])));
     let editor = desk.editor.clone();
-    let page = desk.cx.read(|cx| cx.theme().colors().editor_background);
     let (edge, things) = desk.cx.update(|window, cx| {
         let column = markdown_live_preview::drawn_column(&editor, window, cx);
         let things = markdown_live_preview::things_on_page(&editor, cx);
@@ -1095,7 +1089,7 @@ async fn only_what_a_name_touches_steps_aside(cx: &mut TestAppContext) {
     let edge = edge.expect("the page is drawn");
     assert!(edge > formulas[2].right() + px(100.));
     let number = point(edge - px(8.), formulas[2].center().y);
-    assert_eq!(desk.cover_at(number), Some(page));
+    assert_eq!(desk.cover_at(number), None);
     // So does a line across the page.
     let rule = things
         .into_iter()
@@ -1165,9 +1159,7 @@ const PARTS_NAMES: &str = r#"{"study": 1, "list": [
     "D  the second unknown number, fixed by the wall on the left"
 ], "rows": []}"#;
 
-/// A row and its words go together, and only where a name lies on one of them, or a hairline runs
-/// along one. What is looked at
-/// keeps its words, and a heading that no name lies on stays.
+/// Each row keeps its words, and a heading that no name lies on stays.
 #[gpui::test]
 async fn a_row_and_its_reason_go_together(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, PARTS, Some(PARTS_NAMES)).await;
@@ -1217,11 +1209,8 @@ async fn a_row_and_its_reason_go_together(cx: &mut TestAppContext) {
                         words.iter().all(|seen| (*seen > 0.) == (row > 0.)),
                         "{said}: row {step} {row}, its words {words:?}"
                     );
-                    if row == 0. {
-                        let both = [&[rows[step]], reasons[step].as_slice()].concat();
-                        assert!(under_a_name(&both), "{said}: {step} is in nobody's way");
-                        together += 1;
-                    }
+                    assert!(row > 0., "{said}: row {step} is gone");
+                    together += 1;
                 }
                 for title in &titles {
                     if !title.is_empty() && !under_a_name(title) {
@@ -1320,7 +1309,11 @@ async fn no_hairline_runs_through_a_word(cx: &mut TestAppContext) {
 /// line, and no hairline has to squeeze past the fraction.
 #[gpui::test]
 async fn near_the_top_names_stand_above_in_one_line(cx: &mut TestAppContext) {
-    let note = CUT.replace("# A beam", "## A beam");
+    // Leave room under the fraction before the next step.
+    let note = CUT.replace("# A beam", "## A beam").replace(
+        "**Step 2",
+        "More on the load.\n\nFurther along the beam.\n\n**Step 2",
+    );
     let mut desk = Desk::open(cx, &note, Some(CUT_NAMES)).await;
     desk.set_like_a_book(true);
     desk.cx.simulate_resize(size(px(1252.), px(1300.)));
@@ -1678,5 +1671,114 @@ async fn a_value_stands_under_its_own_name(cx: &mut TestAppContext) {
         let [(short, long), (alone, _)] = heights;
         assert!(long > alone, "the name beside it is longer: {heights:?}");
         assert!((short - alone).abs() < px(1.), "{heights:?}");
+    }
+}
+
+#[gpui::test]
+async fn the_work_on_both_sides_of_a_row_stays_when_its_signs_are_named(cx: &mut TestAppContext) {
+    let source = r"**Step 1.** Measure the span:
+
+$$L = 9$$
+
+**Step 2.** Count the turns:
+
+$$n = 2$$
+
+**Step 3.** Find the support force:
+
+$$R = \frac{q L}{2}$$
+
+**Step 4.** Check the force:
+
+$$R = 36$$
+
+**Result.** The part fits.
+";
+    let mut desk = Desk::open(cx, source, Some(BEAM_NAMES)).await;
+    desk.set_like_a_book(true);
+    for width in [1280., 700.] {
+        desk.cx.simulate_resize(size(px(width), px(900.)));
+        desk.wait(300);
+        let mut work = [0, 1, 3].map(|i| desk.formula(i)).to_vec();
+        for words in [
+            "Measure the span:",
+            "Count the turns:",
+            "Check the force:",
+            "The part fits.",
+        ] {
+            work.extend(desk.words(words));
+        }
+        desk.look_at(2);
+        for key in ["", "tab"] {
+            if !key.is_empty() {
+                desk.press(key);
+                desk.wait(500);
+            }
+            let labels = desk.named_at();
+            assert_eq!(labels.len(), 3);
+            above(&labels, desk.formula(2));
+            for place in &work {
+                assert!(desk.seen_of(*place).0 > 0., "{width}: missing {place:?}");
+                assert!(
+                    labels.iter().all(|label| !place.intersects(label)),
+                    "{width}: {labels:?} on {place:?}"
+                );
+            }
+        }
+        desk.look_away();
+    }
+}
+
+#[gpui::test]
+async fn a_full_page_keeps_every_step_even_in_a_short_window(cx: &mut TestAppContext) {
+    let source = format!("{CUT}\n{}", "$$R = qL$$\n\n".repeat(12));
+    let mut desk = Desk::open(cx, &source, Some(CUT_NAMES)).await;
+    desk.set_like_a_book(true);
+    for width in [700., 1252.] {
+        desk.cx.simulate_resize(size(px(width), px(500.)));
+        desk.wait(300);
+        let work = [0, 1, 2].map(|i| desk.formula(i));
+        for step in 0..2 {
+            desk.look_at(step);
+            let count = desk.names().expect("names are open").2;
+            let mut colours = Vec::new();
+            for turn in 0..=count {
+                let names = desk.named_at();
+                assert!(!names.is_empty(), "{width} {step}: no names");
+                above(&names, work[step]);
+                for name in &names {
+                    assert!(
+                        name.top() >= px(0.) && name.bottom() <= px(500.),
+                        "{width} {step} {name:?}"
+                    );
+                }
+                for (other, row) in work.iter().enumerate() {
+                    if other != step {
+                        assert!(
+                            desk.seen_of(*row).0 > 0.,
+                            "{width}, looking at {step}, lost {other}"
+                        );
+                        assert!(
+                            !names.iter().any(|name| name.intersects(row)),
+                            "{width} {step} {names:?} on {row:?}"
+                        );
+                    }
+                }
+                if turn > 0 && names.len() == 1 {
+                    let note = desk.note();
+                    let colour = desk.cx.read(|cx| note.read(cx).named_in[0]);
+                    assert!(!colours.contains(&colour));
+                    colours.push(colour);
+                }
+                if turn < count {
+                    desk.press("tab");
+                    desk.wait(500);
+                }
+            }
+            if width == 700. && step == 1 {
+                assert_eq!(colours.len(), count, "all the names use one place");
+            }
+            desk.look_away();
+        }
     }
 }
