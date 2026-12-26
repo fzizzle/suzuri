@@ -856,3 +856,28 @@ fn a_step_in_words_does_not_say_what_a_later_one_finds_as_well() {
     let step = &exercises(&note)[0].steps[0];
     assert_eq!(texts(&step.worked), ["The wall holds it, so $A = 0$."]);
 }
+
+#[test]
+fn words_keep_the_current_result_but_not_the_next_sentence() {
+    for join in [" ", "\n", " Then "] {
+        let note = ENDS.replace(
+            "so $A = 0$.",
+            &format!("so $A = 0$.{join}Later $B = F / S$."),
+        );
+        let ex = &exercises(&note)[0];
+        let first = &ex.steps[0];
+        let read = texts(&first.worked).join(" ");
+        assert!(
+            read.contains("$A = 0$") && !read.contains("F / S"),
+            "{read:?}"
+        );
+    }
+}
+
+#[test]
+fn the_next_result_stays_hidden_even_in_the_same_equation() {
+    let note = ENDS.replace("so $A = 0$.", "so $A = 0,\\ B = F / S$.");
+    let ex = &exercises(&note)[0];
+    let read = texts(&ex.steps[0].worked).join(" ");
+    assert!(read.contains("A = 0") && !read.contains("F / S"), "{read:?}");
+}
