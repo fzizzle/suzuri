@@ -945,3 +945,48 @@ async fn first_save_after_another_file_arrived_during_a_restart(cx: &mut TestApp
             || program.is_somewhere(OTHER, cx).await
     );
 }
+
+#[gpui::test]
+async fn first_save_of_two_different_drafts_with_the_same_path(cx: &mut TestAppContext) {
+    let (program, _workspace, first, _note) = first_words(cx, true).await;
+    let (_other, second, mut next) =
+        open_window(program.fs.clone(), path!("/notes").as_ref(), "Blue.md", cx).await;
+    write(&second, "", OTHER, &mut next);
+    assert!(!program.fs.is_file(NEW_NOTE.as_ref()).await);
+    wait(SETTLED, &first);
+    let disk = program.fs.load(NEW_NOTE.as_ref()).await.unwrap();
+    for words in [MINE, OTHER] {
+        assert!(
+            disk.contains(words) || program.is_somewhere(words, cx).await,
+            "{words}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn first_save_on_quit_before_the_file_watcher_speaks(cx: &mut TestAppContext) {
+    let (program, workspace, mut window, note) = first_words(cx, true).await;
+    program.fs.pause_events();
+    program
+        .fs
+        .write(NEW_NOTE.as_ref(), OTHER.as_bytes())
+        .await
+        .unwrap();
+    let ready = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+    });
+    wait(SETTLED, &window);
+    assert!(!window.has_pending_prompt());
+    assert!(ready.await.unwrap());
+    let saved = quit(&workspace, &mut window).await;
+    drop((workspace, window, note));
+    program.fs.unpause_events_and_flush();
+    program.start(Start::Nothing, &saved, cx).await;
+    let disk = program.fs.load(NEW_NOTE.as_ref()).await.unwrap();
+    for words in [MINE, OTHER] {
+        assert!(
+            disk.contains(words) || program.is_somewhere(words, cx).await,
+            "{words}"
+        );
+    }
+}
