@@ -2,6 +2,7 @@
 //! of them.
 
 use ratex_layout::{LayoutBox, layout_box::BoxContent};
+use ratex_parser::{ParseNode, parse_node::Measurement};
 use ratex_types::display_item::{DisplayItem, DisplayList};
 
 use crate::{cover_rows::blank_rows_of_only_environment, sign_places::extent};
@@ -37,6 +38,77 @@ impl RowPlace {
             right_em: self.right_em + by,
             ink_top_em: self.ink_top_em + by,
             ink_bottom_em: self.ink_bottom_em + by,
+        }
+    }
+}
+
+/// Make room before the final layout, so that a brace or a box grows with its rows.
+pub(crate) fn space_rows(node: &mut ParseNode) {
+    for child in crate::font_spacing::children(node) {
+        space_rows(child);
+    }
+    // The parser switches off both outside gaps for a matrix. Keep its
+    // column spacing, but leave a little room inside each delimiter.
+    if let ParseNode::LeftRight {
+        body, left, right, ..
+    } = node
+        && left != "."
+        && right != "."
+        && let [
+            ParseNode::Array {
+                cols: Some(columns),
+                hskip_before_and_after: padding @ Some(false),
+                col_separation_type: None,
+                ..
+            },
+        ] = body.as_mut_slice()
+        && let Some(first) = columns.first_mut()
+    {
+        *padding = Some(true);
+        first.pregap = Some(0.23);
+        if let Some(last) = columns.last_mut() {
+            last.postgap = Some(0.23);
+        }
+    }
+    if !matches!(node, ParseNode::Array { body, .. } if body.len() > 1) {
+        return;
+    }
+    let options = ratex_layout::LayoutOptions::default();
+    let measured = ratex_layout::layout(std::slice::from_ref(node), &options);
+    let mut grid = &measured;
+    while let BoxContent::HBox(children) = &grid.content {
+        let [only] = children.as_slice() else { return };
+        grid = only;
+    }
+    let BoxContent::Array {
+        cells, row_depths, ..
+    } = &grid.content
+    else {
+        return;
+    };
+    let ParseNode::Array {
+        row_gaps,
+        arraystretch,
+        ..
+    } = node
+    else {
+        return;
+    };
+    // RaTeX measures a row gap from the depth of its normal 12pt strut.
+    let strut = 12. * *arraystretch / options.metrics().pt_per_em;
+    // A row being edited is drawn alone with a blank row after it. Its
+    // depth must not depend on what the next row happens to contain.
+    for (index, row) in cells.iter().take(cells.len().saturating_sub(1)).enumerate() {
+        let below = row.iter().map(|cell| cell.depth).fold(0., f64::max);
+        let needed = below + 0.5;
+        if below > 0.3 * strut && needed > row_depths[index] {
+            if index >= row_gaps.len() {
+                row_gaps.resize(index + 1, None);
+            }
+            row_gaps[index] = Some(Measurement {
+                number: needed - 0.3 * strut,
+                unit: "em".into(),
+            });
         }
     }
 }
@@ -228,6 +300,77 @@ mod tests {
     }
 
     #[test]
+    fn neighbouring_fractions_leave_room_between_their_ink() {
+        for source in [
+            r"\begin{cases} \dfrac{TW}{J} & x<0 \\ \dfrac{PQ}{K} & x>0 \end{cases}",
+            r"\begin{aligned} A &= \frac{g}{p} \\ &= \frac{Q}{B} \end{aligned}",
+        ] {
+            let rows = typeset(source).rows;
+            assert_eq!(rows.len(), 2);
+            let gap = rows[1].ink_top_em - rows[0].ink_bottom_em;
+            assert!(gap >= 0.39, "{source} leaves {gap} em: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn fractions_in_an_array_leave_room_too() {
+        let source = r"\begin{array}{c} \dfrac{F}{g} \\ \dfrac{Q}{h} \end{array}";
+        let drawing =
+            crate::sign_places::draw_signs(source, crate::MathStyle::Display).expect("array");
+        let letter = |name| {
+            drawing
+                .signs
+                .iter()
+                .find(|sign| &source[sign.source.clone()] == name)
+                .expect("letter")
+        };
+        assert!(letter("Q").top - letter("g").bottom >= 0.39);
+    }
+
+    #[test]
+    fn matrix_entries_clear_both_brackets() {
+        for kind in ["pmatrix", "bmatrix"] {
+            let source = format!(r"\begin{{{kind}}} -8 & 3t \\ -5 & 2k \end{{{kind}}}");
+            let pieces = crate::cut(&source, MathStyle::Display, &MathTheme::default(), &[])
+                .expect("matrix");
+            let mut ink = pieces
+                .signs
+                .iter()
+                .map(|sign| sign.area)
+                .collect::<Vec<_>>();
+            ink.sort_by(|a, b| a.left_em.total_cmp(&b.left_em));
+            let (left, rest) = ink.split_first().expect("left bracket");
+            let (right, entries) = rest.split_last().expect("right bracket");
+            // Each ink box already includes the margin of the sign on both sides.
+            for entry in entries {
+                assert!(
+                    entry.left_em - left.right_em >= 0.1 && right.left_em - entry.right_em >= 0.1,
+                    "{kind}: {left:?} {entry:?} {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn low_rows_keep_their_spacing() {
+        for source in [
+            r"\begin{aligned} a &= x \\ &= y \end{aligned}",
+            r"\begin{cases} a & x<0 \\ b & x>0 \end{cases}",
+        ] {
+            let nodes = crate::literal_text::read(source).expect("formula").nodes;
+            let options = ratex_layout::LayoutOptions::default();
+            let plain = ratex_layout::layout(&nodes, &options);
+            let drawn = typeset(source);
+            assert!(
+                (drawn.height_em + drawn.depth_em
+                    - (plain.height + plain.depth + 2. * crate::EDGE_EM) as f32)
+                    .abs()
+                    < 0.001
+            );
+        }
+    }
+
+    #[test]
     fn a_tall_row_gets_its_full_height() {
         let source = r"\begin{aligned} a &= b \\ &= \frac{c}{d} \\ &= e \end{aligned}";
         let rendered = typeset(source);
@@ -324,10 +467,10 @@ mod tests {
             ),
             (
                 r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
-                3.5213,
+                3.5213 + 2. * 0.23,
                 1.45,
                 0.95003,
-                8611,
+                8652,
             ),
             (
                 r"\begin{aligned} a &= b \\ &= c \end{aligned}",

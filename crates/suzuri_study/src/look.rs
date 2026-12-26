@@ -937,7 +937,13 @@ fn marks_of(formula: &Formula, cited: &[Range<usize>], drawn: &FormulaOnPage) ->
                 Tie::Name(mark.name.clone())
             };
             for range in places(&mark.range) {
-                match marks.iter_mut().find(|other| other.range == range) {
+                // Two steps can name exactly the same piece differently.
+                // Keep both names so it can arrive by one and leave by the other.
+                match marks.iter_mut().find(|other| {
+                    other.range == range
+                        && !matches!((&other.tie, &tie),
+                        (Tie::Name(a), Tie::Name(b)) if a != b)
+                }) {
                     Some(other) => {
                         other.entry = other.entry.or(mark.entry);
                         if matches!(tie, Tie::Name(_)) {
@@ -2220,7 +2226,7 @@ impl NoteStudy {
                         .is_some_and(|row| row.leaves_left_unsaid),
                     step.fades,
                     step.from.formula != step.to.formula,
-                    page.line_height.as_f32() * scale,
+                    scale,
                     room_for(target, page, column, scale),
                 );
                 look.plan = Some((plan_for, Rc::new(plan)));

@@ -17,8 +17,8 @@ use ratex_parser::ParseNode as Node;
 use ratex_types::{DisplayItem, PathCommand, display_item::DisplayList};
 
 use crate::{
-    EDGE_EM, GLYPH_WEIGHT_EM, MathStyle, MathTheme, RowPlace, equation_numbers, font_spacing,
-    lay_out, literal_text, parse_to_draw,
+    EDGE_EM, GLYPH_WEIGHT_EM, MathStyle, MathTheme, RowPlace, equation_numbers, lay_out,
+    literal_text, parse_to_draw,
     row_places::origin,
     rows_in_picture,
     sign_places::{children, color_number},
@@ -160,8 +160,7 @@ pub fn cut(
         for node in &mut nodes {
             keep_mark_colors(node, None, None, marks.len());
         }
-        font_spacing::space_operators_in_fonts(&mut nodes);
-        equation_numbers::set_apart(&mut nodes);
+        crate::prepare(&mut nodes);
         let (_, coloured) = lay_out(&nodes, style, theme);
         let drift = DRIFT_EM * (parts.len() + 1) as f64;
         is_same_drawing(&plain, &coloured, drift).then_some(coloured)
@@ -743,6 +742,7 @@ pub(crate) mod tests {
         r"\lim_{x \to 0} ⟨f(x)⟩ = \prod_{k=0}^{8} k",
         r"\begin{aligned} N(x) &= ⟨qL⟩ - ⟨\int_0^x q\,ds⟩ \\[4pt] &= ⟨q⟩L - ⟨q⟩x \\ &= ⟨q⟩(L - x) && \text{(take out } q) \end{aligned}",
         r"\begin{cases} ⟨x⟩ & 8 \\ y & ⟨0⟩ \end{cases}",
+        r"\begin{aligned} A &= \frac{⟨F⟩}{g} \\ &= \frac{⟨Q⟩}{K} \end{aligned}",
         r"\textcolor{#c00}{⟨x⟩} + ⟨\textcolor{blue}{y} + z⟩",
         r"⟨a \color{red} b⟩ c",
         r"\boxed{⟨\sigma⟩ = -E\,⟨\alpha⟩\,⟨\Delta T⟩}",

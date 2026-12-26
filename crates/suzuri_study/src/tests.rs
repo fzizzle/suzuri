@@ -646,7 +646,7 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
         false,
         false,
         false,
-        60.,
+        2.,
         f32::MIN..f32::MAX,
     );
     let color = gpui::black();
@@ -698,6 +698,48 @@ fn a_piece_that_crosses_over_goes_through_nothing_that_stands() {
         }
     }
     assert!(!standing.is_empty() && travelled > 0);
+}
+
+#[gpui::test]
+async fn multiplying_through_lights_only_the_factor(cx: &mut TestAppContext) {
+    let note = r"$$
+\begin{aligned}
+\frac{1}{k} T &= \frac{F}{A} \\
+T &= \frac{F}{A} k
+\end{aligned}
+$$
+
+Multiply by the stiffness.
+";
+    // The quotient also has a name for the following step.
+    let study = r#"{"study":1,"rows":[
+        {"row":"\\begin{aligned} @k{\\frac{1}{k}} @t{T} &= @stress{\\frac{F}{A}}"},
+        {"row":"@t{T} &= @load{@stress{\\frac{F}{A}}} @k{@factor{k}} \\end{aligned}", "why":"Multiply by the stiffness.", "under":2}
+    ]}"#;
+    let mut desk = Desk::open(cx, note, Some(study)).await;
+    desk.point_at(1);
+    desk.look();
+    assert_eq!(desk.step(), Some(0));
+    let lit = desk.lit_color();
+    let places = desk
+        .drawn()
+        .into_iter()
+        .filter_map(|stroke| match stroke {
+            Stroke::Sign { sprite, color, .. } if color == lit => Some(sprite.place),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let em = desk.cx.update(|window, cx| {
+        let formula = formulas_on_page(&desk.editor, cx).remove(0);
+        (formula.picture.size.width / formula.width_em).as_f32() * window.scale_factor()
+    });
+    assert_eq!(places.len(), 2, "{places:?}");
+    assert!(
+        places
+            .iter()
+            .all(|place| place.size.width < em * 1.1 && place.size.height < em * 1.25),
+        "{places:?} at {em}"
+    );
 }
 
 #[test]
@@ -759,7 +801,7 @@ fn only_what_moved_or_came_new_stays_lit() {
             false,
             fades,
             false,
-            60.,
+            2.,
             f32::MIN..f32::MAX,
         );
         plan.strokes(5000., false, colors)
@@ -1677,7 +1719,7 @@ fn what_the_page_carries_to_a_further_line_did_not_move() {
     };
     let start = side(above, true, marks(above), px(0.));
     let lit = ends.map(|end| {
-        let plan = Plan::new(&start, &end, false, false, true, 60., f32::MIN..f32::MAX);
+        let plan = Plan::new(&start, &end, false, false, true, 2., f32::MIN..f32::MAX);
         let lit = plan.strokes(5000., false, colors).into_iter();
         let lit = lit.filter_map(|stroke| match stroke {
             Stroke::Sign { sprite, color, .. } if color == gpui::red() => {

@@ -433,7 +433,7 @@ impl Plan {
         leaves_left_unsaid: bool,
         fades: bool,
         has_text_between: bool,
-        line_height: f32,
+        scale: f32,
         room: Range<f32>,
     ) -> Self {
         let equals_of = |side: &Side| {
@@ -514,8 +514,14 @@ impl Plan {
                 continue;
             }
             for index in 0..from.len().max(to.len()) {
-                let a = from[index.min(from.len() - 1)].clone();
-                let b = to[index.min(to.len() - 1)].clone();
+                let mut a = from[index.min(from.len() - 1)].clone();
+                let mut b = to[index.min(to.len() - 1)].clone();
+                // When 1/k becomes k, only k crosses over. The bar and
+                // the one leave with the other signs that disappear.
+                if from.len() == 1 && to.len() == 1 {
+                    keep_single_sign(above, &mut a, target, &b, &mut plain_out);
+                    keep_single_sign(target, &mut b, above, &a, &mut plain_in);
+                }
                 let is_merged = index > 0 && to.len() == 1 && from.len() > 1;
                 pairs.push((name.clone(), a, b, is_merged));
             }
@@ -607,7 +613,12 @@ impl Plan {
             .collect::<Vec<_>>();
         find_ways(&mut travellers, &obstacles, above.per_em);
 
-        let trails = trails(above, target, &moves, has_text_between, line_height);
+        // A hook in the text would have no sign at its upper end.
+        let trails = if has_text_between {
+            Vec::new()
+        } else {
+            trails(above, target, &moves, scale)
+        };
 
         for signs in [&mut lit_above, &mut lit_row] {
             signs.sort_unstable();
@@ -945,6 +956,31 @@ fn how_far_down(
 /// How far on in its row a piece is, whether that is right of the relation, and its level.
 type Standing = ((usize, f32), Option<bool>, Option<i32>);
 
+/// Keep a single matching sign only when its place is unambiguous.
+fn keep_single_sign(
+    side: &Side,
+    piece: &mut Vec<usize>,
+    other: &Side,
+    there: &[usize],
+    rest: &mut Vec<usize>,
+) {
+    let [single] = there else { return };
+    if piece.len() <= 1 {
+        return;
+    }
+    let look = other.cut.pieces.signs[*single].look;
+    let mut matching = piece
+        .iter()
+        .copied()
+        .filter(|&i| side.cut.pieces.signs[i].look == look);
+    if let Some(sign) = matching.next()
+        && matching.next().is_none()
+    {
+        rest.extend(piece.iter().copied().filter(|&i| i != sign));
+        *piece = vec![sign];
+    }
+}
+
 /// Which pieces moved, and were not only carried along as the row closed up or made room: those
 /// that crossed the equals sign, went into or out of a power or a fraction, or changed places. Where
 /// the page has cut a row, a piece is where it would be in one line.
@@ -1095,11 +1131,10 @@ fn trails(
     above: &Side,
     target: &Side,
     moves: &[(Vec<usize>, Vec<usize>)],
-    has_text_between: bool,
-    line_height: f32,
+    scale: f32,
 ) -> Vec<Vec<Point<f32>>> {
-    let mut trails = Vec::new();
-    let mut taken: Vec<Bounds<f32>> = Vec::new();
+    use crate::names::ways::{APART, are_apart};
+    let mut trails: Vec<Vec<Point<f32>>> = Vec::new();
     for (a, b) in moves {
         let (Some(from), Some(to)) = (above.box_of(a), target.box_of(b)) else {
             continue;
@@ -1119,13 +1154,6 @@ fn trails(
         {
             continue;
         }
-        let is_told = taken
-            .iter()
-            .any(|other| other.intersects(&to) || (other.center().x - to.center().x).abs() < 4.);
-        if is_told {
-            continue;
-        }
-        taken.push(to);
         let column = |side: &Side, around: Bounds<f32>| {
             side.signs
                 .iter()
@@ -1133,29 +1161,53 @@ fn trails(
                 .filter(|sign| sign.left() < around.right() && sign.right() > around.left())
                 .fold(around, |all, sign| all.union(&sign))
         };
-        let start = point(from.center().x, column(above, from).bottom() + 2.);
-        let end = point(to.center().x, column(target, to).top() - 2.);
+        let gap = (above.per_em / 12.).max(2.);
+        let start = point(from.center().x, column(above, from).bottom() + gap);
+        let end = point(to.center().x, column(target, to).top() - gap);
         let highest = target
             .box_of(&target.signs)
             .map_or(end.y, |signs| signs.top() - 2.);
-        let points = if has_text_between {
-            // Only just above the row, with a small hook up where it came from.
-            let run = highest - line_height * 0.12;
-            let corners = [
-                point(start.x, run - line_height * 0.18),
-                point(start.x, run),
-                point(end.x, run),
-                end,
-            ];
-            rounded(&corners, 10.)
-        } else {
-            let lowest = above
-                .box_of(&above.signs)
-                .map_or(start.y, |signs| signs.bottom() + 2.);
-            let run = ((lowest + highest) / 2.).clamp(start.y.min(end.y), end.y.max(start.y));
-            rounded(&[start, point(start.x, run), point(end.x, run), end], 10.)
+        // A group can have an empty middle, or a fraction bar between
+        // the sign and the gap. A line must point to a sign of its own.
+        let reaches = |side: &Side, signs: &[usize], tip: Point<f32>| {
+            signs.iter().any(|&sign| {
+                let area = side.sign_box(sign);
+                area.left() <= tip.x
+                    && tip.x <= area.right()
+                    && (area.top() - tip.y).max(tip.y - area.bottom()) <= gap + scale
+            })
         };
-        trails.push(points);
+        if !reaches(above, a, start) || !reaches(target, b, end) {
+            continue;
+        }
+        let lowest = above
+            .box_of(&above.signs)
+            .map_or(start.y, |signs| signs.bottom() + 2.);
+        let run = ((lowest + highest) / 2.).clamp(start.y.min(end.y), end.y.max(start.y));
+        let points = rounded(&[start, point(start.x, run), point(end.x, run), end], 10.);
+        // The middle of a narrow gap may still pass through a fraction,
+        // especially where the line turns. Check the rounded path too.
+        let touches = [above, target].into_iter().any(|side| {
+            let clearance = (side.per_em / 19.).max(1.);
+            side.signs.iter().any(|&sign| {
+                let ink = side.sign_box(sign).dilate(clearance);
+                points.windows(2).any(|pair| {
+                    let [a, b] = [pair[0], pair[1]];
+                    Bounds::from_corners(
+                        point(a.x.min(b.x), a.y.min(b.y)),
+                        point(a.x.max(b.x), a.y.max(b.y)),
+                    )
+                    .intersects(&ink)
+                })
+            })
+        });
+        if !touches
+            && trails
+                .iter()
+                .all(|other| are_apart(other, &points, APART * scale))
+        {
+            trails.push(points);
+        }
     }
     trails
 }
