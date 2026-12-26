@@ -1,0 +1,125 @@
+//! The line with what is around it: columns, the chat, covered notes and notes that go.
+
+use markdown_live_preview::note_editors;
+
+use super::*;
+
+/// The views of the note at `path` that show all of it.
+fn open_views(path: &str, cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| {
+        let notes = note_editors(cx).into_iter();
+        let notes = notes.filter(|note| path_of(note, cx).as_deref() == Some(Path::new(path)));
+        let notes = notes.collect::<Vec<_>>();
+        let is_open = |note: &Entity<Editor>, cx: &mut App| {
+            under_sheet(note, cx).is_none() && !is_partly_off_page(note.read(cx))
+        };
+        notes.iter().filter(|note| is_open(note, cx)).count()
+    })
+}
+
+fn lay_sheet_at(note: &Entity<Editor>, words: &str, cx: &mut VisualTestContext) {
+    note.update_in(cx, |note, window, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let start = snapshot.text().find(words).expect("the words");
+        let start = snapshot.anchor_before(MultiBufferOffset(start));
+        lay_sheet(note, start, window, cx);
+    });
+    wait(300, cx);
+}
+
+#[gpui::test]
+async fn test_a_covered_note_gets_no_open_view(cx: &mut TestAppContext) {
+    let mut faults = Vec::new();
+    let (desk, cx) = Desk::new(cx).await;
+    add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+    for (typed, key) in [
+        ("vessels", "enter"),
+        ("vessels", "secondary-enter"),
+        ("hoop", "secondary-enter"),
+        ("side by side", "enter"),
+    ] {
+        for is_here in [true, false] {
+            for is_off in [false, true] {
+                let vessels = open_at(&desk, VESSELS, cx).await;
+                if is_off {
+                    vessels.update_in(cx, |note, window, cx| {
+                        let snapshot = note.buffer().read(cx).snapshot(cx);
+                        let from = snapshot.text().find("## Axial").expect("it");
+                        let range = snapshot.anchor_before(MultiBufferOffset(from))
+                            ..snapshot.anchor_after(snapshot.len());
+                        hide_on_page(note, vec![range], window, cx);
+                    });
+                    wait(300, cx);
+                } else {
+                    lay_sheet_at(&vessels, "Twice", cx);
+                }
+                assert_eq!(open_views(VESSELS, cx), 0);
+                if !is_here {
+                    let kiln = desk.open_note(cx).await;
+                    ask(&desk, "side by side", cx);
+                    press("enter", cx);
+                    wait(800, cx);
+                    assert_ne!(active(&desk, cx), kiln);
+                }
+                ask(&desk, typed, cx);
+                press(key, cx);
+                wait(2000, cx);
+                let open = open_views(VESSELS, cx);
+                if open > 0 {
+                    faults.push(format!("{typed} {key} here={is_here} off={is_off}: {open}"));
+                }
+                if desk.line(cx).is_some() {
+                    close(cx);
+                }
+                vessels.update_in(cx, |note, window, cx| {
+                    uncover_below(note, window, cx);
+                    hide_on_page(note, vec![], window, cx);
+                });
+                cx.dispatch_action(workspace::JoinAll);
+                wait(500, cx);
+                drop(vessels);
+                cx.dispatch_action(workspace::CloseAllItemsAndPanes::default());
+                wait(800, cx);
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{faults:#?}");
+}
+
+#[gpui::test]
+async fn test_a_cover_in_one_column_counts_in_the_other(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.open_note(cx).await;
+    for is_saved in [true, false] {
+        let left = if is_saved {
+            add(&desk, VESSELS, THREE_HEADINGS, cx).await;
+            open_at(&desk, VESSELS, cx).await
+        } else {
+            begin_note(&desk, THREE_HEADINGS, cx)
+        };
+        ask(&desk, "side by side", cx);
+        press("enter", cx);
+        wait(800, cx);
+        assert_ne!(active(&desk, cx), left);
+        left.update_in(cx, |note, window, cx| {
+            let snapshot = note.buffer().read(cx).snapshot(cx);
+            let from = snapshot.text().find("## Hoop").expect("the heading");
+            let range = snapshot.anchor_before(MultiBufferOffset(from))
+                ..snapshot.anchor_after(snapshot.len());
+            hide_on_page(note, vec![range], window, cx);
+        });
+        wait(300, cx);
+        assert_eq!(ask(&desk, "contents", cx), ["# Vessels"]);
+        close(cx);
+        for typed in ["hoop", "axial", "half"] {
+            let found = ask(&desk, typed, cx);
+            assert!(
+                !found.contains(&"Vessels".to_string()),
+                "{typed}: {found:?}"
+            );
+            close(cx);
+        }
+        cx.dispatch_action(workspace::JoinAll);
+        wait(500, cx);
+    }
+}

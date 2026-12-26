@@ -854,6 +854,23 @@ pub fn action(deed: Deed, cx: &App) -> Option<Box<dyn Action>> {
     cx.build_action(name, None).ok()
 }
 
+/// Why a command that is known here is not done now: it would show what is covered.
+pub fn hindrance(
+    deed: Deed,
+    note: Option<&Entity<Editor>>,
+    cx: &mut App,
+) -> Option<&'static str> {
+    let Deed::Command(name) = deed else {
+        return None;
+    };
+    if name == "pane::SplitRight" {
+        // The second view of the note would have no cover.
+        let is_covered = note.is_some_and(|note| crate::line::here_covered(note, cx).is_some());
+        return is_covered.then_some("A part of this note is covered.");
+    }
+    None
+}
+
 /// Whether it makes sense here and now.
 pub fn is_possible(
     deed: Deed,

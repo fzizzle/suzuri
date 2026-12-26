@@ -5,6 +5,9 @@ use zed_actions::assistant;
 
 use super::*;
 
+#[path = "around_tests.rs"]
+mod around;
+
 /// A side pane with the chat's key context, without starting an agent.
 struct Chat(FocusHandle);
 

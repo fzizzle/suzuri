@@ -443,7 +443,7 @@ impl TheLine {
         self.wish = Some(ShownWish {
             wish: read.wish,
             rest: read.rest,
-            nothing: None,
+            nothing: wishes::hindrance(read.wish.deed, note.as_ref(), cx),
         });
         if wishes::is_quick(read.wish.deed) {
             self.grant(window, cx);
@@ -1104,6 +1104,29 @@ impl TheLine {
         } else {
             opens
         };
+        // The same of a whole note that is covered: it is shown where its cover is.
+        let covered = match &row.target {
+            Target::Place { path, .. } | Target::File { path, .. }
+                if self.kept_off.paths.contains(path) =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        };
+        let opens = if covered.is_some() {
+            Opens::Here
+        } else {
+            opens
+        };
+        if let Some(view) = covered.and_then(|path| self.view_in_other_column(&path, cx)) {
+            self.end(window, cx);
+            self.workspace
+                .update(cx, |workspace, cx| {
+                    workspace.activate_item(&view, true, true, window, cx)
+                })
+                .log_err();
+            return;
+        }
         let open_note = match &row.target {
             Target::Unsaved(id) => Some((*id, None)),
             Target::Heading { start, source } if opens == Opens::Beside => self
@@ -1232,6 +1255,23 @@ impl TheLine {
             })
             .log_err();
         }));
+    }
+
+    /// The covered view of the note at `path`, unless this column has a view of it.
+    fn view_in_other_column(&self, path: &Path, cx: &mut App) -> Option<Entity<Editor>> {
+        let workspace = self.workspace.upgrade()?;
+        let workspace = workspace.read(cx);
+        let is_of_note = |view: &Entity<Editor>| path_of(view, cx).as_deref() == Some(path);
+        let pane = workspace.active_pane().read(cx);
+        let is_in_column = pane.items_of_type::<Editor>().any(|view| is_of_note(&view));
+        if is_in_column {
+            return None;
+        }
+        let views = workspace.items_of_type::<Editor>(cx);
+        let views = views.filter(is_of_note).collect::<Vec<_>>();
+        views
+            .into_iter()
+            .find(|view| is_partly_off_page(view.read(cx)) || under_sheet(view, cx).is_some())
     }
 
     /// The page closes first, while it is as wide as it was when it opened. What is found has no way
@@ -2271,7 +2311,7 @@ fn under_sheet(note: &Entity<Editor>, cx: &mut App) -> Option<Range<usize>> {
 
 /// The byte ranges kept from view in `note` (and any other open view of the same buffer).
 /// `None` when nothing in the note is kept from view.
-fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
+pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
     let buffer = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
     let own = buffer(note, cx);
     let mut views = vec![note.clone()];
