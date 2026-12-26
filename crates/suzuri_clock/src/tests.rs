@@ -3578,7 +3578,7 @@ async fn the_mouse_can_read_more_and_mark_an_answer_at_the_foot(cx: &mut TestApp
     let more = cx.debug_bounds(MORE).expect("the rest");
     assert_eq!(on.top(), close.top());
     assert_eq!(on.top(), more.top());
-    assert!(on.right() <= close.left() && close.right() <= more.left() && more.right() <= px(700.));
+    assert!(more.right() <= on.left() && on.right() <= close.left() && close.right() <= px(700.));
     let before = view(&note, cx).2.y;
     click_words(MORE, cx);
     wait(Duration::from_secs(1), cx);
@@ -3707,5 +3707,47 @@ async fn the_number_on_the_thread_takes_me_to_that_question(cx: &mut TestAppCont
         click_words("exam-question-0", cx);
         assert!(page(&note, cx).contains("flies"), "{width}");
         assert!(!page(&note, cx).contains("namely"));
+    }
+}
+
+#[gpui::test]
+async fn the_last_answer_offers_more_before_returning_to_the_note(cx: &mut TestAppContext) {
+    let parts = (1..=3)
+        .map(|part| {
+            format!(
+                "### Part {part}\n\n{}",
+                "One more line of working.\n\n".repeat(12)
+            )
+        })
+        .collect::<String>();
+    let text = format!(
+        "# A bench\n\n## Question 1\n\nHow high is it?\n\n**Answer.** Count the legs.\n\n{parts}"
+    );
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    for width in [1280., 700.] {
+        cx.simulate_resize(size(px(width), px(600.)));
+        begin(cx);
+        tap("space", cx);
+        tap("space", cx);
+        wait(Duration::from_secs(1), cx);
+        assert!(page(&note, cx).contains("Part 3"));
+        let more = cx.debug_bounds(MORE).expect("more working below");
+        let mark = cx.debug_bounds("exam-mark").expect("mark");
+        assert!(
+            more.right() <= mark.left(),
+            "{more:?} should come before {mark:?}"
+        );
+        assert!(!is_drawn("exam-on", cx), "there is no next answer");
+        let finish = cx
+            .debug_bounds("exam-close")
+            .expect("Space returns to the note");
+        assert!(finish.right() <= px(width));
+        let before = view(&note, cx).2.y;
+        click_words(MORE, cx);
+        wait(Duration::from_secs(1), cx);
+        assert!(takes_exam(&note, cx) && view(&note, cx).2.y > before);
+        click_words("exam-close", cx);
+        assert!(!takes_exam(&note, cx));
     }
 }

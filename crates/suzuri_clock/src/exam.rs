@@ -207,6 +207,12 @@ impl Exam {
         self.questions.get(self.current)
     }
 
+    fn next_closes(&self) -> bool {
+        self.shows_answer()
+            && self.current + 1 >= self.questions.len()
+            && !(self.is_held_back && self.question().is_some_and(|it| !it.answer.is_empty()))
+    }
+
     fn shows_answer(&self) -> bool {
         self.stage == Stage::Answers
     }
@@ -811,7 +817,7 @@ fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         }
         Stage::Running if is_last => show_answers(editor, window, cx),
         Stage::Over => show_answers(editor, window, cx),
-        Stage::Answers if is_last => end(editor, window, cx),
+        Stage::Answers if exam.next_closes() => end(editor, window, cx),
         Stage::Running | Stage::Answers => walk(editor, true, window, cx),
     }
 }
@@ -1735,10 +1741,22 @@ impl ExamLayer {
                 self.action(|editor, _, cx| mark_different(editor, cx)),
             ));
         }
+        if !exam.is_lost && exam.next_closes() {
+            let close = if short {
+                format!("{space} or {escape} closes.")
+            } else {
+                format!("{space} or {escape} returns to the note.")
+            };
+            return line.child(hint_words("exam-close", close, cx, self.action(go_on)));
+        }
         if !exam.is_lost {
             let on = if exam.stage == Stage::Over || exam.line == Some(Line::WasLast) {
                 format!("{space} for answers.")
-            } else if exam.line.is_some() || !running {
+            } else if exam.is_held_back && exam.question().is_some_and(|it| !it.answer.is_empty()) {
+                format!("{space} for the answer.")
+            } else if exam.shows_answer() {
+                format!("{space} for the next answer.")
+            } else if exam.line.is_some() {
                 format!("{space} goes on.")
             } else if short {
                 format!("Click or {space} to go on.")
@@ -1772,8 +1790,8 @@ impl ExamLayer {
         let close = self.action(|editor, window, cx| {
             dismiss(editor, window, cx);
         });
-        let can_go_on = !exam.is_lost;
-        let can_go_back = can_go_on && exam.current > 0;
+        let can_go_on = !exam.is_lost && !exam.next_closes();
+        let can_go_back = !exam.is_lost && exam.current > 0;
         let leave = match (exam.stage, exam.line) {
             (Stage::Running, Some(Line::AsksToEnd)) => "End the exam",
             (Stage::Running, _) => "End the exam…",
@@ -1904,7 +1922,7 @@ impl PageLayer for ExamLayer {
             .is_some_and(|end| end > top_of_line + px(1.));
         let above =
             has_statement && editor.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
-        let mut line = h_flex().text_sm().gap_2().child(directions);
+        let mut line = h_flex().text_sm().gap_2();
         if is_more || above {
             let focus = editor.focus_handle(cx);
             let (id, name, what) = if is_more {
@@ -1934,7 +1952,7 @@ impl PageLayer for ExamLayer {
             .debug_selector(|| FOOT.into())
             .w_full()
             .font(column.font(cx))
-            .child(line_at_foot(line, SLOT, column, cx))
+            .child(line_at_foot(line.child(directions), SLOT, column, cx))
             .children(lying);
         let room = line_cut_at(editor, top_of_line, cx);
         let foot = foot_below_line(foot.into_any_element(), foot_height, room, cx);
