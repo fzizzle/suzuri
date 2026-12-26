@@ -48,7 +48,19 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
-    cx.observe_new(|workspace: &mut Workspace, _, _| {
+    cx.observe_new(|workspace: &mut Workspace, window, cx| {
+        if let Some(window) = window {
+            // A saved exam may also start in another window. A chat that is
+            // still loading may appear after the exam has begun.
+            cx.observe_global_in::<exam::ExamChanged>(window, close_chat_during_exam)
+                .detach();
+            for dock in workspace.all_docks() {
+                cx.observe_in(dock, window, |workspace, _, window, cx| {
+                    close_chat_during_exam(workspace, window, cx);
+                })
+                .detach();
+            }
+        }
         // Only while a note is read, so that the command list offers it where it does something.
         workspace.register_action_renderer(|div, workspace, _, cx| {
             use gpui::{InteractiveElement as _, prelude::FluentBuilder as _};
@@ -60,6 +72,26 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+fn close_chat_during_exam(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    for dock in workspace.all_docks() {
+        let Some(panel) = dock.read(cx).visible_panel() else {
+            continue;
+        };
+        if panel.persistent_name() != "AgentPanel" || !suzuri_study::exam_in_progress(cx) {
+            continue;
+        }
+        let was_focused = panel.panel_focus_handle(cx).contains_focused(window, cx);
+        dock.update(cx, |dock, cx| dock.set_open(false, window, cx));
+        if was_focused {
+            window.focus(&workspace.active_pane().focus_handle(cx), cx);
+        }
+    }
 }
 
 fn note_to_ask(workspace: &Workspace, cx: &App) -> Option<Entity<Editor>> {

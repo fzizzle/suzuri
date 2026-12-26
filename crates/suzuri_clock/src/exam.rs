@@ -484,7 +484,7 @@ fn path(editor: &Editor, cx: &App) -> Option<String> {
 // --- The course of an exam ---
 
 /// Set when an exam begins, moves to another view or ends, also when it covers nothing.
-struct ExamChanged;
+pub(super) struct ExamChanged;
 
 impl gpui::Global for ExamChanged {}
 

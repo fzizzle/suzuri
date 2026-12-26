@@ -3391,3 +3391,97 @@ async fn escape_works_in_a_view_opened_through_a_link(cx: &mut TestAppContext) {
     assert!(!takes_exam(&note, cx));
     assert!(page(&link, cx).contains("namely") && page(&note, cx).contains("namely"));
 }
+
+mod chat {
+    use super::*;
+    use gpui::AppContext as _;
+    use gpui::{
+        App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+        Pixels, Render, Styled as _, Window, div,
+    };
+    use pretty_assertions::assert_eq;
+    use workspace::dock::{DockPosition, Panel, PanelEvent};
+
+    struct Chat(FocusHandle);
+
+    impl Focusable for Chat {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.0.clone()
+        }
+    }
+
+    impl EventEmitter<PanelEvent> for Chat {}
+
+    impl Render for Chat {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .track_focus(&self.0)
+                .debug_selector(|| "chat-beside-note".into())
+        }
+    }
+
+    impl Panel for Chat {
+        fn persistent_name() -> &'static str {
+            "AgentPanel"
+        }
+        fn panel_key() -> &'static str {
+            "agent_panel"
+        }
+        fn position(&self, _: &Window, _: &App) -> DockPosition {
+            DockPosition::Right
+        }
+        fn position_is_valid(&self, _: DockPosition) -> bool {
+            true
+        }
+        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+        fn default_size(&self, _: &Window, _: &App) -> Pixels {
+            px(340.)
+        }
+        fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
+            None
+        }
+        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+            None
+        }
+        fn toggle_action(&self) -> Box<dyn gpui::Action> {
+            Box::new(workspace::CloseActiveDock)
+        }
+        fn activation_priority(&self) -> u32 {
+            0
+        }
+    }
+
+    #[gpui::test]
+    async fn an_exam_closes_the_chat_beside_the_note(cx: &mut TestAppContext) {
+        let (desk, cx) = Desk::new(&[("Rod.md", HEADINGS)], cx).await;
+        let note = desk.read("Rod.md", cx).await;
+        desk.workspace.update_in(cx, |workspace, window, cx| {
+            let chat = cx.new(|cx| Chat(cx.focus_handle()));
+            workspace.add_panel(chat, window, cx);
+            workspace.focus_panel::<Chat>(window, cx);
+        });
+        draw(cx);
+        assert!(is_drawn("chat-beside-note", cx));
+        cx.simulate_click(point(px(300.), px(130.)), gpui::Modifiers::default());
+        draw(cx);
+        assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
+        begin(cx);
+        assert!(takes_exam(&note, cx));
+        assert!(!is_drawn("chat-beside-note", cx));
+        let open = |cx: &mut VisualTestContext| {
+            desk.workspace.update_in(cx, |workspace, window, cx| {
+                workspace.focus_panel::<Chat>(window, cx);
+            });
+            draw(cx);
+        };
+        open(cx);
+        assert!(!is_drawn("chat-beside-note", cx));
+        tap("escape", cx);
+        tap("escape", cx);
+        assert!(!takes_exam(&note, cx));
+        open(cx);
+        assert!(is_drawn("chat-beside-note", cx));
+        assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), HEADINGS);
+    }
+}
