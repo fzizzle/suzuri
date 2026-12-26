@@ -684,3 +684,34 @@ async fn typing_in_a_note_that_another_is_saved_over_loses_nothing(cx: &mut Test
     }
     panic!("more steps are needed");
 }
+
+#[gpui::test]
+async fn last_look_quit_during_an_edit_in_another_tab(cx: &mut TestAppContext) {
+    let program = Program::new(cx).await;
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
+                    milliseconds: settings::DelayMs(1000),
+                });
+            })
+        })
+    });
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    // With another tab the rows of those that are gone are cleaned away at the next start.
+    let other = open_file(&workspace, path!("/notes/other.md"), &mut window).await;
+    let note = open_file(&workspace, path!("/notes/note.md"), &mut window).await;
+    write(&note, "First.", MINE, &mut window);
+    program.fs.set_flushing_takes(Duration::from_millis(800));
+    let ready = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.prepare_to_close(CloseIntent::Quit, window, cx)
+    });
+    wait(Duration::from_millis(600), &window);
+    write(&other, "Second.", OTHER, &mut window);
+    wait(Duration::from_millis(300), &window);
+    assert!(other.read_with(&window, |editor, cx| editor.is_dirty(cx)));
+    assert!(
+        !ready.await.unwrap(),
+        "the second note was never offered for saving"
+    );
+}

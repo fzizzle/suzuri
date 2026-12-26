@@ -4221,7 +4221,16 @@ impl Workspace {
             .collect::<Vec<_>>();
 
         let project = self.project.clone();
-        let is_closing = save_intent == SaveIntent::Close; // SUZURI
+        // SUZURI: A second tab can become dirty while the first one is being saved.
+        let is_closing = save_intent == SaveIntent::Close;
+        let mut closing = HashMap::default();
+        if is_closing {
+            for (_, item) in &dirty_items {
+                if let Some(buffer) = item.read_only_toggle_buffer(cx) {
+                    closing.insert(buffer.entity_id(), buffer.read(cx).version());
+                }
+            }
+        }
         cx.spawn_in(window, async move |workspace, cx| {
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
@@ -4305,10 +4314,25 @@ impl Workspace {
                         if !Pane::ask_to_lose(item.as_ref(), &error, cx).await? {
                             return Ok(false);
                         }
-                        cx.update(|_, cx| item.give_up_unsaved(false, cx))?;
+                        cx.update(|_, cx| {
+                            if let Some(buffer) = item.read_only_toggle_buffer(cx) {
+                                closing.insert(buffer.entity_id(), buffer.read(cx).version());
+                            }
+                            item.give_up_unsaved(false, cx)
+                        })?;
                     }
                     Err(error) => return Err(error),
                 }
+            }
+            if is_closing {
+                return workspace.update(cx, |workspace, cx| {
+                    workspace.items(cx).all(|item| {
+                        !item.is_dirty(cx)
+                            || item.read_only_toggle_buffer(cx).is_none_or(|buffer| {
+                                closing.get(&buffer.entity_id()) == Some(&buffer.read(cx).version())
+                            })
+                    })
+                });
             }
             Ok(true)
         })
