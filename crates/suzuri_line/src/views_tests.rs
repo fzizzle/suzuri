@@ -573,3 +573,23 @@ async fn a_closed_exam_window_no_longer_covers_the_note(cx: &mut TestAppContext)
             .contains("walrus")
     );
 }
+
+#[gpui::test]
+async fn a_saved_exam_runs_just_once(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(true, cx).await;
+    let (note, path) = covered(&desk, Cover::Exam, "Saved", cx).await;
+    let second = second_view(&desk, &note, &path, Way::OtherWindow, cx).await;
+    assert!(!shown(&second, cx).contains("walrus"));
+    focus_view(&note, cx);
+    press("down", cx);
+    wait(600, cx);
+    let next = shown(&second, cx);
+    press("escape", cx);
+    press("escape", cx);
+    wait(1000, cx);
+    let end = shown(&second, cx);
+    assert!(
+        next.contains("Is the left one cold") && end.contains("walrus"),
+        "next {next} end {end}"
+    );
+}
