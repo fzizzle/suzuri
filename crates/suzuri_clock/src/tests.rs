@@ -1608,3 +1608,30 @@ async fn test_exam_when_a_marked_answer_disappears(cx: &mut TestAppContext) {
     tap("space", cx);
     assert!(takes_exam(&note, cx));
 }
+
+#[gpui::test]
+async fn test_exam_with_an_edit_in_another_view(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    tap("down", cx);
+    let change = |text: &str, cx: &mut VisualTestContext| {
+        note.update(cx, |note, cx| {
+            let buffer = note.buffer().read(cx).as_singleton().expect("one note");
+            buffer.update(cx, |buffer, cx| buffer.set_text(text, cx));
+        });
+        draw(cx);
+    };
+    change("It is namely large.", cx);
+    assert!(!page(&note, cx).contains("namely"));
+    assert!(takes_exam(&note, cx));
+    change(HEADINGS, cx);
+    let another =
+        "## Question 3\n\nWhat are the units?\n\n### Answer\n\nThey are namely metres.\n\n";
+    change(
+        &HEADINGS.replace("## Question 2", &format!("{another}## Question 2")),
+        cx,
+    );
+    assert!(page(&note, cx).contains("Compute"));
+    assert!(!page(&note, cx).contains("namely"));
+}

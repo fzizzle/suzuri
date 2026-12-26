@@ -24,8 +24,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
-    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
-    lay_sheet_again, line_cut_at,
+    drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, lay_sheet_again,
+    line_cut_at,
     reading::{ToggleReadingMode, follow_window, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -895,12 +895,12 @@ pub(crate) fn register(
         }),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| match event {
             editor::EditorEvent::Reparsed(_) => {
-                find_again(editor, window, cx);
+                find_again(editor, false, window, cx);
                 look_up(editor, window, cx);
             }
             // Before a frame is drawn, and not only once the text is parsed.
-            editor::EditorEvent::BufferEdited if is_text_from_elsewhere(editor, cx) => {
-                find_again(editor, window, cx);
+            editor::EditorEvent::BufferEdited => {
+                find_again(editor, true, window, cx);
             }
             _ => {}
         }),
@@ -1097,18 +1097,17 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     }
 }
 
-/// The note can change on disk while it is read.
-fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// The note can change on disk or in another view while it is read.
+fn find_again(editor: &mut Editor, edited: bool, window: &mut Window, cx: &mut Context<Editor>) {
     if exam(editor).is_none() {
         return;
     }
     let text = editor.text(cx);
     let questions = questions::find(&text);
-    // Not by the event: the text can be parsed before it is said to be edited.
-    let is_from_elsewhere = is_text_from_elsewhere(editor, cx);
-    let is_lost = is_from_elsewhere
-        && (questions.is_empty()
-            || exam(editor).is_some_and(|exam| shows_several(&exam.asked, &text, &questions)));
+    // This view cannot edit the note. An unsaved change in another view needs the same
+    // cover as a change on disk.
+    let is_lost = questions.is_empty()
+        || exam(editor).is_some_and(|exam| shows_several(&exam.asked, &text, &questions));
     // What came from elsewhere takes no cover away: all of it is kept off the page. What was
     // asked is remembered, to find it in the text that comes next.
     if is_lost {
@@ -1120,24 +1119,15 @@ fn find_again(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>
         }
         return;
     }
-    if questions.is_empty() {
-        end(editor, window, cx);
-        return;
-    }
     let asks = words_asked(&text, &questions);
     let Some(exam) = exam_mut(editor) else { return };
     // Text that was garbled for a while and is back as it was has to be put on the page again.
     let was_lost = std::mem::take(&mut exam.is_lost);
-    if exam.questions == questions && exam.asked == asks && !is_from_elsewhere && !was_lost {
+    if exam.questions == questions && exam.asked == asks && !edited && !was_lost {
         return;
     }
-    if is_from_elsewhere {
-        let asked = std::mem::take(&mut exam.asked);
-        exam.follow_text(&asked, &questions, &asks);
-    } else {
-        exam.current = exam.current.min(questions.len() - 1);
-        exam.differed.retain(|index| *index < questions.len());
-    }
+    let asked = std::mem::take(&mut exam.asked);
+    exam.follow_text(&asked, &questions, &asks);
     exam.asked = asks;
     exam.questions = questions;
     keep_under_way(editor, cx);
