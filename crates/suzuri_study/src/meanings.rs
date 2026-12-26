@@ -211,7 +211,10 @@ impl Meanings {
                 }
                 // The same quantity can be measured on two different objects.
                 // Keep the words here unless the list actually says the same.
-                let is_it = |means: &str| is_same_meaning(means, &said.words);
+                let is_it = |means: &str| {
+                    is_same_meaning(means, &said.words)
+                        || said.is_label && !said.words.contains(' ') && !denies(said, means)
+                };
                 let mut fitting = listed.iter().filter(|(_, means)| is_it(means));
                 match (fitting.next(), fitting.next()) {
                     (Some((entry, means)), None) => (Meaning::Listed(*entry), means),
