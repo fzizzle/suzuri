@@ -534,8 +534,23 @@ fn keep_back(exercise: &mut Exercise, later: &mut Vec<crate::results::Found>) {
         }
         if !later.is_empty() {
             step.title = without_results(&step.title, later, Wording::Title);
+            // What a step in words alone finds is its own, also when a later one says it again.
+            let mut own = None;
+            if step.worked.iter().all(is_text) {
+                if let Some(from) = step.say.iter().position(|piece| !safe(piece)) {
+                    step.worked.splice(0..0, step.say.split_off(from));
+                }
+                let finds = |piece: &&Piece| !results(std::slice::from_ref(*piece)).is_empty();
+                own = step
+                    .worked
+                    .iter()
+                    .find(finds)
+                    .map(|piece| piece.range.clone());
+            }
             step.say.retain(safe);
-            step.worked.retain(|piece| !is_text(piece) || safe(piece));
+            step.worked.retain(|piece| {
+                !is_text(piece) || safe(piece) || own.as_ref() == Some(&piece.range)
+            });
             step.clue
                 .take_if(|clue| tells(&clue.title, later) || !clue.body.iter().all(safe));
         }

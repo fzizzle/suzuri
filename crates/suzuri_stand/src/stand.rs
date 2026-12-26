@@ -684,8 +684,15 @@ impl Stand {
             Shows::Clue => Shows::Task,
             Shows::Task if step > 0 => {
                 self.at.step -= 1;
-                self.at.leaf = self.leaves(step - 1, Shows::Result) - 1;
-                Shows::Result
+                let before = &self.texts[step - 1];
+                // One that only has its words is there once on the way back as well.
+                let shows = match (before.worked.is_empty(), before.clue.is_some()) {
+                    (false, _) => Shows::Result,
+                    (true, true) => Shows::Clue,
+                    (true, false) => Shows::Task,
+                };
+                self.at.leaf = self.leaves(step - 1, shows) - 1;
+                shows
             }
             Shows::Task => return,
         };

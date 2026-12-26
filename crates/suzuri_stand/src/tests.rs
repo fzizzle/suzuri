@@ -1330,6 +1330,28 @@ async fn test_a_second_result_of_a_step_is_asked_for_by_itself(cx: &mut TestAppC
     assert!(!shown(cx).2);
 }
 
+/// A step in words has its line, and one without any is there once on each way.
+#[gpui::test]
+async fn every_key_shows_something_else_where_steps_have_few_words(cx: &mut TestAppContext) {
+    let note = "# Rod\n\n## Question\n\nFind the ends.\n\n### Step 1: Left end\n\n\
+                The wall holds it, so $A = 0$.\n\n### Step 2: Turn the page\n\n\
+                ### Step 3: Both\n\n$$\nu = B x,\\quad A = 0\n$$\n";
+    let (_desk, cx) = open_long(note, cx).await;
+    open_stand(cx);
+    let states = [(1, false), (1, true), (2, false), (3, false), (3, true)];
+    let state = |(step, result)| (vec![step], false, result);
+    for (taps, at) in states.into_iter().enumerate() {
+        assert_eq!(shown(cx), state(at), "after {taps} taps");
+        if taps + 1 < states.len() {
+            tap(cx);
+        }
+    }
+    for at in states.into_iter().rev().skip(1) {
+        key("left", cx);
+        assert_eq!(shown(cx), state(at), "on the way back");
+    }
+}
+
 #[gpui::test]
 async fn test_a_drawing_without_room_beside_the_step_takes_the_stand(cx: &mut TestAppContext) {
     let formulas = (1..=9)
