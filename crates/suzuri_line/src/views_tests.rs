@@ -657,3 +657,21 @@ async fn a_sheet_kept_aside_in_a_split_explains_itself(cx: &mut TestAppContext) 
     assert!(!shown(&second, cx).contains("walrus"));
     assert!(cx.debug_bounds("sheet-hint").is_some());
 }
+
+#[gpui::test]
+async fn an_alias_does_not_uncover_the_note(cx: &mut TestAppContext) {
+    let (desk, cx) = covering_desk(false, cx).await;
+    let (_, path) = covered(&desk, Cover::Exam, "Original", cx).await;
+    let alias = path!("/course/Copy.md");
+    desk.file_system
+        .insert_symlink(alias, PathBuf::from(&path))
+        .await;
+    wait(1500, cx);
+    let search = asked(&desk, "walrus", cx);
+    let other = open_at(&desk, alias, cx).await;
+    let there = shown(&other.downgrade(), cx);
+    assert!(
+        !there.contains("walrus") && !search.contains(&"Copy".to_string()),
+        "{there} {search:?}"
+    );
+}

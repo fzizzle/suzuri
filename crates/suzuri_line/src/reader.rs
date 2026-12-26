@@ -92,6 +92,7 @@ pub struct CourseReader {
     /// Changes with the names, and not with what stands in the files.
     names: u64,
     stamps: HashMap<Arc<Path>, Stamp>,
+    links: Vec<(Arc<Path>, Arc<Path>)>,
     /// The last first.
     visited: Vec<Visited>,
     /// Whether a file was open since the places were written down.
@@ -186,6 +187,7 @@ impl CourseReader {
             files: Files::default(),
             names: 0,
             stamps: HashMap::default(),
+            links: Vec::new(),
             visited: Vec::new(),
             has_new_place: false,
             kept_in: None,
@@ -312,11 +314,12 @@ impl CourseReader {
         }
 
         let before = this.read_with(cx, |this, _| this.names)?;
-        let (files, names) = low(&executor, async move {
+        let ((files, links), names) = low(&executor, async move {
             (notes_in(&snapshots), names_in(&snapshots, before))
         })
         .await;
         let to_read = this.update(cx, |this, cx| {
+            this.links = links;
             if let Some((sum, files)) = names {
                 this.names = sum;
                 this.files = files;
@@ -597,12 +600,39 @@ fn names_in(snapshots: &[Snapshot], before: u64) -> Option<(u64, Files)> {
     Some((sum, Files::new(entries)))
 }
 
-fn notes_in(snapshots: &[Snapshot]) -> Vec<File> {
+/// A covered note can be listed under a link as well as under its own name.
+pub(crate) fn include_links(paths: &mut HashSet<Arc<Path>>, cx: &App) {
+    if paths.is_empty() {
+        return;
+    }
+    let Some(readers) = cx.try_global::<Readers>() else {
+        return;
+    };
+    for (_, reader) in &readers.0 {
+        for (link, target) in &reader.read(cx).links {
+            if paths.contains(target) {
+                paths.insert(link.clone());
+            }
+        }
+    }
+}
+
+fn notes_in(snapshots: &[Snapshot]) -> (Vec<File>, Vec<(Arc<Path>, Arc<Path>)>) {
+    let mut links = Vec::new();
     let mut files = Vec::new();
     for snapshot in snapshots {
         for entry in files_in(snapshot).filter(|entry| is_read(snapshot, entry)) {
+            let path: Arc<Path> = snapshot.absolutize(&entry.path).into();
+            let target = entry.path.ancestors().find_map(|ancestor| {
+                let target = snapshot.entry_for_path(ancestor)?.canonical_path.as_ref()?;
+                let rest = entry.path.strip_prefix(ancestor).ok()?;
+                Some(target.join(rest.as_std_path()))
+            });
+            if let Some(target) = target {
+                links.push((path.clone(), target.into()));
+            }
             files.push(File {
-                path: snapshot.absolutize(&entry.path).into(),
+                path,
                 folder: folder_of(entry).to_string(),
                 stamp: Stamp {
                     modified: entry.mtime,
@@ -611,7 +641,7 @@ fn notes_in(snapshots: &[Snapshot]) -> Vec<File> {
             });
         }
     }
-    files
+    (files, links)
 }
 
 #[cfg(test)]

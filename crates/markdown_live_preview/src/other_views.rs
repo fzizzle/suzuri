@@ -206,9 +206,37 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     reading::follow_window(editor, window, cx);
 }
 
+/// The path as the worktree knows it, following a link in the name or any of its folders.
+/// Reading the worktree keeps file system calls off the drawing thread.
+pub fn note_path(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> PathBuf {
+    let Some((tree, relative)) =
+        project.and_then(|project| project.read(cx).find_worktree(path, cx))
+    else {
+        return path.to_owned();
+    };
+    let tree = tree.read(cx);
+    let known = relative
+        .ancestors()
+        .find_map(|ancestor| {
+            let target = tree.entry_for_path(ancestor)?.canonical_path.as_ref()?;
+            let rest = relative.strip_prefix(ancestor).ok()?;
+            Some(target.join(rest.as_std_path()))
+        })
+        .unwrap_or_else(|| path.to_owned());
+    if tree
+        .as_local()
+        .is_some_and(|tree| !tree.fs_is_case_sensitive())
+        && let Some(name) = known.to_str()
+    {
+        return PathBuf::from(name.to_lowercase());
+    }
+    known
+}
+
 fn path(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
-    Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+    Some(note_path(&path, editor.project(), cx))
 }
 
 fn is_same_note(editor: &Editor, other: &Editor, cx: &App) -> bool {
