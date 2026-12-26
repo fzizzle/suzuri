@@ -11,14 +11,14 @@ use anyhow::Result;
 use editor::{DisplayPoint, Editor, EditorEvent, actions::SelectAll};
 use gpui::{
     App, Bounds, Context, DismissEvent, DispatchPhase, Entity, EventEmitter, FocusHandle,
-    Focusable, Subscription, Window, actions, anchored, point, size,
+    Focusable, Subscription, WeakEntity, Window, actions, anchored, point, size,
 };
 use language::LocalFile;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
 use text::Point;
 use ui::prelude::*;
 use util::ResultExt as _;
-use workspace::{Item as _, ModalView};
+use workspace::{DismissDecision, Item as _, ModalView};
 
 use crate::{
     LivePreviewAddon, ToggleSheet, commit_active_cell,
@@ -542,44 +542,80 @@ impl BoxPlace {
 
 /// Keep the gap until both the question and its reply have gone.
 struct Room {
+    /// The editor that draws the row, which in a callout is not that of the note.
+    drawn_in: WeakEntity<Editor>,
     ours: (Anchor, f32),
     before: Option<(Anchor, f32)>,
+    /// How far the note was scrolled before it was moved for this room, and since then.
+    moved: Option<(gpui::Point<f64>, f64)>,
 }
 
 impl Room {
     fn open(
-        editor: &mut Editor,
+        note: &Entity<Editor>,
         below: Anchor,
         row: &mut Bounds<Pixels>,
         window: &mut Window,
-        cx: &mut Context<Editor>,
+        cx: &mut App,
     ) -> Self {
-        let line = editor
-            .style(cx)
-            .text
-            .line_height_in_pixels(window.rem_size());
+        let (drawn_in, below) = crate::drawn_in(note, below, cx);
+        let height_of_line = |editor: &mut Editor, window: &Window, cx: &App| {
+            let text = editor.style(cx).text.clone();
+            text.line_height_in_pixels(window.rem_size())
+        };
+        let mut room = Self {
+            drawn_in: drawn_in.downgrade(),
+            ours: (below, 0.),
+            before: None,
+            moved: None,
+        };
+        let line = note.update(cx, |note, cx| height_of_line(note, window, cx));
         let height = line * 2. + window.rem_size();
-        let before = editor.opening(cx);
-        let ours = (below, height / line);
-        editor.set_opening(Some(ours), cx);
-        if let Some(page) = editor.drawn_text().map(|drawn| drawn.bounds()) {
+        drawn_in.update(cx, |editor, cx| {
+            room.ours.1 = height / height_of_line(editor, window, cx);
+            room.before = editor.opening(cx);
+            editor.set_opening(Some(room.ours), cx);
+        });
+        note.update(cx, |editor, cx| {
+            let Some(page) = editor.drawn_text().map(|drawn| drawn.bounds()) else {
+                return;
+            };
             let overflow = row.bottom() + height - page.bottom();
             if overflow > px(0.) {
                 let map = editor.display_snapshot(cx);
-                let mut scroll = editor.scroll_position(cx);
-                let was = map.visual_y_for_row(scroll.y);
+                let from = editor.scroll_position(cx);
+                let was = map.visual_y_for_row(from.y);
+                let mut scroll = from;
                 scroll.y = map.row_after_visual_offset(scroll.y, f64::from(overflow / line));
                 editor.set_scroll_position(scroll, window, cx);
-                let now = map.visual_y_for_row(editor.scroll_position(cx).y);
-                row.origin.y -= line * (now - was) as f32;
+                let to = editor.scroll_position(cx).y;
+                room.moved = Some((from, to));
+                row.origin.y -= line * (map.visual_y_for_row(to) - was) as f32;
             }
-        }
-        Self { ours, before }
+        });
+        room
     }
 
-    fn close(self, editor: &mut Editor, cx: &mut Context<Editor>) {
-        if editor.opening(cx) == Some(self.ours) {
-            editor.set_opening(self.before, cx);
+    fn close(&self, note: &mut Editor, cx: &mut Context<Editor>) {
+        let close = |editor: &mut Editor, cx: &mut Context<Editor>| {
+            if editor.opening(cx) == Some(self.ours) {
+                editor.set_opening(self.before, cx);
+            }
+        };
+        if self.drawn_in.entity_id() == cx.entity_id() {
+            close(note, cx);
+        } else {
+            self.drawn_in.update(cx, close).ok();
+        }
+    }
+
+    /// The same when nothing was asked: the page is where it was before.
+    fn undo(&self, note: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        self.close(note, cx);
+        if let Some((from, to)) = self.moved
+            && note.scroll_position(cx).y == to
+        {
+            note.set_scroll_position(from, window, cx);
         }
     }
 }
@@ -675,6 +711,8 @@ impl QuestionBox {
             return;
         }
         let has_cell = cell.is_some();
+        // The row of a table cannot be parted from the next one.
+        let below = (!has_cell).then(|| editor.read(cx).selections.newest_anchor().head());
         let row = cell
             .unwrap_or_else(|| editor.clone())
             .update(cx, |editor, cx| cursor_row_bounds(editor, window, cx));
@@ -686,7 +724,7 @@ impl QuestionBox {
                 refocus_main_editor(editor, window, cx);
             });
         }
-        Self::open_at(editor, line, row, None, window, cx);
+        Self::open_at(editor, line, row, below, window, cx);
     }
 
     fn open_at(
@@ -707,11 +745,7 @@ impl QuestionBox {
         let top = editor.read(cx).last_bounds().map_or(px(0.), Bounds::top);
         workspace.update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, |window, cx| {
-                let room = below.map(|below| {
-                    editor.update(cx, |editor, cx| {
-                        Room::open(editor, below, &mut row, window, cx)
-                    })
-                });
+                let room = below.map(|below| Room::open(&editor, below, &mut row, window, cx));
                 cx.on_release(|this: &mut Self, cx| {
                     if let Some(room) = this.room.take() {
                         this.editor.update(cx, |editor, cx| room.close(editor, cx));
@@ -893,7 +927,19 @@ fn cursor_row_bounds(
 
 impl EventEmitter<DismissEvent> for QuestionBox {}
 
-impl ModalView for QuestionBox {}
+impl ModalView for QuestionBox {
+    fn on_before_dismiss(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DismissDecision {
+        if let Some(room) = self.room.take() {
+            self.editor
+                .update(cx, |editor, cx| room.undo(editor, window, cx));
+        }
+        DismissDecision::Dismiss(true)
+    }
+}
 
 impl Focusable for QuestionBox {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
