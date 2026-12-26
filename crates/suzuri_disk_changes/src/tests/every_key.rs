@@ -527,9 +527,28 @@ async fn shift_tab_goes_back_through_a_table(cx: &mut TestAppContext) {
         seen.push(text(&mut desk));
     }
     let seen = seen.iter().map(Option::as_deref).collect::<Vec<_>>();
-    let cells = [Some("1"), Some("2"), Some("1"), Some("b"), Some("a"), None];
+    let cells = [
+        Some("1"),
+        Some("2"),
+        Some("1"),
+        Some("b"),
+        Some("a"),
+        Some("a"),
+    ];
     assert_eq!(seen, cells);
     assert_eq!(desk.look().text, FIELDS);
+}
+
+#[gpui::test]
+async fn tab_goes_past_a_place_without_a_cell(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = "| a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 |\n\nAfter it.\n";
+    let mut desk = open(note, cx).await;
+    desk.click("mdlp-cell-0-0");
+    for (key, cell) in [("tab", "2"), ("shift-tab", "1")] {
+        desk.one_key(key);
+        assert_eq!(desk.look().field.unwrap().0, cell);
+    }
 }
 
 #[gpui::test]
@@ -732,7 +751,7 @@ nothing_is_done_by! {
     ];
     /// The cursor is at the end of the only line, and nothing was typed yet.
     a_cell(|desk| desk.click("mdlp-cell-0-0")): [
-        "delete" "right" "end" "pagedown" "ctrl-end" "ctrl-z" "ctrl-y"
+        "delete" "end" "pagedown" "ctrl-end" "ctrl-z" "ctrl-y"
     ];
     a_property(property): ["delete" "right" "end" "ctrl-z" "ctrl-y"];
     /// Nothing was written yet.

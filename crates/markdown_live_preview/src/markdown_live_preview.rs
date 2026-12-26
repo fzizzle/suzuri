@@ -6831,7 +6831,12 @@ fn start_cell_edit(
     let Some((_, structure)) = parse_table_at(&snapshot, stale_start) else {
         return;
     };
-    let all_cells = structure.cells_in_order();
+    // A short row has places without a cell.
+    let all_cells = structure
+        .cells_in_order()
+        .into_iter()
+        .filter(|cell| *cell != (Anchor::Min..Anchor::Min))
+        .collect::<Vec<_>>();
     let Some(cell_range) = all_cells
         .iter()
         .find(|candidate| {
@@ -6981,12 +6986,26 @@ fn start_cell_edit(
         let weak = weak_editor.clone();
         subscriptions.push(
             editor.register_action::<editor::actions::Tab>(move |_, window, cx| {
-                go_to_cell(&weak, next_cell.clone(), window, cx);
+                match next_cell.clone() {
+                    Some(cell) => go_to_cell(&weak, cell, window, cx),
+                    // After the last cell.
+                    None => {
+                        weak.update(cx, |editor, cx| {
+                            leave_table_cell(editor, window, cx);
+                        })
+                        .log_err();
+                    }
+                }
             }),
         );
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Backtab>(
-            move |_, window, cx| go_to_cell(&weak, previous_cell.clone(), window, cx),
+            move |_, window, cx| {
+                // The first cell keeps the keys. The cursor of the note is out of sight.
+                if let Some(cell) = previous_cell.clone() {
+                    go_to_cell(&weak, cell, window, cx);
+                }
+            },
         ));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
@@ -7022,24 +7041,17 @@ fn start_cell_edit(
     });
 }
 
-/// Goes on from the cell that is written in, or back to the note where there is no other.
+/// Writes what is in the open cell, and opens another one.
 fn go_to_cell(
     weak_editor: &WeakEntity<Editor>,
-    cell: Option<Range<Anchor>>,
+    cell: Range<Anchor>,
     window: &mut Window,
     cx: &mut App,
 ) {
     weak_editor
         .update(cx, |editor, cx| commit_active_cell(editor, cx))
         .log_err();
-    match cell {
-        Some(cell) => start_cell_edit(weak_editor.clone(), cell, None, window, cx),
-        None => {
-            weak_editor
-                .update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
-                .log_err();
-        }
-    }
+    start_cell_edit(weak_editor.clone(), cell, None, window, cx);
 }
 
 /// Puts what is to be changed in a field. Undo in the field does not take it away: an empty field
