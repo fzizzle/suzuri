@@ -598,3 +598,47 @@ async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAp
     rewrite(&mut vault, "and more |\n", "and more |\n| 5 | 6 |\n");
     assert_drawn_again(&mut vault, &drawn, 1, 0, "a row");
 }
+
+#[gpui::test]
+async fn writing_bars_in_a_cell_keeps_them_inside_the_cell(cx: &mut TestAppContext) {
+    for (typed, saved) in [
+        (r"$|x|$", r"$\|x\|$"),
+        (r"$P(A|B)$", r"$P(A\|B)$"),
+        (r"$\left|a\right|$", r"$\left\|a\right\|$"),
+        (
+            r"$\begin{array}{c|c}a&b\end{array}$",
+            r"$\begin{array}{c\|c}a&b\end{array}$",
+        ),
+        (r"$\|x\|$", r"$\Vert x\Vert$"),
+        (r"`a|b`", r"`a\|b`"),
+        ("[[Boat|sail]]", r"[[Boat\|sail]]"),
+        (r"one\|two", r"one\|two"),
+    ] {
+        let mut vault = open(cx, NOTE).await;
+        click(&mut vault, "mdlp-cell-0-1");
+        vault
+            .cx
+            .dispatch_action(editor::actions::MoveToEndOfLine::default());
+        if typed.contains("array") || typed.contains("Boat") {
+            vault
+                .cx
+                .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(typed.into())));
+            vault.cx.dispatch_action(Paste);
+        } else {
+            type_text(&mut vault, typed);
+        }
+        vault.cx.dispatch_action(editor::actions::Tab);
+        draw(&mut vault);
+        let expected = NOTE.replace("2 |", &format!("2{saved} |"));
+        assert_eq!(super::before_edit::saved_note(&mut vault).await, expected);
+        click(&mut vault, "mdlp-cell-0-1");
+        vault
+            .cx
+            .dispatch_action(editor::actions::MoveToEndOfLine::default());
+        type_text(&mut vault, "!");
+        vault.cx.dispatch_action(Backspace);
+        vault.cx.dispatch_action(editor::actions::Tab);
+        draw(&mut vault);
+        assert_eq!(super::before_edit::saved_note(&mut vault).await, expected);
+    }
+}

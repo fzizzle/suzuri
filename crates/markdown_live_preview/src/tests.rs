@@ -9747,7 +9747,10 @@ async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
         });
         commit_active_cell(editor, cx);
     });
-    assert_eq!(cx.buffer_text(), source.replace("0.8", r"0.7 $|x|$ (a\|b)"));
+    assert_eq!(
+        cx.buffer_text(),
+        source.replace("0.8", r"0.7 $\|x\|$ (a\|b)")
+    );
 }
 
 #[gpui::test]
