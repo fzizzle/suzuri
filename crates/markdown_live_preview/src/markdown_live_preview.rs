@@ -1736,6 +1736,11 @@ impl Addon for LivePreviewAddon {
         self.markers.is_some()
     }
 
+    fn copy_limit(&self, editor: &Editor, cx: &mut App) -> Option<Point> {
+        self.sheet.as_ref()?;
+        sheet::covered_from(editor, cx)
+    }
+
     fn first_text_on_screen(&self) -> Option<editor::FirstTextOnScreen> {
         self.markers
             .is_some()

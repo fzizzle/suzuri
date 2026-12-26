@@ -1763,3 +1763,120 @@ async fn test_a_key_that_goes_on_never_turns_back(cx: &mut TestAppContext) {
         press(&mut vault, "f7");
     }
 }
+
+const COVERED_FORMULA: &str = "Before\n\n$$\n\\begin{aligned}\na &= b \\\\\n&= secret_1 \\\\\n&= secret_2\n\\end{aligned}\n$$\n\nAfter\n";
+
+#[gpui::test]
+async fn test_copy_stops_at_the_first_covered_row(cx: &mut TestAppContext) {
+    let source = COVERED_FORMULA;
+    for reading in [true, false] {
+        let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+        if reading {
+            switch(&mut vault);
+        }
+        press(&mut vault, "f7 down");
+        let covered = |vault: &mut Vault| {
+            active(vault).update(vault.cx, |editor, cx| {
+                crate::sheet::covered_from(editor, cx)
+            })
+        };
+        assert_eq!(covered(&mut vault), Some(Point::new(5, 0)));
+        vault.cx.dispatch_action(editor::actions::SelectAll);
+        frames(&mut vault);
+        assert_eq!(covered(&mut vault), Some(Point::new(5, 0)));
+        let copy = copied(&mut vault).expect("a copy");
+        assert!(
+            copy.contains("a &= b") && !copy.contains("secret") && !copy.contains("After"),
+            "reading {reading}: {copy:?}"
+        );
+        assert_eq!(covered(&mut vault), Some(Point::new(5, 0)));
+    }
+}
+
+#[gpui::test]
+async fn test_a_drag_into_a_half_covered_formula(cx: &mut TestAppContext) {
+    let source = COVERED_FORMULA;
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    press(&mut vault, "f7 down");
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    let from = gpui::point(
+        px(left(&mut vault) + 1.),
+        px(y_of(&mut vault, "Before") + 8.),
+    );
+    vault
+        .cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_move(drawn.center(), MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    for held in [true, false] {
+        if !held {
+            vault
+                .cx
+                .simulate_mouse_up(drawn.center(), MouseButton::Left, Modifiers::none());
+            frames(&mut vault);
+        }
+        let copy = copied(&mut vault).expect("a copy");
+        assert!(
+            copy.contains("Before") && !copy.contains("secret") && !copy.contains("After"),
+            "held {held}: {copy:?}"
+        );
+        assert_eq!(
+            active(&mut vault).update(vault.cx, |editor, cx| crate::sheet::covered_from(
+                editor, cx
+            )),
+            Some(Point::new(5, 0))
+        );
+    }
+}
+
+#[gpui::test]
+async fn test_copying_lines_stops_at_the_first_covered_row(cx: &mut TestAppContext) {
+    let source = COVERED_FORMULA;
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    press(&mut vault, "f7 down");
+    active(&mut vault).update(vault.cx, |editor, _| editor.selections.set_line_mode(true));
+    vault.cx.dispatch_action(editor::actions::SelectAll);
+    frames(&mut vault);
+    let copy = copied(&mut vault).expect("a copy");
+    assert!(
+        copy.contains("a &= b") && !copy.contains("secret") && !copy.contains("After"),
+        "{copy:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_a_drag_past_the_sheet_copies_only_what_shows(cx: &mut TestAppContext) {
+    let source = "First line\n\nA hidden answer\n\nMore words\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    press(&mut vault, "f7");
+    let from = gpui::point(
+        px(left(&mut vault) + 1.),
+        px(y_of(&mut vault, "First") + 8.),
+    );
+    let to = gpui::point(from.x + px(300.), from.y + px(120.));
+    vault
+        .cx
+        .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vault
+        .cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    assert!(active(&mut vault).read_with(vault.cx, |e, _| e.selections.pending_anchor().is_some()));
+    assert_eq!(
+        copied(&mut vault).as_deref().map(str::trim),
+        Some("First line")
+    );
+    vault
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    frames(&mut vault);
+    assert_eq!(
+        copied(&mut vault).as_deref().map(str::trim),
+        Some("First line")
+    );
+}
