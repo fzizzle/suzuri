@@ -138,7 +138,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
             range.start..end
         })
         .collect::<Vec<_>>();
-    let names = reading.names_list(covered, |sign| {
+    let names = reading.names_list(at, covered, |sign| {
         let before = hidden.partition_point(|range| range.start < sign.end);
         before == 0 || hidden[before - 1].end <= sign.start
     });

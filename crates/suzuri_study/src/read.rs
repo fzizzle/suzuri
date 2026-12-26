@@ -20,7 +20,10 @@ use std::{
 
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::parts::Parts;
+use crate::{
+    meanings::{Meaning, Meanings, signs},
+    parts::Parts,
+};
 
 pub use kept::{KeptReason, kept_on, one_line, rows_with, shortened, which_of};
 use tex::{Shapes, TexRow};
@@ -129,6 +132,9 @@ pub struct Step {
 pub struct SheetWords {
     above: String,
     below: String,
+    // Preserve the case and indices of formulas while ignoring spaces.
+    compact_above: String,
+    compact_below: String,
     /// The covered paragraphs: the formulas in each, and its words.
     paragraphs: Vec<(String, String)>,
 }
@@ -161,12 +167,38 @@ impl SheetWords {
         Self {
             above: plain(above),
             below: plain(&below),
+            compact_above: above.split_whitespace().collect(),
+            compact_below: below.split_whitespace().collect(),
             paragraphs,
         }
     }
 
+    /// A longer name may quote just the answer from a covered row.
+    fn contains_answer(&self, words: &str) -> bool {
+        let hidden = |part: &str| has_words(&self.below, part) && !has_words(&self.above, part);
+        let numbers = words.split(|c: char| !c.is_ascii_digit());
+        if numbers.filter(|part| !part.is_empty()).any(hidden) {
+            return true;
+        }
+        let mut formulas = words.split('$').skip(1).step_by(2);
+        formulas.any(|formula| {
+            let written = formula.split_whitespace().collect::<String>();
+            let formula = plain(formula);
+            let formula = formula.trim();
+            !formula.is_empty()
+                && (self.compact_below.contains(&written) && !self.compact_above.contains(&written)
+                    || hidden(formula)
+                    || formula
+                        .split_once('=')
+                        .is_some_and(|(_, value)| hidden(value.trim())))
+        })
+    }
+
     /// Whether the words are said under the sheet and nowhere above it.
     pub fn hides(&self, words: &str) -> bool {
+        if self.contains_answer(words) {
+            return true;
+        }
         let words = plain(words);
         let words = words.trim_end_matches(['.', ':']).trim_end();
         has_words(&self.below, words) && !has_words(&self.above, words)
@@ -177,6 +209,9 @@ impl SheetWords {
     pub fn hides_meaning(&self, sign: &str, words: &str) -> bool {
         if sign.starts_with('@') {
             return self.hides(words);
+        }
+        if self.contains_answer(words) {
+            return true;
         }
         let words = plain(words);
         let words = words.trim_end_matches(['.', ':']).trim_end();
@@ -427,7 +462,7 @@ fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
         }
     }
 
-    let formulas = found
+    let mut formulas = found
         .iter()
         .zip(&written)
         .enumerate()
@@ -450,25 +485,28 @@ fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
                     )
                 })
                 .collect::<Vec<_>>();
-            let mut entries = rows
-                .iter()
-                .flat_map(|row| &row.marks)
-                .filter_map(|mark| mark.entry)
-                .collect::<Vec<_>>();
-            entries.sort_unstable();
-            entries.dedup();
             let (source, skipped) = without_quote_marks(note, place.start..place.end);
             Formula {
                 range: place.start..place.end,
                 display: place.display,
                 source,
+                names: names_in(&rows),
                 rows,
-                names: entries,
                 lead: note::lead(note, &found, formula),
                 skipped,
             }
         })
         .collect::<Vec<_>>();
+
+    if !shapes.is_empty() {
+        let meanings = Meanings::without_values(note, &names, &formulas);
+        for formula in &mut formulas {
+            for row in &mut formula.rows {
+                keep_what_is_meant(row, &names[..listed], &meanings, note);
+            }
+            formula.names = names_in(&formula.rows);
+        }
+    }
 
     let steps = read_steps(note, &found, &formulas, &row_entries, &places);
     let leans = if uses.is_empty() {
@@ -483,6 +521,72 @@ fn read_note(note: &str, file: &str, inside_derivatives: bool) -> Study {
         leans,
         kept,
     }
+}
+
+/// The lines of the list that have a piece in these rows.
+fn names_in(rows: &[Row]) -> Vec<usize> {
+    let marks = rows.iter().flat_map(|row| &row.marks);
+    let mut entries = marks.filter_map(|mark| mark.entry).collect::<Vec<_>>();
+    entries.sort_unstable();
+    entries.dedup();
+    entries
+}
+
+/// The list knows a sign by its letters, and the note can use these for something else. What is
+/// marked in the file's copy of the row stays.
+fn keep_what_is_meant(row: &mut Row, listed: &[Name], meanings: &Meanings, note: &str) {
+    let source = &note[row.range.clone()];
+    let signs = std::cell::OnceCell::new();
+    let mut places = Vec::new();
+    let mut kept: Vec<Mark> = Vec::new();
+    for mut mark in std::mem::take(&mut row.marks) {
+        let name = mark.entry.and_then(|entry| listed.get(entry));
+        let name = name.filter(|name| mark.found && !name.means.is_empty());
+        let meaning = name.map(|name| {
+            let key = signs::key(&name.written);
+            // The mark can stop at the letter of a function. Its argument
+            // may make it a different sign with a definition of its own.
+            if key == "d" {
+                let found = signs.get_or_init(|| signs::signs(source, &[]));
+                if found.iter().any(|sign| {
+                    sign.kind == signs::SignKind::Derivative
+                        && (row.range.start + sign.range.start..row.range.start + sign.range.end)
+                            .contains(&mark.range.start)
+                }) && !found.iter().any(|sign| {
+                    sign.key == key && row.range.start + sign.range.start == mark.range.start
+                }) {
+                    return Meaning::Unsaid;
+                }
+            }
+            let mut here = &key;
+            if note[mark.range.end..].trim_start().starts_with('(') {
+                let found = signs.get_or_init(|| signs::signs(source, &[]));
+                if let Some(function) = found.iter().find(|sign| {
+                    row.range.start + sign.range.start == mark.range.start
+                        && sign
+                            .key
+                            .strip_prefix(&key)
+                            .is_some_and(|rest| rest.starts_with('('))
+                }) {
+                    here = &function.key;
+                }
+            }
+            meanings.at(here, mark.range.start, note.len(), |_| true)
+        });
+        // The marks come from the outer to the inner ones.
+        mark.inside = mark.inside.and_then(|around| places[around]);
+        match meaning {
+            None => {}
+            Some(Meaning::Listed(entry)) => mark.entry = Some(entry),
+            Some(_) => {
+                places.push(mark.inside);
+                continue;
+            }
+        }
+        places.push(Some(kept.len()));
+        kept.push(mark);
+    }
+    row.marks = kept;
 }
 
 /// `q  load per metre  fig: load`: fields parted by two spaces or a tab.
