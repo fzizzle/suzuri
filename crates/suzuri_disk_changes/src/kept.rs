@@ -580,7 +580,7 @@ impl Keeper {
         let fs = KeptVersions::store(cx).map(|(_, fs)| fs);
         cx.spawn_in(window, async move |keeper, cx| {
             let reading = match fs.as_ref() {
-                Some(fs) => Some(kept.while_reading(fs.as_ref()).await?),
+                Some(fs) => kept.while_reading(fs.as_ref()).await?,
                 None => None,
             };
             // The note as it is, for the place where the version differs from it.

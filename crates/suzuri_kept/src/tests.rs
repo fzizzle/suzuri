@@ -1187,3 +1187,34 @@ async fn last_look_tidy_leaves_a_comparison_open(cx: &mut TestAppContext) {
     other.tidy(fs.as_ref(), later).await.unwrap();
     assert!(!fs.is_file(&first.path).await);
 }
+
+#[gpui::test]
+async fn last_look_recovery_can_show_the_backup_even_without_space_for_another_copy(
+    cx: &mut TestAppContext,
+) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    store
+        .put_aside(fs.as_ref(), NOTE.as_ref(), OLD.as_bytes())
+        .await
+        .unwrap();
+    fs.write(NOTE.as_ref(), b"Half").await.unwrap();
+    fs.set_full(true);
+    let versions = cx
+        .update(|cx| {
+            KeptVersions::init(STORE.into(), fs.clone(), cx);
+            KeptVersions::global(cx)
+                .unwrap()
+                .update(cx, |versions, cx| {
+                    versions.clean_up(cx);
+                    versions.untold()
+                })
+        })
+        .await;
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].why(), Some(Why::LeftBehind));
+    assert_eq!(fs.load(&versions[0].path).await.unwrap(), OLD);
+    fs.set_full(false);
+    clean_up(fs.as_ref(), &store).await.unwrap();
+    assert_eq!(kept_texts(&fs), [OLD]);
+}

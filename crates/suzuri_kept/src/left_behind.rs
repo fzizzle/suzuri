@@ -3,18 +3,24 @@
 
 use crate::{
     join,
-    store::{Store, Why, hash, names_in, remove},
+    store::{Kept, Store, Why, hash, names_in, remove},
 };
 use anyhow::Result;
 use fs::Fs;
 use std::path::Path;
 
 /// Never touches a file that another program made, or that is in use now.
-pub async fn clean_up(fs: &dyn Fs, store: &Store) -> Result<()> {
+/// Returns backups that could not be moved into the list of kept versions yet.
+pub async fn clean_up(fs: &dyn Fs, store: &Store) -> Result<Vec<Kept>> {
     clean(fs, store, is_in_use).await
 }
 
-pub(crate) async fn clean(fs: &dyn Fs, store: &Store, is_in_use: fn(&str) -> bool) -> Result<()> {
+pub(crate) async fn clean(
+    fs: &dyn Fs,
+    store: &Store,
+    is_in_use: fn(&str) -> bool,
+) -> Result<Vec<Kept>> {
+    let mut pending = Vec::new();
     let folders = store.folders(fs).await?;
     let mut cleaned = Vec::new();
     for folder in folders {
@@ -35,15 +41,27 @@ pub(crate) async fn clean(fs: &dyn Fs, store: &Store, is_in_use: fn(&str) -> boo
         }
         // Even a part of a write can have all the paragraphs in a different order.
         // Compare the bytes, including text in older encodings.
-        let old = fs.load_bytes(&aside).await?;
-        if !fs.is_file(&note).await || fs.load_bytes(&note).await? != old {
-            store.keep(fs, &note, &old, None, Why::LeftBehind).await?;
+        let recover = async {
+            let old = fs.load_bytes(&aside).await?;
+            if !fs.load_bytes(&note).await.is_ok_and(|now| now == old) {
+                store.keep(fs, &note, &old, None, Why::LeftBehind).await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(error) = recover.await {
+            // On a full disk the copy itself can still be read. Leave it for the next start.
+            log::error!("could not keep the copy at {aside:?}: {error:#}");
+            pending.push(Kept { note, path: aside });
+            continue;
         }
         if let Err(error) = remove(fs, &aside).await {
             log::error!("could not remove the copy at {aside:?}: {error:#}");
         }
     }
-    store.forget_folders(fs, &cleaned).await
+    if let Err(error) = store.forget_folders(fs, &cleaned).await {
+        log::error!("could not forget the folders already checked: {error:#}");
+    }
+    Ok(pending)
 }
 
 async fn clean_folder(

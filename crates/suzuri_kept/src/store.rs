@@ -112,15 +112,29 @@ pub struct Kept {
 
 impl Kept {
     /// Hold this as long as a comparison is open. Other windows can read it too.
-    pub async fn while_reading(&self, fs: &dyn Fs) -> Result<fs::FileLock> {
+    pub async fn while_reading(&self, fs: &dyn Fs) -> Result<Option<fs::FileLock>> {
+        // Cleanup ignores hidden backups. Opening one on a full disk must create no files.
+        if self.is_backup() {
+            return Ok(None);
+        }
         fs.lock_file(
             &self.path.with_file_name(".reading"),
             fs::FileLockKind::Shared,
         )
         .await
+        .map(Some)
+    }
+
+    fn is_backup(&self) -> bool {
+        self.path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with(WRITTEN_OVER))
     }
 
     pub fn why(&self) -> Option<Why> {
+        if self.is_backup() {
+            return Some(Why::LeftBehind);
+        }
         Why::of(&self.path)
     }
 

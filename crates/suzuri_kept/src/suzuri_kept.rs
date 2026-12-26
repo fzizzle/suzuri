@@ -107,14 +107,16 @@ impl KeptVersions {
     pub fn clean_up(&mut self, cx: &mut Context<Self>) {
         let (store, fs) = (self.store.clone(), self.fs.clone());
         let untold = cx.background_spawn(async move {
-            if let Err(error) = clean_up(fs.as_ref(), &store).await {
+            let mut pending = clean_up(fs.as_ref(), &store).await.unwrap_or_else(|error| {
                 log::error!("could not look for what was left behind: {error:#}");
-            }
-            tidy(fs.as_ref(), &store).await;
-            store.all_untold(fs.as_ref()).await.unwrap_or_else(|error| {
-                log::error!("could not look through what is kept: {error:#}");
                 Vec::new()
-            })
+            });
+            tidy(fs.as_ref(), &store).await;
+            match store.all_untold(fs.as_ref()).await {
+                Ok(untold) => pending.extend(untold),
+                Err(error) => log::error!("could not look through what is kept: {error:#}"),
+            }
+            pending
         });
         self.untold = untold.shared();
 
