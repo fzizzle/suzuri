@@ -1947,19 +1947,22 @@ fn test_working_that_begins_with_take_or_use_is_covered() {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: an exam whose clock is put back begins its time again"]
 async fn test_a_clock_that_is_put_back_gives_no_time(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
-    desk.read("note.md", cx).await;
+    let note = desk.read("note.md", cx).await;
     // Three questions make 45 minutes.
     set_clock(60 * MINUTE, cx);
     begin(cx);
     set_clock(100 * MINUTE, cx);
-    wait(Duration::from_secs(40 * MINUTE), cx);
+    wait(Duration::from_secs(30), cx);
     assert!(!is_drawn(LINE, cx), "five minutes are left");
-    // An hour back, and the five minutes pass.
-    set_clock(46 * MINUTE, cx);
-    wait(Duration::from_secs(6 * MINUTE), cx);
+    // An hour back, also for the note when it is opened again, and the five minutes pass.
+    set_clock(40 * MINUTE, cx);
+    wait(Duration::from_secs(2 * MINUTE), cx);
+    desk.close(note, cx);
+    desk.open("note.md", cx).await;
+    assert!(is_drawn(THREAD, cx) && !is_drawn(LINE, cx));
+    wait(Duration::from_secs(4 * MINUTE), cx);
     assert!(is_drawn(LINE, cx), "the time is over");
 }
 

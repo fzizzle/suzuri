@@ -113,9 +113,9 @@ pub(crate) struct Timing {
 }
 
 impl Timing {
-    fn left(&self, cx: &App) -> Duration {
-        let gone = now(cx).duration_since(self.started_at).unwrap_or_default();
-        self.length.saturating_sub(gone)
+    /// By the clock alone, which can have been put back.
+    fn gone(&self, cx: &App) -> Duration {
+        now(cx).duration_since(self.started_at).unwrap_or_default()
     }
 }
 
@@ -186,6 +186,8 @@ struct Exam {
     is_lost: bool,
     current: usize,
     timing: Timing,
+    /// The most time that was seen to have gone, and when that was.
+    seen: (Duration, Instant),
     stage: Stage,
     line: Option<Line>,
     /// The questions whose answers have been on the page.
@@ -211,6 +213,17 @@ struct Exam {
 }
 
 impl Exam {
+    /// Never less than was seen before, whatever becomes of the clock.
+    fn gone(&self, cx: &App) -> Duration {
+        let (seen, at) = self.seen;
+        let since = cx.background_executor().now().saturating_duration_since(at);
+        self.timing.gone(cx).max(seen + since)
+    }
+
+    fn left(&self, cx: &App) -> Duration {
+        self.timing.length.saturating_sub(self.gone(cx))
+    }
+
     fn question(&self) -> Option<&ExamQuestion> {
         self.questions.get(self.current)
     }
@@ -470,6 +483,7 @@ fn take_up(
 ) {
     let place_before = Place::take(editor, window, cx);
     let asked = words_asked(&editor.text(cx), &questions);
+    let seen = (timing.gone(cx), cx.background_executor().now());
     let current = reached.current.min(questions.len().saturating_sub(1));
     let awake = (reached.stage == Stage::Running).then(|| {
         let awake = cx.prevent_idle_sleep("A practice exam is under way");
@@ -489,6 +503,7 @@ fn take_up(
         is_lost: false,
         current,
         timing,
+        seen,
         stage: reached.stage,
         line: None,
         compared: reached.compared,
@@ -520,9 +535,8 @@ fn run_clock(timing: Timing, window: &Window, cx: &mut Context<Editor>) -> Task<
     let step = (timing.length / STEPS_OF_THREAD).clamp(SHORTEST_STEP, LONGEST_STEP);
     cx.spawn_in(window, async move |editor, cx| {
         loop {
-            let Ok(left) = editor.read_with(cx, |_, cx| timing.left(cx)) else {
-                return;
-            };
+            let left = editor.read_with(cx, |editor, cx| Some(exam(editor)?.left(cx)));
+            let Ok(Some(left)) = left else { return };
             cx.background_executor()
                 .timer(left.clamp(Duration::from_millis(1), step))
                 .await;
@@ -535,14 +549,22 @@ fn run_clock(timing: Timing, window: &Window, cx: &mut Context<Editor>) -> Task<
 
 /// Returns whether there is time left.
 fn tick(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
-    let Some(exam) = exam_mut(editor).filter(|exam| exam.stage == Stage::Running) else {
+    let gone_now = exam(editor).map(|exam| (exam.gone(cx), exam.timing.gone(cx)));
+    let now = cx.background_executor().now();
+    let running = exam_mut(editor).filter(|exam| exam.stage == Stage::Running);
+    let Some((exam, (gone, by_clock))) = running.zip(gone_now) else {
         return false;
     };
-    let is_over = exam.timing.left(cx).is_zero();
+    exam.seen = (gone, now);
+    let is_over = gone >= exam.timing.length;
     if is_over {
         exam.stage = Stage::Over;
         exam.line = None;
         exam._awake = None;
+    }
+    if gone > by_clock + SHORTEST_STEP {
+        // For a restart, which has nothing but the clock.
+        keep_under_way(editor, cx);
     }
     cx.notify();
     !is_over
@@ -850,8 +872,10 @@ fn keep_under_way(editor: &Editor, cx: &App) {
         Stage::Running | Stage::Over => 0,
         Stage::Answers => exam.compared.last().map_or(0, |last| *last as i64) + 1,
     };
+    let gone = exam.gone(cx).as_secs() as i64;
     let under_way = ExamUnderWay {
-        started_at: seconds(exam.timing.started_at),
+        // As if it had begun by the clock as it is now.
+        started_at: seconds(exam.timing.started_at).min(seconds(now(cx)) - gone),
         seconds: exam.timing.length.as_secs() as i64,
         question: exam.current as i64,
         asked: row.and_then(|row| LineMark::at(&snapshot.text(), row)),
@@ -947,7 +971,7 @@ fn resume(
     let ends_at = under_way.started_at + under_way.seconds;
     let is_of_today = seconds(now(cx)) < next_day(ends_at).max(ends_at + SECONDS_IT_STAYS);
     let shows_answers = under_way.answers > 0;
-    let is_asked = !shows_answers && !timing.left(cx).is_zero();
+    let is_asked = !shows_answers && timing.gone(cx) < timing.length;
     let text = editor.text(cx);
     let questions = questions::find(&text);
     if questions.is_empty() || (!is_asked && !is_of_today) {
@@ -1402,7 +1426,7 @@ impl PageLayer for ExamLayer {
             };
         };
 
-        let left = exam.timing.left(cx);
+        let left = exam.left(cx);
         let burned = 1. - left.as_secs_f32() / exam.timing.length.as_secs_f32().max(1.);
         let thread = Thread::new(
             &exam.questions,
