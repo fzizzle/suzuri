@@ -855,6 +855,10 @@ impl NoteAsked {
             return;
         };
         match &question.stage {
+            // What was read may no longer be what the note says.
+            Stage::Asking if question.is_stale => {
+                self.show(Stage::Silent, OLD_NOTE.into(), None, cx);
+            }
             Stage::Asking if question.is_about_row => self.answer_row(window, cx),
             Stage::Asking => {
                 let shown = question.shown();

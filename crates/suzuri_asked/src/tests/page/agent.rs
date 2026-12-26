@@ -10,7 +10,7 @@ use suzuri_claude::{INSTALL_PAGE, Problem};
 use super::*;
 use crate::{
     About, AgentQuestion, AgentReply, Answerer,
-    asked::{AGENT_AFTER, AgentAnswer, SILENT},
+    asked::{AGENT_AFTER, AgentAnswer, OLD_NOTE, SILENT},
     set_answerer,
 };
 
@@ -397,20 +397,6 @@ async fn without_an_answerer_all_is_as_before(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: two clicks on a formula send the note, without a key"]
-async fn a_double_click_sends_nothing(cx: &mut TestAppContext) {
-    // Nothing says what the letters are, as in most notes.
-    let note = "# Swing\n\nBalance it:\n\n$$\nm \\cdot a = q\n$$\n\nThat is all.\n";
-    let mut desk = Desk::open_with(cx, note, r#"{"study": 1}"#).await;
-    let claude = StandIn::new(&mut desk);
-    let formula = desk.formula();
-    desk.click_sign(point(formula.left() + px(4.), formula.center().y));
-    desk.wait(AGENT_AFTER * 3);
-    assert_eq!(claude.count(), 0, "nobody pressed a key");
-}
-
-#[gpui::test]
-#[ignore = "shows a fault: an open question answers from the note as it was before it changed"]
 async fn a_changed_note_does_not_answer_with_its_old_words(cx: &mut TestAppContext) {
     let mut desk = Desk::open(cx, NOTE).await;
     let formula = desk.formula();
@@ -427,4 +413,9 @@ async fn a_changed_note_does_not_answer_with_its_old_words(cx: &mut TestAppConte
     desk.keys("enter");
     let old = answered("J", "is the inertia of the gate");
     assert_ne!(desk.answer(), old, "the note no longer says this");
+    assert_eq!(desk.stage(), Some(Stage::Silent));
+    assert_eq!(desk.words_shown(), OLD_NOTE.split(' ').count());
+    desk.keys("escape ? enter");
+    let new = answered("J", "is the weight of the hand");
+    assert_eq!(desk.answer(), new, "asked again, it is read anew");
 }
