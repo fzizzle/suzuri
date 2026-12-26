@@ -579,6 +579,10 @@ impl Keeper {
         let page = self.page_of(&kept.note, cx).map(|page| page.text());
         let fs = KeptVersions::store(cx).map(|(_, fs)| fs);
         cx.spawn_in(window, async move |keeper, cx| {
+            let reading = match fs.as_ref() {
+                Some(fs) => Some(kept.while_reading(fs.as_ref()).await?),
+                None => None,
+            };
             // The note as it is, for the place where the version differs from it.
             let page = match (page, fs) {
                 (Some(page), _) => Some(page),
@@ -600,6 +604,7 @@ impl Keeper {
             keeper.update_in(cx, |_, window, cx| {
                 if let Some(editor) = item.downcast::<Editor>() {
                     editor.update(cx, |editor, cx| {
+                        cx.on_release(move |_, _| drop(reading)).detach();
                         show_to_be_read(editor, kept.note, page.as_deref(), window, cx)
                     });
                 }

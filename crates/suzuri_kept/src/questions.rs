@@ -33,7 +33,7 @@ pub struct Question {
     /// When the other one was written.
     pub written: Option<SystemTime>,
     /// The name of the kept version with the whole text of the other side.
-    kept: String,
+    pub(crate) kept: String,
 }
 
 impl Question {
@@ -129,7 +129,9 @@ impl Store {
     pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Questions> {
         let Asking { note, .. } = asking;
         let theirs = asking.theirs.as_bytes();
-        let kept = name_of(&self.keep_other_version(fs, note, theirs, None).await?);
+        let kept = self.keep_other_version(fs, note, theirs, None).await?;
+        let _reading = kept.while_reading(fs).await?;
+        let kept = name_of(&kept);
         let _change = self.asking.lock().await;
         let before = self.questions(fs, note).await?;
         let mut questions = before.clone();

@@ -1163,3 +1163,27 @@ async fn last_look_old_text_still_matters_when_the_note_reopens(cx: &mut TestApp
         assert_eq!(fs.load(&found[0].path).await.unwrap(), THEIRS);
     }
 }
+
+#[gpui::test]
+async fn last_look_tidy_leaves_a_comparison_open(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let store = Store::new(STORE.into());
+    let note = Path::new(NOTE);
+    let first = store
+        .keep(fs.as_ref(), note, OLD.as_bytes(), None, Why::GaveWay)
+        .await
+        .unwrap();
+    store.mark_told(fs.as_ref(), &first).await.unwrap();
+    store
+        .keep(fs.as_ref(), note, OURS.as_bytes(), None, Why::GaveWay)
+        .await
+        .unwrap();
+    let reading = first.while_reading(fs.as_ref()).await.unwrap();
+    let other = Store::new(STORE.into());
+    let later = Local::now() + chrono::TimeDelta::days(91);
+    other.tidy(fs.as_ref(), later).await.unwrap();
+    assert!(fs.is_file(&first.path).await);
+    drop(reading);
+    other.tidy(fs.as_ref(), later).await.unwrap();
+    assert!(!fs.is_file(&first.path).await);
+}

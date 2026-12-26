@@ -111,6 +111,15 @@ pub struct Kept {
 }
 
 impl Kept {
+    /// Hold this as long as a comparison is open. Other windows can read it too.
+    pub async fn while_reading(&self, fs: &dyn Fs) -> Result<fs::FileLock> {
+        fs.lock_file(
+            &self.path.with_file_name(".reading"),
+            fs::FileLockKind::Shared,
+        )
+        .await
+    }
+
     pub fn why(&self) -> Option<Why> {
         Why::of(&self.path)
     }
@@ -288,6 +297,10 @@ impl Store {
         why: Why,
         is_told: bool,
     ) -> Result<Kept> {
+        let folder = self.make_folder(fs, note).await?;
+        let _reading = fs
+            .lock_file(&folder.join(".reading"), fs::FileLockKind::Shared)
+            .await?;
         let versions = self.versions(fs, note).await?;
         for kept in versions.iter().take(LOOKED_THROUGH) {
             let there = fs.load_bytes(&kept.path).await?;
@@ -305,7 +318,6 @@ impl Store {
                 return Ok(kept.clone());
             }
         }
-        let folder = self.make_folder(fs, note).await?;
         let name = note.file_stem().unwrap_or_default().to_string_lossy();
         // In front, where a tab shows it. With a dot there the file would be hidden.
         let name = name.trim_start_matches('.').chars().take(60);
@@ -587,6 +599,15 @@ impl Store {
     /// not count at all until it is answered.
     pub(crate) async fn tidy(&self, fs: &dyn Fs, now: DateTime<Local>) -> Result<()> {
         let _change = self.changes.lock().await;
+        if !fs.is_dir(&self.folder).await {
+            return Ok(());
+        }
+        let Some(_tidying) = fs
+            .try_lock_file(&self.folder.join(".tidying"), fs::FileLockKind::Exclusive)
+            .await?
+        else {
+            return Ok(());
+        };
         let mut all = Vec::new();
         let mut size = 0;
         let asked_about = self.asked_about(fs).await?;
@@ -613,6 +634,30 @@ impl Store {
             let is_old = now.signed_duration_since(when) > KEPT_FOR;
             if !is_old && size <= KEPT_AT_MOST {
                 break;
+            }
+            // Another program can have opened a comparison or asked about it since the scan.
+            let Some(_unused) = fs
+                .try_lock_file(
+                    &kept.path.with_file_name(".reading"),
+                    fs::FileLockKind::Exclusive,
+                )
+                .await?
+            else {
+                continue;
+            };
+            if fs.is_file(&Self::untold_mark(&kept)).await
+                || self
+                    .questions(fs, &kept.note)
+                    .await?
+                    .open
+                    .iter()
+                    .any(|question| {
+                        kept.path
+                            .file_name()
+                            .is_some_and(|name| name == question.kept.as_str())
+                    })
+            {
+                continue;
             }
             remove(fs, &kept.path).await?;
             size -= length;
