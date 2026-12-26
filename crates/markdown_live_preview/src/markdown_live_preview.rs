@@ -61,6 +61,8 @@ pub use book_picture::only_picture;
 use callout_title::CalloutTitle;
 use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
+pub use display_lines::unclosed_dollars;
+use display_lines::{DisplayLine, display_line, pair_signs};
 use formula_ink::FormulaInk;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
@@ -13253,7 +13255,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
         }
     }
     delimiters.sort_by_key(|(range, _)| range.start);
-    let displays = extraction.claim_display_lines(&block_roots, &inline_roots);
+    let (displays, unclosed) = extraction.claim_display_lines(&block_roots, &inline_roots);
     let in_display = |offset| {
         let index = displays.partition_point(|math| math.end <= offset);
         displays
@@ -13264,6 +13266,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     for root in block_roots {
         extraction.walk_block_layer(root, &delimiters, in_display);
     }
+    extraction.recover_tables_below(&displays, unclosed);
     extraction.claim_bracket_math(delimiters);
     extraction.bracket_math.sort_by_key(|range| range.start);
     extraction.retry_dollars(retry_dollars);
@@ -13493,6 +13496,15 @@ fn collect_math_delimiters(
             // `Foo_\(bar\)` in a destination escapes a URL's parentheses.
             "code_span" | "html_tag" | "uri_autolink" | "email_autolink" | "link_destination"
             | "link_title" => {}
+            "latex_block" if holds_other_formulas(&text[node.byte_range()]) => {
+                let source = &text[node.byte_range()];
+                let lines = source.match_indices('\n').map(|(end, _)| end + 1);
+                retry_dollars.extend(
+                    std::iter::once(0)
+                        .chain(lines)
+                        .map(|line| node.start_byte() + line),
+                );
+            }
             "latex_block" => {
                 if let Some(body) = text[node.byte_range()]
                     .strip_prefix('$')
@@ -13517,6 +13529,33 @@ fn collect_math_delimiters(
             _ => push_children(node, &mut stack),
         }
     }
+}
+
+/// Whether a `$$…$$` holds more dollars: then its first pair is one that somebody has just begun in
+/// front of other formulas. Those in the braces of `\text{}` are part of the formula.
+fn holds_other_formulas(formula: &str) -> bool {
+    let Some(body) = formula
+        .strip_prefix("$$")
+        .and_then(|formula| formula.strip_suffix("$$"))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut is_escaped = false;
+    for byte in body.bytes() {
+        if is_escaped {
+            is_escaped = false;
+            continue;
+        }
+        match byte {
+            b'\\' => is_escaped = true,
+            b'{' => depth += 1,
+            b'}' => depth = depth.saturating_sub(1),
+            b'$' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 impl<'a> Extraction<'a> {
@@ -13644,6 +13683,13 @@ impl Extraction<'_> {
     /// compact text style) because a block replacement would swallow its
     /// neighbors and display-style layout cannot fit within a line.
     fn latex(&mut self, node: tree_sitter::Node) {
+        if self
+            .text
+            .get(node.byte_range())
+            .is_some_and(holds_other_formulas)
+        {
+            return;
+        }
         let mut delimiters = Vec::new();
         for index in 0..node.child_count() {
             let Some(child) = node.child(index) else {
@@ -14025,6 +14071,50 @@ impl Extraction<'_> {
         }
     }
 
+    /// A sign at the left of a formula can make the grammar take the lines below the formula for the
+    /// text of a list, and a table there for words. So it is while the formula is being written.
+    fn recover_tables_below(&mut self, displays: &[Range<usize>], unclosed: Vec<usize>) {
+        for start in displays.iter().map(|math| math.end).chain(unclosed) {
+            let next = displays.partition_point(|math| math.end <= start);
+            let end = displays
+                .get(next)
+                .map_or(self.text.len(), |math| math.start);
+            let first = MultiBufferOffset(start).to_point(self.snapshot).row + 1;
+            let lines = self.text.get(start..end).unwrap_or_default();
+            let lines = lines.split('\n').skip(1).take_while(|line| {
+                let line = line.trim_start();
+                !line.is_empty() && !line.starts_with(['<', '`', '~'])
+            });
+            let mut lines = lines.zip(first..).peekable();
+            while let Some((header, row)) = lines.next() {
+                let alignments = lines.peek().and_then(|(line, _)| table_alignments(line));
+                let Some(alignments) = alignments else {
+                    continue;
+                };
+                let cells = split_table_row_text(header, alignments.len()).0;
+                let is_known = self.blocks.iter().any(|block| {
+                    block.range.start.to_point(self.snapshot).row <= row
+                        && row <= block.range.end.to_point(self.snapshot).row
+                });
+                if is_known || cells.len() != alignments.len() || !header.contains('|') {
+                    continue;
+                }
+                let body = lines
+                    .clone()
+                    .skip(1)
+                    .take_while(|(line, _)| line.contains('|'))
+                    .map(|(_, row)| row);
+                if let Some((range, table)) =
+                    parse_table_rows(self.snapshot, row, alignments, body, false)
+                {
+                    let end = range.end.to_point(self.snapshot).row;
+                    self.push_block_rows(row, end, end - row + 2, BlockRenderKind::Table(table));
+                    while lines.next_if(|(_, row)| *row <= end).is_some() {}
+                }
+            }
+        }
+    }
+
     /// Signs at the left of a sum can split it into lists, headings and quotes
     /// before the inline grammar gets to see both delimiters. Only join whole
     /// lines with a closing delimiter in the same run of nonblank text.
@@ -14032,9 +14122,9 @@ impl Extraction<'_> {
         &mut self,
         blocks: &[tree_sitter::Node],
         inlines: &[tree_sitter::Node],
-    ) -> Vec<Range<usize>> {
+    ) -> (Vec<Range<usize>>, Vec<usize>) {
         if !self.text.contains("$$") && !self.text.contains(r"\[") {
-            return Vec::new();
+            return Default::default();
         }
 
         let mut literal = Vec::new();
@@ -14056,7 +14146,8 @@ impl Extraction<'_> {
         }
         literal.sort_by_key(|range| range.start);
         let mut literal = literal.into_iter().peekable();
-        let mut open = None;
+        let mut runs = Vec::new();
+        let mut signs = Vec::new();
         let mut offset = 0;
         for line in self.text.split_inclusive('\n') {
             let start = offset;
@@ -14064,26 +14155,35 @@ impl Extraction<'_> {
             while literal.peek().is_some_and(|range| range.end <= start) {
                 literal.next();
             }
-            let trimmed = line.trim();
-            if trimmed.is_empty()
+            if line.trim().is_empty()
                 || literal.peek().is_some_and(|range| range.start < offset)
                 || line.contains("%%")
             {
-                open = None;
+                runs.push(std::mem::take(&mut signs));
                 continue;
             }
-            let mark = start + line.len() - line.trim_start().len();
-            match (trimmed, open) {
-                ("$$", Some((first, "$$"))) | (r"\]", Some((first, r"\["))) => {
-                    self.claim_bracket_formula(first..first + 2, mark..mark + 2, true);
-                    open = None;
-                }
-                ("$$" | r"\[", _) => open = Some((mark, trimmed)),
-                _ if trimmed.contains("$$") || trimmed == r"\]" => open = None,
-                _ => {}
+            match display_line(line, start) {
+                DisplayLine::Nothing => {}
+                DisplayLine::Sign(sign) => signs.push(sign),
+                DisplayLine::Wall => runs.push(std::mem::take(&mut signs)),
             }
         }
-        self.bracket_math.clone()
+        runs.push(signs);
+        let mut unclosed = Vec::new();
+        for signs in runs {
+            let pairs = pair_signs(self.text, &signs);
+            unclosed.extend(signs.iter().map(|sign| sign.range.end).filter(|end| {
+                !pairs
+                    .iter()
+                    .any(|(open, close)| *end == open.end || *end == close.end)
+            }));
+            for (open, close) in pairs {
+                // After the mark of a list there is no room for a line of its own.
+                let is_alone = self.range_is_alone_on_its_lines(open.start..close.end);
+                self.claim_bracket_formula(open, close, is_alone);
+            }
+        }
+        (self.bracket_math.clone(), unclosed)
     }
 
     fn walk_block_layer(
@@ -16100,6 +16200,7 @@ mod cell_text;
 mod column;
 mod comments;
 mod diagram_tab;
+mod display_lines;
 mod equation_numbers;
 mod formula_ink;
 mod formula_text;

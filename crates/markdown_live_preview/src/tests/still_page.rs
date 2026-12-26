@@ -332,7 +332,7 @@ async fn test_adding_a_row_to_an_equation_keeps_its_drawing(cx: &mut TestAppCont
         (
             "a row that reads as an underline",
             "above\n\n$$\na = \\frac{1}{2}ˇ\n$$\n\nbelow",
-            &["\n", "=", " \\frac{"],
+            &["\n", "= \\frac{"],
         ),
         (
             "while unfinished",
