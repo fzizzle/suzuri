@@ -178,6 +178,23 @@ async fn a_move_that_fails_does_not_replace_another_file(cx: &mut TestAppContext
     assert_eq!(text_of(&fs, aside), THEIRS);
 }
 
+/// The old text need not fit the encoding that the note is to have from now on.
+#[gpui::test]
+async fn a_note_gets_another_encoding(cx: &mut TestAppContext) {
+    let there = OLD.replace("First.", "$θ = π$");
+    for cannot_change_places in [false, true] {
+        let fs = disk(cx, &there).await;
+        fs.set_cannot_change_places(cannot_change_places);
+        let store = Store::new(STORE.into());
+        let mut new = new_text("La clé.\n", Some(&there));
+        new.format.encoding = encoding_rs::WINDOWS_1252;
+        let saved = save(fs.as_ref(), &cx.executor(), &store, NOTE.as_ref(), new).await;
+        saved.unwrap();
+        assert_eq!(fs.read_file_sync(NOTE).unwrap(), b"La cl\xe9.\n");
+        assert_eq!(files_beside(&fs), 0);
+    }
+}
+
 #[gpui::test]
 async fn bytes_that_are_no_text_are_kept_as_they_are(cx: &mut TestAppContext) {
     let fs = disk(cx, OLD).await;

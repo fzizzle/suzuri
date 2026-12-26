@@ -248,7 +248,7 @@ impl Saving<'_> {
             // That is no reason not to save.
             log::error!("nothing will be looked for in {folder:?}: {error:#}");
         }
-        let beside = fs::path_beside(self.note, &self.label()?);
+        let beside = fs::path_beside(self.note, &self.label());
         if self.fs.metadata(self.note).await?.is_none() {
             return self.make(&beside).await;
         }
@@ -273,14 +273,16 @@ impl Saving<'_> {
 
     /// By this a file that is left behind is known: which note it is of, and what the page took to
     /// be in it.
-    fn label(&self) -> Result<String> {
+    fn label(&self) -> String {
         let name = self.note.file_name().unwrap_or_default();
-        let expected = self.new.format.write(self.new.expected_text())?;
-        Ok(format!(
-            "{}-{}",
-            hash(name.as_encoded_bytes()),
-            hash(&expected)
-        ))
+        let expected = self.new.expected_text();
+        // The note can be about to get an encoding that does not have all the letters it had.
+        let expected = self
+            .new
+            .format
+            .write(expected)
+            .unwrap_or_else(|_| expected.into());
+        format!("{}-{}", hash(name.as_encoded_bytes()), hash(&expected))
     }
 
     async fn make(&self, beside: &Path) -> Result<Saved> {
