@@ -1774,3 +1774,44 @@ async fn cell_paste_after_refresh_can_be_undone_and_typed_over(cx: &mut TestAppC
     type_text(&mut vault, "y");
     assert_eq!(text(&mut vault), NOTE.replace("1", "redy"));
 }
+
+fn undo_note(vault: &mut Vault) {
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.undo(&Undo, window, cx);
+    });
+    draw(vault);
+}
+
+#[gpui::test]
+async fn cell_redo_after_the_note_took_back_the_previous_cell(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    click(&mut vault, "mdlp-cell-0-0");
+    type_text(&mut vault, "x");
+    let edited = text(&mut vault);
+    act(&mut vault, editor::actions::Tab);
+    undo_note(&mut vault);
+    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("2"));
+    act(&mut vault, editor::actions::Redo);
+    assert_eq!(text(&mut vault), edited);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("1x"));
+}
+
+#[gpui::test]
+async fn cell_redo_after_the_note_took_back_its_own_words(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    click(&mut vault, "mdlp-cell-0-0");
+    type_text(&mut vault, "x");
+    let edited = text(&mut vault);
+    undo_note(&mut vault);
+    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("1"));
+    act(&mut vault, editor::actions::Redo);
+    assert_eq!(text(&mut vault), edited);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("1x"));
+    act(&mut vault, Undo);
+    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("1"));
+    type_text(&mut vault, "z");
+    assert_eq!(text(&mut vault), NOTE.replace("1", "1z"));
+}

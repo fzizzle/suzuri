@@ -445,11 +445,19 @@ fn attach_live_preview(
             EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
             // A step back or on can put another row where the selected one was.
             EditorEvent::Edited { transaction_id } => {
+                // Undo in this editor can take a step while a different cell is open.
+                let last = editor.buffer().read(cx).last_transaction_id(cx);
+                if let Some(cell) = editor
+                    .addon_mut::<LivePreviewAddon>()
+                    .and_then(|addon| addon.active_cell.as_mut())
+                {
+                    cell.opened_after = last;
+                }
                 // Consecutive letters can have been joined to the first step.
                 if editor
                     .addon::<LivePreviewAddon>()
                     .is_some_and(|addon| addon.own_steps.contains_key(transaction_id))
-                    && editor.buffer().read(cx).last_transaction_id(cx) == Some(*transaction_id)
+                    && last == Some(*transaction_id)
                 {
                     cell_steps::remember(editor, Some(*transaction_id), cx);
                 }
@@ -2369,7 +2377,7 @@ struct ActiveTableCell {
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
     source: field_source::FieldSource,
-    /// The last step of the note when the cell was opened. Undo and Redo go on from there.
+    /// The last step when the cell opened or its own editor took a step in the note.
     opened_after: Option<text::TransactionId>,
     /// The step that added this cell with Tab, and the cell the key was pressed in.
     came_from: Option<(text::TransactionId, Range<Anchor>)>,
