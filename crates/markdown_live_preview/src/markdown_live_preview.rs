@@ -3127,6 +3127,11 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     } else {
         list_hang::conceal(&markers, &snapshot, &mut concealments);
     }
+    let highlight_ranges: Vec<Range<usize>> = markers
+        .highlights
+        .iter()
+        .map(|range| range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0)
+        .collect();
     for (index, marker) in markers.inline.iter().enumerate() {
         let start = marker.range.start.to_point(&snapshot);
         let end = marker.range.end.to_point(&snapshot);
@@ -3170,10 +3175,20 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         {
             continue;
         }
+        let is_marked = matches!(marker.kind, InlineKind::Math { .. }) && {
+            let offset = marker.range.start.to_offset(&snapshot).0;
+            highlight_ranges
+                .iter()
+                .any(|range| range.start <= offset && offset < range.end)
+        };
+        let mut content_key = marker_content_key(&marker.kind);
+        if is_marked {
+            content_key ^= 0x9e37_79b9_7f4a_7c15;
+        }
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(marker, look, weak_editor.clone()),
-            content_key: look.content_key(marker_content_key(&marker.kind)),
+            placeholder: fold_placeholder(marker, look, is_marked, weak_editor.clone()),
+            content_key: look.content_key(content_key),
         });
     }
     for (index, block) in markers.blocks.iter().enumerate() {
@@ -3202,7 +3217,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         concealments.push(Concealment {
             range: marker.range.clone(),
-            placeholder: fold_placeholder(&marker, look, weak_editor.clone()),
+            placeholder: fold_placeholder(&marker, look, false, weak_editor.clone()),
             content_key: 0,
         });
     }
@@ -5536,6 +5551,7 @@ fn footnote_name(label: &str) -> SharedString {
 fn fold_placeholder(
     marker: &InlineMarker,
     look: Look,
+    is_marked: bool,
     editor: WeakEntity<Editor>,
 ) -> FoldPlaceholder {
     // Pure hides collapse to zero-width text; bullets and checkboxes keep the
@@ -5745,6 +5761,9 @@ fn fold_placeholder(
                             );
                             let formula = DrawnFormula::new(key.clone(), *width_em, *height_em);
                             let selector = formula.selector();
+                            let mark_height =
+                                (font_size * look.line_height(cx)).max(layout.element_height());
+                            let mark_top = (layout.element_height() - mark_height) / 2.;
                             div()
                                 .relative()
                                 .h(layout.element_height())
@@ -5754,6 +5773,17 @@ fn fold_placeholder(
                                 .on_children_prepainted(formula.follow())
                                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                                     formula.aim(&editor, &range, event, window, cx)
+                                })
+                                .when(is_marked, |this| {
+                                    this.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .right_0()
+                                            .top(mark_top)
+                                            .h(mark_height)
+                                            .bg(cell_text::mark_background(cx)),
+                                    )
                                 })
                                 .child(
                                     ink.element(text_color, cx)
@@ -5778,7 +5808,18 @@ fn fold_placeholder(
                         // formula that does not parse — fall back to the LaTeX
                         // source, so the text never disappears out from under
                         // the user.
-                        entry => math_source_fallback(fold_id, source, entry, font_size, look, cx),
+                        entry => {
+                            let fallback =
+                                math_source_fallback(fold_id, source, entry, font_size, look, cx);
+                            if is_marked {
+                                div()
+                                    .bg(cell_text::mark_background(cx))
+                                    .child(fallback)
+                                    .into_any_element()
+                            } else {
+                                fallback
+                            }
+                        }
                     }
                 })
                 .into_any_element()

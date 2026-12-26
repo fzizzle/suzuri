@@ -429,3 +429,49 @@ async fn test_html_table_and_embed_borders_are_seen_on_dark_page(cx: &mut TestAp
         "embedded note frame cannot be seen on dark page: contrast {embed_contrast}"
     );
 }
+
+#[gpui::test]
+async fn test_a_formula_in_a_highlight_has_highlight_behind_it(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇtop\n\n==marked words with $a + b$ inside.== and plain $c + d$.\n");
+    cx.executor().run_until_parked();
+
+    for look in ["writing", "reading"] {
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().run_until_parked();
+
+        let marked = cx
+            .cx
+            .debug_bounds("mdlp-formula-a + b")
+            .expect("the marked formula is drawn");
+        let plain = cx
+            .cx
+            .debug_bounds("mdlp-formula-c + d")
+            .expect("the plain formula is drawn");
+        let (quads, scale, mark_bg) = cx.update(|window, cx| {
+            (
+                window.painted_quads(),
+                window.scale_factor(),
+                cell_text::mark_background(cx),
+            )
+        });
+        let has_mark_behind = |bounds: gpui::Bounds<Pixels>| {
+            let center = bounds.center().scale(scale);
+            quads.iter().any(|quad| {
+                quad.background.as_solid() == Some(mark_bg) && quad.bounds.contains(&center)
+            })
+        };
+        assert!(
+            has_mark_behind(marked),
+            "{look}: formula inside ==highlight== has no highlight behind it"
+        );
+        assert!(
+            !has_mark_behind(plain),
+            "{look}: plain formula should not have a highlight behind it"
+        );
+        toggle(&mut cx);
+    }
+}
