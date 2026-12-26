@@ -1304,3 +1304,29 @@ async fn a_line_fades_from_the_place_where_it_was(cx: &mut TestAppContext) {
     assert!(turning.len() > 1 && turning.iter().all(|(line, _)| known(line)));
     desk.look_away();
 }
+
+/// A value stands directly under its own name, however long the names beside it are.
+#[gpui::test]
+async fn a_value_stands_under_its_own_name(cx: &mut TestAppContext) {
+    let text = "# A board\n\nOne corner.\n\nA second corner.\n\nThe left side.\n\nThe right side.\n\n$$\na + b\n$$\n\nAnd on.\n\n$$\na + c\n$$\n\nAnd on.\n\n$$\n\\frac{a b}{2}\n$$\n\nAnd on.\n\n$$\n\\frac{a c}{2}\n$$\n";
+    let names = r#"{"study":1,"list":["a  length  value: $4$ m","b  distance from the left corner to the far end of the longest side of the board","c  height  value: $2$ m"],"rows":[]}"#;
+    let mut desk = Desk::open(cx, text, Some(names)).await;
+    for (beside_long, beside_short, is_above) in [(0, 1, false), (2, 3, true)] {
+        let heights = [beside_long, beside_short].map(|formula| {
+            desk.look_at(formula);
+            let labels = desk.named_at();
+            assert_eq!(labels.len(), 2);
+            let middle = desk.formula(formula).center().y;
+            assert!(
+                labels
+                    .iter()
+                    .all(|label| (label.center().y < middle) == is_above)
+            );
+            desk.look_away();
+            (labels[0].size.height, labels[1].size.height)
+        });
+        let [(short, long), (alone, _)] = heights;
+        assert!(long > alone, "the name beside it is longer: {heights:?}");
+        assert!((short - alone).abs() < px(1.), "{heights:?}");
+    }
+}

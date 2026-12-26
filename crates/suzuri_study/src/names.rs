@@ -574,8 +574,8 @@ struct LaidLabel {
 /// How the parts of a name stand.
 #[derive(Clone, Copy)]
 enum Form {
-    /// The value under the words, which are this high, the same for all labels of a line.
-    Tall(Pixels),
+    /// The value under the words.
+    Tall,
     /// All in one line, where there is no room for more.
     Flat { has_value: bool },
 }
@@ -657,16 +657,8 @@ struct Look<'a> {
     quiet: Hsla,
 }
 
-/// The element of one label, `width` wide if that is given. `value_at`: how far down its value
-/// stands; `None` leaves it out.
-fn label(
-    words: &Words,
-    look: Look,
-    width: Option<Pixels>,
-    value_at: Option<Pixels>,
-    window: &Window,
-    cx: &App,
-) -> Div {
+/// The element of one label, `width` wide if that is given, with its value directly under its words.
+fn label(words: &Words, look: Look, width: Option<Pixels>, window: &Window, cx: &App) -> Div {
     let Look {
         font,
         size,
@@ -687,30 +679,23 @@ fn label(
         .flex()
         .flex_col()
         .children(words.means.as_ref().map(|means| text(means, size, ink)))
-        .children(words.sub.as_ref().map(|sub| text(sub, size * 0.86, quiet)))
-        .when_some(value_at, |head, height| head.min_h(height));
+        .children(words.sub.as_ref().map(|sub| text(sub, size * 0.86, quiet)));
     div()
         .flex()
         .flex_col()
         .when_some(width, |label, width| label.w(width))
         .child(head)
-        .children(
-            words
-                .value
-                .as_ref()
-                .filter(|_| value_at.is_some())
-                .map(|value| {
-                    // As tall as a line also when it is a formula, or the values of two names
-                    // would not stand at one height.
-                    text(value, size, quiet)
-                        .mt(size * 0.15)
-                        .line_height(size * 1.8)
-                        .min_h(size * 1.8)
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                }),
-        )
+        .children(words.value.as_ref().map(|value| {
+            // As tall as a line also when it is a formula, or the values of two equally
+            // long names would not stand at one height.
+            text(value, size, quiet)
+                .mt(size * 0.15)
+                .line_height(size * 1.8)
+                .min_h(size * 1.8)
+                .flex()
+                .flex_col()
+                .justify_center()
+        }))
 }
 
 /// The element of one label in a single line.
@@ -933,8 +918,6 @@ fn other_rows(
 
 /// How tall some labels are, side by side.
 struct Block {
-    /// Of the part above the value, for the two lines of labels.
-    heads: [Pixels; 2],
     heights: Vec<f32>,
     tallest: [f32; 2],
 }
@@ -994,7 +977,7 @@ impl Bench<'_> {
         arrange(anchors, &self.natural_of(labels), self.room)
     }
 
-    /// How tall each is at its width, with the values of a line on one line.
+    /// How tall each is at its width.
     fn block(&self, labels: &[usize], window: &mut Window, cx: &mut App) -> Block {
         // How wide each is does not depend on where it goes.
         let anchors = labels
@@ -1013,27 +996,22 @@ impl Bench<'_> {
             let heights = labels.iter().map(height).collect::<Vec<_>>();
             let tallest = heights.iter().copied().fold(0., f32::max);
             return Block {
-                heads: [px(0.); 2],
                 heights,
                 tallest: [tallest, 0.],
             };
         }
-        let mut height = |label: usize, slot: &Slot, value_at: Option<Pixels>| {
+        let mut height = |label: usize, slot: &Slot| {
             let entry = self.parts.labels[label].entry;
-            self.words.get(&entry).map_or(px(0.), |words| {
+            self.words.get(&entry).map_or(0., |words| {
                 let width = Some(px(slot.width / self.scale));
-                let element = self::label(words, self.look, width, value_at, window, cx);
-                measure(element, width, window, cx).height
+                let element = self::label(words, self.look, width, window, cx);
+                measure(element, width, window, cx).height.as_f32() * self.scale
             })
         };
-        let mut heads = [px(0.); 2];
-        for (&label, slot) in labels.iter().zip(&slots) {
-            heads[slot.line] = heads[slot.line].max(height(label, slot, None));
-        }
         let heights = labels
             .iter()
             .zip(&slots)
-            .map(|(&label, slot)| height(label, slot, Some(heads[slot.line])).as_f32() * self.scale)
+            .map(|(&label, slot)| height(label, slot))
             .collect::<Vec<_>>();
         let tallest = [0, 1].map(|line| {
             slots
@@ -1043,11 +1021,7 @@ impl Bench<'_> {
                 .map(|(_, height)| *height)
                 .fold(0., f32::max)
         });
-        Block {
-            heads,
-            heights,
-            tallest,
-        }
+        Block { heights, tallest }
     }
 
     /// To which place of each label its hairline goes, and the way there. A place from which it
@@ -1536,9 +1510,7 @@ impl Bench<'_> {
                     bounds,
                     form: self
                         .flat
-                        .map_or(Form::Tall(block.heads[slot.line]), |has_value| Form::Flat {
-                            has_value,
-                        }),
+                        .map_or(Form::Tall, |has_value| Form::Flat { has_value }),
                     wires,
                 },
             ));
@@ -1631,7 +1603,7 @@ impl Laid {
             .iter()
             .map(|one| {
                 words.get(&one.entry).map_or(0., |words| {
-                    let element = label(words, look, None, Some(px(0.)), window, cx);
+                    let element = label(words, look, None, window, cx);
                     (measure(element, None, window, cx).width.as_f32() * scale).ceil() + 1.
                 })
             })
@@ -1978,9 +1950,7 @@ impl Laid {
                 };
                 let width = bounds.size.width;
                 let element = match laid.form {
-                    Form::Tall(value_at) => {
-                        label(words, look, Some(width), Some(value_at), window, cx)
-                    }
+                    Form::Tall => label(words, look, Some(width), window, cx),
                     Form::Flat { has_value } => {
                         flat_label(words, look, has_value, window, cx).w(width)
                     }
