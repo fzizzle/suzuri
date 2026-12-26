@@ -1618,3 +1618,27 @@ async fn cell_paste_leaves_a_changed_destination_alone(cx: &mut TestAppContext) 
     act(&mut vault, Paste);
     assert_eq!(text(&mut vault), NOTE.replace("3", "new"));
 }
+
+#[gpui::test]
+async fn cell_paste_stops_at_the_next_block_with_a_bar(cx: &mut TestAppContext) {
+    for below in [
+        "## Oils | Water",
+        "> Heat | capacity",
+        "- [ ] Read A | B",
+        "1. See A | B",
+    ] {
+        let note = NOTE.replace("\n\nend", &format!("\n{below}"));
+        let mut vault = open(cx, &note).await;
+        drag_over_cells(&mut vault);
+        act(&mut vault, Copy);
+        click(&mut vault, "mdlp-cell-1-1");
+        act(&mut vault, Paste);
+        let after = text(&mut vault);
+        assert!(
+            after.ends_with(&format!("|   | 3 | 4 |\n{below}\n")),
+            "{after}"
+        );
+        act(&mut vault, Undo);
+        assert_eq!(text(&mut vault), note);
+    }
+}

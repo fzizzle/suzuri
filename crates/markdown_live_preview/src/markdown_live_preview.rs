@@ -8066,6 +8066,27 @@ fn row_edge(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
+/// A bar in a heading, a quote or a new list item does not give the table
+/// another row. Otherwise growing the table can write over the next block.
+fn continues_table(line: &str) -> bool {
+    let line = line.trim_start();
+    if !line.contains('|')
+        || line.starts_with('>')
+        || line.starts_with("~~~")
+        || line.starts_with("```")
+    {
+        return false;
+    }
+    let Some((mark, _)) = line.split_once([' ', '\t']) else {
+        return true;
+    };
+    !(mark.len() <= 6 && mark.bytes().all(|byte| byte == b'#')
+        || matches!(mark, "*" | "+" | "-")
+        || mark.strip_suffix(['.', ')']).is_some_and(|number| {
+            (1..=9).contains(&number.len()) && number.bytes().all(|byte| byte.is_ascii_digit())
+        }))
+}
+
 /// Parses the pipe table containing `near` straight from buffer text. Widget
 /// click handlers must use this instead of the syntax tree: reparses are
 /// asynchronous, so right after an edit the tree describes text that no
@@ -8086,11 +8107,14 @@ fn parse_table_at(
         return None;
     }
     let mut first_row = click_row;
-    while first_row > 0 && is_table_line(first_row - 1) {
+    while first_row > 0
+        && continues_table(&table_line(snapshot, first_row).0)
+        && is_table_line(first_row - 1)
+    {
         first_row -= 1;
     }
     let mut last_row = click_row;
-    while last_row < max_row && is_table_line(last_row + 1) {
+    while last_row < max_row && continues_table(&table_line(snapshot, last_row + 1).0) {
         last_row += 1;
     }
     // The block may over-extend into adjacent prose that happens to contain a
@@ -14769,7 +14793,7 @@ impl Extraction<'_> {
                 continue;
             };
             let body = following
-                .take_while(|(line, _)| line.contains('|'))
+                .take_while(|(line, _)| continues_table(line))
                 .map(|(_, row)| row);
             if let Some((range, table)) =
                 parse_table_rows(self.snapshot, row, alignments, body, true)
@@ -14810,7 +14834,7 @@ impl Extraction<'_> {
                 let body = lines
                     .clone()
                     .skip(1)
-                    .take_while(|(line, _)| line.contains('|'))
+                    .take_while(|(line, _)| continues_table(line))
                     .map(|(_, row)| row);
                 if let Some((range, table)) =
                     parse_table_rows(self.snapshot, row, alignments, body, false)
