@@ -73,3 +73,10 @@ fn the_same_quantity_of_a_different_object_cannot_replace_the_words_of_the_note(
         assert!(!question.context.contains(&format!("$m$: {wrong}")));
     }
 }
+
+#[test]
+fn a_future_definition_cannot_win_over_a_conflicting_list() {
+    let text = "$$q = k x$$\n\nContinue with a different material.\n\n$k$ is the conductivity of the plate.";
+    let note = read(text, &["k  stiffness of the handle"]);
+    assert_eq!(answer(&note, "k", 0), "");
+}
