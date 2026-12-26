@@ -13407,10 +13407,12 @@ pub fn with_active_or_new_workspace(
     cx: &mut App,
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send + 'static,
 ) {
-    match cx
-        .active_window()
-        .and_then(|w| w.downcast::<MultiWorkspace>())
-    {
+    // SUZURI: what is used in a window happens there, also when that is not the active one.
+    let window = [cx.updating_window(), cx.active_window()]
+        .into_iter()
+        .flatten()
+        .find_map(|window| window.downcast::<MultiWorkspace>());
+    match window {
         Some(multi_workspace) => {
             cx.defer(move |cx| {
                 multi_workspace
@@ -22517,5 +22519,44 @@ mod tests {
         fn set_zoomed(&mut self, zoomed: bool, _: &mut Window, _: &mut Context<Self>) {
             self.zoomed = zoomed;
         }
+    }
+
+    actions!(test_only, [UseAnywhere]);
+
+    /// A click does not need the keys to be with the window, so none may be the active one.
+    #[gpui::test]
+    async fn test_what_is_used_in_a_window_stays_in_it(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let used = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let state = AppState::test(cx);
+            AppState::set_global(state, cx);
+            let used = used.clone();
+            cx.on_action(move |_: &UseAnywhere, cx| {
+                let (sender, receiver) = futures::channel::oneshot::channel();
+                with_active_or_new_workspace(cx, move |_, _, cx| {
+                    sender.send(cx.entity_id()).ok();
+                });
+                let used = used.clone();
+                cx.spawn(async move |_| {
+                    if let Ok(workspace) = receiver.await {
+                        used.borrow_mut().push(workspace);
+                    }
+                })
+                .detach();
+            });
+        });
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (root, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let here = root.read_with(cx, |root, _| root.workspace().entity_id());
+        cx.dispatch_action(UseAnywhere);
+        cx.run_until_parked();
+        cx.deactivate_window();
+        cx.dispatch_action(UseAnywhere);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
+        assert_eq!(*used.borrow(), [here, here]);
     }
 }

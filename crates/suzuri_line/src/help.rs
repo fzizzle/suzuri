@@ -193,6 +193,8 @@ static TABLE: &[Row] = &[
     later(Deed::Command("markdown_export::ExportToEpub"), Group::Files),
     later(Deed::Command("file_finder::Toggle"), Group::Files),
     later(Deed::Command("workspace::Open"), Group::Files),
+    later(wishes::RENAME, Group::Files),
+    later(wishes::DELETE, Group::Files),
     later(Deed::Command("pane::CloseActiveItem"), Group::Files),
     later(Deed::Command("pane::ReopenClosedItem"), Group::Files),
 ];
@@ -354,6 +356,7 @@ pub fn why_not_wish(
     Some(match wish.deed {
         Deed::Uncover => "Nothing is covered.",
         Deed::Read(_) => "It is so already.",
+        Deed::Command("auto_sync::SyncNow") => "Sync is not turned on for this folder.",
         _ if wish.needs_note && note.is_some_and(|note| !is_reading(note.read(cx))) => {
             "Only in reading view."
         }

@@ -102,6 +102,10 @@ const fn of_note(
     }
 }
 
+/// These two are done in the list of files, where the open note is chosen first.
+pub const RENAME: Deed = Deed::Command("project_panel::Rename");
+pub const DELETE: Deed = Deed::Command("project_panel::Trash");
+
 pub static WISHES: &[Wish] = &[
     of_note(
         Deed::Letters(Step::More),
@@ -314,6 +318,18 @@ pub static WISHES: &[Wish] = &[
         "saves this note under another name",
         &["save as"],
         &["enregistrer sous"],
+    ),
+    of_note(
+        RENAME,
+        "gives this note another name",
+        &["rename", "rename note"],
+        &["renommer"],
+    ),
+    of_note(
+        DELETE,
+        "puts this note in the trash, and asks first",
+        &["delete", "delete note", "trash"],
+        &["supprimer", "corbeille"],
     ),
     wish(
         Deed::Command("agent::FocusAgent"),
@@ -873,6 +889,17 @@ pub fn hindrance(deed: Deed, window: &Window, cx: &mut App) -> Option<&'static s
         "workspace::ActivateNextPane" | "pane::JoinAll" if workspace.panes().len() < 2 => {
             Some("There is only one column.")
         }
+        _ if deed == RENAME || deed == DELETE => {
+            let project = workspace.project().read(cx);
+            let place = workspace.active_item(cx)?.project_path(cx);
+            match place.and_then(|place| project.entry_for_path(&place, cx)) {
+                None => Some("This note is not saved yet."),
+                Some(file) if deed == DELETE && project.entry_is_worktree_root(file.id, cx) => {
+                    Some("This note is not in the open folder.")
+                }
+                Some(_) => None,
+            }
+        }
         "pane::GoToItemBefore" if !pane.has_item_before() => {
             Some("There is no note to go back to.")
         }
@@ -891,6 +918,8 @@ pub fn is_possible(
     window: &Window,
     cx: &mut App,
 ) -> bool {
+    // The list of files alone knows the trash, but both are in the same place.
+    let deed = if deed == DELETE { RENAME } else { deed };
     match deed {
         Deed::Read(reading) => {
             note.is_some_and(|note| is_reading(note.read(cx)) != reading)

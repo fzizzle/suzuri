@@ -553,9 +553,31 @@ impl Plan {
             looks
         };
         let mut travellers = Vec::new();
-        let mut lit_above = Vec::new();
-        // A row that only gives way has nothing to light.
-        let mut lit_row = if fades { Vec::new() } else { new.clone() };
+        // A marked factor that leaves matters as much as a new one. But
+        // among unpaired signs, adding, dropping or changing a name alone
+        // tells us nothing. Keep those quiet if the same ink remains.
+        let mut difference = BTreeMap::new();
+        for (side, marked, plain, change) in [
+            (above, &leaving, &plain_out, -1),
+            (target, &new, &plain_in, 1),
+        ] {
+            for &sign in marked.iter().chain(plain) {
+                *difference
+                    .entry(side.cut.pieces.signs[sign].look)
+                    .or_insert(0) += change;
+            }
+        }
+        let changed = |side: &Side, marked: Vec<usize>, plain: &mut Vec<usize>| {
+            let (lit, quiet): (Vec<_>, Vec<_>) = marked
+                .into_iter()
+                .partition(|&sign| !fades && difference[&side.cut.pieces.signs[sign].look] != 0);
+            plain.extend(quiet);
+            lit
+        };
+        let leaving = changed(above, leaving, &mut plain_out);
+        let new = changed(target, new, &mut plain_in);
+        let mut lit_above = leaving.clone();
+        let mut lit_row = new.clone();
         let mut moves = Vec::new();
         for ((_, a, b, is_merged), &is_move) in pairs.iter().zip(&are_moves) {
             let (Some(from), Some(start), Some(end)) =
@@ -812,7 +834,7 @@ impl Plan {
         let gone = 1. - ramp(t, out);
         let arrived = ramp(t, plain_in);
         draw(&mut strokes, &self.plain_out, self.down, ink, gone);
-        draw(&mut strokes, &self.leaving, self.down, ink, gone);
+        draw(&mut strokes, &self.leaving, self.down, colors.lit, gone);
         if is_still || self.fades {
             // The row above gives way to the row, all of it at once.
             for traveller in &self.travellers {
@@ -976,6 +998,16 @@ fn keep_single_sign(
     if let Some(sign) = matching.next()
         && matching.next().is_none()
     {
+        // Only strip a fraction around its factor. In a power the exponent
+        // stands beside the base and is part of what changed.
+        let middle = side.sign_box(sign).center();
+        let stacked = piece.iter().any(|&other| {
+            let there = side.sign_box(other);
+            there.bottom() < middle.y && there.left() <= middle.x && middle.x <= there.right()
+        });
+        if !stacked {
+            return;
+        }
         rest.extend(piece.iter().copied().filter(|&i| i != sign));
         *piece = vec![sign];
     }

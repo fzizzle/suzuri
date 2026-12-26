@@ -124,6 +124,32 @@ pub(super) fn trailing_block_id(line: &str) -> Option<Range<usize>> {
     (is_id && opens_word).then_some(start..line.len())
 }
 
+/// `text` as the page shows it, without the `^id` at the end of its lines. In formulas and code
+/// that is no mark.
+pub fn without_block_ids(text: &str) -> String {
+    let changes = |part: &str| {
+        let dollars = part.replace(r"\$", "").replace("$$", "$");
+        dollars.matches('$').count() % 2 == 1
+    };
+    let mut is_formula = false;
+    let mut is_code = false;
+    let lines = text.lines().map(|line| {
+        let start = line.trim_start_matches([' ', '\t', '>']);
+        if start.starts_with("```") || start.starts_with("~~~") {
+            is_code = !is_code;
+            return line;
+        }
+        if is_code {
+            return line;
+        }
+        let words = trailing_block_id(line).and_then(|id| line.get(..id.start));
+        let shown = words.filter(|words| is_formula == changes(words));
+        is_formula ^= changes(line);
+        shown.map_or(line, str::trim_end)
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn same_title(title: &str, wanted: &str) -> bool {
     title.to_lowercase() == wanted.to_lowercase()
 }

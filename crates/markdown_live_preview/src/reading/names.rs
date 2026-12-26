@@ -93,7 +93,7 @@ pub(super) struct Chapter {
     /// Where its mark is, from the top of the window.
     pub(super) mark: Pixels,
     top: Pixels,
-    title: String,
+    pub(super) title: String,
     pub(super) name: Option<Rc<Name>>,
 }
 

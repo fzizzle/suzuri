@@ -387,3 +387,244 @@ fn test_a_step_keeps_what_only_looks_like_its_result() {
         ["The way is $s = 6$ and there are $n = 3$ carts:"]
     );
 }
+
+/// Obsidian marks a block with `^id` for the links that lead to it. The page hides that.
+#[test]
+fn test_the_mark_of_a_block_is_not_shown() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the moment. ^ask
+
+        ### Step 1: Load ^load
+
+        The load is even: ^even
+
+        $$
+        m^2 = q
+        $$ ^eq1
+
+        So it is $a ^2$ here,
+        and 6 kN m. ^mmax
+
+        - One support ^one
+        - Another
+
+        | Place | Moment |
+        | --- | --- |
+        | 0 | 6 |
+        ^table
+
+        ```
+        x ^2
+        ```
+    "};
+    let exercise = exercises(note).remove(0);
+    assert_eq!(texts(&exercise.question), ["Find the moment."]);
+    let [step] = &exercise.steps[..] else {
+        panic!("one step");
+    };
+    assert_eq!(step.title, "Load");
+    let pieces = step.say.iter().chain(&step.worked).cloned();
+    let pieces = pieces.collect::<Vec<_>>();
+    assert_eq!(
+        texts(&pieces),
+        [
+            "The load is even:",
+            "m^2 = q",
+            "So it is $a ^2$ here,\nand 6 kN m.",
+            "• One support",
+            "• Another",
+            "table",
+            "code",
+        ]
+    );
+    let code = PieceKind::Code("x ^2".into());
+    assert!(pieces.iter().any(|piece| piece.kind == code));
+    let table = pieces.iter().find_map(|piece| match &piece.kind {
+        PieceKind::Table(rows) => Some(rows.len()),
+        _ => None,
+    });
+    assert_eq!(table, Some(2));
+}
+
+#[test]
+fn test_each_result_of_a_step_has_its_own_task() {
+    let note = indoc! {r"
+        ## Question
+
+        Find the speed of the water.
+
+        ### Step 1: Take the pump
+
+        It lifts the water by its height:
+
+        $$
+        p = \rho g h = 2.0\ \text{bar}
+        $$
+
+        which is little.
+
+        Put it into the speed:
+
+        $$
+        v = \sqrt{2 p / \rho}
+        $$
+
+        | At | $v$ |
+        | --- | --- |
+        | the end | $20$ |
+
+        > [!tip] Mind the units
+        > A bar is $10^5$ pascal.
+
+        so it is fast. Hence $Q = v A$, with the area:
+
+        $$
+        Q = v A
+        $$
+
+        ### Step 2: Look back
+
+        Done.
+    "};
+    let steps = exercises(note).remove(0).steps;
+    let read = steps
+        .iter()
+        .map(|step| (step.goes_on, texts(&step.say), texts(&step.worked)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [
+            (
+                false,
+                vec!["It lifts the water by its height:"],
+                vec![r"p = \rho g h = 2.0\ \text{bar}", "which is little."],
+            ),
+            (
+                true,
+                vec!["Put it into the speed:"],
+                vec![r"v = \sqrt{2 p / \rho}", "table"],
+            ),
+            // Words that say the result still come with it.
+            (
+                true,
+                vec![],
+                vec!["so it is fast. Hence $Q = v A$, with the area:", "Q = v A"],
+            ),
+            (false, vec![], vec!["Done."]),
+        ]
+    );
+    assert_eq!(steps[1].label, "Step 1");
+    assert_eq!(steps[1].title, steps[0].title);
+    // The box belongs to the task that it stands in.
+    let clues = steps.iter().map(|step| step.clue.is_some());
+    assert_eq!(clues.collect::<Vec<_>>(), [false, true, false, false]);
+    // Every place of the step is in one of its tasks.
+    for pair in steps.windows(2) {
+        assert!(pair[0].range.end <= pair[1].range.start);
+        assert!(pair[0].worked_at < pair[1].range.start);
+    }
+    assert_eq!(steps[0].range.end, steps[1].range.start);
+}
+
+#[test]
+fn a_display_row_can_continue_in_a_second_display() {
+    let note = "## Question\n\nFind the moment.\n\n### Step 1: Integrate\n\nThe result is $M(x) = 37 x$.\n\n$$\nM(x) = R x\n$$\n\n$$\n= 37 x\n$$";
+    let step = &exercises(note)[0].steps[0];
+    assert!(!texts(&step.say).join(" ").contains("37"), "{step:?}");
+}
+
+#[test]
+fn the_rounded_result_waits_as_well() {
+    for relation in [r"\approx", r"\simeq", "≈"] {
+        let note = format!(
+            "## Question\n\nFind the speed.\n\n### Step 1: Speed $v {relation} 13.5$\n\nIt reaches $v = 13.5$ m/s.\n\n$$\n\\boxed{{v {relation} 13.5\\,\\mathrm{{m/s}}}}\n$$"
+        );
+        let step = &exercises(&note)[0].steps[0];
+        assert!(
+            !step.title.contains("13.5") && step.say.is_empty(),
+            "{step:?}"
+        );
+    }
+}
+
+#[test]
+fn incomplete_french_notes_still_open() {
+    for fragment in [
+        "α = ²",
+        "à = \\é",
+        "\\boxed{β = 2",
+        "\\begin{aligned}λ &= 45 \\\\ &= \\frac{é}{",
+        "M(x) = 1 \\implies \\boxed{M(é) = 13\\,\\text{N·m}}",
+        "\\",
+        "δ_{é",
+        "",
+    ] {
+        let note = format!(
+            "## Exercice 2\n\nDéterminer la flèche.\n\n### Étape 1 : Équilibre\n\n$$\n{fragment}\n$$\n\n### Étape 2\n\n### Étape 3 : Énergie"
+        );
+        let exercise = &exercises(&note)[0];
+        assert_eq!(exercise.steps.len(), 3);
+        let _ = crate::needs::needs(&note, "{}", exercise, &Default::default());
+    }
+}
+
+#[test]
+fn a_table_of_results_waits_for_the_key() {
+    let note = "## Question\n\nFind the reaction.\n\n### Step 1: Balance\n\nWe obtain $R = 31$ kN.\n\n| Load | $R$ |\n| --- | --- |\n| left | $31$ |";
+    let step = &exercises(note)[0].steps[0];
+    assert!(!texts(&step.say).join(" ").contains("31"), "{step:?}");
+    assert!(
+        step.worked
+            .iter()
+            .any(|piece| matches!(piece.kind, PieceKind::Table(_)))
+    );
+}
+
+#[test]
+fn no_result_in_the_question_or_its_expansion() {
+    let note = "## Question\n\nFor $L = 12$ m find the shear.\n\nAnswer: $V = 17$ kN.\n\n### Step 1: Cut\n\n$$\nV = 17\n$$";
+    let exercise = &exercises(note)[0];
+    assert!(!exercise.steps[0].ask.contains("17"), "{exercise:?}");
+    let question = texts(&exercise.question).join(" ");
+    assert!(
+        question.contains("12") && !question.contains("17"),
+        "{exercise:?}"
+    );
+}
+
+#[test]
+fn an_answer_on_the_same_line_is_not_the_question() {
+    for answer in ["Answer: $V = 17$ kN.", "Réponse : $V = 17$ kN."] {
+        let note = format!(
+            "## Question\n\nFor $L = 12$ m find the shear. {answer}\n\n### Step 1: Cut\n\n$$\nV = 17\n$$"
+        );
+        let exercise = &exercises(&note)[0];
+        let question = texts(&exercise.question).join(" ");
+        assert!(
+            question.contains("12") && !question.contains("17"),
+            "{exercise:?}"
+        );
+        assert!(!exercise.steps[0].ask.contains("17"), "{exercise:?}");
+    }
+}
+
+#[test]
+fn a_second_task_does_not_name_its_result_on_the_first() {
+    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Balance, $B = 19$\n\nTake moments.\n\n$$\nA = 13\n$$\n\nThen use force balance.\n\n$$\nB = 19\n$$";
+    let exercise = &exercises(note)[0];
+    assert_eq!(exercise.steps.len(), 2);
+    for step in &exercise.steps {
+        assert!(!step.title.contains("19"), "{step:?}");
+    }
+}
+
+#[test]
+fn the_early_lines_do_not_repeat_a_later_result() {
+    let note = "## Question\n\nFind both reactions.\n\n### Step 1: Left\n\nAfterwards $B = 19$ kN.\n\n$$\nA = 13\n$$\n\n### Step 2: Right\n\n$$\nA+B=32 \\implies \\boxed{B = 19}\n$$";
+    let exercise = &exercises(note)[0];
+    let step = &exercise.steps[0];
+    assert!(!texts(&step.say).join(" ").contains("19"), "{step:?}");
+    assert!(!texts(&step.worked).join(" ").contains("19"), "{step:?}");
+}

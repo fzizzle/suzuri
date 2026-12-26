@@ -11,17 +11,17 @@ use gpui::{
     Action, App, ClipboardItem, Context, Entity, Focusable as _, Pixels, Subscription, WeakEntity,
     Window,
 };
-use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
+use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::Point;
 use zed_actions::{
     buffer_search,
     editor::{MoveDown, MoveUp},
 };
 
-use super::{chosen_row, edge, is_reading, journey, place};
+use super::{chosen_row, copied, edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
-    page_layer, pdf_page, range_in_note, selection_offset_ranges, sheet,
+    page_layer, pdf_page, range_in_note, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
@@ -122,7 +122,12 @@ pub(crate) fn register(
     // With nothing selected the editor would copy the line of the cursor.
     subscriptions.push(on_page_if::<keys::Copy>(editor, cx, |editor, _, cx| {
         if has_selection(editor) {
-            return false;
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let (text, is_mended) = copied::selected_source(editor, &snapshot);
+            if is_mended {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return is_mended;
         }
         if let Some(text) = selected_text(editor, cx) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -444,17 +449,7 @@ fn selected_text(editor: &Editor, cx: &mut App) -> Option<String> {
             }
             // A selection that ends where a drawn formula begins has nothing of the formula.
             let snapshot = body.buffer().read(cx).snapshot(cx);
-            let texts = selection_offset_ranges(body, &snapshot)
-                .into_iter()
-                .map(|range| {
-                    snapshot
-                        .text_for_range(
-                            MultiBufferOffset(range.start)..MultiBufferOffset(range.end),
-                        )
-                        .collect::<String>()
-                })
-                .collect::<Vec<_>>();
-            Some(texts.join("\n"))
+            Some(copied::selected_source(body, &snapshot).0)
         })
     })
 }

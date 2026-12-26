@@ -59,7 +59,8 @@ enum FoundBlock {
 impl FoundPiece {
     /// Of a long paragraph only the beginning, as there is room for on another page.
     pub fn new(markdown: &str, lights: &Lights) -> Self {
-        Self::with_words(markdown, lights, question_strip::words)
+        let markdown = sections::without_block_ids(markdown);
+        Self::with_words(&markdown, lights, question_strip::words)
     }
 
     /// To the end, however long its paragraphs are, and with the marks of its footnotes.
@@ -654,5 +655,22 @@ mod tests {
             raised("[^sz-ask-1]: the load"),
             [mark("?1"), text("the"), text("load")]
         );
+    }
+
+    #[test]
+    fn test_a_piece_is_shown_without_the_mark_of_its_block() {
+        let shown = |markdown: &str| {
+            let piece = FoundPiece::new(markdown, &Lights::NONE);
+            let shown = piece.blocks.iter().map(|block| match block {
+                FoundBlock::Heading { words, .. } => words.len(),
+                FoundBlock::Text { cells, .. } => cells.iter().map(Vec::len).sum(),
+                FoundBlock::Formula { .. } => 100,
+                FoundBlock::Code(lines) => 1000 * lines.len(),
+            });
+            shown.collect::<Vec<_>>()
+        };
+        assert_eq!(shown("It is 6 kN m. ^mmax"), [5]);
+        assert_eq!(shown("## The end ^end\n\n$$\nx\n^2\n$$\n^eq"), [2, 100]);
+        assert_eq!(shown("```\nx ^2\n```\n- one ^a\n- two"), [1000, 1, 1]);
     }
 }

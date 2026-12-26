@@ -87,9 +87,9 @@ pub(super) fn make(
         |step| step.formula,
     );
     let (holder, below) = drawn_in(note, below, cx);
-    let height = place.field.size.height + super::paper::GAP + AFTER;
+    let height = place.foot() - place.field.top() + super::paper::GAP + AFTER;
     let page_height = place.page.size.height;
-    let mut overflow = place.field.bottom() + AFTER - place.page.bottom();
+    let mut overflow = place.foot() + AFTER - place.page.bottom();
     // Of a paragraph longer than the page its end is in sight, with the words.
     if line.kind != ThingKind::Text {
         overflow = overflow.min(place.lit.top() - place.page.top());

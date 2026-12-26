@@ -77,15 +77,16 @@ pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use other_views::{NoteCovers, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
-    bounds_of, drawn_end, drawn_in, evening_line, evening_line_at, evening_line_bounds,
-    figures_on_page, formulas_on_page, line_cut_at, page_in_sight, text_on_page, thing_at,
-    thing_containing, thing_nearest, thing_of_attention, things_on_page, tinted_boxes,
+    bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,
+    evening_line_bounds, figures_on_page, formulas_on_page, line_cut_at, page_in_sight,
+    text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention, things_on_page,
+    tinted_boxes,
 };
 pub use page_layer::{
-    FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, TextColumn,
-    close_question, dismiss_page_layer, drawn_beside, drawn_column, empty_column, foot_below_line,
-    formula_em, has_page_layer, hide_on_page, hint_words, is_note_partly_off_page,
-    is_partly_off_page, is_wholly_off_page, layer_takes_click, light_formulas, note_editors,
+    FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,
+    dismiss_page_layer, drawn_beside, drawn_column, empty_column, foot_below_line, formula_em,
+    has_page_layer, hide_on_page, hint_words, is_note_partly_off_page, is_partly_off_page,
+    is_wholly_off_page, layer_takes_click, light_formulas, note_editors, prepare_for_study,
     ranges_kept_from_view, set_page_layer, text_column, text_font,
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
@@ -99,6 +100,7 @@ use reading::{
     measures::{CODE_SCALE, Measures, TABLE_HEADER_WEIGHT},
     page::{Look, Typesetting},
 };
+pub use sections::without_block_ids;
 pub use sheet::{
     CoveredFormula, came_from_elsewhere, cover_below, covered_formula, covered_from,
     is_laid as sheet_is_laid, is_text_from_elsewhere, keep_drawn_at_cursor, lay_sheet,
@@ -4063,12 +4065,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     })
                     .collect();
                 table_cells.insert(table_start, used_cells);
-                let column_metrics = table_column_metrics(structure, &snapshot);
                 render_table_block(
                     structure.clone(),
                     header_markdown,
                     rows_markdown,
-                    column_metrics,
                     weak_editor.clone(),
                     marker.range.clone(),
                     marker.indent_columns,
@@ -6121,6 +6121,12 @@ fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {
     Some(path)
 }
 
+/// How the page follows a cursor that a click has put into something drawn, whose source comes in
+/// its place: not at all, unless that has moved the cursor out of the window.
+fn clicked_in_sight() -> editor::SelectionEffects {
+    editor::SelectionEffects::scroll(editor::scroll::Autoscroll::in_sight())
+}
+
 /// Click-to-reveal for a block widget: puts the cursor at the block's first
 /// offset, which makes `recompute` drop the widget and show the raw markdown.
 ///
@@ -6145,7 +6151,7 @@ fn reveal_source_on_mouse_down(
             .update(cx, |editor, cx| {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let offset = start.to_offset(&snapshot);
-                editor.change_selections(Default::default(), window, cx, |selections| {
+                editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                     selections.select_ranges([offset..offset]);
                 });
             })
@@ -6370,7 +6376,7 @@ fn reveal_at_source_index(
                 MultiBufferOffset((start + source_index).min(end)),
                 text::Bias::Left,
             );
-            editor.change_selections(Default::default(), window, cx, |selections| {
+            editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                 selections.select_ranges([offset..offset]);
             });
         })
@@ -6525,7 +6531,7 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
     Cow::Owned(out)
 }
 
-/// A table column's size in characters of the buffer font.
+/// A table column's measured size in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TableColumnMetrics {
     /// The width the column takes when the table fits the editor: its longest
@@ -6542,23 +6548,9 @@ struct TableColumnMetrics {
     length: f32,
 }
 
-const MIN_TABLE_COLUMN_CHARACTERS: f32 = 3.;
 const MAX_TABLE_COLUMN_CHARACTERS: f32 = 60.;
 
 impl TableColumnMetrics {
-    /// Makes room for the text of one more cell of the column.
-    fn take_in(&mut self, text: &str) {
-        let length = text.trim().chars().count() as f32;
-        let clamp =
-            |length: f32| length.clamp(MIN_TABLE_COLUMN_CHARACTERS, MAX_TABLE_COLUMN_CHARACTERS);
-        self.length = self.length.max(length);
-        self.natural = self.natural.max(clamp(length));
-        self.word = self.word.max(clamp(longest_run(text, words(text)) as f32));
-        self.minimum = self
-            .minimum
-            .max(clamp(longest_run(text, unbreakable_runs(text)) as f32));
-    }
-
     /// Makes room for the measured text of one more cell of the column.
     fn take_in_widths(&mut self, widths: callout_title::TextWidths) {
         self.natural = self.natural.max(f32::from(widths.line));
@@ -6566,53 +6558,6 @@ impl TableColumnMetrics {
         self.minimum = self.minimum.max(f32::from(widths.held));
         self.word = self.word.max(f32::from(widths.word));
     }
-}
-
-fn table_column_metrics(
-    structure: &TableStructure,
-    snapshot: &MultiBufferSnapshot,
-) -> Vec<TableColumnMetrics> {
-    let columns = structure.header.len().max(
-        structure
-            .rows
-            .iter()
-            .map(|row| row.len())
-            .max()
-            .unwrap_or(0),
-    );
-    let mut metrics = vec![
-        TableColumnMetrics {
-            natural: MIN_TABLE_COLUMN_CHARACTERS,
-            word: MIN_TABLE_COLUMN_CHARACTERS,
-            minimum: MIN_TABLE_COLUMN_CHARACTERS,
-            length: MIN_TABLE_COLUMN_CHARACTERS,
-        };
-        columns
-    ];
-    let mut measure = |cells: &[Range<Anchor>]| {
-        for (index, range) in cells.iter().enumerate() {
-            let start = range.start.to_offset(snapshot);
-            let end = range.end.to_offset(snapshot);
-            let text: String = snapshot.text_for_range(start..end).collect();
-            if let Some(column) = metrics.get_mut(index) {
-                column.take_in(&text);
-            }
-        }
-    };
-    measure(&structure.header);
-    for row in &structure.rows {
-        measure(row);
-    }
-    metrics
-}
-
-/// The length in characters of the longest of `runs` in `text`.
-fn longest_run(text: &str, runs: Vec<Range<usize>>) -> usize {
-    runs.into_iter()
-        .filter_map(|run| text.get(run))
-        .map(|run| run.chars().count())
-        .max()
-        .unwrap_or(0)
 }
 
 /// The stretches of `text` that cannot wrap, without the space around them.
@@ -8671,7 +8616,6 @@ fn render_table_block(
     structure: TableStructure,
     header_markdown: Vec<Vec<CellPiece>>,
     rows_markdown: Vec<Vec<Vec<CellPiece>>>,
-    column_metrics: Vec<TableColumnMetrics>,
     editor: WeakEntity<Editor>,
     table_range: Range<Anchor>,
     indent_columns: u32,
@@ -8681,6 +8625,7 @@ fn render_table_block(
 ) -> RenderBlock {
     let known_columns = reading::table::KnownColumns::default();
     let writing_columns = WritingTableColumns::default();
+    let across = table_scroll::Across::default();
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
         let measures = look.is_reading().then(|| Measures::new(block_cx.app));
@@ -8840,11 +8785,7 @@ fn render_table_block(
         // flex growth: growing distributed leftover space equally, which
         // ballooned short columns whenever the block was wider than the
         // table's content.
-        // Cells render in the buffer font, so the per-character budget has to
-        // come from that font's own advance: a fixed estimate wraps every
-        // header as soon as the buffer font is larger than the guess.
-        // `block_cx.em_width` is the ink width of `m`, narrower than the
-        // advance, so it would still wrap.
+        // A cap on a long paragraph, in the font of the page.
         let character_width = {
             let font = look.font(block_cx.app);
             let font_size = look.text_size(block_cx.app);
@@ -8867,7 +8808,6 @@ fn render_table_block(
         };
         // What is being written in a cell is not in the note yet, so its
         // column is made as wide as that text asks, not the saved one.
-        let mut column_metrics = column_metrics.clone();
         let mut active_column: Option<(usize, bool, String)> = None;
         if let (Some(snapshot), Some(active), Some(active_editor)) =
             (&resolved, &active_range, &active_editor)
@@ -8887,47 +8827,55 @@ fn render_table_block(
                 });
             if let Some((column_index, is_header)) = found {
                 let text = active_editor.read(block_cx.app).text(block_cx.app);
-                if let Some(column) = column_metrics.get_mut(column_index) {
-                    column.take_in(&text);
-                }
                 active_column = Some((column_index, is_header, text));
             }
         }
-        let column_widths = match &measures {
+        let editing = active_column
+            .as_ref()
+            .zip(active_editor.as_ref())
+            .map(|((column, _, _), cell)| (*column, cell.entity_id()));
+        let mut column_widths = match &measures {
             None => {
-                let measured = writing_columns.get(
+                // Only the drawn pieces need room. Counting the source too
+                // would make even a short fraction as wide as its LaTeX.
+                let mut columns = writing_columns.get(
                     std::iter::once(&header_markdown).chain(&rows_markdown),
                     block_cx.window,
                     block_cx.app,
                 );
-                let max_width = f32::from(character_width * MAX_TABLE_COLUMN_CHARACTERS);
-                let mut columns: Vec<TableColumnMetrics> = column_metrics
-                    .iter()
-                    .enumerate()
-                    .map(|(index, column)| {
-                        let shaped = measured.get(index).copied().unwrap_or_default();
-                        let counted = |characters: f32| f32::from(character_width * characters);
-                        TableColumnMetrics {
-                            natural: counted(column.natural).max(shaped.natural).min(max_width),
-                            word: counted(column.word).max(shaped.word).min(max_width),
-                            minimum: counted(column.minimum).max(shaped.minimum).min(max_width),
-                            length: counted(column.length).max(shaped.length),
-                        }
-                    })
-                    .collect();
                 if let Some((index, is_header, text)) = active_column
                     && let Some(column) = columns.get_mut(index)
                 {
-                    column.take_in_widths(callout_title::text_widths(
-                        Look::Writing,
-                        &text,
-                        is_header,
-                        block_cx.window,
-                        block_cx.app,
-                    ));
-                    column.natural = column.natural.min(max_width);
-                    column.minimum = column.minimum.min(max_width);
-                    column.word = column.word.min(max_width);
+                    // This cell alone shows the Markdown itself. Leave room
+                    // for the source where it fits, or let the editor wrap it.
+                    let mut font = look.font(block_cx.app);
+                    if is_header {
+                        font.weight = FontWeight::BOLD;
+                    }
+                    let size = look.text_size(block_cx.app);
+                    for line in text.lines() {
+                        let run = gpui::TextRun {
+                            len: line.len(),
+                            font: font.clone(),
+                            ..Default::default()
+                        };
+                        let line = block_cx.window.text_system().shape_line(
+                            line.to_owned().into(),
+                            size,
+                            &[run],
+                            None,
+                        );
+                        column.take_in_widths(callout_title::TextWidths {
+                            line: line.width().ceil(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                let max_width = f32::from(character_width * MAX_TABLE_COLUMN_CHARACTERS);
+                for column in &mut columns {
+                    // A long line of words can wrap. A single formula cannot.
+                    column.natural = column.natural.min(max_width).max(column.word);
+                    column.minimum = column.minimum.min(column.natural);
                 }
                 fit_table_column_widths(&columns, room.width, |content| {
                     (gpui::px(content) + cell_padding).max(gpui::px(48.))
@@ -8947,6 +8895,11 @@ fn render_table_block(
                 })
             }
         };
+        // Layout snaps each cell separately. Add those same widths when
+        // finding the far edge and the cell the cursor has reached.
+        for width in &mut column_widths {
+            *width = block_cx.window.pixel_snap(*width);
+        }
         let fallback_column_width = column_width(8.);
         let table_width = column_widths
             .iter()
@@ -9757,20 +9710,19 @@ fn render_table_block(
             .child(
                 h_flex()
                     .items_stretch()
-                    .child(
-                        div()
-                            .id(ElementId::from(block_cx.block_id))
-                            .debug_selector(|| "mdlp-table-scroll".into())
-                            .max_w(handle_width + room.width)
-                            .overflow_x_scroll()
-                            // Without this, GPUI turns a vertical wheel
-                            // delta into horizontal scrolling because the
-                            // container has no vertical overflow, so
-                            // scrolling the document past a wide table
-                            // swept the table sideways (#137).
-                            .restrict_scroll_to_axis()
-                            .child(grid),
-                    )
+                    .child(across.view(
+                        grid,
+                        block_cx.block_id.into(),
+                        handle_width + room.width.min(table_width),
+                        grid_width,
+                        editing.and_then(|(column, id)| {
+                            let width = *column_widths.get(column)?;
+                            let left =
+                                handle_width + column_widths[..column].iter().sum::<Pixels>();
+                            Some((id, left..left + width))
+                        }),
+                        reading::page::background(&editor, block_cx.app),
+                    ))
                     .when(editable, |this| {
                         this.child(
                             v_flex()
@@ -10388,8 +10340,11 @@ fn render_image_block(
                             addon.selected_image = Some(range);
                         }
                         let project = editor.project().cloned();
+                        let ways_on = note_menu::WaysOn::new(editor, cx);
                         let menu = image_context_menu(
                             cx.weak_entity(),
+                            editor.focus_handle(cx),
+                            ways_on,
                             menu_range.clone(),
                             image_path,
                             project,
@@ -10972,6 +10927,8 @@ fn open_markdown_link_from(
             } else {
                 buffer_base_directory(editor, cx)
             };
+            let source_directory =
+                source_directory.or_else(|| note_files::folder_of_new_notes(&project, cx));
             Some((editor.workspace()?, project, source_directory))
         })
         .ok()
@@ -10986,6 +10943,7 @@ fn open_markdown_link_from(
     let path_style = project.read(cx).path_style(cx);
     let named_file = (!decoded.is_empty() && !path_style.is_absolute(Path::new(&decoded)))
         .then(|| (decoded.clone(), source_directory.clone(), editor.clone()));
+    let mut has_place = true;
     let mut path = if decoded.is_empty() {
         // `[text](#heading)` stays in the current note, or opens the embedded
         // note at that heading when clicked inside a transclusion.
@@ -11005,14 +10963,14 @@ fn open_markdown_link_from(
         if path_style.is_absolute(path) {
             path.to_path_buf()
         } else {
-            let Some(source_directory) = source_directory else {
-                return;
-            };
-            path_style.join(source_directory, path)
+            // Nothing is there for a note that was never saved, with no folder open. That is said.
+            has_place = source_directory.is_some();
+            path_style.join(source_directory.unwrap_or_default(), path)
         }
     };
     let fs = project.read(cx).fs().clone();
-    let resolve_remote = project.read(cx).is_via_remote_server().then(|| {
+    let is_remote = project.read(cx).is_via_remote_server();
+    let resolve_remote = (has_place && is_remote).then(|| {
         project.update(cx, |project, cx| {
             project.resolve_abs_file_link(&path.to_string_lossy(), cx)
         })
@@ -11036,7 +10994,7 @@ fn open_markdown_link_from(
                     }
                 }
             } else {
-                (fs.is_file(&path).await, None)
+                (has_place && fs.is_file(&path).await, None)
             };
             let found_by_name = if !is_file && let Some((name, directory, editor)) = named_file {
                 let project = project.clone();
@@ -11981,7 +11939,7 @@ impl CalloutBodyEditor {
                     .update(cx, |editor, cx| {
                         let snapshot = editor.buffer().read(cx).snapshot(cx);
                         let position = parent.position(head, &snapshot);
-                        editor.change_selections(Default::default(), window, cx, |selections| {
+                        editor.change_selections(clicked_in_sight(), window, cx, |selections| {
                             selections.select_ranges([position..position]);
                         });
                         // SUZURI: The parent never hears of a press that the body took, so a
@@ -13354,6 +13312,8 @@ fn local_image_path(destination: &str, base_directory: Option<&Path>) -> Option<
 /// line of the note, which shows the same image where it is pasted.
 fn image_context_menu(
     editor: WeakEntity<Editor>,
+    focus_handle: gpui::FocusHandle,
+    ways_on: note_menu::WaysOn,
     range: Range<Anchor>,
     image_path: Option<PathBuf>,
     project: Option<Entity<Project>>,
@@ -13362,30 +13322,33 @@ fn image_context_menu(
 ) -> Entity<ContextMenu> {
     ContextMenu::build(window, cx, |menu, _, _| {
         let reveal_path = image_path.clone();
-        menu.entry("Copy", None, move |_, cx| {
-            let source = editor.read_with(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                snapshot.text_for_range(range.clone()).collect::<String>()
-            });
-            if let Some(source) = source.log_err() {
-                cx.write_to_clipboard(ClipboardItem::new_string(source));
-            }
-        })
-        .item(
-            ContextMenuEntry::new("Show in Folder")
-                .disabled(image_path.is_none())
-                .handler(move |_, cx| {
-                    let Some(path) = reveal_path.as_deref() else {
-                        return;
-                    };
-                    match project.as_ref() {
-                        Some(project) => {
-                            project.update(cx, |project, cx| project.reveal_path(path, cx))
+        let menu = menu.context(focus_handle);
+        let menu = menu
+            .entry("Copy", None, move |_, cx| {
+                let source = editor.read_with(cx, |editor, cx| {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    snapshot.text_for_range(range.clone()).collect::<String>()
+                });
+                if let Some(source) = source.log_err() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(source));
+                }
+            })
+            .item(
+                ContextMenuEntry::new("Show in Folder")
+                    .disabled(image_path.is_none())
+                    .handler(move |_, cx| {
+                        let Some(path) = reveal_path.as_deref() else {
+                            return;
+                        };
+                        match project.as_ref() {
+                            Some(project) => {
+                                project.update(cx, |project, cx| project.reveal_path(path, cx))
+                            }
+                            None => cx.reveal_path(path),
                         }
-                        None => cx.reveal_path(path),
-                    }
-                }),
-        )
+                    }),
+            );
+        ways_on.lines(menu)
     })
 }
 
@@ -16551,6 +16514,7 @@ mod sheet;
 mod spaces;
 mod still_page;
 mod svg_block;
+mod table_scroll;
 mod title_press;
 
 #[cfg(test)]
