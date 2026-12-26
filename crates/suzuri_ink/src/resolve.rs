@@ -879,6 +879,7 @@ fn is_presentation_attr(name: &str) -> bool {
             | "marker-mid"
             | "marker-start"
             | "mask"
+            | "mask-type"
             | "mix-blend-mode"
             | "opacity"
             | "overflow"
@@ -897,9 +898,12 @@ fn is_presentation_attr(name: &str) -> bool {
             | "text-anchor"
             | "text-decoration"
             | "text-rendering"
+            | "transform"
+            | "transform-origin"
             | "unicode-bidi"
             | "vector-effect"
             | "visibility"
+            | "white-space"
             | "word-spacing"
             | "writing-mode"
     )
@@ -1267,19 +1271,68 @@ path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"
     }
 
     #[test]
-    #[ignore = "shows a fault: a transform in a style is dropped, so a flipped curve is upside down"]
     fn a_transform_in_a_style_stays() {
         for svg in [
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-<g style="transform:scale(1,-1);stroke:var(--ink,#123456)"><path d="M0 0L10 10"/></g>
+<g style="transform:scale(1,-1);transform-origin:50% 50%;stroke:var(--ink,#123456)"><path d="M0 0L10 10"/></g>
 </svg>"##,
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
-<style>.curve{transform:scale(1,-1);stroke:#123456}</style>
+<style>.curve{transform:scale(1,-1);stroke:var(--ink,#123456)}</style>
 <g class="curve"><path d="M0 0L10 10"/></g>
 </svg>"##,
         ] {
             let out = resolve(svg, &light_page()).expect("should resolve");
-            assert!(out.contains("scale(1,-1)"), "{out}");
+            let doc = Document::parse(&out).expect("valid XML");
+            let group = doc
+                .descendants()
+                .find(|node| node.has_tag_name("g"))
+                .expect("group");
+            assert_eq!(group.attribute("transform"), Some("scale(1,-1)"), "{out}");
         }
+
+        // Plain `<style>` without dynamic rules is left alone by `resolve`, and keeps its
+        // transform when `cascade_for_fit` expands it for colour fitting.
+        let plain_class = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<style>.curve{transform:scale(1,-1);stroke:#123456}</style>
+<g class="curve"><path d="M0 0L10 10"/></g>
+</svg>"##;
+        assert_eq!(resolve(plain_class, &light_page()), None);
+        let (expanded, had_dynamic) =
+            cascade_for_fit(plain_class, &light_page()).expect("should expand");
+        assert!(!had_dynamic);
+        let doc = Document::parse(&expanded).expect("valid XML");
+        let group = doc
+            .descendants()
+            .find(|node| node.has_tag_name("g"))
+            .expect("group");
+        assert_eq!(
+            group.attribute("transform"),
+            Some("scale(1,-1)"),
+            "{expanded}"
+        );
+
+        // When both the XML attribute and the style set `transform`, the style wins without
+        // leaving duplicate attributes.
+        let both = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<g transform="translate(10,0)" style="transform:scale(1,-1);stroke:var(--ink,#123456)"><path d="M0 0L10 10"/></g>
+</svg>"##;
+        let out = resolve(both, &light_page()).expect("should resolve");
+        let doc = Document::parse(&out).expect("valid XML");
+        let group = doc
+            .descendants()
+            .find(|node| node.has_tag_name("g"))
+            .expect("group");
+        assert_eq!(group.attribute("transform"), Some("scale(1,-1)"), "{out}");
+        assert!(!out.contains("translate(10,0)"), "{out}");
+
+        // A drawing with no `<style>`, `style=` or `var(` is untouched.
+        let without_style = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<g transform="scale(1,-1)" stroke="#123456"><path d="M0 0L10 10"/></g>
+</svg>"##;
+        assert_eq!(resolve(without_style, &light_page()), None);
+        assert_eq!(
+            cascade_for_fit(without_style, &light_page()),
+            Some((without_style.to_string(), false))
+        );
     }
 }
