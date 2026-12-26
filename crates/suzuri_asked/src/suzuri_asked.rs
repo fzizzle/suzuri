@@ -30,16 +30,15 @@ mod page;
 mod read;
 mod remembered;
 mod sent;
-mod signs;
 #[cfg(test)]
 mod tests;
-mod values;
 mod write;
 
 use std::any::TypeId;
 
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, actions};
+use suzuri_study::meanings::signs;
 
 pub use agent::{About, AgentQuestion, AgentReply, Answerer, AskClaude, set_answerer};
 pub use asked::HOLD;

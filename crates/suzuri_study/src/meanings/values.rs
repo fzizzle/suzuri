@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use crate::signs;
+use super::signs;
 
 /// Before or after a formula, these say where something holds and not what a sign is.
 const PLACES: &[&str] = &[
@@ -20,13 +20,13 @@ const UNITS: &[&str] = &[
 
 /// `a` and `1/\sqrt{2}`, as they are written.
 #[derive(Debug, PartialEq)]
-pub(crate) struct Given<'a> {
+pub(super) struct Given<'a> {
     pub key: String,
     pub value: &'a str,
 }
 
 /// The values that a formula in the text gives, each to one sign alone.
-pub(crate) fn given(formula: &str) -> Vec<Given<'_>> {
+pub(super) fn given(formula: &str) -> Vec<Given<'_>> {
     let mut found = Vec::new();
     let mut rest = Some(formula);
     while let Some(formula) = rest {
@@ -53,7 +53,7 @@ pub(crate) fn given(formula: &str) -> Vec<Given<'_>> {
 }
 
 /// The unit that a number has behind its formula.
-pub(crate) fn unit(value: &str, after: &str) -> Option<Range<usize>> {
+pub(super) fn unit(value: &str, after: &str) -> Option<Range<usize>> {
     let is_number = |character: char| character.is_ascii_digit() || " .,-{}".contains(character);
     if !value.chars().all(is_number) {
         return None;
@@ -65,7 +65,7 @@ pub(crate) fn unit(value: &str, after: &str) -> Option<Range<usize>> {
 }
 
 /// Whether the words around a formula make it a place: "at `$x = 3$`".
-pub(crate) fn is_a_place(before: &str, after: &str) -> bool {
+pub(super) fn is_a_place(before: &str, after: &str) -> bool {
     let is_place = |word: Option<&str>| {
         let word = word.unwrap_or_default().trim_matches(['(', ',']);
         PLACES.contains(&word.to_lowercase().as_str())
@@ -76,7 +76,7 @@ pub(crate) fn is_a_place(before: &str, after: &str) -> bool {
 
 /// Whether nothing but these stand between a formula and the one before it: what is said of that
 /// one counts for this one too.
-pub(crate) fn goes_on(between: &str) -> bool {
+pub(super) fn goes_on(between: &str) -> bool {
     matches!(
         between.trim(),
         "" | "," | "and" | ", and" | "or" | "et" | "ou"
@@ -85,7 +85,7 @@ pub(crate) fn goes_on(between: &str) -> bool {
 
 /// Whether the note counts along this sign, takes its changes or a function of it. Then it has no
 /// value of its own, and what it is set to is a place.
-pub(crate) fn is_counted_along(key: &str, others: &str) -> bool {
+pub(super) fn is_counted_along(key: &str, others: &str) -> bool {
     let changes = [format!("d{key}"), format!("({key})")];
     let partial = r"\partial";
     let changed = if key.starts_with('\\') {

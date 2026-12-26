@@ -10,6 +10,7 @@
 mod figure;
 mod file;
 mod look;
+pub mod meanings;
 mod moves;
 mod names;
 mod paint;
