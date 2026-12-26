@@ -12939,7 +12939,11 @@ fn install_property_editor(
 ) {
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
-        leave_formula_cursor(editor, cx);
+        // A property has its own cursor. The old one can be hidden behind the
+        // card until a click or a motion in the note brings it back.
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.cursor_left_behind = true;
+        }
         // As for a cell in `start_cell_edit`.
         let focus_handle = editor.focus_handle(cx);
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
