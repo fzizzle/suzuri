@@ -651,22 +651,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "shows a fault: the star of a starred command takes the place of the sign"]
     fn a_starred_command_keeps_its_sign() {
-        // With and without the star the same number of signs is drawn.
-        let signs = |source: &str| drawn(source).matches("<path").count();
-        let wrong = [
+        let pairs = [
             (r"m\vb*{a}", r"m\vb{a}"),
             (r"m\va*{a}", r"m\va{a}"),
             (r"\vu*{n}", r"\vu{n}"),
             (r"\abs*{x-y}", r"\abs{x-y}"),
             (r"\norm*{x-y}", r"\norm{x-y}"),
-        ]
-        .into_iter()
-        .filter(|(starred, plain)| signs(starred) != signs(plain))
-        .map(|(starred, _)| starred)
-        .collect::<Vec<_>>();
-        assert_eq!(wrong, Vec::<&str>::new());
+            (r"\norm*{x}", r"\norm{x}"),
+            (r"\eval*{x^2}_0^1", r"\eval{x^2}_0^1"),
+            (r"\vb{*}", r"\mathbf{*}"),
+        ];
+        assert_eq!(drawn_otherwise(&pairs), Vec::<String>::new());
     }
 
     #[test]

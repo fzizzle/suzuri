@@ -35,6 +35,12 @@ pub(crate) fn definition(name: &str) -> Option<MacroDefinition> {
         "dv" => Some(derivative::<false>()),
         "pdv" => Some(derivative::<true>()),
         "dd" => Some(differential()),
+        "abs" => Some(starred::<STARRED_ABS>()),
+        "norm" => Some(starred::<STARRED_NORM>()),
+        "eval" => Some(starred::<STARRED_EVAL>()),
+        "vb" => Some(starred::<STARRED_VB>()),
+        "va" => Some(starred::<STARRED_VA>()),
+        "vu" => Some(starred::<STARRED_VU>()),
         "bbox" => Some(MacroDefinition::Function(|expander| {
             if expander.future().text == "[" {
                 expander.pop_token();
@@ -95,12 +101,6 @@ fn text(word: &str) -> Option<&'static str> {
         "cubed" => "^{3}",
         "ang" => r"{#1^{\circ}}",
         // Sizes and vectors.
-        "abs" => r"\left\lvert #1\right\rvert",
-        "norm" => r"\left\lVert #1\right\rVert",
-        "eval" => r"\left. #1\right\rvert",
-        "vb" => r"\mathbf{#1}",
-        "va" => r"\vec{\mathbf{#1}}",
-        "vu" => r"\hat{\mathbf{#1}}",
         "grad" => r"\nabla",
         "curl" => r"\nabla\times",
         "laplacian" => r"\nabla^{2}",
@@ -542,6 +542,47 @@ fn amount() -> MacroDefinition {
                 written.extend([word(r"\right"), word(r"\}")]);
             }
         }
+        written.reverse();
+        Ok(written)
+    })
+}
+
+const STARRED_ABS: u8 = 0;
+const STARRED_NORM: u8 = 1;
+const STARRED_EVAL: u8 = 2;
+const STARRED_VB: u8 = 3;
+const STARRED_VA: u8 = 4;
+const STARRED_VU: u8 = 5;
+
+/// A one-argument command that may carry a `*` before its argument (as `\vb*{a}` or `\norm*{x}`),
+/// while keeping a `*` written inside braces (as `\vb{*}`).
+fn starred<const KIND: u8>() -> MacroDefinition {
+    MacroDefinition::Function(|expander| {
+        if expander.future().text == "*" {
+            expander.pop_token();
+        }
+        let argument = expander.consume_arg(None)?.tokens;
+        let (before, after): (&[&str], &[&str]) = match KIND {
+            STARRED_ABS => (&[r"\left", r"\lvert"], &[r"\right", r"\rvert"]),
+            STARRED_NORM => (&[r"\left", r"\lVert"], &[r"\right", r"\rVert"]),
+            STARRED_EVAL => (&[r"\left", "."], &[r"\right", r"\rvert"]),
+            STARRED_VB => (&[r"\mathbf", "{"], &["}"]),
+            STARRED_VA => (&[r"\vec", "{", r"\mathbf", "{"], &["}", "}"]),
+            STARRED_VU => (&[r"\hat", "{", r"\mathbf", "{"], &["}", "}"]),
+            _ => (&[], &[]),
+        };
+        let mut token = expander.future().clone();
+        token.loc.start = 0;
+        token.loc.end = 0;
+        let word = |text: &str| {
+            let mut word = token.clone();
+            word.text = text.to_string();
+            word
+        };
+        let mut written = Vec::with_capacity(before.len() + argument.len() + after.len());
+        written.extend(before.iter().map(|text| word(text)));
+        written.extend(argument.into_iter().rev());
+        written.extend(after.iter().map(|text| word(text)));
         written.reverse();
         Ok(written)
     })
