@@ -47,12 +47,13 @@ pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Edi
     let covered_from = covered_from(editor, cx).map(|start| start.row);
     let kept_from_view = rows_kept_from_view(editor, cx.entity_id(), cx);
     let text = editor.buffer().read(cx).snapshot(cx).text();
+    let changes = outgoing::talk_changes(&text);
     NoteView {
-        text: outgoing::for_talk(&text),
+        text: outgoing::keeping_lines(&text, &changes),
         situation: Situation {
             on_screen: rows_on_screen(editor, covered_from, &kept_from_view, cx),
             beside,
-            selected: selected(editor, cx),
+            selected: selected(editor, &changes, cx),
             covered_from,
             kept_from_view,
         },
@@ -330,7 +331,11 @@ fn rows_on_screen(
     (first <= last).then_some(first..=last)
 }
 
-fn selected(editor: &Editor, cx: &mut Context<Editor>) -> Option<Selected> {
+fn selected(
+    editor: &Editor,
+    changes: &[outgoing::Change],
+    cx: &mut Context<Editor>,
+) -> Option<Selected> {
     let snapshot = editor.display_snapshot(cx);
     let selection = if is_reading(editor) {
         selected_on_page(editor, cx)?
@@ -357,9 +362,16 @@ fn selected(editor: &Editor, cx: &mut Context<Editor>) -> Option<Selected> {
     }
     let is_whole_lines =
         start.column == 0 && end.column == buffer.line_len(MultiBufferRow(end.row));
+    // A selection may begin and end inside a comment or link destination.
+    // Its own text need not contain the marks that make it private.
+    let first = buffer.point_to_offset(start).0;
+    let last = buffer.point_to_offset(end).0;
+    let private = changes
+        .iter()
+        .any(|(range, _)| range.start < last && first < range.end);
     Some(Selected {
         rows: start.row..=end.row,
-        text: (!is_whole_lines).then(|| buffer.text_for_range(start..end).collect()),
+        text: (!is_whole_lines && !private).then(|| buffer.text_for_range(start..end).collect()),
     })
 }
 
@@ -1010,5 +1022,19 @@ mod tests {
             assert!(text.contains(wanted), "{wanted} missing in {text}");
         }
         assert_eq!(pictures, 1);
+    }
+
+    #[gpui::test]
+    async fn private_voice_selection_has_no_words_from_inside_a_comment(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(cx, &[("Beam.md", b"start %%secret%% end")], "Beam.md").await;
+        vault.select((0, 8), (0, 14));
+        assert!(
+            vault
+                .view()
+                .situation
+                .selected
+                .and_then(|selected| selected.text)
+                .is_none()
+        );
     }
 }
