@@ -36,6 +36,9 @@ const KEYS: &[&str] = &[
     "ctrl-f",
 ];
 
+/// These change the line of the cursor.
+const LINE_KEYS: &[&str] = &["alt-up", "alt-down", "ctrl-[", "ctrl-]", "alt-b", "ctrl-i"];
+
 /// All editors, also those of a cell or of a field.
 #[derive(Clone, Default)]
 struct Editors(Rc<RefCell<Vec<WeakEntity<Editor>>>>);
@@ -233,6 +236,13 @@ impl Desk {
         self.cx.dispatch_action(action);
         self.pause(600);
     }
+
+    fn click(&mut self, selector: &'static str) {
+        self.frame();
+        let at = self.cx.debug_bounds(selector).unwrap().center();
+        self.cx.simulate_click(at, Default::default());
+        self.pause(300);
+    }
 }
 
 const PROSE: &str =
@@ -388,4 +398,32 @@ async fn each_key_writes_while_two_versions_wait(
         let below = middle + 60;
         pair.compare(&[vec![middle..middle, below..below]]).await;
     }
+}
+
+const FIELDS: &str =
+    "---\ntitle: Rods\n---\n\n- one\n  - two\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nAfter it.\n";
+
+/// What a field in the note has no use for does not change the note behind it, where the cursor
+/// is out of sight.
+async fn keys_stay_in(enter: fn(&mut Desk), cx: &mut TestAppContext) {
+    init(false, cx);
+    let place = FIELDS.find("two").unwrap();
+    let mut changed = Vec::new();
+    for key in KEYS.iter().chain(LINE_KEYS) {
+        let mut desk = open(FIELDS, cx).await;
+        desk.select(&[place..place]);
+        enter(&mut desk);
+        assert!(desk.look().field.is_some());
+        desk.one_key(key);
+        if desk.look().text != FIELDS {
+            changed.push(*key);
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(changed.is_empty(), "{changed:?}");
+}
+
+#[gpui::test]
+async fn keys_stay_in_a_cell(cx: &mut TestAppContext) {
+    keys_stay_in(|desk| desk.click("mdlp-cell-0-0"), cx).await;
 }

@@ -11,7 +11,10 @@ use editor::{
     Addon, Editor, EditorEvent,
     actions::{Backspace, Backtab, Newline, Paste, Tab},
 };
-use gpui::{App, Context, DispatchPhase, EntityInputHandler as _, Window, actions};
+use gpui::{
+    App, Context, DispatchPhase, EntityInputHandler as _, Focusable as _, WeakEntity, Window,
+    actions,
+};
 use language::{BufferSnapshot, LanguageName, TransactionId};
 use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
@@ -144,6 +147,10 @@ fn register_command<A: gpui::Action>(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
+                if !has_keys(&weak_editor, window, cx) {
+                    cx.propagate();
+                    return;
+                }
                 weak_editor
                     .update(cx, |editor, cx| {
                         let command = action.downcast_ref::<A>().map(|action| action as _);
@@ -154,6 +161,14 @@ fn register_command<A: gpui::Action>(
             });
         })
         .detach();
+}
+
+/// Not while a cell of a table or a property of the note is written in. What such a field has no
+/// use for comes on to the note, which would write at a cursor that nobody sees.
+fn has_keys(editor: &WeakEntity<Editor>, window: &Window, cx: &App) -> bool {
+    editor
+        .upgrade()
+        .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
 }
 
 pub(crate) fn is_markdown(editor: &Editor, cx: &App) -> bool {
@@ -763,10 +778,11 @@ fn register_key<A: gpui::Action>(
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
-                let handled = weak_editor
-                    .update(cx, |editor, cx| run(editor, window, cx))
-                    .log_err()
-                    .unwrap_or(false);
+                let handled = has_keys(&weak_editor, window, cx)
+                    && weak_editor
+                        .update(cx, |editor, cx| run(editor, window, cx))
+                        .log_err()
+                        .unwrap_or(false);
                 if !handled {
                     cx.propagate();
                 }
