@@ -137,7 +137,8 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
     let first = format!("{table}\n\nend\n");
     set_note(&mut vault, &first);
     put_cursor(&mut vault, first.len() - 2);
-    for _ in 0..3 {
+    // The blank line, both table rows, then the edge of the note.
+    for _ in 0..4 {
         vault.cx.dispatch_action(MoveUp);
         draw(&mut vault);
     }
@@ -146,7 +147,7 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
 
     let last = format!("top\n\n{table}");
     set_note(&mut vault, &last);
-    for _ in 0..3 {
+    for _ in 0..4 {
         vault.cx.dispatch_action(MoveDown);
         draw(&mut vault);
     }
@@ -164,7 +165,7 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
     let properties = "---\ntitle: One\n---";
     set_note(&mut vault, &format!("{properties}\n\nend\n"));
     type_text(&mut vault, "xy");
-    assert_eq!(text(&mut vault), format!("{properties}\n\nxy\n\nend\n"));
+    assert_eq!(text(&mut vault), format!("{properties}\nxy\n\nend\n"));
 }
 
 /// A table is drawn from its second line on, while the rest of it is still being typed.
@@ -321,45 +322,77 @@ async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut Test
 }
 
 #[gpui::test]
-async fn test_the_arrow_keys_step_over_a_table(cx: &mut TestAppContext) {
+async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
-    let table_start = NOTE.find('|').expect("a table");
-    let table_end = NOTE.rfind('|').expect("a table") + 1;
-    // The empty lines before and after the table.
-    let (above, below) = (table_start - 1, table_end + 1);
-    for (from, step, to) in [
-        (above, &MoveDown as &dyn gpui::Action, below),
-        (above, &MoveRight, below),
-        (below, &MoveUp, above),
-        (below, &MoveLeft, above),
+    let above = NOTE.find('|').expect("a table") - 1;
+    let below = NOTE.rfind('|').expect("a table") + 2;
+    for (from, step, back, cell) in [
+        (
+            above,
+            &MoveDown as &dyn gpui::Action,
+            &MoveUp as &dyn gpui::Action,
+            "a",
+        ),
+        (above, &MoveRight, &MoveLeft, "a"),
+        (below, &MoveUp, &MoveDown, "4"),
+        (below, &MoveLeft, &MoveRight, "4"),
     ] {
         set_note(&mut vault, NOTE);
-        vault.editor.update_in(vault.cx, |editor, window, cx| {
-            editor.change_selections(Default::default(), window, cx, |selections| {
-                selections.select_ranges([MultiBufferOffset(from)..MultiBufferOffset(from)]);
-            });
-        });
-        draw(&mut vault);
+        put_cursor(&mut vault, from);
         vault
             .cx
             .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
         draw(&mut vault);
         type_text(&mut vault, "x");
+        vault.cx.dispatch_action(Newline);
+        draw(&mut vault);
+        let expected = NOTE.replace(cell, if from == above { "xa" } else { "4x" });
+        assert_eq!(
+            super::deleting::saved(&mut vault).await,
+            expected,
+            "{}",
+            step.name()
+        );
+
+        set_note(&mut vault, NOTE);
+        put_cursor(&mut vault, from);
+        for key in [step, back] {
+            vault
+                .cx
+                .update(|window, cx| window.dispatch_action(key.boxed_clone(), cx));
+            draw(&mut vault);
+        }
+        type_text(&mut vault, "z");
         let mut expected = NOTE.to_string();
-        expected.insert(to, 'x');
-        assert_eq!(text(&mut vault), expected, "{}", step.name());
+        expected.insert(from, 'z');
+        assert_eq!(
+            super::deleting::saved(&mut vault).await,
+            expected,
+            "{}",
+            back.name()
+        );
     }
 
-    // The column is kept on the way.
     set_note(&mut vault, NOTE);
+    put_cursor(&mut vault, above);
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
     vault.cx.dispatch_action(MoveRight);
+    draw(&mut vault);
     vault.cx.dispatch_action(MoveRight);
+    draw(&mut vault);
+    type_text(&mut vault, "x");
     for _ in 0..3 {
         vault.cx.dispatch_action(MoveDown);
         draw(&mut vault);
     }
-    type_text(&mut vault, "x");
-    assert_eq!(text(&mut vault), NOTE.replace("end", "enxd"));
+    type_text(&mut vault, "y");
+    let mut expected = NOTE.to_string();
+    expected.insert(below, 'y');
+    assert_eq!(
+        super::deleting::saved(&mut vault).await,
+        expected.replace("b", "xb")
+    );
 }
 
 const SMALL_TABLE: &str = "| a | b |\n| - | - |\n| CH4 | 2 |\n";
@@ -424,6 +457,13 @@ async fn test_a_cell_that_is_written_grows_and_wraps_in_the_letter_of_the_note(
         wrapped.size.height > closed.size.height,
         "the cell is taller: {closed:?} {wrapped:?}"
     );
+    let field = cell_editor(&mut vault);
+    vault.cx.dispatch_action(MoveUp);
+    draw(&mut vault);
+    assert_eq!(field, cell_editor(&mut vault), "up within the cell");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(field, cell_editor(&mut vault), "down within the cell");
     vault.cx.dispatch_action(Newline);
     draw(&mut vault);
     let written = text(&mut vault);
@@ -597,4 +637,498 @@ async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAp
     let drawn = drawn_table(&mut vault);
     rewrite(&mut vault, "and more |\n", "and more |\n| 5 | 6 |\n");
     assert_drawn_again(&mut vault, &drawn, 1, 0, "a row");
+}
+
+#[gpui::test]
+async fn writing_bars_in_a_cell_keeps_them_inside_the_cell(cx: &mut TestAppContext) {
+    for (typed, saved) in [
+        (r"$|x|$", r"$\|x\|$"),
+        (r"$P(A|B)$", r"$P(A\|B)$"),
+        (r"$\left|a\right|$", r"$\left\|a\right\|$"),
+        (
+            r"$\begin{array}{c|c}a&b\end{array}$",
+            r"$\begin{array}{c\|c}a&b\end{array}$",
+        ),
+        (r"$\|x\|$", r"$\Vert x\Vert$"),
+        (r"`a|b`", r"`a\|b`"),
+        ("[[Boat|sail]]", r"[[Boat\|sail]]"),
+        (r"one\|two", r"one\|two"),
+    ] {
+        let mut vault = open(cx, NOTE).await;
+        click(&mut vault, "mdlp-cell-0-1");
+        vault
+            .cx
+            .dispatch_action(editor::actions::MoveToEndOfLine::default());
+        if typed.contains("array") || typed.contains("Boat") {
+            vault
+                .cx
+                .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(typed.into())));
+            vault.cx.dispatch_action(Paste);
+        } else {
+            type_text(&mut vault, typed);
+        }
+        vault.cx.dispatch_action(editor::actions::Tab);
+        draw(&mut vault);
+        let expected = NOTE.replace("2 |", &format!("2{saved} |"));
+        assert_eq!(super::before_edit::saved_note(&mut vault).await, expected);
+        click(&mut vault, "mdlp-cell-0-1");
+        vault
+            .cx
+            .dispatch_action(editor::actions::MoveToEndOfLine::default());
+        type_text(&mut vault, "!");
+        vault.cx.dispatch_action(Backspace);
+        vault.cx.dispatch_action(editor::actions::Tab);
+        draw(&mut vault);
+        assert_eq!(super::before_edit::saved_note(&mut vault).await, expected);
+    }
+}
+
+#[gpui::test]
+async fn adding_a_row_keeps_the_rest_of_the_page_drawn(cx: &mut TestAppContext) {
+    let second = "## Next\n\n| c | d |\n| --- | --- |\n| one<br>two | $z$ |";
+    let note = format!("{}\n\n{second}", NOTE.trim_end());
+    let mut vault = open(cx, &note).await;
+    let check = |vault: &mut Vault| {
+        vault.editor.update(vault.cx, |editor, cx| {
+            let view = editor.display_snapshot(cx);
+            let addon = editor.addon::<LivePreviewAddon>().unwrap();
+            let tables = addon
+                .applied_blocks
+                .iter()
+                .filter(|block| {
+                    matches!(block.kind, BlockRenderKind::Table(_))
+                        && view.block_for_id(BlockId::Custom(block.block_id)).is_some()
+                })
+                .count();
+            assert_eq!(tables, 2, "both tables must stay drawn");
+            assert!(
+                view.text().contains("Next") && !view.text().contains("## Next"),
+                "heading in {:?}",
+                view.text()
+            );
+            assert!(addon.math_keys.iter().any(|key| key.source.as_ref() == "z"));
+        });
+    };
+    check(&mut vault);
+    let first = bounds(&mut vault, "mdlp-cell-1-0");
+    vault.cx.simulate_click(
+        point(first.center().x, first.bottom() + px(8.)),
+        Modifiers::none(),
+    );
+    draw(&mut vault);
+    let after = text(&mut vault);
+    assert!(after.contains("|   |   |"), "{after}");
+    assert!(after.ends_with(second), "{after}");
+    check(&mut vault);
+}
+
+#[gpui::test]
+async fn leaving_a_cell_draws_the_formula_just_written(cx: &mut TestAppContext) {
+    use gpui::InputEvent as _;
+    let mut vault = open(cx, &NOTE.replace("| 2 |", "|   |")).await;
+    click(&mut vault, "mdlp-cell-0-1");
+    type_text(&mut vault, "$z^2$");
+    let (top, bottom) = super::column::line_of(&mut vault, "end");
+    let position = point(px(225.), px((top + bottom) / 2.));
+    // Draw the first frame after the click, before a new task can run.
+    for event in [
+        MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Modifiers::none(),
+            first_mouse: false,
+        }
+        .to_platform_input(),
+        MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Modifiers::none(),
+        }
+        .to_platform_input(),
+    ] {
+        vault.cx.update(|window, cx| {
+            window.dispatch_event(event, cx);
+        });
+    }
+    assert!(text(&mut vault).contains("| $z^2$ |"));
+    vault.cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    assert!(
+        vault.cx.debug_bounds("mdlp-formula-z^2").is_some(),
+        "still showing source"
+    );
+    draw(&mut vault);
+    assert!(vault.cx.debug_bounds("mdlp-formula-z^2").is_some());
+    vault.cx.update(|_, cx| {
+        let key = MathKey {
+            source: "z^2".into(),
+            style: MathStyle::Inline,
+        };
+        assert_eq!(
+            cx.global::<MathCache>().readers[&key],
+            [vault.editor.downgrade()]
+        );
+    });
+}
+
+#[gpui::test]
+async fn clicking_a_table_closes_the_open_formula(cx: &mut TestAppContext) {
+    let source = "Top\n\n$$\n\\begin{aligned}\nx &= 1 \\\\\n  &= 2\n\\end{aligned}\n$$\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nEnd\n";
+    let mut vault = open(cx, source).await;
+    vault.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .markdown_live_preview
+                    .get_or_insert_default()
+                    .open_row = Some(true);
+            });
+        });
+    });
+    let card_is_open = |vault: &mut Vault| {
+        vault.editor.read_with(vault.cx, |editor, _| {
+            editor
+                .addon::<LivePreviewAddon>()
+                .expect("a note")
+                .open_row
+                .is_open()
+        })
+    };
+    put_cursor(&mut vault, source.find("x &").expect("first row") + 1);
+    assert!(card_is_open(&mut vault));
+    click(&mut vault, "mdlp-cell-0-0");
+    let stayed_open = card_is_open(&mut vault);
+    vault.cx.dispatch_action(editor::actions::SelectAll);
+    type_text(&mut vault, "new");
+    vault.cx.dispatch_action(Newline);
+    draw(&mut vault);
+    assert_eq!(
+        super::deleting::saved(&mut vault).await,
+        source.replace("| 1 |", "| new |")
+    );
+    assert!(
+        !stayed_open,
+        "the table has the keys but the card stayed open"
+    );
+    assert!(!card_is_open(&mut vault));
+}
+
+#[gpui::test]
+async fn an_arrow_stays_in_a_field_with_more_than_one_cursor(cx: &mut TestAppContext) {
+    let source = NOTE.replace(" 1 |", " ABC |");
+    let mut vault = open(cx, &source).await;
+    click(&mut vault, "mdlp-cell-0-0");
+    let field = cell_editor(&mut vault);
+    field.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections.select_ranges([
+                MultiBufferOffset(0)..MultiBufferOffset(0),
+                MultiBufferOffset(3)..MultiBufferOffset(3),
+            ]);
+        });
+    });
+    vault.cx.dispatch_action(MoveRight);
+    draw(&mut vault);
+    type_text(&mut vault, "z");
+    assert_eq!(finished_note(&mut vault), source.replace("ABC", "AzBCz"));
+}
+
+fn active_text(vault: &mut Vault) -> Option<String> {
+    vault.editor.read_with(vault.cx, |editor, cx| {
+        active_cell_editor(editor).map(|field| field.read(cx).text(cx))
+    })
+}
+
+#[gpui::test]
+async fn arrows_at_the_two_ends_of_a_note_can_return_to_the_table(cx: &mut TestAppContext) {
+    let table = "| a | b |\n| - | - |\n| c | d |";
+    let mut vault = open(cx, "").await;
+    let mut errors = Vec::new();
+    for source in [
+        table.to_string(),
+        format!("{table}\n\nbody"),
+        format!("body\n\n{table}"),
+    ] {
+        for onward in [true, false] {
+            if onward && !source.starts_with('|') || !onward && !source.ends_with('|') {
+                continue;
+            }
+            for horizontal in [false, true] {
+                set_note(&mut vault, &source);
+                let place = if onward { 0 } else { source.len() };
+                put_cursor(&mut vault, place);
+                let step = |vault: &mut Vault, forward: bool| {
+                    match (horizontal, forward) {
+                        (true, true) => vault.cx.dispatch_action(MoveRight),
+                        (true, false) => vault.cx.dispatch_action(MoveLeft),
+                        (false, true) => vault.cx.dispatch_action(MoveDown),
+                        (false, false) => vault.cx.dispatch_action(MoveUp),
+                    };
+                    draw(vault);
+                };
+                step(&mut vault, onward);
+                let target = if onward { "a" } else { "d" };
+                if active_text(&mut vault).as_deref() != Some(target) {
+                    errors.push(format!(
+                        "{source:?}, horizontal {horizontal}, from {place}: {:?}",
+                        active_text(&mut vault)
+                    ));
+                    continue;
+                }
+                step(&mut vault, !onward);
+                assert_eq!(active_text(&mut vault), None);
+                step(&mut vault, onward);
+                type_text(&mut vault, "z");
+                let expected = source.replace(
+                    &format!(" {target} |"),
+                    if onward { " za |" } else { " dz |" },
+                );
+                assert_eq!(finished_note(&mut vault), expected);
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+#[gpui::test]
+async fn arrows_keep_the_column_across_short_rows_and_commit_the_last_cell(
+    cx: &mut TestAppContext,
+) {
+    let source = "Above\n\n| a | b |\n| - | - |\n| 1 |\n| 2 | 3 |\n\n| x | y |\n| - | - |\n| i | j |\n\nBelow\n";
+    let mut vault = open(cx, source).await;
+    put_cursor(&mut vault, source.find('|').expect("table") - 1);
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("a"));
+    for _ in 0..2 {
+        vault.cx.dispatch_action(MoveRight);
+        draw(&mut vault);
+    }
+    assert_eq!(active_text(&mut vault).as_deref(), Some("b"));
+    type_text(&mut vault, "Ω");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("3"));
+    type_text(&mut vault, "Z");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault), None);
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(active_text(&mut vault).as_deref(), Some("x"));
+    vault.cx.dispatch_action(editor::actions::SelectRight);
+    draw(&mut vault);
+    type_text(&mut vault, "Q");
+    assert_eq!(
+        finished_note(&mut vault),
+        source
+            .replace(" b ", " Ωb ")
+            .replace(" 3 ", " Z3 ")
+            .replace(" x ", " Q ")
+    );
+}
+
+#[gpui::test]
+async fn shift_at_a_table_keeps_the_selection_in_the_note(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    for (from, step) in [
+        (
+            NOTE.find('|').expect("table") - 1,
+            &editor::actions::SelectRight as &dyn gpui::Action,
+        ),
+        (
+            NOTE.rfind('|').expect("table") + 2,
+            &editor::actions::SelectLeft,
+        ),
+        (
+            NOTE.find('|').expect("table") - 1,
+            &editor::actions::SelectDown,
+        ),
+        (
+            NOTE.rfind('|').expect("table") + 2,
+            &editor::actions::SelectUp,
+        ),
+    ] {
+        put_cursor(&mut vault, from);
+        vault
+            .cx
+            .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
+        draw(&mut vault);
+        assert!(active_text(&mut vault).is_none());
+        let shown = vault.editor.update(vault.cx, |editor, cx| {
+            let selection = editor
+                .selections
+                .newest::<MultiBufferOffset>(&editor.display_snapshot(cx));
+            selection.start.0..selection.end.0
+        });
+        assert!(!shown.is_empty());
+        vault.cx.dispatch_action(editor::actions::Copy);
+        draw(&mut vault);
+        let copied = vault
+            .cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .expect("copy");
+        assert_eq!(copied, &NOTE[shown.clone()], "{from} {shown:?}");
+        type_text(&mut vault, "z");
+        let mut wanted = NOTE.to_string();
+        wanted.replace_range(shown, "z");
+        assert_eq!(text(&mut vault), wanted);
+        vault.cx.dispatch_action(editor::actions::Undo);
+        draw(&mut vault);
+        assert_eq!(text(&mut vault), NOTE);
+    }
+}
+
+#[gpui::test]
+async fn the_section_after_an_empty_row_keeps_its_positions(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let first = "| a | b |\n| --- | --- |\n| 1 | 2 |\n|   |   |";
+    let last = "| c | d |\n| --- | --- |\n| one<br>two | $z$ |";
+    let mut wrong = Vec::new();
+    for middle in [
+        "## Next",
+        "~~~md\n| example |\n| --- |\n| 1 |\n~~~",
+        "```md\n| example |\n| --- |\n| 1 |\n```",
+        "> words\n> more",
+        "- one\n- two",
+        "> | quote |\n> | --- |\n> | body |",
+        "- | list |\n  | --- |\n  | body |",
+    ] {
+        let source = format!("{first}\n\n{middle}\n\n{last}");
+        super::drawing_faults::show(&source, &mut cx);
+        for prefix in ["", "é\n", "文"] {
+            if !prefix.is_empty() {
+                cx.simulate_input(prefix);
+                cx.executor().run_until_parked();
+            }
+            let tables = cx.update_editor(|editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                extract_markers(editor, cx)
+                    .expect("parsed")
+                    .blocks
+                    .iter()
+                    .filter(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+                    .map(|block| {
+                        snapshot
+                            .text_for_range(block.range.clone())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if tables.first().map(|t| t.trim()) != Some(first)
+                || tables.last().map(|t| t.trim()) != Some(last)
+                || tables.iter().any(|t| t.contains("example"))
+            {
+                wrong.push(format!("{prefix:?} {middle:?} {tables:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let between = "A long paragraph of ordinary words.\n\n".repeat(900);
+    let note = format!(
+        "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n|   |   |\n\nend\n\n{between}## Next\n\n| c | d |\n| --- | --- |\n| one<br>two | $z$ |"
+    );
+    SECTION_PARSES.set(0);
+    super::drawing_faults::show(&note, &mut cx);
+    assert!(SECTION_PARSES.get() > 0);
+    for letter in ["é\n", "文"] {
+        SECTION_PARSES.set(0);
+        cx.simulate_input(letter);
+        cx.executor().run_until_parked();
+        let tables = cx.update_editor(|editor, _, cx| {
+            let markers = extract_markers(editor, cx).expect("parse");
+            markers
+                .blocks
+                .iter()
+                .filter(|block| matches!(block.kind, BlockRenderKind::Table(_)))
+                .count()
+        });
+        assert_eq!(tables, 2);
+        assert_eq!(SECTION_PARSES.get(), 0);
+    }
+    // An edit inside that very section must replace the old tree.
+    cx.update_editor(|editor, _, cx| {
+        let start = editor.text(cx).find("## Next").expect("heading");
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.edit(
+                [(
+                    MultiBufferOffset(start)..MultiBufferOffset(start + 2),
+                    "###",
+                )],
+                None,
+                cx,
+            )
+        });
+    });
+    cx.executor().run_until_parked();
+    assert!(SECTION_PARSES.get() > 0);
+    cx.update_editor(|editor, _, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let markers = extract_markers(editor, cx).expect("parsed");
+        assert!(markers.blocks.iter().any(|block| {
+            matches!(block.kind, BlockRenderKind::Heading { level: 3 })
+                && snapshot
+                    .text_for_range(block.range.clone())
+                    .collect::<String>()
+                    == "### Next"
+        }));
+    });
+}
+
+#[gpui::test]
+async fn an_arrow_moves_an_existing_selection_without_opening_a_cell(cx: &mut TestAppContext) {
+    let mut vault = open(cx, NOTE).await;
+    let above = NOTE.find('|').expect("table") - 1;
+    let below = NOTE.rfind('|').expect("table") + 2;
+    for step in [
+        &MoveDown as &dyn gpui::Action,
+        &MoveUp,
+        &MoveLeft,
+        &MoveRight,
+    ] {
+        vault.editor.update_in(vault.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([
+                    MultiBufferOffset(above)..MultiBufferOffset(above + 4),
+                    MultiBufferOffset(above + 2)..MultiBufferOffset(below),
+                ]);
+            });
+        });
+        draw(&mut vault);
+        vault
+            .cx
+            .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
+        draw(&mut vault);
+        assert!(active_text(&mut vault).is_none());
+        assert_eq!(text(&mut vault), NOTE);
+    }
+}
+
+#[gpui::test]
+async fn moving_past_a_second_header_preserves_the_rows_above(cx: &mut TestAppContext) {
+    // Without a blank line Markdown sees one continuous grid.
+    let source = "Top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| c | d |\n| - | - |\n| 3 | 4 |\n\nEnd\n";
+    let mut vault = open(cx, source).await;
+    put_cursor(&mut vault, source.find('|').expect("table") - 1);
+    for expected in ["a", "1", "c", "-", "3"] {
+        vault.cx.dispatch_action(MoveDown);
+        draw(&mut vault);
+        assert_eq!(active_text(&mut vault).as_deref(), Some(expected));
+    }
+    type_text(&mut vault, "x");
+    vault.cx.dispatch_action(MoveDown);
+    draw(&mut vault);
+    assert_eq!(
+        super::deleting::saved(&mut vault).await,
+        source.replace("3", "x3")
+    );
 }

@@ -1779,6 +1779,45 @@ mod navigation_tests {
         pdf
     }
 
+    #[gpui::test]
+    async fn copy_includes_the_last_highlighted_glyph(cx: &mut TestAppContext) {
+        let (viewer, cx, _directory) = open_viewer(cx).await;
+        viewer.update(cx, |viewer, _| {
+            for page in 0..2 {
+                let glyphs = "End."
+                    .chars()
+                    .enumerate()
+                    .map(|(index, letter)| TextGlyph {
+                        character: letter.to_string(),
+                        x: 5. * index as f32,
+                        y: 10.,
+                        width: 5.,
+                        font_size: 10.,
+                        is_block_start: false,
+                    })
+                    .collect();
+                viewer
+                    .text_layouts
+                    .insert(page, PageTextLayout::new(glyphs, vec![]));
+            }
+            for (page, expected) in [(0, "End."), (1, "End.\nEnd.")] {
+                let first = TextPosition {
+                    page: 0,
+                    glyph_index: 0,
+                };
+                let last = TextPosition {
+                    page,
+                    glyph_index: 3,
+                };
+                for (from, to) in [(first, last), (last, first)] {
+                    viewer.selection_start = Some(from);
+                    viewer.selection_end = Some(to);
+                    assert_eq!(viewer.selected_text().as_deref(), Some(expected));
+                }
+            }
+        });
+    }
+
     async fn open_viewer(
         cx: &mut TestAppContext,
     ) -> (Entity<PdfViewer>, &mut VisualTestContext, tempfile::TempDir) {

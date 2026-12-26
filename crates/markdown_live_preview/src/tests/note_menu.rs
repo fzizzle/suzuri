@@ -1008,3 +1008,21 @@ async fn test_the_menu_of_a_page_of_a_pdf(cx: &mut TestAppContext) {
         close_menu(vault.cx);
     }
 }
+
+#[gpui::test]
+async fn right_clicking_a_diagram_keeps_the_picture_and_menu_in_place(cx: &mut TestAppContext) {
+    let vault = super::column::open(cx, &WIDE_MERMAID_NOTE.replace('ˇ', "")).await;
+    let before = vault.cx.debug_bounds("mdlp-prose-block").expect("diagram");
+    let at = before.center();
+    click(at, MouseButton::Right, vault.cx);
+    assert_eq!(vault.cx.debug_bounds("mdlp-prose-block"), Some(before));
+    let first = LINES
+        .iter()
+        .filter_map(|line| vault.cx.debug_bounds(line))
+        .min_by(|a, b| a.top().partial_cmp(&b.top()).unwrap())
+        .expect("menu");
+    assert!(
+        f32::from(first.top() - at.y).abs() < 40. && f32::from(first.left() - at.x).abs() < 40.,
+        "{at:?} {first:?}"
+    );
+}

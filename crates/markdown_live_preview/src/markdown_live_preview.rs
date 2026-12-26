@@ -489,6 +489,15 @@ fn attach_live_preview(
             _ => {}
         }),
     );
+    subscriptions.push(cx.subscribe_in(
+        &cx.entity(),
+        window,
+        |editor, _, event: &EditorEvent, window, cx| {
+            if matches!(event, EditorEvent::SelectionsChanged { local: true, .. }) {
+                before_edit::include_drawn_blocks(editor, window, cx);
+            }
+        },
+    ));
 
     // The editor does not re-emit hunk expansion as an `EditorEvent`, so the
     // recompute that hides the preview while a diff is expanded (see
@@ -587,8 +596,12 @@ fn attach_live_preview(
         ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::Backtab>(editor, cx),
         ignore_with_selected_cells::<editor::actions::DeleteLine>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::DeleteToPreviousWordStart>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::DeleteToNextWordEnd>(editor, cx),
+        deleting::guard_deletion(editor, false, Editor::delete_to_beginning_of_line, cx),
+        deleting::guard_deletion(editor, true, Editor::delete_to_end_of_line, cx),
+        deleting::guard_deletion(editor, false, Editor::delete_to_previous_word_start, cx),
+        deleting::guard_deletion(editor, true, Editor::delete_to_next_word_end, cx),
+        deleting::guard_deletion(editor, false, Editor::delete_to_previous_subword_start, cx),
+        deleting::guard_deletion(editor, true, Editor::delete_to_next_subword_end, cx),
     ]);
 
     // Copy/Cut take a selected table row/column as text; cell editing and
@@ -634,11 +647,19 @@ fn attach_live_preview(
     // instead of editing text; without a selection they pass through.
     let weak_editor = cx.weak_entity();
     subscriptions.push(editor.register_action::<editor::actions::Backspace>(
-        move |_, _window, cx| {
+        move |action, window, cx| {
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
+                    && !deleting::handle_deletion(
+                        &weak_editor,
+                        false,
+                        false,
+                        window,
+                        cx,
+                        |editor, window, cx| editor.backspace(action, window, cx),
+                    )
                     && !delete_adjacent_citation(&weak_editor, false, cx)
                     && !delete_adjacent_to_block(&weak_editor, false, cx)
             {
@@ -647,19 +668,27 @@ fn attach_live_preview(
         },
     ));
     let weak_editor = cx.weak_entity();
-    subscriptions.push(
-        editor.register_action::<editor::actions::Delete>(move |_, _window, cx| {
+    subscriptions.push(editor.register_action::<editor::actions::Delete>(
+        move |action, window, cx| {
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
                     && !delete_selected_table_unit(&weak_editor, cx)
+                    && !deleting::handle_deletion(
+                        &weak_editor,
+                        true,
+                        false,
+                        window,
+                        cx,
+                        |editor, window, cx| editor.delete(action, window, cx),
+                    )
                     && !delete_adjacent_citation(&weak_editor, true, cx)
                     && !delete_adjacent_to_block(&weak_editor, true, cx)
             {
                 cx.propagate();
             }
-        }),
-    );
+        },
+    ));
 
     // A vertical motion into a rendered quote must resolve against its source
     // rows, so the quote is revealed before the editor's own handler runs. These
@@ -1300,15 +1329,39 @@ fn step_past_edge_widget_on<A: Action>(
 ) -> Subscription {
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, window, cx| {
-        let is_vertical = TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveUp>()
-            || TypeId::of::<A>() == TypeId::of::<zed_actions::editor::MoveDown>();
+        let is_vertical = [
+            TypeId::of::<zed_actions::editor::MoveUp>(),
+            TypeId::of::<zed_actions::editor::MoveDown>(),
+            TypeId::of::<editor::actions::SelectUp>(),
+            TypeId::of::<editor::actions::SelectDown>(),
+        ]
+        .contains(&TypeId::of::<A>());
+        let mut cell = None;
         let is_done = weak_editor
             .update(cx, |editor, cx| {
-                step_past_edge_widget(step, editor, window, cx)
-                    || step_over_table(step, is_vertical, editor, window, cx)
+                if let Some(table) = table_reached(step, is_vertical, editor, cx) {
+                    let snapshot = editor.buffer().read(cx).snapshot(cx);
+                    if step.extends_selection {
+                        // Shift selects the drawing, leaving the keys in the note.
+                        let mut selection = editor
+                            .selections
+                            .newest_anchor()
+                            .map(|anchor| anchor.to_offset(&snapshot));
+                        let end = if step.onward { table.end } else { table.start };
+                        selection.set_head(end.to_offset(&snapshot), language::SelectionGoal::None);
+                        editor.change_selections(Default::default(), window, cx, |s| {
+                            s.select(vec![selection])
+                        });
+                        return true;
+                    }
+                    cell = cell_to_enter(table.start, step.onward, &snapshot);
+                }
+                cell.is_some() || step_past_edge_widget(step, editor, window, cx)
             })
             .unwrap_or(false);
-        if !is_done {
+        if let Some(cell) = cell {
+            table_arrows::enter(&weak_editor, cell, step.onward, window, cx);
+        } else if !is_done {
             cx.propagate();
         }
     })
@@ -1416,28 +1469,26 @@ fn step_past_edge_widget(
     is_moved || step.onward || step.extends_selection
 }
 
-/// A table is one row to the cursor, and a letter typed there would go before
-/// its first `|`. So the cursor goes on to the line after it, or before it.
-///
-/// Returns whether there was a table to step over.
-fn step_over_table(
+/// The near end of a table, when the next step reaches it.
+fn table_reached(
     step: Step,
     is_vertical: bool,
     editor: &mut Editor,
-    window: &mut Window,
     cx: &mut Context<Editor>,
-) -> bool {
+) -> Option<Range<Anchor>> {
     use editor::{DisplayPoint, RowExt as _, display_map::ToDisplayPoint as _, movement};
 
-    if step.extends_selection || editor.selections.count() != 1 {
-        return false;
+    if editor.selections.count() != 1 {
+        return None;
     }
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return false;
-    };
+    let addon = editor.addon::<LivePreviewAddon>()?;
     // As in `step_past_edge_widget`.
-    if addon.sheet.is_some() || addon.reveal_requires_focus {
-        return false;
+    if addon.sheet.is_some()
+        || addon.reveal_requires_focus
+        || addon.reading.on
+        || editor.read_only(cx)
+    {
+        return None;
     }
     let tables = addon
         .applied_blocks
@@ -1446,66 +1497,67 @@ fn step_over_table(
         .map(|block| block.range.clone())
         .collect::<Vec<_>>();
     if tables.is_empty() {
-        return false;
+        return None;
     }
     let map = editor.display_snapshot(cx);
     let snapshot = map.buffer_snapshot();
     let selection = editor.selections.newest_anchor();
     let cursor = selection.head().to_point(snapshot);
-    if selection.tail().to_point(snapshot) != cursor {
-        return false;
+    if selection.tail().to_point(snapshot) != cursor
+        && (!step.extends_selection || step.onward == selection.reversed)
+    {
+        return None;
     }
-    let from = cursor.to_display_point(&map);
-    let to = match (is_vertical, step.onward) {
-        (true, true) => DisplayPoint::new(from.row().next_row(), 0),
-        (true, false) => DisplayPoint::new(from.row().previous_row(), 0),
-        (false, true) => movement::right(&map, from),
-        (false, false) => movement::left(&map, from),
+    // Leaving the outermost cell at an end of the note parks the cursor
+    // on that end of the table itself. A step back has no row to cross.
+    let edge = if step.onward {
+        Point::zero()
+    } else {
+        snapshot.max_point()
     };
-    if to.row() == from.row() || to.row() > map.max_point().row() {
-        return false;
+    let table = if cursor == edge {
+        tables.iter().find(|table| {
+            let at = if step.onward { table.start } else { table.end };
+            at.to_point(snapshot) == edge
+        })
+    } else {
+        None
     }
-    let reached = map.display_point_to_point(to, text::Bias::Left);
-    let Some(table) = tables
-        .iter()
-        .map(|table| table.start.to_point(snapshot)..table.end.to_point(snapshot))
-        .find(|table| {
-            let rows = table.start.row..=table.end.row;
+    .or_else(|| {
+        let from = cursor.to_display_point(&map);
+        let to = match (is_vertical, step.onward) {
+            (true, true) => DisplayPoint::new(from.row().next_row(), 0),
+            (true, false) => DisplayPoint::new(from.row().previous_row(), 0),
+            (false, true) => movement::right(&map, from),
+            (false, false) => movement::left(&map, from),
+        };
+        if to.row() == from.row() || to.row() > map.max_point().row() {
+            return None;
+        }
+        let reached = map.display_point_to_point(to, text::Bias::Left);
+        tables.iter().find(|table| {
+            let rows = table.start.to_point(snapshot).row..=table.end.to_point(snapshot).row;
             rows.contains(&reached.row) && !rows.contains(&cursor.row)
         })
-    else {
-        return false;
-    };
-    let last_row = snapshot.max_point().row;
-    let is_at_edge = if step.onward {
-        table.end.row >= last_row
+    })?;
+    Some(table.clone())
+}
+
+fn cell_to_enter(
+    start: Anchor,
+    onward: bool,
+    snapshot: &MultiBufferSnapshot,
+) -> Option<Range<Anchor>> {
+    let (_, structure) = parse_table_at(snapshot, start.to_offset(snapshot))?;
+    let mut cells = structure
+        .cells_in_order()
+        .into_iter()
+        .filter(|cell| *cell != (Anchor::Min..Anchor::Min));
+    if onward {
+        cells.next()
     } else {
-        table.start.row == 0
-    };
-    if is_vertical && !is_at_edge {
-        // The first step is to the table and keeps the column, the next one is
-        // the editor's own.
-        if step.onward {
-            editor.move_down(&Default::default(), window, cx);
-        } else {
-            editor.move_up(&Default::default(), window, cx);
-        }
-        let head = editor.selections.newest_anchor().head().to_point(snapshot);
-        return !(table.start.row..=table.end.row).contains(&head.row);
+        cells.next_back()
     }
-    let place = match (step.onward, is_at_edge) {
-        (true, false) => Point::new(table.end.row + 1, 0),
-        (true, true) => snapshot.max_point(),
-        (false, false) => {
-            let row = table.start.row - 1;
-            Point::new(row, snapshot.line_len(MultiBufferRow(row)))
-        }
-        (false, true) => Point::zero(),
-    };
-    editor.change_selections(Default::default(), window, cx, |selections| {
-        selections.select_ranges([place..place]);
-    });
-    true
 }
 
 /// Where a motion of `selection` starts. In Vim's visual mode that is on the
@@ -1723,7 +1775,15 @@ impl Addon for LivePreviewAddon {
     }
 }
 
+// Trees of sections recovered after empty table rows. Each tree starts
+// at zero, so an edit above it only changes the offset of its root.
+type TableSections = HashMap<Arc<str>, tree_sitter::Tree>;
+
+#[cfg(test)]
+thread_local! { static SECTION_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 struct MarkerSet {
+    table_sections: TableSections,
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
     /// Those with text beside them, which is not replaced: they are drawn under it. In the order
@@ -2209,6 +2269,7 @@ impl TableStructure {
 
 /// The single-line editor mounted over a table cell.
 struct ActiveTableCell {
+    bars: Rc<cell_bars::OriginalBars>,
     cell_range: Range<Anchor>,
     editor: Entity<Editor>,
     /// What the field said when it was opened or last written into the note.
@@ -3503,7 +3564,10 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 // a diagram do too: collapsing one would move a screenful of
                 // text.
                 below = true;
-            } else if !marker.kind.stays_drawn_when_selected() || explicitly_revealed {
+            } else if !marker.kind.stays_drawn_when_selected()
+                || explicitly_revealed
+                || matches!(marker.kind, BlockRenderKind::Image { .. })
+            {
                 continue;
             }
         }
@@ -4009,6 +4073,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                         let start = range.start.to_offset(&snapshot);
                         let end = range.end.to_offset(&snapshot);
                         let text: String = snapshot.text_for_range(start..end).collect();
+                        let text = text.replace(r"\|", "|");
                         let text = comments::without_comments(text.trim());
                         let text = wikilink_link_text(text.trim());
                         let text = cell_text::marks_as_html(&text);
@@ -4037,7 +4102,7 @@ fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                     marked,
                                 } => {
                                     let key = MathKey {
-                                        source: SharedString::from(source.replace(r"\|", "|")),
+                                        source: SharedString::from(source.to_string()),
                                         style: MathStyle::Inline,
                                     };
                                     block_math.push(key.clone());
@@ -6777,6 +6842,25 @@ fn start_cell_edit(
     let end = cell_range.end.to_offset(&snapshot);
     let text: String = snapshot.text_for_range(start..end).collect();
 
+    // The card follows the note's cursor. A cell has a cursor of its own,
+    // so take the note's out of the formula when the cell gets the keys.
+    if main_editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.open_row.is_open())
+    {
+        main_editor.update(cx, |editor, cx| {
+            editor.change_selections(
+                editor::SelectionEffects::no_scroll(),
+                window,
+                cx,
+                |selections| {
+                    selections.select_ranges([start..start]);
+                },
+            );
+        });
+    }
+
     let is_header = structure.header.contains(&cell_range);
     let cell_editor = cx.new(|cx| {
         // Not a single line, which scrolls sideways and shows only the end of
@@ -6790,8 +6874,11 @@ fn start_cell_edit(
             style.font_weight = Some(FontWeight::BOLD);
         }
         editor.set_text_style_refinement(style);
-        editor.set_text(text.trim(), window, cx);
-        if let Some(place) = pressed.and_then(|pressed| pressed.place_in(text.trim())) {
+        // A table escape is not a TeX command. Only a backslash the reader
+        // puts back into this field can mean a double bar.
+        let field = text.trim().replace(r"\|", "|");
+        editor.set_text(field.as_str(), window, cx);
+        if let Some(place) = pressed.and_then(|pressed| pressed.place_in(&field)) {
             let place = MultiBufferOffset(place);
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([place..place]);
@@ -6800,6 +6887,11 @@ fn start_cell_edit(
         editor
     });
 
+    let bars = Rc::new(cell_bars::OriginalBars::new(
+        text.trim(),
+        cell_editor.read(cx),
+        cx,
+    ));
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
         // A click elsewhere that brings the window back takes the keys before
@@ -6808,13 +6900,40 @@ fn start_cell_edit(
         subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
             commit_active_cell(editor, cx);
         }));
+        let bars = bars.clone();
+        // Ask for a finished formula while the cell still has the keys.
+        // On leaving it, the table can draw it on the very first frame.
+        let formulas = Rc::new(std::cell::RefCell::new(PieceFormulas::new(
+            cell_editor.downgrade(),
+        )));
+        cell_editor.update(cx, |_, cx| {
+            let formulas = formulas.clone();
+            cx.on_release(move |_, cx| {
+                formulas.borrow_mut().show_keys(HashSet::default(), cx);
+            })
+            .detach();
+        });
         subscriptions.push(cx.subscribe_in(
             &cell_editor,
             window,
-            |editor, blurred, event: &EditorEvent, window, cx| {
+            move |editor, blurred, event: &EditorEvent, window, cx| {
                 // The column grows with what is written, so the table is
                 // drawn again at each letter.
                 if matches!(event, EditorEvent::BufferEdited) {
+                    let field = blurred.read(cx).text(cx);
+                    let keys = if field.contains('$') || field.contains(r"\)") {
+                        let text = bars.write(blurred.read(cx), &field, cx).replace(r"\|", "|");
+                        cell_math_ranges(&text)
+                            .into_iter()
+                            .map(|(_, source)| MathKey {
+                                source: text[source].to_string().into(),
+                                style: MathStyle::Inline,
+                            })
+                            .collect()
+                    } else {
+                        HashSet::default()
+                    };
+                    formulas.borrow_mut().show_keys(keys, cx);
                     cx.notify();
                     return;
                 }
@@ -6844,7 +6963,8 @@ fn start_cell_edit(
         })
         .and_then(|index| all_cells.get(index + 1).cloned());
 
-    cell_editor.update(cx, |editor, _| {
+    cell_editor.update(cx, |editor, cx| {
+        subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
@@ -6895,6 +7015,7 @@ fn start_cell_edit(
             addon.selected_table_unit = None;
             addon.selected_cells = None;
             addon.active_cell = Some(ActiveTableCell {
+                bars,
                 cell_range,
                 written: cell_editor.read(cx).text(cx),
                 editor: cell_editor,
@@ -7493,21 +7614,18 @@ fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     }
     let current: String = snapshot.text_for_range(start..end).collect();
-    if current.trim() == text.trim() {
+    let encoded = active.bars.write(active.editor.read(cx), &text, cx);
+    let value = encoded.trim();
+    if current.trim() == value {
         return;
     }
-    let text = text.trim();
-    let mut pipes = unescaped_table_pipes(text);
-    exclude_math_pipes(text, &mut pipes);
-    let mut replacement = String::from(" ");
-    let mut start_of_part = 0;
-    for pipe in pipes {
-        replacement.push_str(&text[start_of_part..pipe]);
-        replacement.push('\\');
-        start_of_part = pipe;
-    }
-    replacement.push_str(&text[start_of_part..]);
-    replacement.push(' ');
+    let mut replacement = if current.trim().is_empty() {
+        format!(" {value} ")
+    } else {
+        let leading = &current[..current.len() - current.trim_start().len()];
+        let trailing = &current[current.trim_end().len()..];
+        format!("{leading}{value}{trailing}")
+    };
     let bar = bar_before_empty_cell(&snapshot, start, &replacement);
     let written = start + bar.len()..start + bar.len() + replacement.len();
     replacement.insert_str(0, bar);
@@ -13426,6 +13544,11 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let text = buffer_snapshot.text();
 
     let mut extraction = Extraction {
+        previous_sections: editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.markers.as_ref())
+            .map(|markers| &markers.table_sections),
+        table_sections: TableSections::default(),
         text: &text,
         snapshot: &multibuffer_snapshot,
         prose_regions: Vec::new(),
@@ -13525,6 +13648,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
+        table_sections,
         inline,
         mut blocks,
         pictures,
@@ -13593,6 +13717,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     );
 
     Some(MarkerSet {
+        table_sections,
         inline,
         blocks,
         pictures,
@@ -13634,6 +13759,8 @@ fn order_spans(spans: &mut Vec<Range<usize>>) {
 }
 
 struct Extraction<'a> {
+    previous_sections: Option<&'a TableSections>,
+    table_sections: TableSections,
     text: &'a str,
     snapshot: &'a MultiBufferSnapshot,
     /// Prose regions (the block grammar's `inline` nodes), and the code spans
@@ -14406,11 +14533,39 @@ impl Extraction<'_> {
         (self.bracket_math.clone(), unclosed)
     }
 
+    fn table_section(
+        &mut self,
+        node: tree_sitter::Node,
+        range: tree_sitter::Range,
+    ) -> Option<tree_sitter::Tree> {
+        let section = self.text.get(range.start_byte..range.end_byte)?;
+        if let Some(tree) = self.table_sections.get(section) {
+            return Some(tree.clone());
+        }
+        // Keep only sections still present, matched by their exact bytes.
+        let (key, tree) = if let Some((key, tree)) = self
+            .previous_sections
+            .and_then(|sections| sections.get_key_value(section))
+        {
+            (key.clone(), tree.clone())
+        } else {
+            #[cfg(test)]
+            SECTION_PARSES.set(SECTION_PARSES.get() + 1);
+            let tree = language::with_parser(|parser| {
+                parser.set_language(&node.language()).ok()?;
+                parser.parse(section, None)
+            })?;
+            (Arc::from(section), tree)
+        };
+        self.table_sections.insert(key, tree.clone());
+        Some(tree)
+    }
+
     fn walk_block_layer(
         &mut self,
         root: tree_sitter::Node,
         delimiters: &[(Range<usize>, BracketMathDelimiter)],
-        in_display: impl Fn(usize) -> bool,
+        in_display: impl Fn(usize) -> bool + Copy,
     ) {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -14457,6 +14612,40 @@ impl Extraction<'_> {
                     push_children(node, &mut stack);
                 }
                 "pipe_table" => {
+                    // An empty row can make the parser put the end of one table
+                    // and everything up to the next header in a single error.
+                    // Read just the part after the table we already drew.
+                    if node.has_error()
+                        && let Some(last) = self.last_table_end_row
+                        && node.start_position().row <= last as usize
+                        && node.end_position().row > last as usize + 1
+                    {
+                        let mut range = node.range();
+                        range.start_byte = Point::new(last + 1, 0).to_offset(self.snapshot).0;
+                        range.start_point = tree_sitter::Point::new(last as usize + 1, 0);
+                        // A table in a fenced example can stop the error just
+                        // before the closing fence. The old tree then mistakes
+                        // that fence for the start of another code block.
+                        let following = stack.last().filter(|next| {
+                            next.kind() == "fenced_code_block"
+                                && self.text[range.start_byte..range.end_byte]
+                                    .lines()
+                                    .any(|line| question_strip::fence_marker(line).is_some())
+                        });
+                        if let Some(next) = following {
+                            range.end_byte = next.end_byte();
+                            range.end_point = next.end_position();
+                        }
+                        if let Some(tree) = self.table_section(node, range) {
+                            if following.is_some() {
+                                stack.pop();
+                            }
+                            let root =
+                                tree.root_node_with_offset(range.start_byte, range.start_point);
+                            self.walk_block_layer(root, delimiters, in_display);
+                            continue;
+                        }
+                    }
                     // Tree-sitter can end a table early at an all-empty row.
                     if let Some((range, table)) =
                         parse_table_at(self.snapshot, MultiBufferOffset(node.start_byte()))
@@ -16448,9 +16637,11 @@ mod before_edit;
 mod beside;
 mod book_picture;
 mod callout_title;
+mod cell_bars;
 mod cell_text;
 mod column;
 mod comments;
+mod deleting;
 mod diagram_tab;
 mod display_lines;
 mod equation_numbers;
@@ -16488,6 +16679,7 @@ mod sheet;
 mod spaces;
 mod still_page;
 mod svg_block;
+mod table_arrows;
 mod table_scroll;
 mod title_press;
 
