@@ -1233,7 +1233,7 @@ async fn test_a_question_inside_another_callout_is_pinned(cx: &mut TestAppContex
     });
     let after_callout = f64::from(after_callout);
     assert_eq!(strip_after_scrolling_to(after_callout - 1., &mut cx), None);
-    assert!(strip_after_scrolling_to(after_callout, &mut cx).is_some());
+    assert_eq!(strip_after_scrolling_to(after_callout, &mut cx), None);
 
     // With the cursor in it, it is source, and the question has rows of its own.
     cx.set_state(&note("> ˇlast\n", ""));
@@ -1635,4 +1635,134 @@ async fn test_a_turned_page_hides_nothing_under_the_question(cx: &mut TestAppCon
         (seen.start - strip.bottom()).abs() <= gpui::px(1.),
         "{seen:?} {strip:?}"
     );
+}
+
+#[test]
+fn the_strip_stops_at_the_end_of_the_outer_box() {
+    for folded in ["-", "+", ""] {
+        let note = format!(
+            "> [!example]{folded} Run\n> > [!question] Why so fast?\n>\n> Here is the answer.\n\nUnrelated words.\n"
+        );
+        let list = questions(&note);
+        assert_eq!(question_for(&note, &list, "Unrelated"), None);
+        if folded != "-" {
+            assert_eq!(question_for(&note, &list, "Here is"), Some("Why so fast?"));
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_strip_belongs_to_the_part_that_starts_the_page(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{active, frames, press, read, switch};
+    let mut note = String::from(
+        "# Exercise\n\n> [!question] Task\n> A bar hangs from a wire.\n> 1. Find the load.\n> 2. Find the length.\n> 3. Find the mass.\n\n",
+    );
+    note += &"Measure the wire carefully.\n".repeat(12);
+    note += "\n";
+    for i in 1..=3 {
+        note += &format!(
+            "## {i}. Trial {i}\n\n{}\n",
+            "The result of the run.\n".repeat(14)
+        );
+    }
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(630.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    let editor = active(&mut vault);
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        let before = super::writing_pages::scrolled(&mut vault);
+        press(&mut vault, "pagedown");
+        if (super::writing_pages::scrolled(&mut vault) - before).abs() < 0.05 {
+            break;
+        }
+        let text = editor.read_with(vault.cx, |editor, _| {
+            let strip = &editor
+                .addon::<LivePreviewAddon>()
+                .expect("a note")
+                .question_strip;
+            (strip.covered() > gpui::px(0.))
+                .then(|| strip.drawn.clone())
+                .flatten()
+        });
+        let page = vault
+            .cx
+            .read(|cx| crate::page::page_in_sight(&editor, cx))
+            .expect("a page");
+        let titles = (1..=3)
+            .map(|i| {
+                super::reading_behaviour::line_of(&mut vault, &format!("Trial {i}")).start
+                    - f32::from(page.top())
+            })
+            .collect::<Vec<_>>();
+        let half = f32::from(page.size.height) / 2.;
+        seen.push((text.unwrap_or_default(), titles, half));
+    }
+    for (i, word) in ["load", "length", "mass"].into_iter().enumerate() {
+        let title = seen
+            .iter()
+            .find(|(_, titles, half)| (-1.5..*half).contains(&titles[i]));
+        assert!(
+            title.is_some_and(|(text, _, _)| text == &format!("{}. Find the {word}.", i + 1)),
+            "{word} {seen:?}"
+        );
+    }
+}
+
+#[test]
+fn the_work_on_the_outer_question_continues_after_a_box() {
+    let note = "## Exercise 2\n\nFind the load.\n\n### Work\n\n> [!example]- Trial\n> > [!question] Find the length.\n>\n> Here is the length.\n\nBack to the load.";
+    assert_eq!(
+        question_for(note, &questions(note), "Back to"),
+        Some("Find the load.")
+    );
+}
+
+#[gpui::test]
+async fn the_strip_follows_a_long_open_box(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{active, frames, press, read, switch};
+    let note = format!(
+        "> [!example] Trial\n>\n> > [!question] Find the length.\n>\n{}\n{}",
+        "> The answer comes later.\n>\n".repeat(38),
+        "More words.\n\n".repeat(42)
+    );
+    let mut vault = read(cx, &[("Note.md", &note)], "Note.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(630.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    press(&mut vault, "pagedown");
+    let editor = active(&mut vault);
+    assert!(
+        editor.read_with(vault.cx, |editor, _| crate::question_strip::covered(editor)
+            > gpui::px(0.))
+    );
+    for _ in 0..10 {
+        press(&mut vault, "pagedown");
+    }
+    assert!(
+        editor.read_with(vault.cx, |editor, _| crate::question_strip::covered(editor)
+            == gpui::px(0.))
+    );
+}
+
+#[gpui::test]
+async fn the_strip_ignores_a_folded_example(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    set_pinned_question(true, &mut cx);
+    let note = format!(
+        "> [!example]- Trial\n> > [!question] Find the length.\n>\n> Here is the length.\n\n{}ˇlast",
+        "Read on.\n\n".repeat(45)
+    );
+    cx.set_state(&note);
+    for _ in 0..2 {
+        assert_eq!(strip_after_scrolling_to(12., &mut cx), None);
+        cx.dispatch_action(crate::reading::ToggleReadingMode);
+    }
 }

@@ -27,7 +27,7 @@ use crate::LivePreviewAddon;
 
 const TURN: Duration = Duration::from_millis(420);
 /// How far from a whole screen the page has to be for the key to lead there and not past it.
-const APART: Pixels = px(24.);
+const APART: Pixels = px(64.);
 /// The page moves this far before anything beside its screen shows through, and it is all there
 /// after this much more.
 const STILL: Pixels = px(12.);
@@ -315,6 +315,58 @@ fn stands_on(editor: &mut Editor, y: f64, cx: &mut Context<Editor>) -> Option<Sp
     ahead
         .or(edge.stands_on)
         .filter(|spot| (spot.y(&map) - y).abs() < NEAR)
+}
+
+/// The part of a turned page that belongs to this screen, in lines.
+pub(crate) fn turned_page(
+    editor: &Editor,
+    map: &DisplaySnapshot,
+    y: f64,
+    height: f64,
+) -> Option<Range<f64>> {
+    let edge = &editor.addon::<LivePreviewAddon>()?.reading.edge;
+    let cover = edge.travel.left.as_ref()?;
+    if edge.travel.journey.is_some() || (cover.at.y(map) - y).abs() > NEAR {
+        return None;
+    }
+    let top = cover.begins.map_or(y, |spot| spot.y(map).max(y));
+    let end = cover
+        .ends
+        .map_or(y + height, |spot| spot.y(map).min(y + height));
+    Some(top..end)
+}
+
+/// A drawing may have grown while the page was on its way. Use the
+/// same break for the cover at the foot and the next press of Page Down.
+pub(super) fn refresh_cover(
+    editor: &mut Editor,
+    y: f64,
+    map: &DisplaySnapshot,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Option<()> {
+    let edge = &editor.addon::<LivePreviewAddon>()?.reading.edge;
+    if edge.travel.journey.is_some()
+        || edge.travel.left.is_none()
+        || edge.screens.as_ref()?.rows == map.rows_id()
+    {
+        return None;
+    }
+    let at = edge.stands_on?;
+    let screens = screens(editor, y, window, cx)?;
+    let index = screens
+        .standing_at(y)
+        .or_else(|| screens.beginning_with(at.line, y))?;
+    let screen = &screens.list[index];
+    let mut cover = Cover::new(screen, map);
+    cover.at = at;
+    editor
+        .addon_mut::<LivePreviewAddon>()?
+        .reading
+        .edge
+        .travel
+        .left = Some(cover);
+    Some(())
 }
 
 /// To the next whole screen, or the one before. Always the same ones, in both directions.

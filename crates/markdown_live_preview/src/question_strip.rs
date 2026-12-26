@@ -227,7 +227,9 @@ fn render(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<DrawnStrip> {
-    let strip = editor.update(cx, |editor, cx| strip_at(editor, context.top_row, cx))?;
+    let strip = editor.update(cx, |editor, cx| {
+        strip_at(editor, context.top_row, Some(context), cx)
+    })?;
     let words = editor
         .read(cx)
         .addon::<LivePreviewAddon>()?
@@ -319,7 +321,7 @@ pub(crate) fn covered_at(
     line_height: Pixels,
     cx: &mut Context<Editor>,
 ) -> Pixels {
-    let Some(strip @ Strip::PinnedQuestion(_)) = strip_at(editor, top_row, cx) else {
+    let Some(strip @ Strip::PinnedQuestion(_)) = strip_at(editor, top_row, None, cx) else {
         return px(0.);
     };
     let drawn = editor
@@ -441,7 +443,12 @@ fn strip_height(context: &TextOverlayContext) -> Pixels {
 }
 
 /// What the strip shows while `top_row` is the first visible row.
-fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Option<Strip> {
+fn strip_at(
+    editor: &mut Editor,
+    top_row: f64,
+    context: Option<&TextOverlayContext>,
+    cx: &mut Context<Editor>,
+) -> Option<Strip> {
     let addon = editor.addon::<LivePreviewAddon>()?;
     // The top row does not tell what is being read while a layer shows only a part of the note.
     if !addon.hidden_by_layer.is_empty() || addon.other_views.keep_something_off() {
@@ -457,21 +464,65 @@ fn strip_at(editor: &mut Editor, top_row: f64, cx: &mut Context<Editor>) -> Opti
 
     let snapshot = editor.display_snapshot(cx);
     let buffer = snapshot.buffer_snapshot();
+    // A turn leaves room above the first line for the strip and the page
+    // margin. Follow the part occupying the middle of the page. A free
+    // scroll still changes the question when a heading reaches the top.
+    let y = snapshot.visual_y_for_row(top_row);
+    let page = context.and_then(|context| {
+        reading::turned_page(
+            editor,
+            &snapshot,
+            y,
+            f64::from(context.text_bounds.size.height / context.line_height),
+        )
+    });
+    let first = page.as_ref().map_or(y, |page| page.start);
+    let through = page.map_or(y + ROWS_TO_NEXT, |page| (page.start + page.end) / 2.);
+    let top_row = if first == y {
+        top_row
+    } else {
+        snapshot.row_for_visual_y(first)
+    };
     let top = DisplayPoint::new(
         DisplayRow((top_row + ROW_TOLERANCE) as u32).min(snapshot.max_point().row()),
         0,
     );
-    // Anywhere in a widget this is the widget's first line, so a question is in
-    // view until all of the widget it is drawn in has gone.
-    let top = snapshot.display_point_to_point(top, Bias::Left);
-    let strip = &editor.addon::<LivePreviewAddon>()?.question_strip;
+    let mut top = snapshot.display_point_to_point(top, Bias::Left);
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let strip = &addon.question_strip;
+    // The display map gives only the first line of a box. The drawn
+    // body tells which of its questions has gone past the top.
+    if let Some(context) = context
+        && let Some(block) = addon.applied_blocks.iter().find(|block| {
+            !block.collapsed
+                && matches!(
+                    block.kind,
+                    BlockRenderKind::Callout { .. } | BlockRenderKind::Quote
+                )
+                && block.range.start.to_point(buffer).row == top.row
+        })
+        && let Some(point) = page::end_of_line(
+            cx.entity_id(),
+            editor,
+            block,
+            context.text_bounds.top() + context.line_height * (first - y) as f32,
+            true,
+            cx,
+        )
+    {
+        top = point;
+    }
     let has_gone =
         |question: &&Question| top.row > clipped(question.source.end, buffer).to_point(buffer).row;
-    let question = question_at(&strip.questions, top.to_offset(buffer).0).filter(has_gone)?;
+    let offset = top.to_offset(buffer).0;
+    let question = question_at(&strip.questions, offset).filter(has_gone)?;
     // The strip lies over the first row of the page, so the heading of what comes next has reached
     // the top once it is right under that row. A little below that, the page is about it already.
     let under_strip = written_under_strip(&snapshot, top_row);
-    let question = match under_strip.max(near_the_top(&snapshot, top_row)) {
+    let question = match under_strip
+        .max(near_the_top(&snapshot, top_row, through))
+        .filter(|next| *next > offset)
+    {
         Some(offset) => question_at(&strip.questions, offset).filter(has_gone)?,
         None => question,
     };
@@ -492,8 +543,8 @@ fn written_under_strip(snapshot: &DisplaySnapshot, top_row: f64) -> Option<usize
 
 /// Where the last line starts that begins in the first rows of the page, of which `top_row` is the
 /// first. What is above it there is at most the end of something.
-fn near_the_top(snapshot: &DisplaySnapshot, top_row: f64) -> Option<usize> {
-    let lowest = snapshot.visual_y_for_row(top_row) + ROWS_TO_NEXT + ROW_TOLERANCE;
+fn near_the_top(snapshot: &DisplaySnapshot, top_row: f64, through: f64) -> Option<usize> {
+    let lowest = through + ROW_TOLERANCE;
     let row = (snapshot.row_for_visual_y(lowest) as u32).min(snapshot.max_point().row().0);
     let row = (top_row as u32..=row).rev().map(DisplayRow).find(|&row| {
         // The space above a heading is a part of its row.
@@ -733,26 +784,26 @@ struct Heading<'a> {
 struct QuestionCallout {
     source: Range<usize>,
     text: String,
-    /// Where the outermost quote around it starts, which is its own start
-    /// unless it is inside another callout.
-    quote_start: usize,
 }
 
 struct Outline<'a> {
     headings: Vec<Heading<'a>>,
     callouts: Vec<QuestionCallout>,
+    nested: Vec<Question>,
 }
 
 fn outline(text: &str) -> Outline<'_> {
     let mut outline = Outline {
         headings: Vec::new(),
         callouts: Vec::new(),
+        nested: Vec::new(),
     };
     let body = without_properties(text);
+    let note_end = text.len();
     let mut offset = text.len() - body.len();
     // With how deep in quotes it is.
     let mut fence: Option<(usize, &str)> = None;
-    let mut quote_start = None;
+    let mut inside: Vec<(usize, usize)> = Vec::new();
     let mut lines = body.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
         let start = offset;
@@ -773,7 +824,13 @@ fn outline(text: &str) -> Outline<'_> {
         }
 
         let (depth, content) = unquoted(line, usize::MAX);
-        quote_start = (depth > 0).then(|| quote_start.unwrap_or(start));
+        // A question inside a box lasts only to the end of its parent.
+        while let Some(&(parent, index)) = inside.last()
+            && depth < parent
+        {
+            outline.nested[index].scope_end = start;
+            inside.pop();
+        }
         if let Some(open) = fence_marker(content) {
             fence = Some((depth, open));
             continue;
@@ -784,7 +841,7 @@ fn outline(text: &str) -> Outline<'_> {
         }
 
         let mut end = start + line.len();
-        let Some(quote_start) = quote_start else {
+        if depth == 0 {
             if let Some((level, title)) = heading(line) {
                 outline.headings.push(Heading {
                     start,
@@ -794,7 +851,7 @@ fn outline(text: &str) -> Outline<'_> {
                 });
             }
             continue;
-        };
+        }
         if let Some(title) = question_callout_title(content) {
             let mut text = title.to_string();
             while let Some(line) = lines.next_if(|line| unquoted(line, depth).0 == depth) {
@@ -805,11 +862,26 @@ fn outline(text: &str) -> Outline<'_> {
                 // With a comment at its end, which tells such a line from a blank one.
                 text.push_str(unquoted(line.trim_end_matches(['\n', '\r']), depth).1);
             }
-            outline.callouts.push(QuestionCallout {
-                source: start..end,
-                text: text.trim().to_string(),
-                quote_start,
-            });
+            let text = text.trim().to_string();
+            if depth == 1 {
+                outline.callouts.push(QuestionCallout {
+                    source: start..end,
+                    text,
+                });
+            } else {
+                if let Some(&(parent, index)) = inside.last()
+                    && parent == depth - 1
+                {
+                    outline.nested[index].scope_end = start;
+                    inside.pop();
+                }
+                inside.push((depth - 1, outline.nested.len()));
+                outline.nested.push(Question {
+                    source: start..end,
+                    text: Statement::with_title(&text).asked().unwrap_or(text),
+                    scope_end: note_end,
+                });
+            }
         }
     }
     outline
@@ -970,8 +1042,6 @@ struct Candidate {
     /// The deepest heading level that ends the work on it. A question is often
     /// followed by headings of its own level that hold the work on it.
     last_level: usize,
-    /// Where the outermost quote around it starts.
-    quote_start: usize,
     /// The level of the heading around it when that one has a number or a
     /// letter. Others of this level are then sections of the note, and not the
     /// parts of the question.
@@ -1041,7 +1111,6 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
             asked: statement.asked().or(Some(callout.text)),
             statement,
             last_level,
-            quote_start: callout.quote_start,
             section_level: heading.map(section_level).unwrap_or_default(),
         });
     }
@@ -1164,7 +1233,6 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
             asked,
             statement,
             last_level: heading.level - 1,
-            quote_start: heading.start,
             section_level: section_level(heading),
         });
     }
@@ -1175,16 +1243,17 @@ fn candidates(text: &str, headings: &[Heading], callouts: Vec<QuestionCallout>) 
 /// The note's questions, in order. One is here once for each of its parts that
 /// a heading below it names, and these follow each other.
 pub fn questions(text: &str) -> Vec<Question> {
-    let Outline { headings, callouts } = outline(text);
+    let Outline {
+        headings,
+        callouts,
+        nested,
+    } = outline(text);
     let candidates = candidates(text, &headings, callouts);
     let mut questions = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
-        let next_question = match candidates.get(index + 1) {
-            // Both can be inside the same callout.
-            Some(next) if next.quote_start < candidate.source.end => next.source.start,
-            Some(next) => next.quote_start,
-            None => text.len(),
-        };
+        let next_question = candidates
+            .get(index + 1)
+            .map_or(text.len(), |next| next.source.start);
         let work: Vec<&Heading> = headings
             .iter()
             .skip_while(|heading| heading.start < candidate.source.end)
@@ -1229,6 +1298,10 @@ pub fn questions(text: &str) -> Vec<Question> {
         }
         questions.push(current);
     }
+    if !nested.is_empty() {
+        questions.extend(nested);
+        questions.sort_by_key(|question| question.source.start);
+    }
     questions
 }
 
@@ -1236,7 +1309,11 @@ pub fn questions(text: &str) -> Vec<Question> {
 pub(crate) fn question_at(questions: &[Question], offset: usize) -> Option<&Question> {
     questions
         .iter()
-        .find(|question| question.source.start <= offset && offset < question.scope_end)
+        .take_while(|question| question.source.start <= offset)
+        .filter(|question| offset < question.scope_end)
+        // The first part still being worked on. A question in a
+        // box takes precedence over the exercise around the box.
+        .min_by_key(|question| (question.scope_end, std::cmp::Reverse(question.source.start)))
 }
 
 // --- Text to draw ---

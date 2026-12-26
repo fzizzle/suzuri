@@ -56,6 +56,7 @@ pub(crate) use chosen_row::{follow_sheet, register as register_row};
 pub(crate) use edge::{covered, draw as draw_edge, forget_screens, register as register_edge};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
+pub(crate) use journey::turned_page;
 pub use journey::{is_page_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text, passes_over_missing};
 pub use place::{WayBack, show_text};

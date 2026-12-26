@@ -27,6 +27,7 @@ mod display_lines;
 mod drawing_faults;
 mod drawings;
 mod edge;
+mod turns;
 mod equation_numbers;
 mod formula_ink;
 mod frames_page;
