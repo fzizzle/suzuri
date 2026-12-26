@@ -19,14 +19,9 @@ use std::{
 };
 use suzuri_kept::{
     Asking, Expected, Format, NewText, Store,
-    join::{self, Apart, BEFORE, Base, HERE, MIDDLE, THERE},
+    join::{self, Apart, BEFORE, Base, HERE, MIDDLE, NEXT, START, THERE},
 };
 use tempfile::TempDir;
-
-// A line of seven equals signs is also an ordinary Markdown underline.
-// The first line tells which separator the driver used.
-const START_MARK: &str = "<<<<<<< changes on this computer";
-const NEXT_MARK: &str = "======= other version";
 
 /// Has the paths of the notes that were changed on both sides.
 const LIST: &str = "SUZURI_SYNC_NOTES";
@@ -67,8 +62,8 @@ impl NotesApart {
         // If any of it fails, git is to stop at once and not to take one side for the whole. Git
         // reads the signs with one `%` itself.
         let driver = format!(
-            "{{ printf '%%s\\n' %P >> \"${LIST}\" && printf '{START_MARK}\\n' && cat %A && \
-             printf '\\n{BEFORE}\\n' && cat %O && printf '\\n{NEXT_MARK}\\n' && cat %B && \
+            "{{ printf '%%s\\n' %P >> \"${LIST}\" && printf '{START}\\n' && cat %A && \
+             printf '\\n{BEFORE}\\n' && cat %O && printf '\\n{NEXT}\\n' && cat %B && \
              printf '\\n{THERE}\\n'; }} > %A.both && mv -f %A.both %A || exit 129; exit 1"
         );
         let settings = [
@@ -123,8 +118,10 @@ impl<'a> Versions<'a> {
             (!after.lines().any(|line| line == mark)).then_some((before, after))
         };
         let (first, text) = text.split_once('\n')?;
+        // A line of seven equals signs is also an ordinary Markdown underline. The first line tells
+        // which separator was used.
         let next = match first {
-            START_MARK => NEXT_MARK,
+            START => NEXT,
             HERE => MIDDLE,
             _ => return None,
         };
@@ -292,15 +289,27 @@ mod tests {
     #[test]
     fn seven_equals_signs_also_make_a_heading() {
         let heading = "Loading\n=======\n";
-        let file = format!(
-            "{START_MARK}\n{heading}\n{BEFORE}\n{heading}\n{NEXT_MARK}\n{heading}\n{THERE}\n"
-        );
+        let file = format!("{START}\n{heading}\n{BEFORE}\n{heading}\n{NEXT}\n{heading}\n{THERE}\n");
         let versions = Versions::in_file(&file).unwrap();
         assert_eq!(
             [versions.ours, versions.base, versions.theirs],
             [heading; 3]
         );
-        assert!(Versions::in_file(&file.replace("Loading", NEXT_MARK)).is_none());
+        assert!(Versions::in_file(&file.replace("Loading", NEXT)).is_none());
+    }
+
+    /// Pages leave such a file alone until the two are apart again.
+    #[test]
+    fn the_program_knows_what_git_has_put_there() {
+        for [first, next] in [[START, NEXT], [HERE, MIDDLE]] {
+            let file = format!("{first}\nOurs.\n\n{BEFORE}\n\n{next}\nTheirs.\n\n{THERE}\n");
+            assert!(Versions::in_file(&file).is_some());
+            assert!(join::is_between_versions(&file), "{file}");
+        }
+        assert!(!join::is_between_versions("Ours.\n"));
+        assert!(!join::is_between_versions(&join::with_marks(
+            "Ours.", "Theirs."
+        )));
     }
 
     #[gpui::test]

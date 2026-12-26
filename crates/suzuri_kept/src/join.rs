@@ -163,8 +163,9 @@ fn common_words(new: &str, old: &str) -> usize {
 
 /// Whether git has just put both versions into the file, and the sync is about to take them apart.
 pub fn is_between_versions(text: &str) -> bool {
+    // An older version of the program on another computer still begins as the notes do.
     let first = text.lines().next();
-    first == Some(HERE) && text.lines().any(|line| line == BEFORE)
+    (first == Some(START) || first == Some(HERE)) && text.lines().any(|line| line == BEFORE)
 }
 
 /// Whether two versions stand in the text with the marks of a conflict around them.
@@ -178,7 +179,10 @@ pub fn has_marks(text: &str) -> bool {
 
 /// Git takes these for the marks of a conflict, and a sync waits until they are gone.
 pub const HERE: &str = "<<<<<<< this computer";
-/// Only while git and the sync are at it.
+/// These two and the one between them are there only while git and the sync are at it. They differ
+/// from those that a note can have, so that no line of a note is taken for one of them.
+pub const START: &str = "<<<<<<< changes on this computer";
+pub const NEXT: &str = "======= other version";
 pub const BEFORE: &str = "||||||| before";
 pub const MIDDLE: &str = "=======";
 pub const THERE: &str = ">>>>>>> the other computer";
