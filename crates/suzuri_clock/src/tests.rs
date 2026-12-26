@@ -3650,3 +3650,44 @@ async fn closing_the_menu_does_not_go_on(cx: &mut TestAppContext) {
     click_words("exam-on", cx);
     assert!(page(&note, cx).contains("comes"));
 }
+
+#[gpui::test]
+async fn the_exam_card_leaves_the_drawing_whole(cx: &mut TestAppContext) {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="460" height="360"><circle cx="180" cy="180" r="170"/></svg>"#;
+    let text = format!("{svg}\n\n{LIST}\n\n{}", "Extra lines.\n\n".repeat(25));
+    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    cx.simulate_resize(size(px(700.), px(900.)));
+    let note = desk.read("note.md", cx).await;
+    let drawing = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            markdown_live_preview::things_on_page(&note, cx)
+                .into_iter()
+                .find(|(thing, _)| thing.kind == markdown_live_preview::ThingKind::Picture)
+                .expect("a drawing")
+                .1
+        })
+    };
+    for _ in 0..4 {
+        draw(cx);
+    }
+    for row in [0., 5.] {
+        note.update_in(cx, |note, window, cx| {
+            note.set_scroll_position(gpui::point(0., row), window, cx)
+        });
+        draw(cx);
+        let before = drawing(cx);
+        cx.dispatch_action(AnExam);
+        for _ in 0..5 {
+            draw(cx);
+        }
+        let card = cx.debug_bounds(PROMPT).expect("length of exam");
+        let picture = drawing(cx);
+        assert!(
+            picture.bottom() <= card.top() || picture.top() >= card.bottom(),
+            "{picture:?} cut by {card:?}"
+        );
+        assert!(card.bottom() <= px(900.));
+        click_words("exam-cancel", cx);
+        assert_eq!(drawing(cx), before);
+    }
+}
