@@ -243,3 +243,36 @@ fn same_numbered_steps() {
         ],
     );
 }
+
+#[test]
+fn parts_in_a_list() {
+    exercise(
+        "## Questions\n\n4a. Find the shear.\n4b. Compute the rotation.\n\n## Solutions\n\n### 4b. Rotation\n\n0.03 rad\n\n### 4a. Shear\n\n17 kN",
+        &[
+            ("4a", "Find the shear.", "17 kN"),
+            ("4b", "Compute the rotation.", "0.03 rad"),
+        ],
+    );
+}
+
+#[test]
+fn parts_in_bold() {
+    exercise(
+        "## Questions\n\n**Q4a** Find the shear.\n\n**Q4b** Compute the rotation.\n\n## Solutions\n\n### Q4b\n\n0.03 rad\n\n### Q4a\n\n17 kN",
+        &[
+            ("4a", "Find the shear.", "17 kN"),
+            ("4b", "Compute the rotation.", "0.03 rad"),
+        ],
+    );
+}
+
+#[test]
+fn heading_parts() {
+    exercise(
+        "## Question 2 (a)\n\nFind the shear.\n\n## Question 2 (b)\n\nCompute the rotation.\n\n## Solutions\n\n### Question 2 (a)\n\n17 kN\n\n### Question 2 (b)\n\n0.03 rad",
+        &[
+            ("2 a", "Find the shear.", "17 kN"),
+            ("2 b", "Compute the rotation.", "0.03 rad"),
+        ],
+    );
+}

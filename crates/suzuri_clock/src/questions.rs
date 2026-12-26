@@ -348,6 +348,7 @@ impl AnswerName {
         let has_letter = |rest: &str| rest.starts_with(|first: char| first.is_ascii_alphabetic());
         path.first().is_some_and(|first| first == name)
             || all == name
+            || path.join(" ") == name
             || (path.len() == 1 && name.strip_prefix(&*all).is_some_and(has_letter))
     }
 }
@@ -396,7 +397,7 @@ pub fn find(text: &str) -> Vec<ExamQuestion> {
 
     let numbers: Vec<Option<String>> = found
         .iter()
-        .map(|question| first_number(&question.title))
+        .map(|question| question_number(&question.title))
         .collect();
     let is_numbered = numbers.iter().all(Option::is_some)
         && numbers.iter().collect::<HashSet<_>>().len() == numbers.len();
@@ -707,7 +708,13 @@ impl Note<'_> {
             let until = self
                 .marked_answer(&question.range)
                 .unwrap_or(question.range.end);
-            asks(self.text_in(&(question.range.start..until)))
+            let text = self.text_in(&(question.range.start..until));
+            asks(text)
+                || (!is_list
+                    && text
+                        .strip_prefix("**")
+                        .and_then(|bold| bold.split_once("**"))
+                        .is_some_and(|(_, rest)| asks(rest.trim_start())))
         };
         // Beside a list of questions there are lists of steps, which also say "find" and "apply".
         let says_question = |question: &Found| {
@@ -880,7 +887,7 @@ impl Note<'_> {
         let lines = self.lines_in(range);
         let bold: Vec<(&Line, String)> = lines
             .iter()
-            .filter_map(|line| Some((line, first_number(line.bold_question()?)?)))
+            .filter_map(|line| Some((line, question_number(line.bold_question()?)?)))
             .collect();
         let mut lists: Vec<Vec<(&Line, String)>> = vec![bold];
         if lists.iter().flatten().count() < 2 {
@@ -1405,6 +1412,23 @@ fn numbered_level(heading: Option<(usize, &str)>) -> usize {
     heading
         .filter(|(_, title)| part_name(title).is_some())
         .map_or(0, |(level, _)| level)
+}
+
+fn question_number(title: &str) -> Option<String> {
+    let number = first_number(title)?;
+    if let Some(name) = AnswerName::read(title)
+        && let [first, part] = name.path.as_slice()
+        && first == &number
+        && part.starts_with(|letter: char| letter.is_ascii_alphabetic())
+    {
+        let separator = if title.contains(&format!("({part})")) {
+            " "
+        } else {
+            ""
+        };
+        return Some(format!("{number}{separator}{part}"));
+    }
+    Some(number)
 }
 
 fn first_number(title: &str) -> Option<String> {
