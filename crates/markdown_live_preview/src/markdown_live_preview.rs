@@ -1823,15 +1823,9 @@ impl Addon for LivePreviewAddon {
     }
 }
 
-// Trees of sections recovered after empty table rows. Each tree starts
-// at zero, so an edit above it only changes the offset of its root.
-type TableSections = HashMap<Arc<str>, tree_sitter::Tree>;
-
-#[cfg(test)]
-thread_local! { static SECTION_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-
 struct MarkerSet {
-    table_sections: TableSections,
+    /// The note as it was read around its empty table rows, if there are any.
+    read_again: Option<empty_rows::ReadAgain>,
     inline: Vec<InlineMarker>,
     blocks: Vec<BlockMarker>,
     /// Those with text beside them, which is not replaced: they are drawn under it. In the order
@@ -13820,11 +13814,6 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let text = buffer_snapshot.text();
 
     let mut extraction = Extraction {
-        previous_sections: editor
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.markers.as_ref())
-            .map(|markers| &markers.table_sections),
-        table_sections: TableSections::default(),
         text: &text,
         snapshot: &multibuffer_snapshot,
         prose_regions: Vec::new(),
@@ -13861,17 +13850,28 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
 
     let mut block_roots = Vec::new();
     let mut inline_roots = Vec::new();
-    let mut retry_dollars = Vec::new();
-    let mut delimiters = Vec::new();
     for layer in buffer_snapshot.syntax_layers() {
         match layer.language.name().as_ref() {
             MARKDOWN => block_roots.push(layer.node()),
-            MARKDOWN_INLINE => {
-                collect_math_delimiters(layer.node(), &text, &mut delimiters, &mut retry_dollars);
-                inline_roots.push(layer.node());
-            }
+            MARKDOWN_INLINE => inline_roots.push(layer.node()),
             _ => {}
         }
+    }
+    let read_again = empty_rows::read_again(
+        &text,
+        &block_roots,
+        &inline_roots,
+        editor
+            .addon::<LivePreviewAddon>()
+            .and_then(|addon| addon.markers.as_ref()?.read_again.as_ref()),
+    );
+    if let Some(read_again) = &read_again {
+        read_again.replace(&mut block_roots, &mut inline_roots);
+    }
+    let mut retry_dollars = Vec::new();
+    let mut delimiters = Vec::new();
+    for root in &inline_roots {
+        collect_math_delimiters(*root, &text, &mut delimiters, &mut retry_dollars);
     }
     delimiters.sort_by_key(|(range, _)| range.start);
     let (displays, unclosed) = extraction.claim_display_lines(&block_roots, &inline_roots);
@@ -13924,7 +13924,6 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     let soft_breaks = extraction.soft_breaks();
 
     let Extraction {
-        table_sections,
         inline,
         mut blocks,
         pictures,
@@ -13993,7 +13992,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     );
 
     Some(MarkerSet {
-        table_sections,
+        read_again,
         inline,
         blocks,
         pictures,
@@ -14035,8 +14034,6 @@ fn order_spans(spans: &mut Vec<Range<usize>>) {
 }
 
 struct Extraction<'a> {
-    previous_sections: Option<&'a TableSections>,
-    table_sections: TableSections,
     text: &'a str,
     snapshot: &'a MultiBufferSnapshot,
     /// Prose regions (the block grammar's `inline` nodes), and the code spans
@@ -14809,34 +14806,6 @@ impl Extraction<'_> {
         (self.bracket_math.clone(), unclosed)
     }
 
-    fn table_section(
-        &mut self,
-        node: tree_sitter::Node,
-        range: tree_sitter::Range,
-    ) -> Option<tree_sitter::Tree> {
-        let section = self.text.get(range.start_byte..range.end_byte)?;
-        if let Some(tree) = self.table_sections.get(section) {
-            return Some(tree.clone());
-        }
-        // Keep only sections still present, matched by their exact bytes.
-        let (key, tree) = if let Some((key, tree)) = self
-            .previous_sections
-            .and_then(|sections| sections.get_key_value(section))
-        {
-            (key.clone(), tree.clone())
-        } else {
-            #[cfg(test)]
-            SECTION_PARSES.set(SECTION_PARSES.get() + 1);
-            let tree = language::with_parser(|parser| {
-                parser.set_language(&node.language()).ok()?;
-                parser.parse(section, None)
-            })?;
-            (Arc::from(section), tree)
-        };
-        self.table_sections.insert(key, tree.clone());
-        Some(tree)
-    }
-
     fn walk_block_layer(
         &mut self,
         root: tree_sitter::Node,
@@ -14888,40 +14857,6 @@ impl Extraction<'_> {
                     push_children(node, &mut stack);
                 }
                 "pipe_table" => {
-                    // An empty row can make the parser put the end of one table
-                    // and everything up to the next header in a single error.
-                    // Read just the part after the table we already drew.
-                    if node.has_error()
-                        && let Some(last) = self.last_table_end_row
-                        && node.start_position().row <= last as usize
-                        && node.end_position().row > last as usize + 1
-                    {
-                        let mut range = node.range();
-                        range.start_byte = Point::new(last + 1, 0).to_offset(self.snapshot).0;
-                        range.start_point = tree_sitter::Point::new(last as usize + 1, 0);
-                        // A table in a fenced example can stop the error just
-                        // before the closing fence. The old tree then mistakes
-                        // that fence for the start of another code block.
-                        let following = stack.last().filter(|next| {
-                            next.kind() == "fenced_code_block"
-                                && self.text[range.start_byte..range.end_byte]
-                                    .lines()
-                                    .any(|line| question_strip::fence_marker(line).is_some())
-                        });
-                        if let Some(next) = following {
-                            range.end_byte = next.end_byte();
-                            range.end_point = next.end_position();
-                        }
-                        if let Some(tree) = self.table_section(node, range) {
-                            if following.is_some() {
-                                stack.pop();
-                            }
-                            let root =
-                                tree.root_node_with_offset(range.start_byte, range.start_point);
-                            self.walk_block_layer(root, delimiters, in_display);
-                            continue;
-                        }
-                    }
                     // Tree-sitter can end a table early at an all-empty row.
                     if let Some((range, table)) =
                         parse_table_at(self.snapshot, MultiBufferOffset(node.start_byte()))
@@ -16926,6 +16861,7 @@ mod copied_cells;
 mod deleting;
 mod diagram_tab;
 mod display_lines;
+mod empty_rows;
 mod equation_numbers;
 mod formula_ink;
 mod formula_text;

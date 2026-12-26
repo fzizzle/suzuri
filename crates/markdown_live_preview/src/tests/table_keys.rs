@@ -4,6 +4,7 @@ use super::beside::{finished_note, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
+use crate::empty_rows::WHOLE_READS;
 use editor::actions::{
     Backspace, Copy, Cut, DeleteLine, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveLeft,
     MoveRight, Newline, NewlineBelow, Paste, Undo,
@@ -1144,11 +1145,11 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
     let note = format!(
         "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n|   |   |\n\nend\n\n{between}## Next\n\n| c | d |\n| --- | --- |\n| one<br>two | $z$ |"
     );
-    SECTION_PARSES.set(0);
+    WHOLE_READS.set(0);
     super::drawing_faults::show(&note, &mut cx);
-    assert!(SECTION_PARSES.get() > 0);
+    assert!(WHOLE_READS.get() > 0);
     for letter in ["é\n", "文"] {
-        SECTION_PARSES.set(0);
+        WHOLE_READS.set(0);
         cx.simulate_input(letter);
         cx.executor().run_until_parked();
         let tables = cx.update_editor(|editor, _, cx| {
@@ -1160,7 +1161,7 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
                 .count()
         });
         assert_eq!(tables, 2);
-        assert_eq!(SECTION_PARSES.get(), 0);
+        assert_eq!(WHOLE_READS.get(), 0);
     }
     // An edit inside that very section must replace the old tree.
     cx.update_editor(|editor, _, cx| {
@@ -1177,7 +1178,6 @@ async fn typing_above_an_unchanged_section_does_not_parse_it_again(cx: &mut Test
         });
     });
     cx.executor().run_until_parked();
-    assert!(SECTION_PARSES.get() > 0);
     cx.update_editor(|editor, _, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let markers = extract_markers(editor, cx).expect("parsed");
@@ -1284,6 +1284,119 @@ async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut Tes
             assert!(finished.contains("| β |   |"), "{finished}");
         } else {
             assert!(finished.contains("| a | b | β |"), "{finished}");
+        }
+    }
+}
+
+/// The grammar gives up at a row without a word, but the page below is no part of that row.
+#[gpui::test]
+async fn an_empty_row_leaves_the_page_below_drawn(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    let empty = "| a | b |\n| --- | --- |\n| 1 | 2 |\n|   |   |";
+    let filled = "| a | b |\n| --- | --- |\n| 1 | 2 |\n| x |   |";
+    let below = "\n\n## Next *one*\n\nWords **here** and [a link](https://example.com).\n\n> [!tip]- Folded\n> *inside\n> it*\n\n- [ ] task `code`\n- item $x$\n\n```rust\n|  |\n```";
+    let quoted = |table: &str| format!("> {}\n>\n> more *words*", table.replace('\n', "\n> "));
+    let listed = |table: &str| format!("- item\n\n  {}\n- next", table.replace('\n', "\n  "));
+    let mut kinds = Vec::new();
+    let wraps: [&dyn Fn(&str) -> String; 6] = [
+        &|table| table.to_string(),
+        &quoted,
+        &listed,
+        &|table| format!("{table}\n|  |  |\n| 3 | 4 |"),
+        &|table| format!("{table}\n\nWords.\n\n{table}"),
+        &|table| table.replace("|   |   |", "||").replace("| x |   |", "|x"),
+    ];
+    for wrap in wraps {
+        // What is drawn below the row is the same with and without a word in it.
+        let [seen, wanted] = [empty, filled].map(|table| {
+            let source = format!("{}{below}", wrap(table));
+            super::drawing_faults::show(&source, &mut cx);
+            cx.update_editor(|editor, _, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let markers = extract_markers(editor, cx).expect("parsed");
+                let place = |range: &Range<Anchor>| {
+                    range.start.to_offset(&snapshot).0..range.end.to_offset(&snapshot).0
+                };
+                let places = |ranges: &[Range<Anchor>]| {
+                    let mut places = ranges.iter().map(place).collect::<Vec<_>>();
+                    places.sort_by_key(|range| (range.start, range.end));
+                    places
+                };
+                let blocks = markers.blocks.iter();
+                let inline = markers.inline.iter().map(|marker| marker.range.clone());
+                (
+                    blocks
+                        .map(|block| {
+                            let kind = std::mem::discriminant(&block.kind);
+                            (kind, place(&block.range))
+                        })
+                        .collect::<Vec<_>>(),
+                    places(&inline.collect::<Vec<_>>()),
+                    [
+                        places(&markers.bold),
+                        places(&markers.italic),
+                        places(&markers.link_text),
+                        places(&markers.code),
+                    ],
+                )
+            })
+        });
+        assert!(wanted.0.len() > 3 && wanted.2.iter().all(|places| !places.is_empty()));
+        kinds.push((wrap(""), seen == wanted, format!("{seen:?}\n{wanted:?}")));
+    }
+    kinds.retain(|(_, is_same, _)| !is_same);
+    assert!(kinds.is_empty(), "{kinds:#?}");
+}
+
+/// What is drawn after many changes to a table and steps back and on is what the note says.
+#[gpui::test]
+async fn many_steps_back_and_on_leave_the_page_drawn(cx: &mut TestAppContext) {
+    use rand::{Rng as _, SeedableRng as _};
+    let below = "\n\n## Next\n\n> [!tip]- Folded\n> inside\n\n- [ ] task\n\nend\n";
+    let note = format!("{}{below}", NOTE.trim_end_matches("\n\nend\n"));
+    let mut vault = open(cx, "").await;
+    for seed in 0..12 {
+        let mut random = rand::rngs::StdRng::seed_from_u64(seed);
+        let mut done = Vec::new();
+        set_note(&mut vault, &note);
+        // One step back too many takes the whole note away, and the table with it.
+        let click_if_drawn = |vault: &mut Vault, selector| {
+            if text(vault).contains("| a") {
+                click(vault, selector);
+            }
+        };
+        for _ in 0..25 {
+            let step = random.random_range(0..9);
+            done.push(step);
+            match step {
+                0 => click_if_drawn(&mut vault, "mdlp-add-row"),
+                1 => type_text(&mut vault, "a"),
+                2 => act(&mut vault, editor::actions::Tab),
+                3 => act(&mut vault, editor::actions::Cancel),
+                4 => click_if_drawn(&mut vault, "mdlp-cell-0-0"),
+                5 | 6 => {
+                    act(&mut vault, editor::actions::Cancel);
+                    act(&mut vault, Undo);
+                }
+                7 => act(&mut vault, editor::actions::Redo),
+                _ => act(&mut vault, Newline),
+            }
+            let (written, drawn) = vault.editor.update(vault.cx, |editor, cx| {
+                let drawn = editor.display_snapshot(cx).text();
+                (editor.text(cx), drawn)
+            });
+            if written.contains("\n\n> [!tip]- Folded\n") {
+                assert!(
+                    !drawn.contains("[!tip]"),
+                    "{seed} {done:?}\n{written}\n{drawn}"
+                );
+            }
+            if written.contains("\n\n## Next\n") {
+                assert!(
+                    !drawn.contains("## Next"),
+                    "{seed} {done:?}\n{written}\n{drawn}"
+                );
+            }
         }
     }
 }
