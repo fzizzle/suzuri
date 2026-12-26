@@ -491,10 +491,8 @@ impl Meanings {
                 && self.example_at(said.range.start) == self.example_at(at)
                 && self.parts.is_about(said.range.start, at)
         };
-        let named = self.said.iter().filter(is_here);
-        let before = named
-            .filter(|said| said.range.start < value.range.end)
-            .last();
+        let mut named = self.said.iter().filter(is_here);
+        let before = named.rfind(|said| said.range.start < value.range.end);
         let mut names = self.said.iter().chain(&self.hinted).filter(is_here);
         names.any(|said| {
             said.range.start >= value.range.end
