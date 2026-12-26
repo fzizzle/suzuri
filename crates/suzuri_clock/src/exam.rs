@@ -10,7 +10,7 @@ use std::{
     ops::Range,
     rc::Rc,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use editor::{
@@ -19,14 +19,14 @@ use editor::{
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Context, DispatchPhase, Entity, Focusable as _,
-    KeyContext, KeyUpEvent, Pixels, SharedString, Subscription, Task, WeakEntity, Window, actions,
-    canvas, ease_out_quint, point, px,
+    KeyContext, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, SharedString, Subscription, Task,
+    WeakEntity, Window, actions, canvas, ease_out_quint, point, px,
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, PageLayer, TextColumn, covered_from,
     drawn_end, foot_below_line, hide_on_page, is_live_preview_enabled, is_text_from_elsewhere,
     lay_sheet_again, line_cut_at,
-    reading::{ToggleReadingMode, is_reading, read},
+    reading::{ToggleReadingMode, follow_window, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToPoint as _};
@@ -78,6 +78,8 @@ const KEY_CONTEXT: &str = "markdown_exam";
 
 /// Pressed for longer than this, Space is held.
 pub(crate) const HOLD: Duration = Duration::from_millis(220);
+/// Whoever typed a letter less than this ago is still typing.
+const TYPING: Duration = Duration::from_millis(1200);
 /// The flame moves by about a pixel at a time.
 const STEPS_OF_THREAD: u32 = 600;
 const SHORTEST_STEP: Duration = Duration::from_secs(3);
@@ -122,6 +124,8 @@ enum Line {
     HowToMark,
     ComesTomorrow,
     NoAnswer,
+    /// Something was typed, and there is no place for it.
+    OnPaper,
 }
 
 impl Line {
@@ -133,6 +137,7 @@ impl Line {
             Self::HowToMark => "**Tab** if yours was different. **Space** goes on.",
             Self::ComesTomorrow => "Tomorrow the note opens here.",
             Self::NoAnswer => "The note has no answer to this one.",
+            Self::OnPaper => "Answer on paper. **Space** goes on.",
         }
     }
 }
@@ -166,6 +171,8 @@ struct Exam {
     /// The answer on the page was just covered or uncovered, which is seen to happen.
     paper_moves: bool,
     press: Option<Press>,
+    /// When a letter was typed last.
+    typed_at: Option<Instant>,
     /// Whether the note shows it. The window can turn to writing in the meantime.
     is_on_page: bool,
     place_before: Place,
@@ -435,6 +442,7 @@ pub(crate) fn begin(
         is_held_back: false,
         paper_moves: false,
         press: None,
+        typed_at: None,
         is_on_page: true,
         place_before,
         _clock: None,
@@ -672,6 +680,7 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     exam.place_before.restore(editor, window, cx);
     // After the cursor is back, which would otherwise be under the sheet.
     lay_sheet_again(editor, window, cx);
+    follow_window(editor, window, cx);
 }
 
 // --- What is kept ---
@@ -950,6 +959,14 @@ pub(crate) fn register(
                     }
                 }
             });
+            window.on_key_event({
+                let weak_editor = weak_editor.clone();
+                move |event: &KeyDownEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && types_a_sign(&event.keystroke) {
+                        weak_editor.update(cx, say_where_to_answer).log_err();
+                    }
+                }
+            });
             let weak_editor = weak_editor.clone();
             window.on_key_event(move |_: &KeyUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Bubble {
@@ -962,11 +979,39 @@ pub(crate) fn register(
     ]
 }
 
+/// Whether it would write something other than a space.
+fn types_a_sign(keystroke: &Keystroke) -> bool {
+    let modifiers = &keystroke.modifiers;
+    let is_command = modifiers.control || modifiers.platform || modifiers.function;
+    let types = |text: &String| text.chars().any(|c| !c.is_whitespace() && !c.is_control());
+    !is_command && keystroke.key_char.as_ref().is_some_and(types)
+}
+
+/// For who begins to type an answer.
+fn say_where_to_answer(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
+    let Some(exam) = exam_mut(editor) else { return };
+    exam.typed_at = Some(now);
+    if exam.stage == Stage::Running && exam.line != Some(Line::OnPaper) {
+        exam.line = Some(Line::OnPaper);
+        cx.notify();
+    }
+}
+
 /// A key that is held down comes again and again, and counts once.
 fn press(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
+    let now = cx.background_executor().now();
     let Some(exam) = exam_mut(editor).filter(|exam| exam.press.is_none()) else {
         return;
     };
+    // The space between two words that somebody types.
+    if exam
+        .typed_at
+        .is_some_and(|typed_at| now.saturating_duration_since(typed_at) < TYPING)
+    {
+        exam.press = Some(Press::Spent);
+        return;
+    }
     let hold = (exam.stage == Stage::Running).then(|| {
         cx.spawn(async move |editor, cx| {
             cx.background_executor().timer(HOLD).await;
@@ -1118,6 +1163,10 @@ impl PageLayer for ExamLayer {
     }
 
     fn ends_the_page(&self) -> bool {
+        true
+    }
+
+    fn keeps_reading(&self) -> bool {
         true
     }
 

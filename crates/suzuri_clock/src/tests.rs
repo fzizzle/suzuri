@@ -703,25 +703,32 @@ async fn write_from_another_note(desk: &Desk, cx: &mut VisualTestContext) {
     desk.open("note.md", cx).await;
 }
 
+/// The answers stay covered, whatever the other notes of the window do. The note goes along with
+/// them once its exam is over.
 #[gpui::test]
-async fn test_the_note_can_be_written_during_an_exam(cx: &mut TestAppContext) {
+async fn test_another_note_does_not_uncover_the_answers(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(&[("note.md", LIST), ("other.md", ORDINARY)], cx).await;
     let note = desk.read("note.md", cx).await;
     begin(cx);
     tap("space", cx);
+    let shown = page(&note, cx);
     write_from_another_note(&desk, cx).await;
-    assert!(!is_drawn(THREAD, cx) && page(&note, cx).contains("namely"));
-    cx.dispatch_action(editor::actions::MoveToEnd);
+    assert!(note.read_with(cx, |note, _| is_reading(note)));
+    assert!(is_drawn(THREAD, cx) && takes_exam(&note, cx));
+    assert_eq!(page(&note, cx), shown);
+
+    // Its keys are still the exam's.
+    tap("down", cx);
     cx.simulate_input("x");
     draw(cx);
-    note.read_with(cx, |note, cx| {
-        assert_eq!(note.text(cx).len(), LIST.len() + 1)
-    });
-
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
-    assert!(is_drawn(THREAD, cx) && page(&note, cx).contains("how far"));
     assert!(!page(&note, cx).contains("namely"));
+    note.read_with(cx, |note, cx| assert_eq!(note.text(cx), LIST));
+
+    tap("escape", cx);
+    tap("escape", cx);
+    assert!(!takes_exam(&note, cx) && !is_drawn(THREAD, cx));
+    assert!(!note.read_with(cx, |note, _| is_reading(note)));
+    assert!(page(&note, cx).contains("namely"));
 }
 
 /// Only Escape ends an exam, and says so before it does. No other key brings the answers.
@@ -785,6 +792,31 @@ async fn test_no_other_key_leads_out_of_the_exam(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(write);
     draw(cx);
     assert!(!note.read_with(cx, |note, _| is_reading(note)));
+}
+
+/// There is no place to type an answer, and Space between two words does not go on.
+#[gpui::test]
+async fn test_who_types_an_answer_stays_at_the_question(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let first = page(&note, cx);
+    assert!(!is_drawn(LINE, cx));
+    for word in ["x", "is", "2"] {
+        cx.simulate_input(word);
+        draw(cx);
+        assert!(is_drawn(LINE, cx));
+        wait(Duration::from_millis(300), cx);
+        tap("space", cx);
+        assert_eq!(page(&note, cx), first);
+        assert!(is_drawn(LINE, cx));
+    }
+    assert_eq!(note.read_with(cx, |note, cx| note.text(cx)), LIST);
+
+    wait(Duration::from_secs(2), cx);
+    tap("space", cx);
+    assert_ne!(page(&note, cx), first, "nobody types any more");
+    assert!(!is_drawn(LINE, cx));
 }
 
 /// A page that was turned covers what belongs to its other screens. That is not a cover for the
@@ -1245,22 +1277,11 @@ async fn test_the_stand_is_not_there_with_an_exam(cx: &mut TestAppContext) {
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_none(), "it does not open");
 
-    // Nor while the note is written, when the exam has left the page and the note looks whole.
+    // Nor when the window writes.
     write_from_another_note(&desk, cx).await;
-    assert!(!note.read_with(cx, |note, _| is_reading(note)));
-    assert!(note.read_with(cx, |note, _| is_under_way(note)));
-    let is_offered =
-        cx.update(|window, cx| window.is_action_available(&suzuri_stand::TheStand, cx));
-    assert!(!is_offered);
     open_stand(cx);
     assert!(cx.debug_bounds("stand").is_none(), "nor from writing");
-    assert!(
-        !note.read_with(cx, |note, _| is_reading(note)),
-        "the view stays"
-    );
-    cx.dispatch_action(ToggleReadingMode);
-    draw(cx);
-    wait(Duration::from_secs(1), cx);
+    assert!(note.read_with(cx, |note, _| is_reading(note) && is_under_way(note)));
 
     // The keys are the exam's: after the last question Space brings the answers.
     let first = page(&note, cx);
