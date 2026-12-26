@@ -285,6 +285,24 @@ async fn an_inactive_window_cannot_consent(cx: &mut TestAppContext) {
     assert_eq!(claude.count(), 0);
 }
 
+/// The click can be the one that brings the window to the front.
+#[gpui::test]
+async fn a_click_in_an_inactive_window_still_gets_the_offer(cx: &mut TestAppContext) {
+    let mut desk = Desk::open_with(cx, ROWS, QUIET).await;
+    let claude = StandIn::new(&mut desk);
+    desk.cx.deactivate_window();
+    desk.draw();
+    ask(&mut desk, Way::Click);
+    assert_eq!(desk.stage(), Some(Stage::Offered));
+    desk.wait(A_WHILE);
+    desk.keys("enter");
+    assert_eq!(claude.count(), 0);
+    desk.cx.update(|window, _| window.activate_window());
+    desk.draw();
+    desk.say_yes();
+    assert_eq!(claude.count(), 1);
+}
+
 #[gpui::test]
 async fn enabling_claude_does_not_consent_to_a_question(cx: &mut TestAppContext) {
     let mut desk = Desk::open_with(cx, ROWS, QUIET).await;

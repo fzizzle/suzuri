@@ -1101,7 +1101,8 @@ impl NoteAsked {
         let Some(answerer) = answerer(editor.read(cx), cx) else {
             return;
         };
-        if !window.is_window_active() {
+        // The click that asks can also be the one that brings the window to the front.
+        if said_yes && !window.is_window_active() {
             return;
         }
         if question.is_stale {
