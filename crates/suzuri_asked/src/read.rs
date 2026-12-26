@@ -100,8 +100,9 @@ impl Reading {
         let known = meanings.keys().cloned().collect::<Vec<_>>();
         let mut rows = rows(&text, &study, &known);
         for row in &mut rows {
-            row.signs
-                .retain(|sign| sign.entry.is_some() || !meanings.is_unit(sign.range.start));
+            row.signs.retain(|sign| {
+                sign.entry.is_some() || !meanings.is_unit_or_constant(sign.range.start)
+            });
         }
         let mut kept = file.map(keep::entries).unwrap_or_default();
         kept.retain(|entry| entry.sign.is_some());

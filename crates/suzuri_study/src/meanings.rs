@@ -40,7 +40,7 @@ pub struct Meanings {
     /// Formulas in the text that are one sign, and that are in no list of several.
     alone: Vec<Range<usize>>,
     /// Units after a number, which can look just like a named variable.
-    units: HashSet<usize>,
+    units_and_constants: HashSet<usize>,
     /// The keys of all signs in the formulas.
     keys: HashSet<String>,
     pub parts: Parts,
@@ -119,11 +119,13 @@ impl Meanings {
         said.sort_by_key(|said| said.range.start);
         Self {
             named,
-            units: formulas
+            units_and_constants: formulas
                 .iter()
                 .flat_map(|formula| {
                     let source = &text[formula.range.clone()];
-                    values::units_in(source).map(|at| formula.range.start + at)
+                    values::units_in(source)
+                        .chain(signs::constants_in(source))
+                        .map(|at| formula.range.start + at)
                 })
                 .collect(),
             said,
@@ -187,8 +189,8 @@ impl Meanings {
         said.any(|said| said.key == key && said.range.end > from)
     }
 
-    pub fn is_unit(&self, at: usize) -> bool {
-        self.units.contains(&at)
+    pub fn is_unit_or_constant(&self, at: usize) -> bool {
+        self.units_and_constants.contains(&at)
     }
 
     /// What the sign with this key means at a place. Nothing behind `end` counts, and no line of
@@ -198,7 +200,7 @@ impl Meanings {
     /// it. Where another one may have come between, nothing is told.
     pub fn at(&self, key: &str, at: usize, end: usize, visible: impl Fn(usize) -> bool) -> Meaning {
         let key = self.told_as(key);
-        if self.units.contains(&at) {
+        if self.units_and_constants.contains(&at) {
             return Meaning::Unsaid;
         }
         let listed = self.named.get(key).into_iter().flatten();
@@ -407,7 +409,10 @@ impl Meanings {
     /// The value that a sentence for this place gives the sign, if it is only one. Of another part
     /// of the same exercise only the place is told.
     pub fn value(&self, key: &str, at: usize, end: usize) -> Option<Meaning> {
-        if self.is_unit(at) || self.named.contains_key(key) || self.is_counted_along(key) {
+        if self.is_unit_or_constant(at)
+            || self.named.contains_key(key)
+            || self.is_counted_along(key)
+        {
             return None;
         }
         if self.values_of(key, at, end).is_empty() {

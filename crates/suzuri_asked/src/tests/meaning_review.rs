@@ -368,3 +368,29 @@ fn the_small_letter_above_the_sheet_does_not_uncover_the_capital() {
     let question = sent::question(&note, None, sign.range.start, &[from..text.len()]);
     assert!(!question.context.contains("P=r+z"), "{}", question.context);
 }
+
+#[test]
+fn the_imaginary_unit_in_a_phase_is_not_a_current() {
+    let ordinary = read(r"$$i=e/R$$", &["i  electric current", "e  thickness"]);
+    assert_eq!(answer(&ordinary, "i", 0), "electric current");
+    assert_eq!(answer(&ordinary, "e", 0), "thickness");
+    for power in [r"i t", r"-i t", r"i\omega t"] {
+        let text = format!("$$y=e^{{{power}}}$$");
+        let note = read(&text, &["i  electric current", "e  thickness"]);
+        let question = sent::question(&note, None, text.find("y=").unwrap(), &[]);
+        for word in ["current", "thickness"] {
+            assert!(!question.context.contains(word), "{}", question.context);
+            assert!(
+                !note
+                    .study
+                    .formulas
+                    .iter()
+                    .flat_map(|it| &it.rows)
+                    .flat_map(|it| &it.marks)
+                    .filter_map(|mark| mark.entry)
+                    .any(|entry| note.study.names[entry].means.contains(word)),
+                "{word} in {text}"
+            );
+        }
+    }
+}

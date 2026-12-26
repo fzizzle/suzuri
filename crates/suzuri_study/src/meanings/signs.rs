@@ -536,6 +536,33 @@ pub(super) fn is_variable(key: &str) -> bool {
     VARIABLES.contains(&key)
 }
 
+/// Where a letter is a constant in an exponential, as in e^{-i t}.
+/// A current or a thickness elsewhere in the row keeps its name.
+pub(super) fn constants_in(row: &str) -> Vec<usize> {
+    let mut constants = Vec::new();
+    if !row.contains('^') || !row.contains('e') {
+        return constants;
+    }
+    let tokens = Tokens::new(row);
+    for at in 0..tokens.len() {
+        if tokens.at(at) != "e" || tokens.at(at + 1) != "^" {
+            continue;
+        }
+        let (power, _) = tokens.argument(at + 2);
+        let first = power.start + usize::from(matches!(tokens.at(power.start), "+" | "-"));
+        let phase = first < power.end
+            && tokens.at(first) == "i"
+            && !matches!(tokens.at(first + 1), "_" | "^" | "(");
+        if phase {
+            constants.push(tokens.places[first].start);
+        }
+        if phase || tokens.is_exponential(at) {
+            constants.push(tokens.places[at].start);
+        }
+    }
+    constants
+}
+
 /// The signs of a row, in the order they are written in. `named` are the signs
 /// that have a name or a sentence of their own, as [`key`] writes them: they are
 /// found also where they are made of several.
