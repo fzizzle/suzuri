@@ -335,3 +335,97 @@ async fn test_an_empty_task_box_is_visible_and_uncut_on_a_light_page(cx: &mut Te
         "an empty task box on a light page needs clear contrast, got {contrast}"
     );
 }
+
+#[gpui::test]
+async fn test_html_table_and_embed_borders_are_seen_on_dark_page(cx: &mut TestAppContext) {
+    let background = "#1c1d28ff";
+    let paper = gpui::Hsla::from(gpui::Rgba::try_from(background).expect("a colour"));
+    let apply_dark_borderless = |cx: &mut gpui::App| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.theme.experimental_theme_overrides = Some(settings::ThemeStyleContent {
+                    colors: settings::ThemeColorsContent {
+                        border: Some("#00000000".to_string().into()),
+                        border_variant: Some("#00000000".to_string().into()),
+                        text_muted: Some("#b1b3b5ff".to_string().into()),
+                        editor_background: Some(background.to_string().into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            });
+        });
+    };
+
+    let vault = super::note_files::Vault::open(
+        cx,
+        &[
+            (
+                "Note.md",
+                "Top\n\n<table><tr><td>first<br>second</td><td>third</td></tr></table>\n\n![[Other]]\n",
+            ),
+            ("Other.md", "Content inside.\n"),
+        ],
+        "Note.md",
+        "Note.md",
+    )
+    .await;
+    vault.cx.update(|_, cx| apply_dark_borderless(cx));
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.focus_handle(cx).focus(window, cx);
+    });
+    vault.cx.dispatch_action(ToggleReadingMode);
+    vault.cx.run_until_parked();
+    vault.cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vault.cx.run_until_parked();
+
+    let table = vault
+        .cx
+        .debug_bounds("html_table")
+        .expect("the HTML table is drawn");
+    let header = vault
+        .cx
+        .debug_bounds("mdlp-embed-header-Other")
+        .expect("the embedded note is drawn");
+    let (quads, scale) = vault
+        .cx
+        .update(|window, _| (window.painted_quads(), window.scale_factor()));
+
+    let table_quad = quads
+        .iter()
+        .find(|quad| {
+            let place = quad.bounds.origin - table.scale(scale).origin;
+            let size = quad.bounds.size - table.size.scale(scale);
+            quad.border_widths.top > gpui::ScaledPixels(0.)
+                && [place.x, place.y, size.width, size.height]
+                    .iter()
+                    .all(|difference| difference.0.abs() <= 2.)
+        })
+        .expect("the HTML table border quad is painted");
+    let table_contrast = super::frames_page::contrast(paper.blend(table_quad.border_color), paper);
+    assert!(
+        table_contrast >= 1.25,
+        "HTML table lines cannot be seen on dark page: contrast {table_contrast}"
+    );
+
+    let scaled_header = header.scale(scale);
+    let embed_quad = quads
+        .iter()
+        .find(|quad| {
+            quad.border_widths.top > gpui::ScaledPixels(0.)
+                && quad.bounds.origin.x <= scaled_header.origin.x
+                && quad.bounds.origin.y <= scaled_header.origin.y
+                && quad.bounds.right() >= scaled_header.right()
+                && quad.bounds.bottom() >= scaled_header.bottom()
+                && quad.bounds.size.width < gpui::ScaledPixels(900. * scale)
+        })
+        .expect("the embedded note frame quad is painted");
+    let embed_contrast = super::frames_page::contrast(paper.blend(embed_quad.border_color), paper);
+    assert!(
+        embed_contrast >= 1.25,
+        "embedded note frame cannot be seen on dark page: contrast {embed_contrast}"
+    );
+}
