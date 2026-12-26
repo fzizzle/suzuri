@@ -18831,6 +18831,7 @@ dependencies = [
  "settings",
  "suzuri_claude",
  "suzuri_clock",
+ "suzuri_kept",
  "suzuri_paper",
  "suzuri_study",
  "text",

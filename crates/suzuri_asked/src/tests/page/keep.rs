@@ -505,7 +505,7 @@ async fn a_change_at_any_moment_is_not_written_over(cx: &mut TestAppContext) {
                     fake.insert_file(path, from.into()).await;
                 }
                 let file_system: Arc<dyn fs::Fs> = fake.clone();
-                let mut writing = Box::pin(replace(&file_system, path, from, to));
+                let mut writing = Box::pin(replace(&file_system, path, from, to, None));
                 for _ in 0..steps {
                     is_over |= futures::poll!(writing.as_mut()).is_ready();
                     if is_over {
@@ -564,7 +564,7 @@ async fn last_look_a_shorter_study_file_stops_halfway(cx: &mut TestAppContext) {
     fake.insert_file(path, old.into()).await;
     fake.set_cannot_change_places(true);
     fake.set_stops_halfway();
-    let result = replace(&file_system, path, Some(old), Some("Short.")).await;
+    let result = replace(&file_system, path, Some(old), Some("Short."), None).await;
     assert!(result.is_err());
     let files = fake.files();
     assert!(
@@ -573,4 +573,33 @@ async fn last_look_a_shorter_study_file_stops_halfway(cx: &mut TestAppContext) {
             .any(|file| fake.read_file_sync(file).unwrap() == old.as_bytes()),
         "{files:?}"
     );
+}
+
+#[gpui::test]
+async fn last_look_a_study_file_interrupted_before_the_warning(cx: &mut TestAppContext) {
+    let path = second_file();
+    let fake = FakeFs::new(cx.executor());
+    let file_system: Arc<dyn fs::Fs> = fake.clone();
+    fake.create_dir(path!("/notes").as_ref()).await.unwrap();
+    let old = "The first answer and a second one.";
+    fake.insert_file(path, old.into()).await;
+    fake.set_cannot_change_places(true);
+    fake.set_stops_halfway();
+    let store = suzuri_kept::Store::new(path!("/kept").into());
+    let mut writing = Box::pin(replace(
+        &file_system,
+        path,
+        Some(old),
+        Some("Short."),
+        Some(&store),
+    ));
+    while fake.read_file_sync(path).unwrap() == old.as_bytes() {
+        assert!(futures::poll!(writing.as_mut()).is_pending());
+    }
+    drop(writing);
+    suzuri_kept::clean_up(fake.as_ref(), &store).await.unwrap();
+    let recovered = store.all_untold(fake.as_ref()).await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].note, path);
+    assert_eq!(fake.load(&recovered[0].path).await.unwrap(), old);
 }

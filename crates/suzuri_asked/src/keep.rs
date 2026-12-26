@@ -348,18 +348,29 @@ impl NoteAsked {
         let Some(file_system) = file_system else {
             return self.say(FILE_CANNOT, cx);
         };
+        let store = suzuri_kept::KeptVersions::store(cx).map(|(store, _)| store);
         self.writing = Some(cx.spawn_in(window, async move |note, cx| {
             let (from, to) = if matches!(action, FileAction::Undo) {
                 (&step.after, &step.before)
             } else {
                 (&step.before, &step.after)
             };
-            let written = replace(&file_system, &step.path, from.as_deref(), to.as_deref()).await;
+            let written = replace(
+                &file_system,
+                &step.path,
+                from.as_deref(),
+                to.as_deref(),
+                store.as_deref(),
+            )
+            .await;
             if let Err(problem) = written {
                 let can_be_tried_again = matches!(problem, Problem::Cannot(_));
                 let words = match problem {
                     Problem::Changed => FILE_CHANGED,
                     Problem::Aside => "Another version was left beside the note. Check both files.",
+                    Problem::Interrupted => {
+                        "The second file was only partly written. Its old text is kept."
+                    }
                     Problem::Unreadable => UNREADABLE,
                     Problem::ReadOnly => "The second file is read-only. It stays as it is.",
                     Problem::Cannot(error) => {
@@ -450,6 +461,7 @@ pub(crate) enum Problem {
     /// The file is not what was read.
     Changed,
     Aside,
+    Interrupted,
     Unreadable,
     ReadOnly,
     Cannot(anyhow::Error),
@@ -477,6 +489,7 @@ pub(crate) async fn replace(
     path: &Path,
     from: Option<&str>,
     to: Option<&str>,
+    store: Option<&suzuri_kept::Store>,
 ) -> Result<(), Problem> {
     let is_there = file_system.metadata(path).await?;
     let (Some(from), Some(metadata)) = (from, &is_there) else {
@@ -538,12 +551,7 @@ pub(crate) async fn replace(
         if file_system.load(path).await? != from {
             return Err(Problem::Changed);
         }
-        let backup = fs::path_beside(path, LIST);
-        file_system
-            .write_beside(&backup, None, from.as_bytes())
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("cannot put the second file aside"))?;
-        return write_in_place(file_system, path, &backup, from, to).await;
+        return write_in_place(file_system, path, from, to, store).await;
     }
     if file_system.load(&beside).await.is_ok_and(|old| old == from) {
         remove(file_system, &beside).await;
@@ -564,10 +572,25 @@ pub(crate) async fn replace(
 async fn write_in_place(
     file_system: &Arc<dyn Fs>,
     path: &Path,
-    beside: &Path,
     from: &str,
     to: &str,
+    store: Option<&suzuri_kept::Store>,
 ) -> Result<(), Problem> {
+    // At the next start the same search finds interrupted notes and study files.
+    let (backup, _writing) = if let Some(store) = store {
+        let (backup, writing) = store
+            .put_aside(file_system.as_ref(), path, from.as_bytes())
+            .await?;
+        (backup, Some(writing))
+    } else {
+        let backup = fs::path_beside(path, LIST);
+        file_system
+            .write_beside(&backup, None, from.as_bytes())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("cannot put the second file aside"))?;
+        (backup, None)
+    };
+    let beside = backup.as_path();
     let written = file_system
         .overwrite_if(path, from.as_bytes(), to.as_bytes())
         .await;
@@ -578,6 +601,9 @@ async fn write_in_place(
             let is_as_before = file_system.load(path).await.is_ok_and(|now| now == from);
             if !is_as_before && file_system.is_file(beside).await {
                 log::error!("the second file was written in part only: {error}");
+                if store.is_some() {
+                    return Err(Problem::Interrupted);
+                }
                 leave_beside(file_system, beside, path).await;
                 return Err(Problem::Aside);
             }

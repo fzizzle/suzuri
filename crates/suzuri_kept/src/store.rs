@@ -706,7 +706,8 @@ impl Store {
     }
 
     /// Puts what a file has aside while the file is being written over, which can be interrupted.
-    pub(crate) async fn put_aside(
+    /// Hold the lock until the write ends. Remove the copy only when the file is safe.
+    pub async fn put_aside(
         &self,
         fs: &dyn Fs,
         note: &Path,
