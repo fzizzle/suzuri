@@ -618,6 +618,20 @@ async fn test_a_name_leads_to_the_top_and_leaves_no_blank_foot(cx: &mut TestAppC
     assert!((scrolled(&mut vault) - next.scroll).abs() < 0.05);
 }
 
+/// In a narrow window the name of the chapter stands on the foot of the text. It is never there
+/// while the text can be seen through its ground.
+#[test]
+fn test_the_name_at_the_foot_is_not_read_through_the_text() {
+    let mut before = [0., 0.];
+    for step in 0..=20 {
+        let [ground, name] = crate::reading::name_line_shares(step as f32 / 20.);
+        assert!(name == 0. || ground == 1., "{ground} and {name} at {step}");
+        assert!(ground >= before[0] && name >= before[1]);
+        before = [ground, name];
+    }
+    assert_eq!(before, [1., 1.], "both are there when the edge is");
+}
+
 /// A search puts the cursor into a line that is on the window, but belongs to the next screen.
 #[gpui::test]
 async fn test_a_line_that_is_jumped_to_is_not_covered(cx: &mut TestAppContext) {

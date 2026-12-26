@@ -54,9 +54,9 @@ pub use chosen_row::{
     row_meant, was_pressed_when_chosen,
 };
 pub(crate) use chosen_row::{follow_sheet, register as register_row};
-#[cfg(test)]
-pub(crate) use edge::test_names;
 pub(crate) use edge::{covered, draw as draw_edge, forget_screens, register as register_edge};
+#[cfg(test)]
+pub(crate) use edge::{name_line_shares, test_names};
 #[cfg(test)]
 pub(crate) use journey::covers_lines;
 pub(crate) use journey::turned_page;

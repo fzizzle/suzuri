@@ -2,7 +2,10 @@
 //! chapters, and two strokes for what is in the window among them. It is there while the page
 //! moves and while the mouse is on it, and then it goes. Under the mouse it is thumbed through.
 
-use std::time::{Duration, Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use editor::{Editor, TextOverlayContext};
 use gpui::{
@@ -19,7 +22,7 @@ use super::{
     is_note, is_reading,
     journey::{self, Covered, Pace, Purpose, Spot, Travel, bound_for},
     light::{self, Light},
-    names::Names,
+    names::{Name, Names},
     place::line_height,
     screens::{BeginsWith, NEAR, Screens, screens, y_of},
     settling::{CHAPTER_REACH, Catch, Movement, SCREEN_REACH, caught, comes_in_whole},
@@ -905,12 +908,10 @@ pub(crate) fn draw(
     let beyond = entity.read(cx).last_bounds().map_or(px(0.), |editor| {
         (editor.right() - page.text_bounds.right()).max(px(0.))
     });
+    let layer = |share: f32| div().absolute().inset_0().opacity(share);
     let edge = drawing.clone().map(|drawing| {
-        div()
+        layer(drawing.share)
             .debug_selector(|| "mdlp-page-edge".into())
-            .absolute()
-            .inset_0()
-            .opacity(drawing.share)
             .child(
                 canvas(
                     |_, _, _| {},
@@ -919,6 +920,28 @@ pub(crate) fn draw(
                 .size_full(),
             )
     });
+    let name_line = drawing
+        .clone()
+        .filter(|drawing| drawing.name_line().is_some())
+        .map(|drawing| {
+            let [ground, name] = name_line_shares(drawing.share);
+            let of_name = drawing.clone();
+            let ground = layer(ground).child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, cx| drawing.paint_ground_of_name(bounds, window, cx),
+                )
+                .size_full(),
+            );
+            let name = layer(name).child(
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, window, cx| of_name.paint_name_line(bounds, window, cx),
+                )
+                .size_full(),
+            );
+            [ground, name]
+        });
     let weak_editor = entity.downgrade();
     let ground = canvas(
         move |_, window, _| {
@@ -951,6 +974,7 @@ pub(crate) fn draw(
             .size_full()
             .child(ground)
             .children(edge)
+            .children(name_line.into_iter().flatten())
             .into_any_element(),
     )
 }
@@ -1120,6 +1144,13 @@ pub(crate) fn listen_to_scrolling(editor: &mut Editor, cx: &mut Context<Editor>)
     })
 }
 
+/// How much is there of the ground under the name at the foot of a narrow window, and of the name,
+/// when that much of the edge is there. The name waits until the ground hides the text of the page
+/// and goes before it does, or the two would be read through each other.
+pub(crate) fn name_line_shares(edge: f32) -> [f32; 2] {
+    [(edge * 2.).min(1.), (edge * 2. - 1.).max(0.)]
+}
+
 /// The edge in one frame.
 #[derive(Clone)]
 struct EdgeDrawing {
@@ -1135,7 +1166,6 @@ struct EdgeDrawing {
 impl EdgeDrawing {
     fn paint(&self, bounds: Bounds<Pixels>, beyond: Pixels, window: &mut Window, cx: &mut App) {
         let colors = cx.theme().colors();
-        let background = colors.editor_background;
         let muted = colors.text_muted;
         let accent = colors.text_accent;
         let is_narrow = self.names.is_narrow;
@@ -1184,18 +1214,21 @@ impl EdgeDrawing {
                     name.paint(place.origin, is_current, color, window, cx);
                 }
             }
-            return;
         }
-        let Some(name) = self
-            .current
-            .and_then(|current| self.names.chapters[current].name.as_ref())
-        else {
-            return;
-        };
-        let height = NAME_LINE.min(bounds.size.height);
+    }
+
+    /// The name of the chapter at hand, when there is no room for names beside the text.
+    fn name_line(&self) -> Option<&Rc<Name>> {
+        let current = self.current.filter(|_| self.names.is_narrow)?;
+        self.names.chapters.get(current)?.name.as_ref()
+    }
+
+    fn paint_ground_of_name(&self, page: Bounds<Pixels>, window: &mut Window, cx: &App) {
+        let background = cx.theme().colors().editor_background;
+        let height = NAME_LINE.min(page.size.height);
         let line = Bounds::new(
-            point(bounds.left(), bounds.bottom() - height),
-            size(bounds.size.width, height),
+            point(page.left(), page.bottom() - height),
+            size(page.size.width, height),
         );
         let ground = linear_gradient(
             0.,
@@ -1203,9 +1236,16 @@ impl EdgeDrawing {
             linear_color_stop(background.opacity(0.), 1.),
         );
         window.paint_quad(fill(line, ground));
+    }
+
+    fn paint_name_line(&self, page: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(name) = self.name_line() else {
+            return;
+        };
+        let accent = cx.theme().colors().text_accent;
         let origin = point(
-            line.center().x - name.size.width / 2.,
-            line.bottom() - px(9.) - name.size.height,
+            page.center().x - name.size.width / 2.,
+            page.bottom() - px(9.) - name.size.height,
         );
         name.paint(origin, true, accent, window, cx);
     }
