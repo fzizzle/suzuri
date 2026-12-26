@@ -1804,3 +1804,44 @@ async fn the_strip_stays_on_a_short_last_page(cx: &mut TestAppContext) {
     }
     panic!("did not reach the last step");
 }
+
+#[gpui::test]
+async fn a_check_after_the_result_does_not_put_every_part_in_the_strip(cx: &mut TestAppContext) {
+    use super::reading_behaviour::{active, frames, line_of, press, read, switch};
+    let mut note = String::from(
+        "# Exercise 7\n\n> [!question] Task\n> A spring holds a weight.\n> 1. Find the force.\n> 2. Find the length.\n> 3. Find the energy.\n\n## 1. Force\n\n",
+    );
+    note += &"Work on the first part.\n".repeat(12);
+    note += "\n## 2. Length\n\n";
+    note += &"Work on the second part.\n".repeat(12);
+    note += "\n## 3. Energy\n\n";
+    note += &"Work on the third part.\n".repeat(17);
+    note += "\nFinal value.\n\n> [!summary] Results\n> The spring stores energy.\n\n## Check\n\n";
+    note += &"A different method.\n".repeat(15);
+    let mut vault = read(cx, &[("Test.md", &note)], "Test.md").await;
+    super::writing_pages::pin_question(&mut vault);
+    vault
+        .cx
+        .simulate_resize(gpui::size(gpui::px(1000.), gpui::px(630.)));
+    frames(&mut vault);
+    switch(&mut vault);
+    let editor = active(&mut vault);
+    for _ in 0..6 {
+        press(&mut vault, "pagedown");
+        let page = vault
+            .cx
+            .read(|cx| crate::page::page_in_sight(&editor, cx))
+            .expect("page");
+        let result = line_of(&mut vault, "Final value.");
+        if result.start >= f32::from(page.top()) - 1. && result.end <= f32::from(page.bottom()) + 1.
+        {
+            assert!(line_of(&mut vault, "## Check").start < f32::from(page.bottom()));
+            assert_eq!(
+                question_on_page(&mut vault).as_deref(),
+                Some("3. Find the energy.")
+            );
+            return;
+        }
+    }
+    panic!("did not see the result");
+}

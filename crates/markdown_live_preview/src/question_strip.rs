@@ -525,7 +525,20 @@ fn strip_at(
         // outside every question. There is no new work there.
         .filter(|next| *next > offset && *next < buffer.len().0)
     {
-        Some(offset) => question_at(&strip.questions, offset).filter(has_gone)?,
+        Some(offset) => {
+            let next = question_at(&strip.questions, offset).filter(has_gone)?;
+            // A check or summary can belong to the exercise as a whole.
+            // While the result of one part stands first, keep that part.
+            if next.source == question.source
+                && next.text != question.text
+                && question_at(&strip.questions, next.source.start)
+                    .is_some_and(|whole| whole.text == next.text)
+            {
+                question
+            } else {
+                next
+            }
+        }
         None => question,
     };
     Some(Strip::PinnedQuestion(question.clone()))
