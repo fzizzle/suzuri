@@ -109,3 +109,101 @@ fn the_units_after_a_number_are_not_the_letters_of_the_problem() {
         }
     }
 }
+
+#[test]
+fn a_long_name_cannot_send_private_words() {
+    let note = read(
+        "$$W=f x$$",
+        &["f  force on a tray, see [[hidden-page|parts]] and %%hidden-answer%%"],
+    );
+    let question = sent::question(&note, None, 3, &[]);
+    assert!(
+        !question.context.contains("hidden-"),
+        "{}",
+        question.context
+    );
+}
+
+#[test]
+fn differently_written_letters_keep_their_own_names() {
+    for other in [
+        r"x_1",
+        r"x_{12}",
+        r"\bar{x}",
+        r"\mathbf{x}",
+        r"\hat{x}",
+        r"\dot{x}",
+        "X",
+        r"\chi",
+        "χ",
+    ] {
+        let text = format!("$$q = {other} + x$$");
+        let note = read(&text, &["x  distance"]);
+        let plain = at(&note, "x", 0);
+        assert_eq!(plain.range.start, text.rfind('x').unwrap(), "{other}");
+        assert_eq!(answer(&note, "x", 0), "distance");
+        for mark in note
+            .study
+            .formulas
+            .iter()
+            .flat_map(|it| &it.rows)
+            .flat_map(|row| &row.marks)
+        {
+            assert_eq!(mark.range, plain.range, "{other}");
+        }
+    }
+}
+
+pub(super) fn long_note() -> String {
+    let mut source = String::from("Here $m$ is the mass of the shell.\n\n");
+    for i in 0..1499 {
+        if i % 10 == 0 || i == 1498 {
+            source.push_str("$$P=m g$$\n\n");
+        } else {
+            source.push_str("Make a second measurement.\n\n");
+        }
+    }
+    assert_eq!(source.lines().count(), 3000);
+    source
+}
+
+#[test]
+fn one_lookup_in_three_thousand_lines() {
+    use std::{hint::black_box, time::Instant};
+    let mut source = long_note();
+    let original = source.clone();
+    let note = read(&source, &["m  mass of the shell"]);
+    let sign = at(&note, "m", 151);
+    let start = Instant::now();
+    for _ in 0..100 {
+        black_box(note.answer(sign, sign.range.start));
+    }
+    let lookup = start.elapsed() / 100;
+    assert_eq!(source, original);
+    source.insert(2, 'e');
+    let start = Instant::now();
+    black_box(read(&source, &["m  mass of the shell"]));
+    eprintln!(
+        "3000 lines, lookup {lookup:?}, rebuild after one letter {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn the_words_in_a_list_belong_to_their_own_signs() {
+    for lead in ["where", "où"] {
+        let text = format!(
+            "$$w=A T$$\n\n{lead}:\n- $A$ is the area of the ring.\n- $T$ is the temperature of the gas.\n\n$$q=A T$$"
+        );
+        let note = read(&text, &["A  acceleration", "T  tension"]);
+        assert!(answer(&note, "A", 2).contains("area"));
+        assert!(answer(&note, "T", 2).contains("temperature"));
+    }
+}
+
+#[test]
+fn the_letter_after_a_new_question_does_not_inherit_the_first_answer() {
+    let text = "Question 1\n\n$k$ is the stiffness of the handle.\n\n$$F=k x$$\n\nQuestion 2\n\n$$P=k T$$\n\nQuestion 3\n\n$k$ is the conductivity of the plate.";
+    let note = read(text, &["k  stiffness of the handle"]);
+    assert_eq!(answer(&note, "k", 2), "");
+}
