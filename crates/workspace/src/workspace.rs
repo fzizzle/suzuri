@@ -4198,8 +4198,7 @@ impl Workspace {
             for item in items {
                 let save = cx.update(|window, cx| {
                     // One that is open in two panes was saved with the first.
-                    let is_due = item.can_autosave(cx)
-                        && item.workspace_settings(cx).autosave.should_save_on_close();
+                    let is_due = item.should_save_on_close(cx);
                     is_due.then(|| Pane::autosave_item(item.as_ref(), project.clone(), window, cx))
                 });
                 if let Some(Some(save)) = save.log_err() {

@@ -124,7 +124,7 @@ impl Program {
         let Some((store, fs)) = cx.update(|cx| KeptVersions::store(cx)) else {
             return false;
         };
-        for note in [path!("/notes/note.md"), path!("/notes/other.md")] {
+        for note in [path!("/notes/note.md"), path!("/notes/other.md"), NEW_NOTE] {
             for kept in store.versions(fs.as_ref(), note.as_ref()).await.unwrap() {
                 if fs.load(&kept.path).await.unwrap().contains(words) {
                     return true;
@@ -775,4 +775,152 @@ async fn last_look_a_replaced_draft_is_reported_once(cx: &mut TestAppContext) {
             "{kept:?}"
         );
     }
+}
+
+const NEW_NOTE: &str = path!("/notes/Blue.md");
+
+fn save_after_delay(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(AutosaveSetting::AfterDelay {
+                    milliseconds: settings::DelayMs(1000),
+                });
+            })
+        })
+    });
+}
+
+async fn first_words(
+    cx: &mut TestAppContext,
+    autosave: bool,
+) -> (
+    Program,
+    Entity<Workspace>,
+    VisualTestContext,
+    Entity<Editor>,
+) {
+    let program = Program::new(cx).await;
+    if autosave {
+        save_after_delay(cx);
+    }
+    let (workspace, mut window) = program.open(&[path!("/notes")], cx).await;
+    open_file(&workspace, path!("/notes/other.md"), &mut window).await;
+    let note = open_file(&workspace, NEW_NOTE, &mut window).await;
+    assert!(!program.fs.is_file(NEW_NOTE.as_ref()).await);
+    write(&note, "", MINE, &mut window);
+    (program, workspace, window, note)
+}
+
+#[gpui::test]
+async fn first_save_on_a_pause(cx: &mut TestAppContext) {
+    let (program, _workspace, window, _note) = first_words(cx, true).await;
+    wait(SETTLED, &window);
+    assert_eq!(
+        program.fs.load(NEW_NOTE.as_ref()).await.unwrap().trim_end(),
+        MINE
+    );
+}
+
+#[gpui::test]
+async fn first_save_on_closing_the_tab(cx: &mut TestAppContext) {
+    close_new_note(cx, true).await;
+}
+
+#[gpui::test]
+async fn first_save_on_closing_the_tab_with_autosave_off(cx: &mut TestAppContext) {
+    close_new_note(cx, false).await;
+}
+
+async fn close_new_note(cx: &mut TestAppContext, auto: bool) {
+    let (program, workspace, mut window, note) = first_words(cx, auto).await;
+    let pane = workspace.read_with(&window, |workspace, _| workspace.active_pane().clone());
+    let closed = pane.update_in(&mut window, |pane, window, cx| {
+        pane.close_item_by_id(note.entity_id(), SaveIntent::Close, window, cx)
+    });
+    wait(Duration::from_millis(100), &window);
+    assert!(!window.has_pending_prompt(), "autosave {auto}");
+    closed.await.unwrap();
+    assert_eq!(
+        program.fs.load(NEW_NOTE.as_ref()).await.unwrap().trim_end(),
+        MINE
+    );
+}
+
+async fn first_save_on_leaving(cx: &mut TestAppContext, intent: CloseIntent, auto: bool) {
+    let (program, workspace, mut window, _note) = first_words(cx, auto).await;
+    let ready = workspace.update_in(&mut window, |workspace, window, cx| {
+        workspace.prepare_to_close(intent, window, cx)
+    });
+    wait(Duration::from_millis(100), &window);
+    assert!(!window.has_pending_prompt());
+    assert!(ready.await.unwrap());
+    assert_eq!(
+        program.fs.load(NEW_NOTE.as_ref()).await.unwrap().trim_end(),
+        MINE
+    );
+}
+
+#[gpui::test]
+async fn first_save_on_quit(cx: &mut TestAppContext) {
+    first_save_on_leaving(cx, CloseIntent::Quit, true).await;
+}
+
+#[gpui::test]
+async fn first_save_on_window_close_with_autosave_off(cx: &mut TestAppContext) {
+    first_save_on_leaving(cx, CloseIntent::CloseWindow, false).await;
+}
+
+#[gpui::test]
+async fn first_save_after_a_restart(cx: &mut TestAppContext) {
+    let (program, workspace, mut window, note) = first_words(cx, false).await;
+    let saved = quit(&workspace, &mut window).await;
+    drop((workspace, window, note));
+    program.start(Start::Nothing, &saved, cx).await;
+    assert!(is_on_a_page(MINE, cx));
+}
+
+#[gpui::test]
+async fn first_save_with_a_file_that_appeared(cx: &mut TestAppContext) {
+    let (program, _workspace, window, note) = first_words(cx, true).await;
+    program
+        .fs
+        .write(NEW_NOTE.as_ref(), OTHER.as_bytes())
+        .await
+        .unwrap();
+    window.run_until_parked();
+    wait(SETTLED, &window);
+    assert!(note.read_with(&window, |note, cx| note.text(cx).contains(MINE)));
+    assert!(
+        program
+            .fs
+            .load(NEW_NOTE.as_ref())
+            .await
+            .unwrap()
+            .contains(OTHER)
+            || program.is_in_a_kept_version(OTHER, cx).await
+    );
+}
+
+#[gpui::test]
+async fn first_save_after_another_file_arrived_during_a_restart(cx: &mut TestAppContext) {
+    let (program, workspace, mut window, note) = first_words(cx, false).await;
+    let saved = quit(&workspace, &mut window).await;
+    drop((workspace, window, note));
+    program
+        .fs
+        .write(NEW_NOTE.as_ref(), OTHER.as_bytes())
+        .await
+        .unwrap();
+    program.start(Start::Nothing, &saved, cx).await;
+    assert!(program.is_somewhere(MINE, cx).await);
+    assert!(
+        program
+            .fs
+            .load(NEW_NOTE.as_ref())
+            .await
+            .unwrap()
+            .contains(OTHER)
+            || program.is_somewhere(OTHER, cx).await
+    );
 }

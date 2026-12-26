@@ -632,9 +632,31 @@ pub trait ItemHandle: 'static + Send {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<(SharedString, Box<dyn Action>)>;
+    // SUZURI: A new note has no project entry yet. A note whose file
+    // went missing before a restart still has its last save time.
+    fn is_new_note(&self, cx: &App) -> bool {
+        self.read_only_toggle_buffer(cx).is_some_and(|buffer| {
+            let buffer = buffer.read(cx);
+            buffer.saved_mtime().is_none()
+                && buffer.file().is_some_and(|file| {
+                    file.disk_state() == language::DiskState::New
+                        && file
+                            .as_local()
+                            .is_some_and(|file| suzuri_kept::is_markdown(&file.abs_path(cx)))
+                })
+        })
+    }
+
+    fn should_save_on_close(&self, cx: &App) -> bool {
+        self.can_autosave(cx)
+            && (self.is_new_note(cx) || self.workspace_settings(cx).autosave.should_save_on_close())
+    }
+
     fn can_autosave(&self, cx: &App) -> bool {
-        let is_deleted = self.project_entry_ids(cx).is_empty();
-        self.is_dirty(cx) && !self.has_conflict(cx) && self.can_save(cx) && !is_deleted
+        self.is_dirty(cx)
+            && !self.has_conflict(cx)
+            && self.can_save(cx)
+            && (!self.project_entry_ids(cx).is_empty() || self.is_new_note(cx))
     }
 }
 
