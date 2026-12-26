@@ -3278,3 +3278,26 @@ async fn escape_in_the_other_window_of_a_saved_exam(cx: &mut TestAppContext) {
     assert!(!takes_exam(&first, cx));
     assert!(page(&second, there).contains("namely"));
 }
+
+#[gpui::test]
+async fn the_window_open_before_the_exam_can_also_take_over(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    let mut app = cx.cx.clone();
+    let (other, there) = Desk::window(files(&desk, cx), &mut app).await;
+    let second = other.read("note.md", there).await;
+    begin(cx);
+    tap("space", cx);
+    draw(there);
+    assert!(!page(&second, there).contains("namely"));
+    desk.close(first, cx);
+    draw(there);
+    let shown = page(&second, there);
+    assert!(
+        shown.contains("Compute") && !shown.contains("namely"),
+        "{shown}"
+    );
+    tap("escape", there);
+    tap("escape", there);
+    assert!(page(&second, there).contains("namely"));
+}

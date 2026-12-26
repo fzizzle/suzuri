@@ -493,6 +493,11 @@ fn path(editor: &Editor, cx: &App) -> Option<String> {
 
 // --- The course of an exam ---
 
+/// Windows already showing the note will not look up the saved exam again.
+struct ExamBegan(Uuid);
+
+impl gpui::Global for ExamBegan {}
+
 pub(crate) fn begin(
     editor: &mut Editor,
     questions: Vec<ExamQuestion>,
@@ -501,6 +506,9 @@ pub(crate) fn begin(
     cx: &mut Context<Editor>,
 ) {
     take_up(editor, questions, timing, Reached::default(), window, cx);
+    if let Some(id) = exam(editor).and_then(|exam| exam.id) {
+        cx.set_global(ExamBegan(id));
+    }
 }
 
 fn take_up(
@@ -1382,6 +1390,19 @@ pub(crate) fn register(
             follow(editor, window, cx)
         }),
         cx.observe_global_in::<NoteCovers>(window, follow_owner),
+        cx.observe_global_in::<ExamBegan>(window, |editor, window, cx| {
+            if is_under_way(editor)
+                || !editor
+                    .workspace()
+                    .is_some_and(|workspace| workspace.read(cx).pane_for(&cx.entity()).is_some())
+            {
+                return;
+            }
+            let id = cx.global::<ExamBegan>().0;
+            if let Some(owner) = owner_beside(editor, cx, |exam| exam.id == Some(id)) {
+                follow_exam(editor, owner, window, cx);
+            }
+        }),
         cx.subscribe_in(&this, window, |editor, _, event, window, cx| match event {
             editor::EditorEvent::Reparsed(_) => {
                 find_again(editor, false, window, cx);
