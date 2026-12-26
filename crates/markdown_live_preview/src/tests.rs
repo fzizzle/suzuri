@@ -11302,3 +11302,42 @@ async fn an_existing_embed_waits_while_the_answer_is_covered(cx: &mut TestAppCon
     cx.run_until_parked();
     assert!(embed_block_sources(&host, cx)[0].contains("walrus"));
 }
+
+#[gpui::test]
+async fn covered_excerpts_disappear_from_open_results(cx: &mut TestAppContext) {
+    init_test(cx);
+    let mut list = EditorTestContext::new_multibuffer(
+        cx,
+        ["«# Rod\n\nA walrus answer.\n»", "«# Kiln\n\nA brick.\n»"],
+    );
+    let rod = list.update_multibuffer(|text, cx| {
+        let rod = text
+            .all_buffers()
+            .into_iter()
+            .find(|b| b.read(cx).text().contains("walrus"))
+            .expect("rod");
+        rod.update(cx, |b, cx| {
+            b.set_language(Some(language::markdown_lang()), cx)
+        });
+        rod.clone()
+    });
+    let mut app = list.cx.cx.clone();
+    let (note, other) = app.add_window_view(|window, cx| Editor::for_buffer(rod, None, window, cx));
+    other.run_until_parked();
+    assert!(list.display_text().contains("walrus"));
+    note.update_in(other, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let start = text.anchor_before(MultiBufferOffset(0));
+        lay_sheet(note, start, window, cx);
+        assert!(sheet_is_laid(note));
+    });
+    list.executor().run_until_parked();
+    let shown = list.display_text();
+    assert!(
+        shown.contains("brick") && !shown.contains("walrus"),
+        "{shown}"
+    );
+    note.update_in(other, |note, window, cx| lift_sheet(note, window, cx));
+    list.executor().run_until_parked();
+    assert!(list.display_text().contains("walrus"));
+}

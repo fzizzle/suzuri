@@ -137,6 +137,20 @@ fn tell_others(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
 
 pub(crate) fn take_covers(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     if !editor.buffer().read(cx).is_singleton() {
+        cx.observe_global::<NoteCovers>(cover_excerpts).detach();
+        cx.subscribe(editor.buffer(), |editor, _, event, cx| {
+            if matches!(
+                event,
+                multi_buffer::Event::BufferRangesUpdated { .. }
+                    | multi_buffer::Event::BuffersRemoved { .. }
+                    | multi_buffer::Event::FileHandleChanged(_)
+                    | multi_buffer::Event::DiffHunksToggled
+            ) {
+                cover_excerpts(editor, cx);
+            }
+        })
+        .detach();
+        cover_excerpts(editor, cx);
         return;
     }
     let this = cx.entity();
@@ -297,4 +311,32 @@ fn is_open(view: &Entity<Editor>, cx: &App) -> bool {
     view.read(cx)
         .workspace()
         .is_some_and(|workspace| workspace.read(cx).pane_for(view).is_some())
+}
+
+/// A list of results can quote several notes and can gain excerpts as a search goes on.
+/// Leave the other notes visible. An excerpt of a covered one can be the answer itself.
+fn cover_excerpts(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if !cx.has_global::<NoteCovers>() {
+        return;
+    }
+    let text = editor.buffer().read(cx);
+    let snapshot = text.read(cx);
+    let mut hidden = text
+        .all_buffers_iter()
+        .filter(|buffer| buffer_is_covered(buffer, editor.project(), cx))
+        .filter_map(|buffer| snapshot.range_for_buffer(buffer.read(cx).remote_id()))
+        .filter(|range| !range.is_empty())
+        .collect::<Vec<_>>();
+    hidden.sort_by_key(|range| range.start);
+    let ranges = hidden
+        .into_iter()
+        .map(|range| Concealment {
+            range: snapshot.anchor_before(range.start)..snapshot.anchor_after(range.end),
+            placeholder: hidden_placeholder(),
+            content_key: 0,
+        })
+        .collect();
+    drop(snapshot);
+    struct CoveredExcerpts;
+    editor.set_concealments(TypeId::of::<CoveredExcerpts>(), ranges, cx);
 }
