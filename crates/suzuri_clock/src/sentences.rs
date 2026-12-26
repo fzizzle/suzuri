@@ -864,14 +864,18 @@ impl<'a> Reader<'a> {
         !numbers(sentence).is_disjoint(&numbers(&self.covered))
     }
 
+    fn asks_for_label(&self, label: &str) -> bool {
+        let label = label.trim().trim_matches(['*', '$', '_']);
+        self.signs.contains(label)
+            || words(label)
+                .iter()
+                .any(|word| word.len() > 3 && self.words.contains(word))
+    }
+
     /// "inlet: 3 bar" where the pressure at the inlet was asked for.
     fn has_label_that_is_asked(&self, item: &str) -> bool {
         let label = item.split([':', '=']).next().unwrap_or_default();
-        label.len() < item.len()
-            && has_digit(&item[label.len()..])
-            && words(label)
-                .iter()
-                .any(|word| word.len() > 3 && self.words.contains(word))
+        label.len() < item.len() && has_digit(&item[label.len()..]) && self.asks_for_label(label)
     }
 
     /// Whether the item is one of several that each give a value, none of which is asked for.
@@ -923,9 +927,44 @@ impl<'a> Reader<'a> {
                 points_below || !writes
             }
             BlockKind::Callout => self.shows_callout(self.get(&block.range)),
-            // Nothing tells a table that answers from one that gives.
-            BlockKind::Table | BlockKind::Text => true,
+            BlockKind::Table => {
+                self.below == Below::Marked
+                    || self.leads_to_givens
+                    || asks_for(&["table", "tableau"])
+                    || !self.table_answers(self.get(&block.range))
+            }
+            BlockKind::Text => true,
         }
+    }
+
+    /// A table of lengths may be given to find a force. A table with
+    /// the requested force already filled in answers the question.
+    fn table_answers(&self, table: &str) -> bool {
+        let named = |cell: &str| {
+            let cell = cell.trim().trim_matches(['*', '$', '_']);
+            self.asks_for_label(cell)
+                || opens_with(
+                    cell,
+                    &["answer", "result", "solution", "reponse", "resultat"],
+                )
+        };
+        let mut lines = table.lines().map(without_marks);
+        let header = lines.next().unwrap_or_default();
+        let columns = header.split('|').map(named).collect::<Vec<_>>();
+        lines.any(|row| {
+            let mut row_names_it = false;
+            let mut has_value = false;
+            for (column, cell) in row.split('|').enumerate() {
+                row_names_it |= named(cell);
+                if has_digit(cell) {
+                    if columns.get(column) == Some(&true) {
+                        return true;
+                    }
+                    has_value = true;
+                }
+            }
+            row_names_it && has_value
+        })
     }
 
     fn shows_formula(&self, formula: &str) -> bool {

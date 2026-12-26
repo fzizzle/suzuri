@@ -2259,3 +2259,18 @@ async fn test_a_second_view_shows_no_answer_and_ends_with_the_exam(cx: &mut Test
     let after = [takes_exam(&first, cx), takes_exam(&second, cx)];
     assert_eq!((both, after), ([true, true], [false, false]));
 }
+
+#[test]
+fn values_for_the_quantities_asked_for_stay_covered() {
+    for body in [
+        "Find the pressure.\n\n| Pressure | Unit |\n| --- | --- |\n| 35 | bar |",
+        "Find the pressure.\n\n| Property | Result |\n| --- | --- |\n| Pressure | 35 bar |",
+        "Find $p$.\n\n| $p$ | Unit |\n| --- | --- |\n| 35 | bar |",
+        "Find $p$ and $q$.\n\n- p: 35 bar\n- q: 21 bar",
+        "Find the pressure.\n\n- pressure: 35 bar\n- flow: 21 l/s",
+    ] {
+        let questions = asked(&format!("## Question 1\n\n{body}\n"));
+        assert!(!questions[0].shown.contains("35"), "{body}");
+        assert!(questions[0].answer.contains("35"), "{body}");
+    }
+}
