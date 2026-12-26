@@ -168,8 +168,30 @@ impl SheetWords {
         }
     }
 
+    /// A longer name may quote just the answer from a covered row.
+    fn contains_answer(&self, words: &str) -> bool {
+        let hidden = |part: &str| has_words(&self.below, part) && !has_words(&self.above, part);
+        let numbers = words.split(|c: char| !c.is_ascii_digit());
+        if numbers.filter(|part| !part.is_empty()).any(hidden) {
+            return true;
+        }
+        let mut formulas = words.split('$').skip(1).step_by(2);
+        formulas.any(|formula| {
+            let formula = plain(formula);
+            let formula = formula.trim();
+            !formula.is_empty()
+                && (hidden(formula)
+                    || formula
+                        .split_once('=')
+                        .is_some_and(|(_, value)| hidden(value.trim())))
+        })
+    }
+
     /// Whether the words are said under the sheet and nowhere above it.
     pub fn hides(&self, words: &str) -> bool {
+        if self.contains_answer(words) {
+            return true;
+        }
         let words = plain(words);
         let words = words.trim_end_matches(['.', ':']).trim_end();
         has_words(&self.below, words) && !has_words(&self.above, words)
@@ -180,6 +202,9 @@ impl SheetWords {
     pub fn hides_meaning(&self, sign: &str, words: &str) -> bool {
         if sign.starts_with('@') {
             return self.hides(words);
+        }
+        if self.contains_answer(words) {
+            return true;
         }
         let words = plain(words);
         let words = words.trim_end_matches(['.', ':']).trim_end();

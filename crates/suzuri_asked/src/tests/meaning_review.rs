@@ -1,0 +1,41 @@
+//! Answers at the point where a reader asks, including what a question sends.
+
+use crate::read::{Reading, Reply, Sign};
+use crate::sent;
+use serde_json::json;
+
+fn read(text: &str, list: &[&str]) -> Reading {
+    let file = json!({"study":1,"list":list}).to_string();
+    let note = Reading::new(text.to_string(), Some(&file));
+    assert_eq!(note.text.as_bytes(), text.as_bytes());
+    note
+}
+
+fn at<'a>(note: &'a Reading, tex: &str, which: usize) -> &'a Sign {
+    note.rows
+        .iter()
+        .flat_map(|row| &row.signs)
+        .filter(|sign| sign.tex == tex)
+        .nth(which)
+        .unwrap_or_else(|| panic!("{tex} at {which} in {}", note.text))
+}
+
+fn answer(note: &Reading, tex: &str, which: usize) -> String {
+    let sign = at(note, tex, which);
+    match note.answer(sign, sign.range.start) {
+        Reply::Says(answer) => answer.words,
+        _ => String::new(),
+    }
+}
+
+#[test]
+fn a_covered_result_is_not_given_by_a_longer_name() {
+    let text = "$$Q=P x$$\n\n## Result\n\nHere $P$ is the pressure at the gate.\n\n$$P=738$$";
+    let note = read(text, &["P  pressure at the gate, $P=738$"]);
+    let from = text.find("##").unwrap();
+    let sign = at(&note, "P", 0);
+    let shown = note.above_sheet(sign, sign.range.start, from);
+    let question = sent::question(&note, None, sign.range.start, &[from..text.len()]);
+    assert!(!question.context.contains("738"), "{}", question.context);
+    assert!(!matches!(shown,Some(Reply::Says(answer)) if answer.words.contains("738")));
+}
