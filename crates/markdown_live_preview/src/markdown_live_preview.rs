@@ -6359,6 +6359,30 @@ fn wikilink_link_text(text: &str) -> Cow<'_, str> {
     })
 }
 
+/// What a wikilink without an alias shows: the names in its target, without the signs that make an
+/// address of them. `Note#Part` is `Note › Part`, `#Part` in the same note is `Part`, and the mark
+/// of a block (`#^id`), which nobody is meant to read, is left out.
+fn wikilink_words(target: &str) -> Cow<'_, str> {
+    let target = target.trim();
+    let Some((file, places)) = target.split_once('#') else {
+        return Cow::Borrowed(target);
+    };
+    let file = file.trim();
+    if let Some((_, page_index, false)) = pdf_page::pdf_embed_target(target) {
+        return Cow::Owned(format!("{file}, page {}", page_index + 1));
+    }
+    let names = std::iter::once(file)
+        .chain(places.split('#').map(str::trim))
+        .filter(|name| !name.is_empty() && !name.starts_with('^'))
+        .collect::<Vec<_>>();
+    match names.as_slice() {
+        [] if places.contains('^') => Cow::Borrowed("here"),
+        [] => Cow::Borrowed(target),
+        [name] => Cow::Borrowed(*name),
+        names => Cow::Owned(names.join(" \u{203a} ")),
+    }
+}
+
 /// Rewrites each `[[..]]` in `text` to `replacement(inner, display)`, where
 /// `display` is what concealment shows for it. Embeds (`![[..]]`) and code
 /// spans are left raw, matching `scan_wikilinks`.
@@ -6394,14 +6418,13 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
             continue;
         }
 
-        // `[[target|alias]]` shows the alias; everything else shows the inner
-        // text verbatim, so `[[Note#heading]]` keeps its heading.
+        // `[[target|alias]]` shows the alias.
         let display = match inner.find('|') {
-            Some(pipe) => &inner[pipe + 1..],
-            None => inner,
+            Some(pipe) => Cow::Borrowed(&inner[pipe + 1..]),
+            None => wikilink_words(inner),
         };
         out.push_str(&text[copied..open]);
-        out.push_str(&replacement(inner, display));
+        out.push_str(&replacement(inner, &display));
         copied = close + 2;
     }
     if copied == 0 {
@@ -14847,16 +14870,25 @@ impl Extraction<'_> {
                 // also colored as a link for when the cursor reveals the raw
                 // `[[..]]`.
                 let (target, label, label_start) = match inner.find('|') {
-                    Some(pipe) => (&inner[..pipe], &inner[pipe + 1..], start + 2 + pipe + 1),
-                    None => (inner, inner, start + 2),
+                    Some(pipe) => (
+                        &inner[..pipe],
+                        Cow::Borrowed(&inner[pipe + 1..]),
+                        start + 2 + pipe + 1,
+                    ),
+                    None => (inner, wikilink_words(inner), start + 2),
                 };
                 // The grammar takes the inner brackets for a link of their own.
                 replaced.push(start..end);
                 let range = self.anchor_range(label_start..end - 2);
                 self.link_text.push(range);
                 // As with a Markdown link, a formula in the label is drawn in the text.
-                if !cell_math_ranges(label).is_empty() {
-                    self.hide(start..label_start, start..end);
+                if !cell_math_ranges(&label).is_empty() {
+                    // The words around it are those of the file, so only the heading can show.
+                    let address = match inner.rfind('#') {
+                        Some(sign) if !inner.contains('|') => sign + 1,
+                        _ => 0,
+                    };
+                    self.hide(start..label_start + address, start..end);
                     self.hide(end - 2..end, start..end);
                     continue;
                 }

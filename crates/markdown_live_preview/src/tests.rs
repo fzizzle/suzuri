@@ -1941,7 +1941,10 @@ async fn test_wikilinks_become_click_targets(cx: &mut TestAppContext) {
         vec![
             ("CLAUDE".to_string(), "CLAUDE".to_string()),
             ("notes/plan".to_string(), "the plan".to_string()),
-            ("Note#Method".to_string(), "Note#Method".to_string()),
+            (
+                "Note#Method".to_string(),
+                "Note \u{203a} Method".to_string()
+            ),
         ]
     );
 
@@ -1956,6 +1959,22 @@ async fn test_wikilinks_become_click_targets(cx: &mut TestAppContext) {
         display.contains("see [[CLAUDE]] and the plan here"),
         "{display}"
     );
+}
+
+/// The address stays in the file, and shows while the link is edited.
+#[gpui::test]
+async fn test_a_link_shows_no_address(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state(
+        "ˇplain\n\nsee [[#^mmax]], [[tables#Beam cases]], [[#The mean]] and [[#Area $A$]] here\n",
+    );
+    cx.executor().run_until_parked();
+    let display = cx.display_text();
+    assert!(
+        display.contains("see here, tables \u{203a} Beam cases, The mean and Area "),
+        "{display}"
+    );
+    assert!(!display.contains('#'), "{display}");
 }
 
 #[gpui::test]
@@ -2358,6 +2377,11 @@ fn test_wikilink_link_text() {
     assert_eq!(
         wikilink_link_text(r"see [[Method#Sampling\|the method]] here"),
         "see [the method](<suzuri-wikilink:Method#Sampling>) here"
+    );
+    assert_eq!(
+        wikilink_link_text("[[#^mmax]] [[Method#Sampling]]"),
+        "[here](<suzuri-wikilink:#^mmax>) \
+         [Method \u{203a} Sampling](<suzuri-wikilink:Method#Sampling>)"
     );
     // What link syntax cannot carry stays the plain display text.
     assert_eq!(wikilink_link_text("[[a>b]]"), "a>b");
@@ -4093,7 +4117,24 @@ fn test_wikilink_display_text_in_cells() {
     // Matches what `scan_wikilinks` conceals to outside a table.
     assert_eq!(wikilink_display_text("[[reading-list]]"), "reading-list");
     assert_eq!(wikilink_display_text("[[note|alias]]"), "alias");
-    assert_eq!(wikilink_display_text("[[Note#heading]]"), "Note#heading");
+    // Not the address, but the words in it.
+    for (link, words) in [
+        ("[[Note#heading]]", "Note \u{203a} heading"),
+        ("[[#The mean]]", "The mean"),
+        ("[[#Part#Section]]", "Part \u{203a} Section"),
+        ("[[Note # heading]]", "Note \u{203a} heading"),
+        ("[[Note#^mmax]]", "Note"),
+        ("[[#^mmax]]", "here"),
+        ("[[Note#]]", "Note"),
+        ("[[#]]", "#"),
+        ("[[sheet.pdf#page=3]]", "sheet.pdf, page 3"),
+        ("[[sheet.pdf]]", "sheet.pdf"),
+        ("[[Note#^mmax|the maximum]]", "the maximum"),
+        // Whoever writes a name for the link gets that name.
+        ("[[Note|#1]]", "#1"),
+    ] {
+        assert_eq!(wikilink_display_text(link), words, "{link}");
+    }
     // Inside a pipe table the alias separator must be escaped or it splits the
     // cell, so this is the form that actually reaches a cell renderer.
     assert_eq!(wikilink_display_text(r"[[note\|alias]]"), "alias");
