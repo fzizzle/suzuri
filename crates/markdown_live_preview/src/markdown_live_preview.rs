@@ -7789,10 +7789,7 @@ fn cell_math_ranges(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
                 continue;
             }
             pulldown_cmark::Event::InlineMath(source) => {
-                if source.starts_with(char::is_whitespace)
-                    || source.ends_with(char::is_whitespace)
-                    || closes_before_digit(text, range.end)
-                {
+                if loose_dollars(text, &source, range.end) {
                     continue;
                 }
                 source
@@ -7888,6 +7885,12 @@ fn inline_bracket_math(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
 /// Pandoc's rule for single-`$` math: a closing `$` followed by a digit is a
 /// price, not a delimiter, so "$0.20 / $0.80 ≈ **$1.00**" stays prose even
 /// though `$0.80 ≈ **$` has no space inside either delimiter.
+fn loose_dollars(text: &str, source: &str, end: usize) -> bool {
+    source.starts_with(char::is_whitespace)
+        || source.ends_with(char::is_whitespace)
+        || closes_before_digit(text, end)
+}
+
 fn closes_before_digit(text: &str, close_end: usize) -> bool {
     text.get(close_end..)
         .and_then(|rest| rest.chars().next())
@@ -13071,12 +13074,13 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
 
     let mut block_roots = Vec::new();
     let mut inline_roots = Vec::new();
+    let mut retry_dollars = Vec::new();
     let mut delimiters = Vec::new();
     for layer in buffer_snapshot.syntax_layers() {
         match layer.language.name().as_ref() {
             MARKDOWN => block_roots.push(layer.node()),
             MARKDOWN_INLINE => {
-                collect_bracket_math_delimiters(layer.node(), &text, &mut delimiters);
+                collect_math_delimiters(layer.node(), &text, &mut delimiters, &mut retry_dollars);
                 inline_roots.push(layer.node());
             }
             _ => {}
@@ -13096,6 +13100,7 @@ fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     }
     extraction.claim_bracket_math(delimiters);
     extraction.bracket_math.sort_by_key(|range| range.start);
+    extraction.retry_dollars(retry_dollars);
     for root in inline_roots {
         extraction.walk_inline_layer(root);
     }
@@ -13289,17 +13294,29 @@ enum BracketMathOverlap {
 /// particular order. Working from the tree rather than the text means a
 /// formula's `\\[2pt]` line break is the escape `\\` followed by `[`, not an
 /// opening `\[`, and code spans and `$` math are skipped for free.
-fn collect_bracket_math_delimiters(
+fn collect_math_delimiters(
     root: tree_sitter::Node,
     text: &str,
     delimiters: &mut Vec<(Range<usize>, BracketMathDelimiter)>,
+    retry_dollars: &mut Vec<usize>,
 ) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node.kind() {
             // `Foo_\(bar\)` in a destination escapes a URL's parentheses.
-            "code_span" | "latex_block" | "html_tag" | "uri_autolink" | "email_autolink"
-            | "link_destination" | "link_title" => {}
+            "code_span" | "html_tag" | "uri_autolink" | "email_autolink" | "link_destination"
+            | "link_title" => {}
+            "latex_block" => {
+                if let Some(body) = text[node.byte_range()]
+                    .strip_prefix('$')
+                    .and_then(|s| s.strip_suffix('$'))
+                    && !body.starts_with('$')
+                    && !body.ends_with('$')
+                    && loose_dollars(text, body, node.end_byte())
+                {
+                    retry_dollars.push(node.end_byte() - 1);
+                }
+            }
             "backslash_escape" => {
                 let delimiter = match text.get(node.byte_range()) {
                     Some(r"\(") => BracketMathDelimiter::OpenInline,
@@ -13383,6 +13400,48 @@ impl Extraction<'_> {
         }
     }
 
+    /// In "$5 then $x$" the grammar used the opener of x to close the price.
+    /// Read that line again from the disputed dollar before walking its syntax,
+    /// so the next pair of misplaced delimiters cannot claim the same signs.
+    fn retry_dollars(&mut self, mut starts: Vec<usize>) {
+        starts.sort_unstable();
+        let mut through = 0;
+        let mut found = Vec::new();
+        for start in starts {
+            if start < through {
+                continue;
+            }
+            let line = self.text[start..].split('\n').next().unwrap_or_default();
+            through = start + line.len();
+            for (math, source) in cell_math_ranges(line) {
+                if !line[math.clone()].starts_with('$') {
+                    continue;
+                }
+                let range = start + math.start..start + math.end;
+                let next = self
+                    .bracket_math
+                    .partition_point(|other| other.end <= range.start);
+                if self
+                    .bracket_math
+                    .get(next)
+                    .is_some_and(|other| other.start < range.end)
+                {
+                    continue;
+                }
+                found.push((
+                    range.start..start + source.start,
+                    start + source.end..range.end,
+                ));
+            }
+        }
+        if !found.is_empty() {
+            for (open, close) in found {
+                self.claim_bracket_formula(open, close, false);
+            }
+            self.bracket_math.sort_by_key(|range| range.start);
+        }
+    }
+
     /// Claims a `latex_block` node (`$x$` or `$$x$$`) as a math marker
     /// spanning the delimiters as well as the body, so concealing it replaces
     /// the whole construct with one typeset image.
@@ -13423,11 +13482,7 @@ impl Extraction<'_> {
         }
 
         let display = open.byte_range().len() >= 2;
-        if !display
-            && (source.starts_with(|c: char| c.is_whitespace())
-                || source.ends_with(|c: char| c.is_whitespace())
-                || closes_before_digit(self.text, close.end_byte()))
-        {
+        if !display && loose_dollars(self.text, &source, close.end_byte()) {
             return;
         }
 

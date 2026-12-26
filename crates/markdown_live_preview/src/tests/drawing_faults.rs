@@ -154,12 +154,14 @@ async fn test_a_callout_formula_may_have_a_line_with_a_sign(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: money in a line hides the formulas after it"]
 async fn test_money_before_a_formula_leaves_the_formula_drawn(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     let mut wrong = Vec::new();
     for (note, expected) in [
         ("I paid $5 and the rule $x=1$ holds.", &["x=1"][..]),
+        ("I paid $5 and $10 today.", &[]),
+        ("I paid $5 then $u$ and `$v$`.", &["u"]),
+        ("I paid $5 then $x$ and $y$ and $z$.", &["x", "y", "z"]),
         ("It costs $5. Then $x=1$ and $y=2$ hold.", &["x=1", "y=2"]),
     ] {
         show(note, &mut cx);
