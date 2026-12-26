@@ -207,17 +207,27 @@ impl Meanings {
             .collect::<Vec<_>>();
         let (meaning, words) = match (self.nearest(key, at, end), listed.as_slice()) {
             (Nearest::Said(said), listed) => {
-                if said.from > at
-                    && listed
-                        .iter()
-                        .any(|(_, words)| !is_same_meaning(words, &said.words))
-                {
+                let agrees = |words: &str| {
+                    let quote = words
+                        .strip_prefix('$')
+                        .and_then(|words| words.split_once('$'));
+                    let words = match quote {
+                        Some((sign, rest))
+                            if signs::key(sign) == key && !rest.trim().is_empty() =>
+                        {
+                            rest
+                        }
+                        _ => words,
+                    };
+                    is_same_meaning(words.trim_end_matches('.'), &said.words)
+                };
+                if said.from > at && listed.iter().any(|(_, words)| !agrees(words)) {
                     return Meaning::Unsaid;
                 }
                 // The same quantity can be measured on two different objects.
                 // Keep the words here unless the list actually says the same.
                 let is_it = |means: &str| {
-                    is_same_meaning(means, &said.words)
+                    agrees(means)
                         || said.is_label
                             && !said.words.contains(' ')
                             && is_about_same(means, &said.words)
