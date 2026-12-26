@@ -105,7 +105,6 @@ async fn test_an_escaped_bar_in_a_table_formula_is_one_bar(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a jump in a formula of a table is rewritten to a link"]
 async fn test_double_brackets_in_a_table_formula_stay(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     show("| jump |\n| --- |\n| $[[u]] = 0$ |", &mut cx);
@@ -113,7 +112,6 @@ async fn test_double_brackets_in_a_table_formula_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "shows a fault: a jump in a formula of a callout title is rewritten to a link"]
 async fn test_double_brackets_in_a_title_formula_stay(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     show("> [!note] The jump $[[u]] = 0$\n> Body.", &mut cx);

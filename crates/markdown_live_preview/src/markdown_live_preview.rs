@@ -6305,6 +6305,7 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
         return Cow::Borrowed(text);
     }
     let code_spans = code_span_ranges(text);
+    let formulas = cell_math_ranges(text);
     let mut out = String::new();
     let mut copied = 0;
     let mut search_from = 0;
@@ -6326,6 +6327,7 @@ fn replace_wikilinks(text: &str, replacement: impl Fn(&str, &str) -> String) -> 
         if code_spans
             .iter()
             .any(|span| span.start < close + 2 && open < span.end)
+            || formulas.iter().any(|(math, _)| math.contains(&open))
         {
             continue;
         }
