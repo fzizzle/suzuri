@@ -721,3 +721,28 @@ fn a_kept_sign_takes_none_from_the_list() {
     };
     assert_eq!(own(read(&file)), own(read(&without)));
 }
+
+#[test]
+fn the_sign_of_a_derivative_is_not_the_sign() {
+    let names = file(&["M  bending moment"], &[]);
+    let wrong = [
+        r"$$\frac{d^2 M}{dx^2} = q$$",
+        r"$$\frac{d^{2} M}{dx^2} = q$$",
+        r"$$\text{d}M = V$$",
+        r"$$\mathrm{d}^2 M = q$$",
+        r"$$\partial^2 M = q$$",
+        r"$$\partial^{n+1} M = q$$",
+        r"$$\text{d}^{2} M = q$$",
+        r"$$\text {d} M = q$$",
+    ]
+    .into_iter()
+    .filter(|note| !marks(note, &read(note, &names).formulas[0].rows[0]).is_empty())
+    .collect::<Vec<_>>();
+    assert_eq!(wrong, Vec::<&str>::new());
+
+    let note = r"$$x^2 M + \text{and} M + M + d^{2} M = q$$";
+    let study = read(note, &names);
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), ["M=M"; 3]);
+    let study = read(note, &file(&["d^2 M  second change"], &[]));
+    assert_eq!(marks(note, &study.formulas[0].rows[0]), [r"d^2 M=d^{2} M"]);
+}
