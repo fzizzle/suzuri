@@ -23,8 +23,8 @@ use crate::{
     MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableCellPosition, TableStructuralChange,
     TableUnit, TableUnitSelection, ToggleSheet, add_and_edit, apply_table_structural_change,
     ask_again, callout_parent, commit_active_cell, copied_cells, copy_selected_in_table,
-    cut_selected_in_table, fresh_table_at, note_editor, open_link_in, range_in_note, reading,
-    refocus_main_editor, sheet, table_cell_source,
+    cut_selected_in_table, field_source, fresh_table_at, note_editor, open_link_in, range_in_note,
+    reading, refocus_main_editor, sheet, table_cell_source,
 };
 
 /// What was clicked.
@@ -397,7 +397,7 @@ pub(crate) fn open_for_cell(
                 open_in_note(cell.start, window, cx);
                 return;
             }
-            let has_table_lines = !is_body && !is_read && !editor.read_only(cx);
+            let has_table_lines = !is_body && !is_read && field_source::can_write(editor, cx);
             let chosen_words = has_table_lines
                 .then(|| close_cell(editor, &place, window, cx))
                 .flatten();

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     LivePreviewAddon, TableCellPosition, TableCellSelection, TableStructuralChange, TableStructure,
     apply_table_structural_change, bar_before_empty_cell, cell_bars, commit_active_cell,
-    fresh_table_at, parse_table_at, refocus_main_editor,
+    field_source, fresh_table_at, parse_table_at, refocus_main_editor,
 };
 
 /// Goes along with the text on the clipboard, so that cells are not taken for words with tabs.
@@ -138,7 +138,7 @@ fn write_cells(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    if editor.read_only(cx) {
+    if !field_source::can_write(editor, cx) {
         return false;
     }
     commit_active_cell(editor, cx);
