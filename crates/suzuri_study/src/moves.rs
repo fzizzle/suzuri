@@ -1173,8 +1173,10 @@ pub(crate) fn rounded(corners: &[Point<f32>], radius: f32) -> Vec<Point<f32>> {
         point(a.x + (b.x - a.x) * share, a.y + (b.y - a.y) * share)
     };
     let mut before = first;
+    // What the corner before has of the way to this one.
+    let mut taken = 0.;
     for (&corner, &after) in rest.iter().zip(rest.iter().skip(1)) {
-        let radius = (length(before, corner))
+        let radius = (length(before, corner) - taken)
             .min(length(corner, after) / 2.)
             .min(radius);
         let (from, to) = (
@@ -1188,6 +1190,7 @@ pub(crate) fn rounded(corners: &[Point<f32>], radius: f32) -> Vec<Point<f32>> {
             points.push(lerp(lerp(from, corner), lerp(corner, to)));
         }
         before = corner;
+        taken = radius;
     }
     if let Some(&last) = rest.last() {
         points.push(last);

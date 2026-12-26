@@ -90,9 +90,12 @@ async fn find(id: &AgentId, cx: &mut AsyncApp) -> Result<(), LoadError> {
             let found = list
                 .agent(id)
                 .map(|agent| agent.supports_current_platform());
-            if found.is_none() && !list.is_fetching() && !has_asked {
+            if found.is_none() && !has_asked {
+                // A request already in flight serves this window too.
                 has_asked = true;
-                list.refresh(cx);
+                if !list.is_fetching() {
+                    list.refresh(cx);
+                }
             }
             (found, list.is_fetching())
         });

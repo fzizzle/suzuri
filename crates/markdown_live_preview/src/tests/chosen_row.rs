@@ -357,10 +357,10 @@ async fn test_escape_lets_go_last(cx: &mut TestAppContext) {
     assert!(!other.is_open.get());
     assert_chosen(&mut vault, Some(ROWS[1]));
     press(&mut vault, "escape");
-    assert_chosen(&mut vault, None);
-    assert!(has_sheet(&mut vault), "nothing is uncovered");
-    press(&mut vault, "escape");
+    assert_chosen(&mut vault, Some(ROWS[1]));
     assert!(!has_sheet(&mut vault));
+    press(&mut vault, "escape");
+    assert_chosen(&mut vault, None);
 }
 
 #[gpui::test]
@@ -511,14 +511,13 @@ async fn test_nothing_is_chosen_where_text_is_kept_away(cx: &mut TestAppContext)
         let is_shown = index < 2;
         click_at(&mut vault, places[index]);
         assert_eq!(chosen(&mut vault).is_some(), is_shown, "row {index}");
-        // With nothing chosen it would lift the sheet.
         if is_shown {
-            press(&mut vault, "escape");
+            active(&mut vault).update(vault.cx, crate::let_go_of_row);
         }
         assert_eq!(choose(&mut vault, index), is_shown);
         assert_eq!(chosen(&mut vault).is_some(), is_shown, "row {index}");
         if is_shown {
-            press(&mut vault, "escape");
+            active(&mut vault).update(vault.cx, crate::let_go_of_row);
         }
         assert!(has_sheet(&mut vault));
     }
@@ -1002,4 +1001,55 @@ async fn test_a_row_broken_by_br_is_chosen_whole(cx: &mut TestAppContext) {
         f32::from(item.bottom()),
         "and ends with it",
     );
+}
+
+#[gpui::test]
+async fn test_the_sheet_explains_itself_until_the_next_key(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    click(&mut vault, "So $x");
+    press(&mut vault, "f7");
+    assert!(has_sheet(&mut vault));
+    let hint = vault
+        .cx
+        .debug_bounds("sheet-hint")
+        .expect("the edge of the sheet");
+    assert!(hint.top() >= row(&mut vault, "So $x").bottom());
+    press(&mut vault, "up");
+    assert!(vault.cx.debug_bounds("sheet-hint").is_none());
+    assert!(has_sheet(&mut vault));
+    press(&mut vault, "escape");
+    assert!(!has_sheet(&mut vault));
+}
+
+#[gpui::test]
+async fn test_down_uncovers_even_with_a_row_chosen(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    lay_below(&mut vault, "Plain words.");
+    click(&mut vault, ROWS[0]);
+    let covered = |vault: &mut Vault| {
+        active(vault).update(vault.cx, |note, cx| crate::covered_from(note, cx))
+    };
+    let before = covered(&mut vault);
+    assert!(before.is_some());
+    press(&mut vault, "down");
+    assert_ne!(covered(&mut vault), before);
+    assert_chosen(&mut vault, Some(ROWS[0]));
+}
+
+#[gpui::test]
+async fn test_tab_chooses_either_end_of_the_visible_rows(cx: &mut TestAppContext) {
+    let mut vault = open(cx).await;
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some(ROWS[0]));
+    press(&mut vault, "down");
+    assert_chosen(&mut vault, Some(ROWS[1]));
+    press(&mut vault, "escape");
+    press(&mut vault, "shift-tab");
+    assert_chosen(&mut vault, Some("r = s"));
+    press(&mut vault, "up");
+    assert_chosen(&mut vault, Some("p = q"));
+    press(&mut vault, "escape");
+    press(&mut vault, "end");
+    press(&mut vault, "tab");
+    assert_chosen(&mut vault, Some("u = v"));
 }

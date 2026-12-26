@@ -419,3 +419,15 @@ async fn a_changed_note_does_not_answer_with_its_old_words(cx: &mut TestAppConte
     let new = answered("J", "is the weight of the hand");
     assert_eq!(desk.answer(), new, "asked again, it is read anew");
 }
+
+#[gpui::test]
+async fn asking_does_not_deny_a_sign_in_the_next_row(cx: &mut TestAppContext) {
+    let mut desk = Desk::open(cx, "$$\nM + x = 4\n$$\n\n$$\nM = 2\n$$\n").await;
+    let _claude = StandIn::new(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("? enter");
+    assert_eq!(desk.stage(), Some(Stage::Waiting));
+    assert_eq!(crate::asked::ASKING, "Asking Claude…");
+    assert_eq!(desk.words_shown(), 2);
+}

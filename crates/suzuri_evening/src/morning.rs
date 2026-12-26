@@ -291,7 +291,7 @@ impl PageLayer for Morning {
         let boxes = tinted_boxes(note, cx);
         let mut place = placement(page, line, step, note, &boxes, &font, size, window, cx);
         let shown = has_words.then(|| {
-            place.set_words(false, |place| {
+            place.set_words(|place| {
                 let words = Words::shape(
                     self.words.clone(),
                     place,
@@ -314,7 +314,7 @@ impl PageLayer for Morning {
                 ((words, date), height)
             })
         });
-        let (words, date) = shown.flatten().unwrap_or_default();
+        let (words, date) = shown.unwrap_or_default();
         if !matches!(state, State::Showing(_)) {
             room::give_back_soon(note, window, cx);
         } else if has_words
@@ -326,8 +326,7 @@ impl PageLayer for Morning {
                 life.upgrade()
                     .is_some_and(|life| matches!(life.state.get(), State::Showing(_)))
             };
-            let height = place.field.size.height;
-            room::make(note, line, place.step, height, is_wanted, window, cx);
+            room::make(note, line, place, is_wanted, window, cx);
         }
         let state = self.life.clone();
 
