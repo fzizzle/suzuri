@@ -678,7 +678,10 @@ fn end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     else {
         return;
     };
-    forget_under_way(editor, cx);
+    // Showing the answers already ended this exam. Another window may have begun a new one.
+    if !exam.shows_answer() {
+        forget_under_way(editor, cx);
+    }
     set_page_layer(editor, LayerOwner::Exam, None, cx);
     hide_on_page(editor, Vec::new(), window, cx);
     exam.place_before.restore(editor, window, cx);

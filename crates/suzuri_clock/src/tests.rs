@@ -361,6 +361,13 @@ impl Desk {
                 .insert_file(path, text.as_bytes().to_vec())
                 .await;
         }
+        Self::window(file_system, cx).await
+    }
+
+    async fn window(
+        file_system: Arc<dyn fs::Fs>,
+        cx: &mut TestAppContext,
+    ) -> (Self, &mut VisualTestContext) {
         let project = Project::test(file_system, [path!("/notes").as_ref()], cx).await;
         project.read_with(cx, |project, _| {
             let formulas = LanguageConfig {
@@ -1634,4 +1641,32 @@ async fn test_exam_with_an_edit_in_another_view(cx: &mut TestAppContext) {
     );
     assert!(page(&note, cx).contains("Compute"));
     assert!(!page(&note, cx).contains("namely"));
+}
+
+#[gpui::test]
+async fn test_exam_in_another_window_outlives_the_previous_answers(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", HEADINGS)], cx).await;
+    let first = desk.read("note.md", cx).await;
+    begin(cx);
+    for _ in 0..3 {
+        tap("space", cx);
+    }
+    assert!(page(&first, cx).contains("namely"));
+    let files = desk.workspace.read_with(cx, |workspace, cx| {
+        workspace.project().read(cx).fs().clone()
+    });
+    let mut app = cx.cx.clone();
+    let (second, other) = Desk::window(files, &mut app).await;
+    set_clock(MINUTE, other);
+    let note = second.read("note.md", other).await;
+    begin(other);
+    tap("space", other);
+    tap("escape", cx);
+    assert!(!takes_exam(&first, cx));
+    assert!(takes_exam(&note, other));
+    second.close(note, other);
+    let note = second.open("note.md", other).await;
+    assert!(takes_exam(&note, other));
+    assert!(page(&note, other).contains("Compute"));
+    assert!(!page(&note, other).contains("namely"));
 }
