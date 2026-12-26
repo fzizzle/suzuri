@@ -6147,6 +6147,14 @@ fn marker_content_key(kind: &InlineKind) -> u64 {
     }
 }
 
+fn leave_formula_cursor(editor: &mut Editor, cx: &App) {
+    if held_space::writes_in_formula(editor, cx)
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        addon.cursor_left_behind = true;
+    }
+}
+
 fn toggle_task_marker(
     editor: &WeakEntity<Editor>,
     marker_range: &Range<Anchor>,
@@ -6172,6 +6180,7 @@ fn toggle_task_marker(
             let existing: String = snapshot.text_for_range(range.clone()).collect();
             let expected = if currently_checked { "[x]" } else { "[ ]" };
             if existing.eq_ignore_ascii_case(expected) {
+                leave_formula_cursor(editor, cx);
                 let replacement = if currently_checked { "[ ]" } else { "[x]" };
                 // The one change that is made on a page, where the editor takes no others.
                 editor.buffer().clone().update(cx, |buffer, cx| {

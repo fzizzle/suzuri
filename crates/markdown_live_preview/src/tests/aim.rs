@@ -755,3 +755,18 @@ async fn deleting_a_table_row_does_not_send_keys_to_the_formula(cx: &mut TestApp
         assert!(!note.contains("QQ"), "{action}: {note}");
     }
 }
+
+#[gpui::test]
+async fn a_tick_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
+    let mut vault = column::open(cx, "Top\n\nForce $F = 6$ here.\n\n- [ ] check\n\nEnd\n").await;
+    open_six(&mut vault);
+    let (top, bottom) = column::line_of(&mut vault, "- [ ]");
+    let at = gpui::point(gpui::px(110.), gpui::px((top + bottom) / 2.));
+    vault.cx.simulate_click(at, Modifiers::none());
+    column::draw(&mut vault);
+    vault.cx.simulate_input("QQ");
+    column::draw(&mut vault);
+    let note = super::beside::finished_note(&mut vault);
+    assert!(note.contains("[x]"), "{note}");
+    assert!(note.contains("Force $F = 6$"), "{note}");
+}
