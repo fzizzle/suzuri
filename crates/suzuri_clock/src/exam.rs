@@ -178,6 +178,8 @@ struct Exam {
     is_held_back: bool,
     /// The answer on the page was just covered or uncovered, which is seen to happen.
     paper_moves: bool,
+    /// What the foot of the last drawn page offers before the next question.
+    more_below: Cell<bool>,
     press: Option<Press>,
     /// When a letter was typed last.
     typed_at: Option<Instant>,
@@ -528,6 +530,7 @@ fn take_up(
         compared: reached.compared,
         differed: reached.differed,
         is_held_back: reached.is_held_back,
+        more_below: Cell::new(false),
         paper_moves: false,
         press: None,
         typed_at: None,
@@ -792,6 +795,16 @@ fn walk(editor: &mut Editor, is_forward: bool, window: &mut Window, cx: &mut Con
         cx.notify();
     } else {
         go_to(editor, next, window, cx);
+    }
+}
+
+/// A click or Space reads the rest first. The numbered thread and arrows still
+/// take the reader straight to another question.
+fn read_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if exam(editor).is_some_and(|exam| exam.more_below.get() && exam.stage != Stage::Over) {
+        window.dispatch_action(Box::new(editor::actions::MovePageDown::default()), cx);
+    } else {
+        go_on(editor, window, cx);
     }
 }
 
@@ -1551,7 +1564,7 @@ fn press(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
 
 fn release(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     match exam_mut(editor).and_then(|exam| exam.press.take()) {
-        Some(Press::Down { .. }) => go_on(editor, window, cx),
+        Some(Press::Down { .. }) => read_on(editor, window, cx),
         Some(Press::ShowsTime | Press::Spent) => cx.notify(),
         None => {}
     }
@@ -1703,7 +1716,7 @@ impl ExamLayer {
             })
     }
 
-    fn directions(&self, exam: &Exam, short: bool, cx: &App) -> gpui::Div {
+    fn directions(&self, exam: &Exam, short: bool, more: bool, cx: &App) -> gpui::Div {
         let key = |name| ui::text_for_keystroke(&Default::default(), name, cx);
         let space = key("space");
         let escape = key("escape");
@@ -1741,7 +1754,7 @@ impl ExamLayer {
                 self.action(|editor, _, cx| mark_different(editor, cx)),
             ));
         }
-        if !exam.is_lost && exam.next_closes() {
+        if !more && !exam.is_lost && exam.next_closes() {
             let close = if short {
                 format!("{space} or {escape} closes.")
             } else {
@@ -1749,7 +1762,7 @@ impl ExamLayer {
             };
             return line.child(hint_words("exam-close", close, cx, self.action(go_on)));
         }
-        if !exam.is_lost {
+        if !more && !exam.is_lost {
             let on = if exam.stage == Stage::Over || exam.line == Some(Line::WasLast) {
                 format!("{space} for answers.")
             } else if exam.is_held_back && exam.question().is_some_and(|it| !it.answer.is_empty()) {
@@ -1804,7 +1817,7 @@ impl ExamLayer {
                     .entry(leave, None, close.clone())
             })
         });
-        let turn = self.action(go_on);
+        let turn = self.action(read_on);
         let page = page
             .id("exam-page")
             .h(height)
@@ -1856,6 +1869,7 @@ impl PageLayer for ExamLayer {
     ) -> LayerElements {
         let column = text_column(page, editor, window, cx);
         let paper = editor.update(cx, |editor, cx| paper(editor, page, window, cx));
+        let end = part_asked(editor.read(cx)).and_then(|part| asked_end(editor, part, window, cx));
         let Some(exams) = editor.read(cx).addon::<Exams>() else {
             return LayerElements::default();
         };
@@ -1909,26 +1923,26 @@ impl PageLayer for ExamLayer {
         };
 
         let over_page = self.mouse(over_page, page.text_bounds.size.height, exam);
-        let foot_height = exams.foot_height.clone();
-        let top_of_line = page.text_bounds.bottom() - foot_height.get();
-        let part_asked = part_asked(editor.read(cx));
         let has_statement = !exam.has_answer_on_page() && exam.own_part().is_some();
         let short = page.text_bounds.size.width - column.left < px(660.);
+        let foot_height = exams.foot_height.clone();
+        let top_of_line = page.text_bounds.bottom() - foot_height.get();
+        let is_more = end.is_some_and(|end| end > top_of_line + px(1.));
+        let more = is_more && exam.stage != Stage::Over;
+        exam.more_below.set(more);
+        let brief = exam.shows_answer() || (short && exam.line.is_some());
         let directions = words_below
             .map(|words| paint::words_at_foot(words, cx))
-            .unwrap_or_else(|| self.directions(exam, short, cx));
-        let is_more = part_asked
-            .and_then(|part| asked_end(editor, part, window, cx))
-            .is_some_and(|end| end > top_of_line + px(1.));
+            .unwrap_or_else(|| self.directions(exam, short, more, cx));
         let above =
             has_statement && editor.update(cx, |editor, cx| editor.scroll_position(cx).y > 0.);
         let mut line = h_flex().text_sm().gap_2();
         if is_more || above {
             let focus = editor.focus_handle(cx);
-            let (id, name, what) = if is_more {
-                (MORE, "pagedown", "more")
+            let (id, name) = if is_more {
+                (MORE, "pagedown")
             } else {
-                (ABOVE, "pageup", "statement")
+                (ABOVE, "pageup")
             };
             let key = if cfg!(target_os = "macos") {
                 let arrow = if is_more { "down" } else { "up" };
@@ -1939,7 +1953,18 @@ impl PageLayer for ExamLayer {
             } else {
                 ui::text_for_keystroke(&Default::default(), name, cx)
             };
-            let words = format!("{key} for {what}.");
+            let words = if more {
+                let space = ui::text_for_keystroke(&Default::default(), "space", cx);
+                if brief {
+                    format!("{space} or {key} for more.")
+                } else {
+                    format!("Click, {space} or {key} shows the rest.")
+                }
+            } else if is_more {
+                format!("{key} shows the rest.")
+            } else {
+                format!("{key} for statement.")
+            };
             line = line.child(hint_words(id, words, cx, move |window, cx| {
                 if is_more {
                     focus.dispatch_action(&editor::actions::MovePageDown::default(), window, cx);
