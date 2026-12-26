@@ -6,7 +6,7 @@ use editor::actions::{
     Backspace, Backtab, Cancel, Copy, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine,
     MoveToEndOfLine, Newline, Paste, Redo, SelectLeft, Tab, Undo,
 };
-use gpui::{Action, Bounds, MouseButton};
+use gpui::{Action, Bounds, EntityInputHandler as _, MouseButton};
 use rand::{Rng as _, rngs::StdRng};
 use std::time::Duration;
 use zed_actions::editor::{MoveDown, MoveUp};
@@ -1162,4 +1162,50 @@ async fn test_an_open_row_keeps_its_colors(cx: &mut TestAppContext) {
         super::formula_ink::is_painted(red, &painted)
             && super::formula_ink::is_painted(blue, &painted)
     );
+}
+
+/// Space goes down and stays down. What no listener takes is typed, as the platform does it.
+fn hold_space(repeats: usize, cx: &mut EditorTestContext) {
+    cx.simulate_input(" ");
+    for _ in 0..repeats {
+        let mut keystroke = gpui::Keystroke::parse("space").expect("a key");
+        keystroke.key_char = Some(" ".to_string());
+        let event = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke,
+            is_held: true,
+            prefer_character_input: false,
+        });
+        let result = cx.update(|window, cx| window.dispatch_event(event, cx));
+        if result.propagate {
+            cx.update_editor(|editor, window, cx| {
+                editor.replace_text_in_range(None, " ", window, cx);
+            });
+        }
+    }
+    draw(cx);
+}
+
+#[gpui::test]
+async fn test_a_held_space_does_not_tear_a_formula_apart(cx: &mut TestAppContext) {
+    let mut cx = open("top ˇ\n\n$$R =\\frac{qL}{2}$$\n\nbelow $a+b$ it\n", cx).await;
+    go_behind("=", 0, &mut cx);
+    assert!(now(&mut cx).is_some());
+    hold_space(40, &mut cx);
+    assert_eq!(
+        text(&mut cx),
+        "top \n\n$$R = \\frac{qL}{2}$$\n\nbelow $a+b$ it\n"
+    );
+    // One press after another is somebody who wants them.
+    write("  ", &mut cx);
+    assert!(text(&mut cx).contains("R =   \\frac"));
+
+    // The source of a formula in the text.
+    go_behind("a+", 0, &mut cx);
+    hold_space(40, &mut cx);
+    assert!(text(&mut cx).contains("$a+ b$"));
+
+    // Outside of formulas Space is what it is everywhere.
+    go_behind("top", 0, &mut cx);
+    hold_space(5, &mut cx);
+    assert!(text(&mut cx).starts_with("top       \n"));
 }

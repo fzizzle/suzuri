@@ -317,6 +317,7 @@ impl Settings for MarkdownLivePreviewSettings {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(register_editor).detach();
+    held_space::init(cx);
     reading::init(cx);
 }
 
@@ -16329,6 +16330,7 @@ mod formula_text;
 mod found_piece;
 mod frames_page;
 mod heights;
+mod held_space;
 mod level_text;
 mod line_break;
 mod line_pictures;
