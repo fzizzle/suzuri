@@ -767,3 +767,60 @@ fn the_signs_inside_a_named_piece_can_be_asked_too() {
     assert_eq!(said(3), "is the speed of the belt");
     assert_eq!(said(5), "is the count of grains in a second");
 }
+
+#[test]
+fn a_named_piece_obeys_the_cover_on_both_clicks() {
+    let text = "$$Q=P x$$\n\n## Result\n\n$$P=738$$";
+    let file = json!({"study":1,"list":["@product  force, $P=738$","P  pressure of $738$"],"rows":[{"row":"Q=@product{P x}"}]});
+    let reading = Reading::new(text.into(), Some(&file.to_string()));
+    let row = &reading.rows[0];
+    let sign = row.signs.iter().find(|it| it.tex == "P").unwrap();
+    let piece = reading.whole_around(sign).unwrap();
+    let from = text.find("##").unwrap();
+    for asked in [sign, &piece] {
+        assert!(
+            !matches!(reading.above_sheet(asked,sign.range.start,from),Some(Reply::Says(answer)) if answer.words.contains("738"))
+        );
+    }
+    let question = crate::sent::question(&reading, None, sign.range.start, &[from..text.len()]);
+    assert!(!question.context.contains("738"));
+    assert_eq!(reading.text, text);
+}
+
+#[test]
+fn a_named_piece_leaves_the_nearest_meaning_on_the_letter() {
+    let text = "## Exercise 1\n\n$R$ is the radius of a wheel.\n\n## Exercise 2\n\n$R$ is the reaction at the wall.\n\n$$M=R h$$";
+    let file = json!({"study":1,"list":["@turn  moment","R  radius of a wheel"],"rows":[{"row":"M=@turn{R h}"}]});
+    let reading = Reading::new(text.into(), Some(&file.to_string()));
+    let row = reading.rows.last().unwrap();
+    let sign = row.signs.iter().find(|it| it.tex == "R").unwrap();
+    assert!(
+        matches!(reading.answer(sign,sign.range.start),Reply::Says(answer) if answer.words.contains("reaction"))
+    );
+    let whole = reading.whole_around(sign).unwrap();
+    assert!(
+        matches!(reading.answer(&whole,sign.range.start),Reply::Says(answer) if answer.words=="moment")
+    );
+    assert_eq!(reading.text, text);
+}
+
+#[test]
+fn a_number_and_its_unit_in_a_named_piece_do_not_make_a_mass() {
+    let text = r"$$Q=2\,m x$$";
+    let file = json!({"study":1,"list":["@product  area","m  mass","x  width"],"rows":[{"row":r"Q=@product{2\,m x}"}]});
+    let reading = Reading::new(text.into(), Some(&file.to_string()));
+    let row = &reading.rows[0];
+    assert!(row.signs.iter().any(|sign| sign.tex == "x"));
+    assert!(!row.signs.iter().any(|sign| sign.tex == "m"));
+}
+
+#[test]
+fn a_named_piece_leaves_the_differential_alone() {
+    let text = r"$$F=k\frac{d x}{d t}$$";
+    let file = json!({"study":1,"list":["@drag  drag","d  diameter","x  distance"],"rows":[{"row":r"F=@drag{k\frac{d x}{d t}}"}]});
+    let reading = Reading::new(text.into(), Some(&file.to_string()));
+    let row = &reading.rows[0];
+    let x = row.signs.iter().find(|it| it.tex == "x").unwrap();
+    assert_eq!(reading.whole_around(x).unwrap().kind, SignKind::Derivative);
+    assert!(!row.signs.iter().any(|sign| sign.tex == "d"));
+}
