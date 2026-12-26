@@ -2425,7 +2425,7 @@ fn notes_kept_off(cx: &mut App) -> KeptOff {
             }
         }
     }
-    crate::reader::include_links(&mut kept_off.paths, cx);
+    crate::reader::include_other_names(&mut kept_off.paths, cx);
     kept_off
 }
 

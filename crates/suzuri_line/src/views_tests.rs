@@ -917,3 +917,20 @@ async fn the_line_hears_of_a_cover_in_a_window_opened_later(cx: &mut TestAppCont
     wait(900, cx);
     assert!(desk.found(cx).contains(&"Beach".to_string()));
 }
+
+#[gpui::test]
+async fn a_sheet_over_a_link_also_covers_the_original_in_the_line(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::with_files(path!("/course"), false, cx, |_| {}).await;
+    let original = path!("/course/Copper.md");
+    let alias = path!("/course/Copy.md");
+    add(&desk, original, WORKBOOK, cx).await;
+    desk.file_system
+        .insert_symlink(alias, PathBuf::from(path!("/course/copper.md")))
+        .await;
+    wait(1500, cx);
+    let note = open_at(&desk, alias, cx).await;
+    assert!(asked(&desk, "walrus", cx).contains(&"Copper".to_string()));
+    lay_sheet_at(&note, "It is $2", cx);
+    let found = asked(&desk, "walrus", cx);
+    assert!(!found.contains(&"Copper".to_string()), "{found:?}");
+}
