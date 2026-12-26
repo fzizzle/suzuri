@@ -277,3 +277,23 @@ async fn the_words_make_way_and_come_back(cx: &mut TestAppContext) {
     assert!(desk.evening(cx).is_none());
     assert!(has_room(&note, cx));
 }
+
+#[gpui::test]
+async fn a_light_without_words_goes_when_the_page_is_moved(cx: &mut TestAppContext) {
+    let source = format!("{NOTE}\n{}", "Read the scale.\n\n".repeat(60));
+    let (desk, cx) = Desk::with_note(&source, cx).await;
+    desk.note.update_in(cx, |note, window, cx| {
+        let text = note.buffer().read(cx).snapshot(cx);
+        let line = Spot::new(Point::new(4, 0), &text);
+        note.set_evening_place(Some(line), None, window, cx);
+    });
+    desk.close(cx).await;
+    let _note = desk.open(path!("/notes/Intervals.md"), cx).await;
+    frames(cx);
+    wait(700, cx);
+    wheel(1., cx);
+    wait(200, cx);
+    // It would fade by itself about now.
+    wait(1800, cx);
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}

@@ -133,6 +133,9 @@ pub(super) fn put_back(note: &mut Editor, resting: Option<Resting>, cx: &mut Con
     let layer = resting
         .filter(|resting| resting.life.state.get() != State::Done)
         .map(|resting| resting as Rc<dyn PageLayer>);
+    if layer.is_none() {
+        note.unregister_addon::<OnPage>();
+    }
     set_page_layer(note, LayerOwner::Evening, layer, cx);
 }
 
@@ -624,7 +627,10 @@ impl PageLayer for Morning {
         let end_of_hint = place.end_of_hint().filter(|_| is_way_out);
         self.life.way_out.set(end_of_hint);
         let hint = has_words.then(|| self.draw_hint(frame.words, cx));
-        let morning = resting(note.read(cx));
+        let morning = note
+            .read(cx)
+            .addon::<OnPage>()
+            .map(|on_page| on_page.0.clone());
 
         LayerElements {
             over_page: Some(
