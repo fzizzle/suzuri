@@ -2031,3 +2031,31 @@ async fn test_a_partial_block_is_copied_as_painted(cx: &mut TestAppContext) {
         assert_eq!(copied(&mut vault), Some(format!("{block}\n\nlast")));
     }
 }
+
+#[gpui::test]
+async fn test_two_selections_meet_at_a_formula(cx: &mut TestAppContext) {
+    let source = "top\n\nfirst line\n\n$$\nF = ma\n$$\n\nlast line\n";
+    let mut vault = read(cx, &[("Note.md", source)], "Note.md").await;
+    switch(&mut vault);
+    active(&mut vault).update_in(vault.cx, |note, window, cx| {
+        note.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
+            s.select_ranges([
+                Point::new(2, 0)..Point::new(4, 0),
+                Point::new(5, 2)..Point::new(8, 4),
+            ]);
+        });
+    });
+    frames(&mut vault);
+    let drawn = vault.cx.debug_bounds("mdlp-math").expect("formula");
+    assert!(
+        is_marked(drawn, &mut vault),
+        "the second selection starts in the formula"
+    );
+    let copy = copied(&mut vault).expect("two selections");
+    assert!(
+        copy.starts_with("first line\n\n")
+            && copy.contains("$$\nF = ma\n$$")
+            && copy.ends_with("last"),
+        "{copy:?}"
+    );
+}

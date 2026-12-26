@@ -1011,40 +1011,38 @@ impl EditorElement {
             if editor.show_local_selections {
                 let mut layouts = Vec::new();
                 let newest = editor.selections.newest(&snapshot.display_snapshot);
-                let hidden_cursors = editor.cursors_hidden_on_page(); // SUZURI
+                // SUZURI
+                let hidden_cursors = editor.cursors_hidden_on_page();
+                let shows_blocks = editor.shows_selected_blocks();
+                let page = shows_blocks && editor.is_page();
                 for mut selection in local_selections.iter().cloned() {
                     let selection_id = selection.id;
                     let is_empty = selection.start == selection.end;
-                    let is_newest = selection == newest;
+                    let is_newest = if page {
+                        selection_id == newest.id
+                    } else {
+                        selection == newest
+                    };
 
-                    // SUZURI
-                    let shows_blocks = editor.shows_selected_blocks();
                     let mut is_cursor = is_empty;
-                    if shows_blocks {
-                        let text = snapshot.buffer_snapshot();
-                        let set = editor
+                    if page && editor.selections.line_mode() {
+                        // Copy takes the last line even at column zero.
+                        is_cursor = false;
+                        selection.end.column = snapshot
+                            .buffer_snapshot()
+                            .line_len(MultiBufferRow(selection.end.row));
+                    } else if shows_blocks && !page {
+                        // In the writing view a cursor alone at a block comes here
+                        // as a selection of all that the block stands for.
+                        is_cursor |= editor
                             .selections
                             .disjoint_anchors()
                             .iter()
                             .chain(editor.selections.pending_anchor())
-                            .find(|set| set.id == selection_id);
-                        if let Some(set) = set {
-                            // A cursor alone at a block comes here as a selection of all that the
-                            // block stands for.
-                            is_cursor |= set.start.cmp(&set.end, text).is_eq();
-                            // So does the end of a selection where a block begins. Of a page only
-                            // what is between its ends is copied, and only that is shown.
-                            if editor.is_page() {
-                                selection.start = set.start.to_point(text);
-                                selection.end = set.end.to_point(text);
-                                if editor.selections.line_mode() {
-                                    // Copy takes the last line even at column zero.
-                                    is_cursor = false;
-                                    selection.end.column =
-                                        text.line_len(MultiBufferRow(selection.end.row));
-                                }
-                            }
-                        }
+                            .any(|set| {
+                                set.id == selection_id
+                                    && set.start.cmp(&set.end, snapshot.buffer_snapshot()).is_eq()
+                            });
                     }
                     let end = selection.end;
                     let mut layout = SelectionLayout::new(
@@ -9729,12 +9727,28 @@ impl Element for EditorElement {
                                     selected_buffer_ids
                                 };
 
-                                let mut selections = editor.selections.disjoint_in_row_range(
-                                    start_anchor..end_anchor,
-                                    &snapshot.display_snapshot,
-                                );
-                                selections
-                                    .extend(editor.selections.pending(&snapshot.display_snapshot));
+                                // SUZURI: On a page take the actual ends before expanding
+                                // them to blocks can join two independent selections.
+                                let map = &snapshot.display_snapshot;
+                                let range = start_anchor..end_anchor;
+                                let selections = if editor.is_page()
+                                    && editor.shows_selected_blocks()
+                                {
+                                    editor
+                                        .selections
+                                        .anchors_in_row_range(range, map)
+                                        .iter()
+                                        .chain(editor.selections.pending_anchor())
+                                        .map(|set| {
+                                            set.map(|anchor| anchor.to_point(map.buffer_snapshot()))
+                                        })
+                                        .collect()
+                                } else {
+                                    let mut selections =
+                                        editor.selections.disjoint_in_row_range(range, map);
+                                    selections.extend(editor.selections.pending(map));
+                                    selections
+                                };
 
                                 let latest_selection_anchors: HashMap<BufferId, Anchor> =
                                     if is_singleton {
