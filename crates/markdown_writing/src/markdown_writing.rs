@@ -9,7 +9,7 @@ use std::{any::TypeId, ops::Range};
 
 use editor::{
     Addon, Editor, EditorEvent,
-    actions::{Backspace, Newline, Paste},
+    actions::{Backspace, Backtab, Newline, Paste, Tab},
 };
 use gpui::{App, Context, DispatchPhase, Window, actions};
 use language::{BufferSnapshot, LanguageName, TransactionId};
@@ -17,10 +17,12 @@ use multi_buffer::MultiBufferOffset;
 use util::ResultExt as _;
 
 use emphasis::Emphasis;
+use list_depth::Moved;
 
 mod carry_line;
 mod closing_fence;
 mod emphasis;
+mod list_depth;
 mod next_row;
 mod word_count;
 
@@ -105,6 +107,12 @@ fn register_editor(editor: &mut Editor, _window: Option<&mut Window>, cx: &mut C
     editor.register_addon(TypedText);
     register_key::<Newline>(editor, |editor, window, cx| {
         carry_line::carry_line_at_cursor(editor, window, cx) || continue_quotes(editor, window, cx)
+    });
+    register_key::<Tab>(editor, |editor, window, cx| {
+        move_list_items(editor, true, window, cx)
+    });
+    register_key::<Backtab>(editor, |editor, window, cx| {
+        move_list_items(editor, false, window, cx)
     });
     register_key::<Backspace>(editor, carry_line::delete_carried_row);
     register_key::<Paste>(editor, carry_line::paste_in_carried_row);
@@ -648,6 +656,48 @@ fn set_heading(text: &str, selection: Range<usize>, level: usize) -> Change {
     }
 }
 
+/// Moves the items of a list that are selected in or out. `false` when the key means something
+/// else at the selection.
+fn move_list_items(
+    editor: &mut Editor,
+    is_deeper: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let multibuffer = editor.buffer().read(cx);
+    if editor.read_only(cx) || !multibuffer.language_settings(cx).indent_list_on_tab {
+        return false;
+    }
+    let snapshot = multibuffer.snapshot(cx);
+    let display = editor.display_snapshot(cx);
+    let selections = editor.selections.all::<MultiBufferOffset>(&display);
+    let [selection] = selections.as_slice() else {
+        return false;
+    };
+    let text = snapshot.text();
+    let selection = selection.start.0..selection.end.0;
+    let line_start = carry_line::line_at(&text, selection.start).start;
+    let is_in_code = snapshot
+        .point_to_buffer_offset(MultiBufferOffset(line_start))
+        .and_then(|(buffer, offset)| enclosing_block(buffer, offset.0))
+        == Some("fenced_code_block");
+    // A row of a formula can begin with a minus.
+    let is_in_formula = text[..line_start].matches("$$").count() % 2 == 1;
+    if is_in_code || is_in_formula {
+        return false;
+    }
+    match list_depth::move_items(&text, selection, is_deeper) {
+        Some(Moved::Items(change)) => {
+            editor.finalize_last_transaction(cx);
+            apply_changes(editor, vec![change], window, cx);
+            editor.finalize_last_transaction(cx);
+            true
+        }
+        Some(Moved::Nothing) => true,
+        None => false,
+    }
+}
+
 /// Hears what is typed in a note.
 struct TypedText;
 
@@ -935,13 +985,15 @@ mod tests {
         cx
     }
 
-    /// Types `text` key by key, with Enter at the end of every line.
+    /// Types `text` key by key, with Enter at the end of every line. `→` is Tab, and `←` is
+    /// Shift+Tab.
     pub(crate) fn write(text: &str, cx: &mut EditorTestContext) {
         for character in text.chars() {
-            if character == '\n' {
-                cx.dispatch_action(Newline);
-            } else {
-                cx.simulate_input(&character.to_string());
+            match character {
+                '\n' => cx.dispatch_action(Newline),
+                '→' => cx.dispatch_action(editor::actions::Tab),
+                '←' => cx.dispatch_action(editor::actions::Backtab),
+                _ => cx.simulate_input(&character.to_string()),
             }
             cx.executor().run_until_parked();
         }
