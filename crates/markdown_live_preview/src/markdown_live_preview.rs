@@ -14482,7 +14482,7 @@ impl Extraction<'_> {
         &mut self,
         root: tree_sitter::Node,
         delimiters: &[(Range<usize>, BracketMathDelimiter)],
-        in_display: impl Fn(usize) -> bool,
+        in_display: impl Fn(usize) -> bool + Copy,
     ) {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
@@ -14529,6 +14529,26 @@ impl Extraction<'_> {
                     push_children(node, &mut stack);
                 }
                 "pipe_table" => {
+                    // An empty row can make the parser put the end of one table
+                    // and everything up to the next header in a single error.
+                    // Read just the part after the table we already drew.
+                    if node.has_error()
+                        && let Some(last) = self.last_table_end_row
+                        && node.start_position().row <= last as usize
+                        && node.end_position().row > last as usize + 1
+                    {
+                        let mut range = node.range();
+                        range.start_byte = Point::new(last + 1, 0).to_offset(self.snapshot).0;
+                        range.start_point = tree_sitter::Point::new(last as usize + 1, 0);
+                        if let Some(tree) = language::with_parser(|parser| {
+                            parser.set_language(&node.language()).ok()?;
+                            parser.set_included_ranges(&[range]).ok()?;
+                            parser.parse(self.text, None)
+                        }) {
+                            self.walk_block_layer(tree.root_node(), delimiters, in_display);
+                            continue;
+                        }
+                    }
                     // Tree-sitter can end a table early at an all-empty row.
                     if let Some((range, table)) =
                         parse_table_at(self.snapshot, MultiBufferOffset(node.start_byte()))

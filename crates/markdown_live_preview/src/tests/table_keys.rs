@@ -642,3 +642,42 @@ async fn writing_bars_in_a_cell_keeps_them_inside_the_cell(cx: &mut TestAppConte
         assert_eq!(super::before_edit::saved_note(&mut vault).await, expected);
     }
 }
+
+#[gpui::test]
+async fn adding_a_row_keeps_the_rest_of_the_page_drawn(cx: &mut TestAppContext) {
+    let second = "## Next\n\n| c | d |\n| --- | --- |\n| one<br>two | $z$ |";
+    let note = format!("{}\n\n{second}", NOTE.trim_end());
+    let mut vault = open(cx, &note).await;
+    let check = |vault: &mut Vault| {
+        vault.editor.update(vault.cx, |editor, cx| {
+            let view = editor.display_snapshot(cx);
+            let addon = editor.addon::<LivePreviewAddon>().unwrap();
+            let tables = addon
+                .applied_blocks
+                .iter()
+                .filter(|block| {
+                    matches!(block.kind, BlockRenderKind::Table(_))
+                        && view.block_for_id(BlockId::Custom(block.block_id)).is_some()
+                })
+                .count();
+            assert_eq!(tables, 2, "both tables must stay drawn");
+            assert!(
+                view.text().contains("Next") && !view.text().contains("## Next"),
+                "heading in {:?}",
+                view.text()
+            );
+            assert!(addon.math_keys.iter().any(|key| key.source.as_ref() == "z"));
+        });
+    };
+    check(&mut vault);
+    let first = bounds(&mut vault, "mdlp-cell-1-0");
+    vault.cx.simulate_click(
+        point(first.center().x, first.bottom() + px(8.)),
+        Modifiers::none(),
+    );
+    draw(&mut vault);
+    let after = text(&mut vault);
+    assert!(after.contains("|   |   |"), "{after}");
+    assert!(after.ends_with(second), "{after}");
+    check(&mut vault);
+}
