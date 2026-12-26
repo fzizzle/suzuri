@@ -521,3 +521,31 @@ fn a_table_of_results_waits_for_the_key() {
             .any(|piece| matches!(piece.kind, PieceKind::Table(_)))
     );
 }
+
+#[test]
+fn no_result_in_the_question_or_its_expansion() {
+    let note = "## Question\n\nFor $L = 12$ m find the shear.\n\nAnswer: $V = 17$ kN.\n\n### Step 1: Cut\n\n$$\nV = 17\n$$";
+    let exercise = &exercises(note)[0];
+    assert!(!exercise.steps[0].ask.contains("17"), "{exercise:?}");
+    let question = texts(&exercise.question).join(" ");
+    assert!(
+        question.contains("12") && !question.contains("17"),
+        "{exercise:?}"
+    );
+}
+
+#[test]
+fn an_answer_on_the_same_line_is_not_the_question() {
+    for answer in ["Answer: $V = 17$ kN.", "Réponse : $V = 17$ kN."] {
+        let note = format!(
+            "## Question\n\nFor $L = 12$ m find the shear. {answer}\n\n### Step 1: Cut\n\n$$\nV = 17\n$$"
+        );
+        let exercise = &exercises(&note)[0];
+        let question = texts(&exercise.question).join(" ");
+        assert!(
+            question.contains("12") && !question.contains("17"),
+            "{exercise:?}"
+        );
+        assert!(!exercise.steps[0].ask.contains("17"), "{exercise:?}");
+    }
+}
