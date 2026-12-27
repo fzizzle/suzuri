@@ -6,7 +6,7 @@
 use std::{ops::Range, sync::Arc};
 
 use collections::HashMap;
-use gpui::{App, Context, Pixels};
+use gpui::{App, Context, Pixels, Window};
 use multi_buffer::{Anchor, ToPoint as _};
 use sum_tree::Bias;
 
@@ -33,6 +33,8 @@ pub(super) struct RowLayout {
     spaces: RowSpaces,
     /// Room under one line beside that of `spaces`, in rows.
     opening: Option<(Anchor, f32)>,
+    /// How high a line was when the opening was last laid out.
+    opening_line_height: Option<Pixels>,
     /// The blocks measured so far, while blocks have their own height.
     block_heights: Option<BlockHeights>,
     resolved: Option<Resolved>,
@@ -250,8 +252,23 @@ impl DisplayMap {
             return false;
         }
         self.row_layout.opening = opening;
+        self.row_layout.opening_line_height = None;
         self.row_layout.resolved = None;
         true
+    }
+
+    /// What is drawn in the opening does not grow with the text, as when the note is read instead
+    /// of written, so the opening keeps its height on the screen.
+    fn keep_opening_height(&mut self, line_height: Pixels) {
+        let layout = &mut self.row_layout;
+        let Some((_, rows)) = &mut layout.opening else {
+            return;
+        };
+        let before = layout.opening_line_height.replace(line_height);
+        if let Some(before) = before.filter(|before| *before != line_height) {
+            *rows *= before / line_height;
+            layout.resolved = None;
+        }
     }
 
     /// Returns whether that changed anything. See [`Editor::set_exact_block_heights`].
@@ -355,6 +372,12 @@ impl Editor {
         {
             cx.notify();
         }
+    }
+
+    pub(crate) fn keep_opening_height(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let line_height = self.style(cx).text.line_height_in_pixels(window.rem_size());
+        self.display_map
+            .update(cx, |map, _| map.keep_opening_height(line_height));
     }
 
     /// What [`Editor::set_opening`] was given last. It may be somebody else's by now.

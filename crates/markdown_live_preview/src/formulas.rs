@@ -6,7 +6,7 @@ use crate::{
     column::TextRoom,
     equation_numbers,
     formula_ink::FormulaInk,
-    heights, number_check, open_row, page,
+    frame_wait, heights, number_check, open_row, page,
     reading::{self, measures::Measures, page::Look},
     reveal_source_on_mouse_down,
     still_page::{self, FormulaDrawing, LastDrawing},
@@ -262,16 +262,66 @@ impl MathCache {
     }
 }
 
+/// Has the formulas of `keys` typeset in the background, and lets go of those before.
 pub(super) fn update_math_requests(
     editor: &mut Editor,
     keys: HashSet<MathKey>,
     cx: &mut Context<Editor>,
 ) {
+    if request_math(editor, keys, cx) {
+        start_math_worker(cx);
+    }
+}
+
+/// The same, for a pass over the note. The frame waits for a few formulas, as for one that is being
+/// written. Returns whether some of them are there now, which the pass has not counted on.
+pub(super) fn request_math_for_frame(
+    editor: &mut Editor,
+    keys: HashSet<MathKey>,
+    cx: &mut Context<Editor>,
+) -> bool {
+    if !request_math(editor, keys, cx) {
+        return false;
+    }
+    let cache = cx.global_mut::<MathCache>();
+    if cache.queue.len() > MATH_BATCH {
+        start_math_worker(cx);
+        return false;
+    }
+    // Nobody else waits for these: no worker was running, so the queue was empty.
+    let batch = cache.take_batch();
+    let typeset = frame_wait::wait(cx, |time, cx| {
+        let results = typeset(batch, cx);
+        cx.foreground_executor().block_with_timeout(time, results)
+    });
+    match typeset {
+        Ok(results) => {
+            let cache = cx.global_mut::<MathCache>();
+            cache.running = false;
+            cache.entries.extend(results);
+            true
+        }
+        Err(results) => {
+            cx.spawn(async move |_, cx| {
+                let results = results.await;
+                cx.update(|cx| {
+                    finish_math_batch(results, cx);
+                    start_math_worker(cx);
+                });
+            })
+            .detach();
+            false
+        }
+    }
+}
+
+/// Returns whether there are new ones and no worker to typeset them. The caller sees to them.
+fn request_math(editor: &mut Editor, keys: HashSet<MathKey>, cx: &mut Context<Editor>) -> bool {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
+        return false;
     };
     if keys == addon.math_keys {
-        return;
+        return false;
     }
     let owner = cx.weak_entity();
     let cache = cx.default_global::<MathCache>();
@@ -283,10 +333,10 @@ pub(super) fn update_math_requests(
     }
     addon.math_keys = keys;
     if cache.running || cache.queue.is_empty() {
-        return;
+        return false;
     }
     cache.running = true;
-    start_math_worker(cx);
+    true
 }
 
 // Bound both the number of tasks and the work per foreground update.
@@ -300,27 +350,40 @@ pub(super) fn start_math_worker(cx: &mut App) {
                 let cache = cx.global_mut::<MathCache>();
                 let batch = cache.take_batch();
                 cache.running = !batch.is_empty();
-                batch
+                (!batch.is_empty()).then(|| typeset(batch, cx))
             });
-            if batch.is_empty() {
+            let Some(batch) = batch else {
                 break;
-            }
-            let tasks = batch.chunks(batch.len().div_ceil(4)).map(|chunk| {
-                let keys = chunk.to_vec();
-                cx.background_spawn(async move {
-                    keys.into_iter()
-                        .map(|key| {
-                            let entry = render_math_entry(&key);
-                            (key, entry)
-                        })
-                        .collect::<Vec<_>>()
-                })
-            });
-            let results = futures::future::join_all(tasks).await;
-            cx.update(|cx| finish_math_batch(results.into_iter().flatten(), cx));
+            };
+            let results = batch.await;
+            cx.update(|cx| finish_math_batch(results, cx));
         }
     })
     .detach();
+}
+
+fn typeset(
+    batch: Vec<MathKey>,
+    cx: &App,
+) -> impl Future<Output = Vec<(MathKey, MathEntry)>> + use<> {
+    let tasks = batch
+        .chunks(batch.len().div_ceil(4).max(1))
+        .map(|chunk| {
+            let keys = chunk.to_vec();
+            cx.background_spawn(async move {
+                keys.into_iter()
+                    .map(|key| {
+                        let entry = render_math_entry(&key);
+                        (key, entry)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect::<Vec<_>>();
+    async move {
+        let results = futures::future::join_all(tasks).await;
+        results.into_iter().flatten().collect()
+    }
 }
 
 pub(super) fn render_math_entry(key: &MathKey) -> MathEntry {

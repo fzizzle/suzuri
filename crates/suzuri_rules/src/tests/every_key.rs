@@ -21,7 +21,7 @@ use workspace::CloseIntent;
 
 use super::desk::{Desk, SETTLED, file, page, prepare_to_close, wait, write};
 
-const KEYS: &[&str] = &[
+pub(super) const KEYS: &[&str] = &[
     "tab",
     "shift-tab",
     "enter",
@@ -49,7 +49,8 @@ const KEYS: &[&str] = &[
 ];
 
 /// These change the line of the cursor.
-const LINE_KEYS: &[&str] = &["alt-up", "alt-down", "ctrl-[", "ctrl-]", "alt-b", "ctrl-i"];
+pub(super) const LINE_KEYS: &[&str] =
+    &["alt-up", "alt-down", "ctrl-[", "ctrl-]", "alt-b", "ctrl-i"];
 
 /// All editors, also those of a cell or of a field.
 #[derive(Clone, Default)]
@@ -58,7 +59,7 @@ struct Editors(Rc<RefCell<Vec<WeakEntity<Editor>>>>);
 impl Global for Editors {}
 
 /// In the order of the app, or only what a note is without us.
-fn init(is_plain: bool, cx: &mut TestAppContext) {
+pub(super) fn init(is_plain: bool, cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
@@ -231,7 +232,7 @@ impl<F: project::Fs + 'static> Desk<F> {
     }
 
     /// By its name on Linux and Windows. A Mac gets the key that does the same there.
-    fn one_key(&mut self, key: &'static str) {
+    pub(super) fn one_key(&mut self, key: &'static str) {
         let is_mac = cfg!(target_os = "macos");
         let mut keystroke = Keystroke::parse(match key {
             "ctrl-y" if is_mac => "cmd-shift-z",
@@ -274,7 +275,7 @@ impl<F: project::Fs + 'static> Desk<F> {
     }
 
     /// Fewer frames than a screen has, since there are many keys.
-    fn pause(&mut self, milliseconds: u64) {
+    pub(super) fn pause(&mut self, milliseconds: u64) {
         for _ in 0..milliseconds / 50 {
             self.frame();
             self.cx.executor().advance_clock(Duration::from_millis(50));

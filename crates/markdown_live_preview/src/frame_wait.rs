@@ -1,0 +1,34 @@
+//! What is new on a page is read and typeset in the background. A frame that does not wait for it
+//! shows the source first and moves the page when the rest is there, so each frame waits a little.
+//! All that is new in it shares that time, however much there is.
+
+use std::time::Duration;
+
+use gpui::{App, Global};
+
+/// Past this the frame is shown as it is, and the page changes once the rest is done.
+pub(crate) const PER_FRAME: Duration = Duration::from_millis(10);
+
+/// How long this frame has waited so far.
+#[derive(Default)]
+struct Waited(Option<Duration>);
+
+impl Global for Waited {}
+
+/// Has `act` wait for something no longer than it is told.
+pub(crate) fn wait<R>(cx: &mut App, act: impl FnOnce(Duration, &mut App) -> R) -> R {
+    let waited = match cx.default_global::<Waited>().0 {
+        Some(waited) => waited,
+        None => {
+            // After the frame, or the change that is drawn in the next one.
+            cx.defer(|cx| cx.default_global::<Waited>().0 = None);
+            Duration::ZERO
+        }
+    };
+    let before = cx.background_executor().now();
+    let result = act(PER_FRAME.saturating_sub(waited), cx);
+    let now = cx.background_executor().now();
+    let waited = waited + now.saturating_duration_since(before);
+    cx.default_global::<Waited>().0 = Some(waited);
+    result
+}

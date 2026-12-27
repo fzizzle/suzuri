@@ -177,6 +177,12 @@ The right-click menu of a note: cut, copy, paste, and what fits the thing under 
 
 Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src/mouse_context_menu.rs` (one tagged branch); the menu itself is `crates/markdown_live_preview/src/note_menu.rs`
 
+### A note is shown only once its layout is right
+
+How high a widget is, and with it where a text is on the screen, is known after a layout. Put right in the next frame, that is seen as a page that jumps. So a note is laid out up to eight times before it is shown, until nothing has moved any more: no other height, no other place of the page, no page past its end. A layout that found new heights is asked for the same autoscroll again, which Zed drops. All of ours that moves the page for something drawn does it in `Addon::after_layout`, by `reading::arrive` in `crates/markdown_live_preview/src/reading/arrival.rs`, and never by `on_next_frame` or `cx.defer`. Only an editor with such an addon is laid out again. What is new is waited for in the same frame, ten milliseconds in all (`frame_wait.rs`). The text at the top of a page that begins in the middle of a callout or an embedded note is held by `reading/stays.rs`, since such a widget is one line to the editor. After ten frames that did not settle it stops, in case two heights take turns
+
+Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`keep_opening_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
+
 ### Many widgets on a page that get their real height at once
 
 Widgets that get their real height on a page need more passes than one frame has when many are lower than was thought, each pass bringing up more of them. The rest goes to the next frame, with the exact heights of a page; Zed drops it, and panics in a debug build on opening such a note in a tall window. `test_a_page_of_widgets_lower_than_thought` crashes if a merge drops it
@@ -314,6 +320,12 @@ Files: `crates/languages/src/markdown_oxide.rs`, `crates/languages/src/lib.rs`
 Optional plain block quote geometry
 
 Files: `crates/markdown/src/markdown.rs` (style overrides preserve shared renderer defaults)
+
+### The first frame of a text has its words, and the diagrams that another view has
+
+A text that is new on a page is parsed before that page is shown, if it is done within the milliseconds that `crates/markdown_live_preview/src/frame_wait.rs` has for a frame. Zed parses in the background, so a table is first drawn with empty cells and grows. A second view of a note takes over the diagrams that the first one shows
+
+Files: `crates/markdown/src/markdown.rs` (`first_parse_timeout`, `take_parsed`, `show_diagrams_of`), `crates/markdown/src/mermaid.rs` (`show_diagrams_of`)
 
 ### A Mermaid diagram keeps its picture until the one for the new theme is ready
 

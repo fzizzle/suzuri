@@ -70,6 +70,7 @@ mod page; // SUZURI
 mod page_column; // SUZURI
 #[cfg(test)]
 mod results_list_tests; // SUZURI
+mod settled_layout; // SUZURI
 mod signature_help;
 mod tab_bar; // SUZURI
 #[cfg(any(test, feature = "test-support"))]
@@ -152,6 +153,7 @@ pub use note_place::{
 }; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
+pub use settled_layout::AfterLayout; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
 pub use split_editor_view::SplitEditorView;
 pub use text::Bias;
@@ -1002,6 +1004,12 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: Runs once all of the editor is laid out, before that is shown. What it moves is laid
+    // out again. See `settled_layout`.
+    fn after_layout(&self) -> Option<settled_layout::AfterLayout> {
+        None
+    }
+
     // SUZURI: Runs when a note that opens at a place in it is drawn for the first time.
     fn settle_opened_place(&self) -> Option<SettleOpenedPlace> {
         None
@@ -1476,6 +1484,7 @@ pub struct Editor {
     addons: TypeIdHashMap<Box<dyn Addon>>,
     text_overlay: Option<TextOverlay>,       // SUZURI
     frames_resizing_blocks: usize,           // SUZURI
+    settling: settled_layout::Settling,      // SUZURI
     blocks_ahead: blocks_ahead::BlocksAhead, // SUZURI
     place: note_place::PlaceMemory,          // SUZURI
     registered_buffers: HashMap<BufferId, OpenLspBufferHandle>,
@@ -2880,6 +2889,7 @@ impl Editor {
             addons: Default::default(),
             text_overlay: None,               // SUZURI
             frames_resizing_blocks: 0,        // SUZURI
+            settling: Default::default(),     // SUZURI
             blocks_ahead: Default::default(), // SUZURI
             place: Default::default(),        // SUZURI
             registered_buffers: HashMap::default(),

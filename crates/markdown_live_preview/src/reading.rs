@@ -4,6 +4,7 @@
 //! brings up to date in each `recompute`, so that asking [`is_reading`] needs neither the window
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
+mod arrival;
 mod behaviour;
 pub(crate) mod book;
 pub(crate) mod callout;
@@ -22,6 +23,7 @@ mod place;
 mod screens;
 mod search;
 mod settling;
+mod stays;
 pub(crate) mod table;
 mod writing_pages;
 
@@ -43,6 +45,8 @@ use crate::{
 use settings::Settings as _;
 use workspace::Workspace;
 
+pub use arrival::arrive;
+pub(crate) use arrival::{after_layout, arrive_with};
 pub use behaviour::selected_on_page;
 pub(crate) use behaviour::{
     body_selected, go_back_by, has_selected_text, is_selecting, leave_widget, press_widget,
@@ -182,6 +186,9 @@ pub(crate) struct NoteReading {
     movements: usize,
     /// What the page is being held at while its formulas are typeset, and the movement that is.
     held: Option<(usize, place::Place)>,
+    arrival: Option<arrival::Arrival>,
+    opening: Option<place::Opening>,
+    top_inside: Option<stays::TopInside>,
     matches: search::Matches,
     page: page::PageState,
     pub(crate) book: book::Book,
@@ -280,7 +287,7 @@ pub(crate) fn register(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> [Subscription; 6] {
+) -> [Subscription; 7] {
     let this = cx.entity();
     let weak_editor = cx.weak_entity();
     let clicked_editor = cx.weak_entity();
@@ -315,6 +322,11 @@ pub(crate) fn register(
             search::follow(editor, window, cx)
         }),
         edge::listen_to_scrolling(editor, cx),
+        cx.subscribe(&this, |editor, _, event: &editor::EditorEvent, cx| {
+            if matches!(event, editor::EditorEvent::ScrollPositionChanged { .. }) {
+                arrival::page_scrolled(editor, cx);
+            }
+        }),
         // While writing, the size is asked for wherever something is drawn.
         theme_settings::observe_buffer_font_size_adjustment(cx, |editor, cx| {
             column::refresh(editor, cx);

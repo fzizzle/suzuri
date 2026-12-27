@@ -10,7 +10,7 @@ use gpui::{Action, App, Context, Subscription, WeakEntity, Window, px};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 use crate::{
     LivePreviewAddon, beside,
@@ -23,9 +23,6 @@ use crate::{
     reading, table_arrows,
     tables::{TableCellPosition, TableStructure, parse_table_at},
 };
-
-/// The frames in which a step is looked for. A table is drawn again only once it is read.
-const FRAMES: usize = 4;
 
 pub(crate) fn register(
     note: &WeakEntity<Editor>,
@@ -62,10 +59,10 @@ fn go_on_with<A: Action>(
             Some(Shown::Cell(cell)) => {
                 let place = cell.start;
                 table_arrows::enter(&note, cell, false, window, cx);
-                bring_into_sight(note.clone(), place, None, FRAMES, window);
+                show(&note, place, window, cx);
             }
             Some(Shown::Text(Some(place))) => {
-                bring_into_sight(note.clone(), place, None, FRAMES, window);
+                show(&note, place, window, cx);
             }
             Some(Shown::Text(None)) => {}
             None => cx.propagate(),
@@ -384,26 +381,25 @@ fn unfold_at(editor: &mut Editor, at: MultiBufferOffset, cx: &mut Context<Editor
     }
 }
 
+fn show(note: &WeakEntity<Editor>, place: Anchor, window: &Window, cx: &mut App) {
+    note.update(cx, |note, cx| bring_into_sight(note, place, window, cx))
+        .ok();
+}
+
 /// Scrolls as little as it takes to show the line or the row of a table that `place` is in. Where
 /// a row is in its table is known only once it was drawn.
-fn bring_into_sight(
-    note: WeakEntity<Editor>,
-    place: Anchor,
-    seen_with: Option<Anchor>,
-    frames: usize,
-    window: &Window,
-) {
-    window.on_next_frame(move |window, cx| {
-        let Some(editor) = note.upgrade() else {
-            return;
-        };
+fn bring_into_sight(editor: &mut Editor, place: Anchor, window: &Window, cx: &mut Context<Editor>) {
+    let seen_with = Cell::new(None);
+    reading::arrive(editor, window, cx, move |note, window, cx| {
         // The next key can have moved the cursor already, and the page with it.
-        let cursor = editor.read(cx).selections.newest_anchor().head();
-        if seen_with.is_some_and(|before| before != cursor) {
+        let cursor = note.read(cx).selections.newest_anchor().head();
+        let first = seen_with.get().unwrap_or(cursor);
+        seen_with.set(Some(first));
+        if first != cursor {
             return;
         }
-        let page = page_in_sight(&editor, cx);
-        editor.update(cx, |editor, cx| {
+        let page = page_in_sight(note, cx);
+        note.update(cx, |editor, cx| {
             let line = reading::screen_y(editor, place, window, cx);
             if let Some((page, line)) = page.zip(line) {
                 let air = reading::line_height(editor, window, cx);
@@ -414,14 +410,11 @@ fn bring_into_sight(
                 } else {
                     below.max(px(0.)).min(above)
                 };
-                if distance != px(0.) {
+                if distance.abs() > px(1.) {
                     reading::scroll_by(editor, distance, window, cx);
                 }
             }
         });
-        if frames > 1 {
-            bring_into_sight(note, place, Some(cursor), frames - 1, window);
-        }
     });
 }
 
@@ -446,7 +439,7 @@ fn show_step_on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Sub
         window.defer(cx, move |window, cx| {
             let place = weak.update(cx, |editor, cx| place_to_show(editor, &before, cx));
             if let Ok(Some(place)) = place {
-                bring_into_sight(weak, place, None, FRAMES, window);
+                show(&weak, place, window, cx);
             }
         });
     })

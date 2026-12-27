@@ -75,6 +75,7 @@ pub fn set_keep_both(keep: bool, cx: &mut App) {
     }
 }
 
+#[derive(Clone)]
 struct Rendered {
     page: PageColors,
     result: Result<Arc<RenderImage>, ImageCacheError>,
@@ -169,6 +170,26 @@ impl DrawingCache {
         })
         .detach();
         entity
+    }
+
+    /// A new cache that has what `other` shows now, each on the page it is shown on.
+    pub fn with_those_of(other: &Entity<Self>, cx: &mut App) -> Entity<Self> {
+        let shown = other.read(cx).entries.iter();
+        let entries = shown
+            .filter(|(_, entry)| !entry.stale)
+            .filter_map(|(file, entry)| {
+                let own = Entry {
+                    written: entry.written.clone(),
+                    bytes: entry.bytes.clone(),
+                    current: Some(entry.current.clone()?),
+                    ..Entry::new()
+                };
+                Some((file.clone(), own))
+            })
+            .collect::<HashMap<_, _>>();
+        let cache = Self::new(cx);
+        cache.update(cx, |cache, _| cache.entries = entries);
+        cache
     }
 
     /// Returns the newest rendered drawing for `file` on `page`, scheduling a

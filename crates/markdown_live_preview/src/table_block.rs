@@ -109,6 +109,38 @@ pub(super) fn words(text: &str) -> Vec<Range<usize>> {
     words
 }
 
+/// How far a table stands from the left of the text. It stands in the middle, but stays where it is
+/// while a cell of it is open: it gets wider with what is typed, and would move at each letter.
+fn left_of_table(
+    editor: &WeakEntity<Editor>,
+    table: &Range<Anchor>,
+    is_open: bool,
+    in_the_middle: Pixels,
+    cx: &App,
+) -> Pixels {
+    let kept = editor.upgrade().and_then(|editor| {
+        let addon = editor.read(cx).addon::<LivePreviewAddon>()?;
+        Some(addon.open_table_left.clone())
+    });
+    let Some(kept) = kept else {
+        return in_the_middle;
+    };
+    let before = kept
+        .get()
+        .filter(|(start, _)| *start == table.start)
+        .map(|(_, left)| left);
+    if is_open {
+        let left = before.unwrap_or(in_the_middle);
+        kept.set(Some((table.start, left)));
+        left
+    } else {
+        if before.is_some() {
+            kept.set(None);
+        }
+        in_the_middle
+    }
+}
+
 /// The stretches of `text` that should not wrap while there is room.
 ///
 /// Short units with a slash or a space — such as `(kg/m³)`, `(W/m K)` or
@@ -934,7 +966,19 @@ pub(super) fn render_table_block(
         // overflow their rows visually, so without it the scroll container
         // measures no overflow and refuses to scroll.
         let grid_width = handle_width + table_width;
-        let table_left = room.left + ((room.width - table_width) / 2.).max(gpui::px(0.)).floor();
+        let free = (room.width - table_width).max(gpui::px(0.));
+        let is_open =
+            resolved
+                .as_ref()
+                .zip(active_range.as_ref())
+                .is_some_and(|(snapshot, active)| {
+                    (table_range.start.to_offset(snapshot).0
+                        ..=table_range.end.to_offset(snapshot).0)
+                        .contains(&active.start)
+                });
+        let in_the_middle = (free / 2.).floor();
+        let table_left = room.left
+            + left_of_table(&editor, &table_range, is_open, in_the_middle, block_cx.app).min(free);
 
         let space: gpui::AbsoluteLength = match look {
             Look::Writing => rems(0.3).into(),

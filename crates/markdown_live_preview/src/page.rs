@@ -636,6 +636,14 @@ pub(crate) fn record_body(places: &Mutex<Places>, outer: EntityId, body: &Entity
     bodies.push(body.downgrade());
 }
 
+/// The editors that drew the text of callouts, quotes and embedded notes last, by the editor that
+/// each was drawn in.
+pub(crate) fn drawn_bodies(note: &Editor) -> HashMap<EntityId, Vec<WeakEntity<Editor>>> {
+    note.addon::<LivePreviewAddon>()
+        .map(|addon| addon.places.lock().drawn.bodies.clone())
+        .unwrap_or_default()
+}
+
 /// Records where the formula, picture or table of a block is drawn, which can
 /// begin further in than the text.
 pub(crate) fn placed_ink(

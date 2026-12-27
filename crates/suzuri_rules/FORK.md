@@ -14,6 +14,18 @@ name any crate, so `suzuri_disk_changes` needs no study tool for its own.
 tables, properties in every form, pictures with a drawing and an embed, callouts and quotes in one
 another, Windows line ends, one very long line, an empty one.
 
+`src/tests/any_note.rs` takes forty random steps on each of them and on notes made of awkward pieces
+(`any_note/notes.rs`). After each step it asks that the app is alive, that the frame a person sees
+first and two after it show the page at one place, that the file says what the page says after five
+seconds without a question, and that a letter typed in plain text stands where the cursor is; a run
+that only types and moves must undo to the beginning. A find is shortened to the fewest steps and
+lines that show it. `any_note/known.rs` holds what is found and not mended, each with the piece of the
+note, the kind of step and the widgets or the move that its find shows: a mend takes its entry out, or
+the test fails. A move of the page that is mended becomes a row of `any_note/mended.rs`. A push takes one seed for each note and one more, and lets no move of the page
+through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
+there, so that what comes after it is tried too.
+It is not compiled on a Mac, whose keys are others.
+
 In the four tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
 `crates/suzuri_rules/src/tests/` and `sdc/` is `crates/suzuri_disk_changes/src/`. "None yet" under
 Home means that no one place decides the rule today. Under Test it means that no test goes through
@@ -58,8 +70,8 @@ the rule; "in part" names tests that try some of it.
 | --- | --- | --- | --- |
 | 19 | A menu offers what applies to the thing I clicked | the menu's one list, `mlp/note_menu.rs` | the tests in `mlp/tests/note_menu.rs` |
 | 20 | The page shows the whole note, cuts no line, and labels can be read | drawing in `crates/markdown_live_preview` | the tests of drawing in `mlp/tests` |
-| 21 | The page stays where I was | `crates/editor/src/note_place`, the page places of the live preview | none yet; in part: `mlp/tests/note_place.rs` |
+| 21 | The page stays where I was | `crates/editor/src/settled_layout.rs` and `mlp/reading/arrival.rs` within a frame, `crates/editor/src/note_place` from one day to the next | `what_i_open_and_type_in_moves_nothing_around_it`, `any_note_and_any_key`; the tests in `mlp/tests/note_place.rs` |
 | 22 | At rest nothing is drawn or read again | none yet | none yet; in part: `test_nothing_is_drawn_again_for_nothing`, `test_no_frame_is_asked_for_at_rest` |
 | 23 | Only an intended gesture starts a talk; an interruption keeps exactly what was said and shown | `crates/suzuri_voice/src/talk.rs` | the tests in that file |
 | 24 | An export writes no file I did not agree to, keeps the last good one when it fails, and changes no formula and no code | `crates/markdown_export` (`output.rs`) | none yet; in part: `an_export_replaces_only_what_the_note_was_exported_to` |
-| 25 | Any note opens and any key works without a crash or a hang | all of it | none yet; in part: `each_key_writes_in_the_drawn_note`, `each_key_writes_in_the_source` |
+| 25 | Any note opens and any key works without a crash or a hang | all of it | `any_note_and_any_key` |

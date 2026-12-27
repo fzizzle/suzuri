@@ -562,8 +562,18 @@ fn attach_live_preview(
     // asset cache is never evicted, and outlives the document. Owning the
     // cache lets a change on disk drop just that entry, and lets closing the
     // editor release every image it decoded.
-    let image_cache = RetainAllImageCache::new(cx);
-    let drawing_cache = suzuri_ink::DrawingCache::new(cx);
+    let drawn = callout
+        .is_none()
+        .then(|| other_views::Drawn::elsewhere(editor, cx))
+        .flatten();
+    let (image_cache, drawing_cache, diagrams_elsewhere) = match drawn {
+        Some(drawn) => (drawn.images, drawn.drawings, drawn.blocks),
+        None => (
+            RetainAllImageCache::new(cx),
+            suzuri_ink::DrawingCache::new(cx),
+            HashMap::default(),
+        ),
+    };
     if let Some(project) = editor.project().cloned() {
         let bibliography = Bibliography::global(cx);
         Bibliography::ensure_project(&bibliography, &project, cx);
@@ -834,6 +844,7 @@ fn attach_live_preview(
         #[cfg(test)]
         math_blocks_rendered: Rc::new(Cell::new(0)),
         markdown_blocks: HashMap::default(),
+        diagrams_elsewhere,
         callout_bodies: Vec::new(),
         heights: Default::default(),
         table_cells: Vec::new(),
@@ -841,6 +852,7 @@ fn attach_live_preview(
         selected_image: None,
         own_steps: HashMap::default(),
         open: None,
+        open_table_left: Rc::default(),
         selected_table_unit: None,
         cursor_left_behind: false,
         after_field: None,
@@ -900,6 +912,8 @@ struct LivePreviewAddon {
     /// Cache backing every local SVG drawing this editor renders, adapting
     /// colours for the current page theme and lamp state.
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
+    /// Until the note is drawn for the first time. See [`other_views::Drawn`].
+    diagrams_elsewhere: HashMap<String, Entity<Markdown>>,
     image_files: note_files::ImageFiles,
     missing_links: MissingLinks,
     pdf_pages: Entity<pdf_page::PageStore>,
@@ -934,6 +948,8 @@ struct LivePreviewAddon {
     selected_image: Option<Range<Anchor>>,
     own_steps: HashMap<text::TransactionId, usize>,
     open: Option<field_source::OpenField>,
+    /// Where the table with an open cell starts, and how far it is from the left of the text.
+    open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
     selected_table_unit: Option<TableUnitSelection>,
     /// A control took the keys without moving the note's cursor. Wait for a new selection.
     cursor_left_behind: bool,
@@ -1115,6 +1131,13 @@ impl Addon for LivePreviewAddon {
         self.markers
             .is_some()
             .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
+    }
+
+    fn after_layout(&self) -> Option<editor::AfterLayout> {
+        // The body of a callout is laid out with its note.
+        self.callout
+            .is_none()
+            .then_some(reading::after_layout as editor::AfterLayout)
     }
 
     fn settle_opened_place(&self) -> Option<editor::SettleOpenedPlace> {
@@ -1394,6 +1417,7 @@ mod formula_ink;
 mod formula_text;
 mod formulas;
 mod found_piece;
+mod frame_wait;
 mod frames_page;
 mod heights;
 mod held_space;

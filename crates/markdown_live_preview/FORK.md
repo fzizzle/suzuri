@@ -68,6 +68,9 @@ returns, also in a macro, after `g v` or a search, and for `.` (`SourceForComman
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
 
+**Move the page only through `reading::arrive`.** It runs in each layout of a frame before the frame
+is shown. What `on_next_frame` or `cx.defer` puts right afterwards is seen as a jump.
+
 ## Which file holds what
 
 All in `src/`, where a folder with the name of a file belongs to that file. Every file there but
@@ -97,9 +100,10 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `pdf_page.rs`, `diagram_tab.rs`, `frames_page.rs` | Pages of PDF files; a Mermaid diagram in a tab of its own; diagrams with a slider (the width and other words of a line: `frames_page/wish.rs`) |
 | `links.rs`, `missing_links.rs`, `note_files.rs` | Links and what they name; links that lead nowhere; the files a note names |
 | `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
-| `reading.rs` | Reading mode |
+| `reading.rs` | Reading mode. The page goes to its place through `reading/arrival.rs`, also while writing; `reading/stays.rs` holds a page that begins inside a widget |
+| `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
-| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share |
+| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share, and the pictures a second view takes over |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
 
 ## Leaving a table cell or a property

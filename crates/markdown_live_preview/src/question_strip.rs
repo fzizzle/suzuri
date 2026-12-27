@@ -27,7 +27,7 @@ use crate::{
     page,
     page_layer::{self, TextColumn, text_column},
     reading::{self, page::Look},
-    recompute, sheet,
+    recompute,
     tables::cell_math_ranges,
 };
 use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name};
@@ -201,7 +201,6 @@ pub(crate) fn attach(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscript
                 let editor = weak_editor.upgrade()?;
                 page::finish_frame(&editor, cx);
                 heights::follow_layout(&editor, context, window, cx);
-                sheet::keep_piece_in_view(&editor, window, cx);
                 let mut covered = px(0.);
                 let strip = render(&editor, context, &mut covered, window, cx);
                 editor.update(cx, |editor, _| {

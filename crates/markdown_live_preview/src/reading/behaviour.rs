@@ -18,7 +18,7 @@ use zed_actions::{
     editor::{MoveDown, MoveUp},
 };
 
-use super::{chosen_row, copied, edge, is_reading, journey, place};
+use super::{arrive_with, chosen_row, copied, edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon,
     callout_block::{note_editor, range_in_note},
@@ -237,10 +237,20 @@ pub(super) fn scroll_by_lines(
     if to == from {
         return false;
     }
-    let mut position = editor.scroll_position(cx);
-    position.y = editor.display_snapshot(cx).row_for_visual_y(to);
-    editor.set_scroll_position(position, window, cx);
+    scroll_to_line(editor, to, window, cx);
     true
+}
+
+/// Has the page begin so many lines down, also where the keys do not go.
+pub(super) fn scroll_to_line(
+    editor: &mut Editor,
+    line: f64,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let mut position = editor.scroll_position(cx);
+    position.y = editor.display_snapshot(cx).row_for_visual_y(line);
+    editor.set_scroll_position(position, window, cx);
 }
 
 fn glide(editor: &mut Editor, lines: f64, window: &mut Window, cx: &mut Context<Editor>) {
@@ -354,7 +364,7 @@ fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
     edge::end_movement(editor, cx);
     scroll_by_lines(editor, f64::INFINITY, window, cx);
     // The widgets there get their height when they are drawn.
-    place::over_frames(editor, window, cx, |editor, window, cx| {
+    arrive_with(editor, window, cx, |editor, window, cx| {
         scroll_by_lines(editor, f64::INFINITY, window, cx);
     });
 }
