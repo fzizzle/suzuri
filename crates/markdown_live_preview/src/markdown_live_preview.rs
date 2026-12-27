@@ -7001,7 +7001,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    field_source::retire(editor, field_source::Exit::Command, window, cx);
+                    field_source::retire(editor, field_source::Exit::Submit, window, cx);
                 })
                 .log_err();
             },
@@ -12905,7 +12905,7 @@ fn start_property_edit(
                 finish(field_source::Exit::Submit, window, cx);
             }),
             editor.register_action(move |_: &editor::actions::Backtab, window, cx| {
-                back(field_source::Exit::Command, window, cx);
+                back(field_source::Exit::Move, window, cx);
             }),
             editor.register_action(move |_: &editor::actions::Cancel, window, cx| {
                 cancel(field_source::Exit::Cancel, window, cx);

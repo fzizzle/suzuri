@@ -159,7 +159,7 @@ pub(super) fn retire(
             let at = at.to_offset(&snapshot);
             parse_table_at(&snapshot, at).map_or(at, |(table, _)| table.end)
         };
-        put_cursor(editor, end.to_point(&snapshot).row, true, window, cx);
+        put_cursor(editor, end.to_point(&snapshot).row, true, how, window, cx);
     }
     if focused {
         crate::refocus_main_editor(editor, window, cx);
@@ -173,6 +173,7 @@ pub(super) fn put_cursor(
     editor: &mut Editor,
     row: u32,
     onward: bool,
+    how: Exit,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -184,7 +185,14 @@ pub(super) fn put_cursor(
     } else {
         Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
     };
-    editor.change_selections(Default::default(), window, cx, |selections| {
+    // A command or a change of focus has not asked to see the next line.
+    // The first letter typed there will bring it into view.
+    let effects = if how == Exit::Command {
+        editor::SelectionEffects::no_scroll()
+    } else {
+        editor::SelectionEffects::default()
+    };
+    editor.change_selections(effects, window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
     crate::return_keys_to_cursor(editor);

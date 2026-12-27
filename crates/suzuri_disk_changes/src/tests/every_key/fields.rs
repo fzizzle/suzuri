@@ -529,6 +529,10 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
     save_after_delay(cx);
     let note = "---\ntitle: Rods\n---\n\nTop.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|   | 3 |\n\n## Question 1\n\nState the law.\n\n### Answer\n\nIt is $q = k T$.\n";
     let list = note.replace("title:", "tags: [red, blue]\ntitle:");
+    let tall = note.replace(
+        "|   | 3 |",
+        &format!("|   | 3 |{}", "\n| 4 | 5 |".repeat(22)),
+    );
     let mut faults = vec![];
     for (field, old, with_letter) in [
         ("mdlp-add-property", "Rods\n", "Rods\nj: \n"),
@@ -544,6 +548,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             "last",
             "read twice",
             "question",
+            "focus away",
             "line",
             "menu on cell",
             "menu on words",
@@ -594,12 +599,16 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                             | "dash"
                             | "unclosed"
                     )))
-                || (!cell && matches!(way, "last" | "question"))
+                || (!cell && matches!(way, "last" | "question" | "focus away"))
             {
                 continue;
             }
             cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
-            let note = if way.starts_with("list") {
+            let off_screen =
+                cell && matches!(way, "question" | "focus away" | "line" | "enter" | "escape");
+            let note = if off_screen {
+                tall.as_str()
+            } else if way.starts_with("list") {
                 list.as_str()
             } else if way == "last" {
                 last
@@ -607,7 +616,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 note
             };
             let mut desk = open(note, cx).await;
-            let other = if way == "other sheet" {
+            let mut other = if matches!(way, "other sheet" | "focus away") {
                 desk.does(workspace::SplitRight::default());
                 let other = desk.workspace.read_with(&desk.cx, |workspace, cx| {
                     workspace
@@ -633,8 +642,28 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 expected,
                 "{way} {field}"
             );
+            if let Some(other) = &mut other
+                && desk.cx.update(|window, cx| {
+                    other.read(cx).focus_handle(cx).contains_focused(window, cx)
+                })
+            {
+                std::mem::swap(other, &mut desk.editor);
+            }
+            let scroll = off_screen.then(|| desk.look().scroll);
             match way {
                 "f7 below" | "last" => desk.one_key("f7"),
+                "focus away" => {
+                    let other = other.expect("second pane");
+                    other.update_in(&mut desk.cx, |editor, window, cx| {
+                        window.focus(&editor.focus_handle(cx), cx);
+                    });
+                    if Some(desk.look().scroll) != scroll {
+                        faults.push(format!("{field}: the note scrolled on losing focus"));
+                    }
+                    desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                        window.focus(&editor.focus_handle(cx), cx);
+                    });
+                }
                 "question" | "line" | "read twice" => {
                     desk.one_key(match way {
                         "question" => "shift-f7",
@@ -642,6 +671,24 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                         _ => "ctrl-e",
                     });
                     desk.pause(400);
+                    // Ctrl+P makes room in the page until Escape. The question floats above it.
+                    if way == "question" {
+                        if Some(desk.look().scroll) != scroll {
+                            faults.push(format!("{field}: the note scrolled on asking"));
+                        }
+                        let row = desk.cx.debug_bounds(field).expect("the cell");
+                        let input = desk
+                            .cx
+                            .debug_bounds("mdlp-question-box")
+                            .expect("the question");
+                        if input.bottom() > row.center().y
+                            || input.bottom() < row.top() - row.size.height
+                        {
+                            faults.push(format!(
+                                "{field}: the question at {input:?} left its row at {row:?}"
+                            ));
+                        }
+                    }
                     desk.one_key(if way == "read twice" {
                         "ctrl-e"
                     } else {
@@ -679,12 +726,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                     }
                 }
                 "other sheet" => {
-                    let mut other = other.unwrap();
-                    if desk.cx.update(|window, cx| {
-                        other.read(cx).focus_handle(cx).contains_focused(window, cx)
-                    }) {
-                        other = desk.editor.clone();
-                    }
+                    let other = other.expect("second pane");
                     other.update_in(&mut desk.cx, |editor, window, cx| {
                         markdown_live_preview::lay_sheet(
                             editor,
@@ -800,6 +842,15 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 expected = note.into();
             }
             let before = desk.look();
+            if let Some(scroll) = scroll {
+                let moves = matches!(way, "enter" | "escape");
+                if (before.scroll != scroll) != moves {
+                    faults.push(format!(
+                        "{field} {way}: scroll {scroll} to {}",
+                        before.scroll
+                    ));
+                }
+            }
             let open = before.field.as_ref().map(|(words, _)| words.as_str());
             if way == "late lock" {
                 // A last key arrives before the lock notification reaches the field.
@@ -807,6 +858,9 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                     .update(&mut desk.cx, |editor, _| editor.set_read_only(true));
             }
             desk.one_key("z");
+            if off_screen && Some(desk.look().scroll) == scroll {
+                faults.push(format!("{field} {way}: the first letter stayed off screen"));
+            }
             desk.one_key("x");
             if way == "late lock" {
                 for key in ["enter", "f7", "f9", "ctrl-e"] {
