@@ -264,6 +264,7 @@ end
     ];
     let mut vault = Vault::open(cx, &files, "low/Note.md", "").await;
     let heights = |vault: &mut Vault| {
+        editor::page_counts::take();
         for _ in 0..4 {
             vault.cx.run_until_parked();
             vault.cx.update(|window, cx| {
@@ -271,6 +272,11 @@ end
                 window.draw(cx).clear(cx);
             });
         }
+        let counts = editor::page_counts::take();
+        assert!(
+            counts.values().all(|count| count.new_heights == 0),
+            "{counts:?}"
+        );
         vault.editor.update(vault.cx, |editor, cx| {
             let map = editor.display_snapshot(cx);
             let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
@@ -316,4 +322,7 @@ end
     let wrong = grown.filter(|(_, (low, high))| **high < **low + 4);
     let wrong = wrong.collect::<Vec<_>>();
     assert!(wrong.is_empty(), "not the pictures beside it: {wrong:?}");
+
+    vault.write("high/one.svg", &picture(20)).await;
+    assert_eq!(heights(&mut vault), low, "the pictures were cropped");
 }

@@ -421,7 +421,14 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 Lookup::Searching => Status::Pending,
             }),
         };
-        let distant = can_be_measured(block);
+        // An inline picture belongs to the Markdown renderer. It can finish
+        // loading or be replaced without changing the table or its cell text.
+        let inline_picture = matches!(
+            block.kind,
+            BlockRenderKind::Markdown | BlockRenderKind::Table(_)
+        ) && (block.source.contains("<img") || block.source.contains("!["));
+        let distant = !inline_picture && can_be_measured(block);
+        live |= inline_picture;
         live |= match &block.kind {
             BlockRenderKind::Frontmatter => addon.open_property().is_some(),
             BlockRenderKind::Table(_) => addon.open_cell().is_some_and(|cell| {
@@ -430,9 +437,6 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                     && at <= block.range.end.to_offset(&snapshot)
             }),
             BlockRenderKind::Math { .. } => block.below,
-            BlockRenderKind::Markdown => {
-                block.source.contains("<img") || block.source.contains("![")
-            }
             BlockRenderKind::Image { destination, .. } => destination
                 .as_deref()
                 .is_none_or(|url| url.starts_with("https://") || url.starts_with("http://")),
@@ -506,8 +510,8 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Whether the block can be laid out without loading or drawing anything for it.
 fn can_be_measured(block: &AppliedBlock) -> bool {
     match &block.kind {
-        BlockRenderKind::Markdown => !block.source.contains("<img") && !block.source.contains("!["),
-        BlockRenderKind::Table(_)
+        BlockRenderKind::Markdown
+        | BlockRenderKind::Table(_)
         | BlockRenderKind::Callout { .. }
         | BlockRenderKind::Quote
         | BlockRenderKind::Embed { .. }

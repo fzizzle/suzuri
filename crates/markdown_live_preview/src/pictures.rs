@@ -313,10 +313,14 @@ pub(super) fn render_image_block(
                 {
                     let owner = editor.clone();
                     let load = load.clone();
+                    let replacing = image_path
+                        .as_deref()
+                        .is_some_and(|path| drawing_cache.read(block_cx.app).is_stale(path));
                     ImageSource::Custom(Arc::new(move |window, cx| {
                         use crate::heights::Status;
                         let loaded = load(window, cx);
                         let status = match &loaded {
+                            _ if replacing => Status::Pending,
                             None => Status::Pending,
                             Some(Ok(_)) => Status::Ready,
                             Some(Err(_)) => Status::Failed,
