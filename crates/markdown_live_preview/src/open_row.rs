@@ -122,7 +122,11 @@ struct OpenFormula {
     /// The selection in the text of that row.
     tail: usize,
     head: usize,
+    /// A `\` typed in front of a command reads as a row break, and the cursor stands inside it.
+    cursor_splits_row_break: bool,
     carried: Option<Carried>,
+    /// What the row closed without being asked, since it was opened.
+    written: Vec<WrittenPair>,
     closed_at: Option<Instant>,
     /// Where the button went down in it, for selecting by moving on.
     pressed_at: Option<gpui::Point<Pixels>>,
@@ -169,6 +173,14 @@ impl Row {
             .as_deref()
             .filter(|drawing| drawing.is_certain && drawing.text() == self.text)
     }
+}
+
+/// A pair of which the row wrote what closes. The editor keeps such a list of what it closes
+/// itself, but that one is private and takes none of these.
+struct WrittenPair {
+    /// Where it opens, and the sign that closes it.
+    opener: Anchor,
+    closer: Range<Anchor>,
 }
 
 /// A row that Enter made of the one above it.
@@ -354,7 +366,9 @@ impl OpenFormula {
             open,
             tail: 0,
             head: 0,
+            cursor_splits_row_break: false,
             carried: None,
+            written: Vec::new(),
             closed_at: None,
             pressed_at: None,
             motion: RefCell::new(picture::Motion::new(cx.background_executor().now())),
@@ -380,13 +394,26 @@ impl OpenFormula {
         let (first, last) = (selected.start() - start, selected.end() - start);
 
         let previously_open = self.rows.get(self.open).map(|row| row.text_start);
-        if let Some(OpenRows { kind, mut rows }) = rows_to_open(&source) {
-            let Some(open) = rows
-                .iter()
-                .position(|row| row.cell.start <= first && last <= row.cell.end)
-            else {
-                return false;
-            };
+        let has_selection = |range: &Range<usize>| range.start <= first && last <= range.end;
+        self.cursor_splits_row_break = false;
+        let read = match rows_to_open(&source) {
+            Some(OpenRows { kind, rows }) => {
+                match rows.iter().position(|row| has_selection(&row.cell)) {
+                    Some(open) => Some((kind, rows, open)),
+                    // A `\` typed in front of a command makes a row break of the two, with the
+                    // cursor inside.
+                    None if rows.iter().any(|row| has_selection(&row.line_break)) => {
+                        self.cursor_splits_row_break = true;
+                        None
+                    }
+                    // Before the rows or behind them, as after a whole derivation was put into a
+                    // formula of one row: what was the open row is no row of this.
+                    None => return false,
+                }
+            }
+            None => None,
+        };
+        if let Some((kind, mut rows, open)) = read {
             if rows.len() > open + 1 && rows.last().is_some_and(|row| row.text.is_empty()) {
                 rows.pop();
                 if let Some(row) = rows.last_mut() {
@@ -400,8 +427,9 @@ impl OpenFormula {
             self.take_rows(&written, kind, start, snapshot);
             self.open = open;
         } else {
-            // Something in the row is not finished, such as a brace that is still open, and hides
-            // where the rows end. That one row is between the same places as before.
+            // What is being written does not read as a row for the moment: something is not
+            // finished, such as a brace that is still open, and hides where the rows end, or a row
+            // break has the cursor inside. That one row is between the same places as before.
             let Some(row) = self.rows.get_mut(self.open) else {
                 return false;
             };
@@ -591,6 +619,7 @@ impl OpenFormula {
 
     fn close(&mut self, now: Instant) {
         self.closed_at = Some(now);
+        self.written.clear();
         self.pressed_at = None;
         self.motion.get_mut().cursor = None;
     }

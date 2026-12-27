@@ -166,6 +166,11 @@ fn markdown_inline_lang() -> Arc<Language> {
 
 async fn markdown_test_context(cx: &mut TestAppContext) -> EditorTestContext {
     init_test(cx);
+    markdown_editor(cx).await
+}
+
+/// An editor of a Markdown note, once all that should see it made is set up.
+async fn markdown_editor(cx: &mut TestAppContext) -> EditorTestContext {
     let mut cx = EditorTestContext::new(cx).await;
     let registry = cx.language_registry();
     let markdown = language::markdown_lang();
