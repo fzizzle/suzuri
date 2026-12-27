@@ -7,7 +7,7 @@ use editor::{
     display_map::ToDisplayPoint as _,
 };
 use gpui::{Action, App, Context, Subscription, WeakEntity, Window};
-use multi_buffer::{Anchor, MultiBufferRow, ToOffset as _, ToPoint as _};
+use multi_buffer::{Anchor, ToOffset as _, ToPoint as _};
 use std::ops::Range;
 use text::Point;
 use zed_actions::editor::{MoveDown, MoveUp};
@@ -110,62 +110,15 @@ fn on<A: Action>(
             let row = if onward { table.end } else { table.start }
                 .to_point(&snapshot)
                 .row;
-            leave(editor, row, onward, false, window, cx);
+            field_source::leave(editor, Exit::Move, cx)?;
+            field_source::put_cursor(editor, row, onward, window, cx);
+            refocus_main_editor(editor, window, cx);
             None
         });
         if let Ok(Some(cell)) = next {
             enter(&note, cell, onward, window, cx);
         }
     })
-}
-
-/// Enter and Escape return to the same place as an arrow leaving the last row.
-pub(crate) fn finish(
-    editor: &mut Editor,
-    cancel: bool,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let Some(active) = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_cell.as_ref())
-    else {
-        return;
-    };
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let at = active.cell_range.start.to_offset(&snapshot);
-    let row = parse_table_at(&snapshot, at)
-        .map_or(at, |(table, _)| table.end)
-        .to_point(&snapshot)
-        .row;
-    leave(editor, row, true, cancel, window, cx);
-}
-
-fn leave(
-    editor: &mut Editor,
-    row: u32,
-    onward: bool,
-    cancel: bool,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let how = if cancel { Exit::Cancel } else { Exit::Move };
-    if field_source::leave(editor, how, cx).is_none() {
-        return;
-    }
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let place = if onward {
-        Point::new(row + 1, 0).min(snapshot.max_point())
-    } else if row == 0 {
-        Point::zero()
-    } else {
-        Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
-    };
-    editor.change_selections(Default::default(), window, cx, |selections| {
-        selections.select_ranges([place..place]);
-    });
-    crate::return_keys_to_cursor(editor);
-    refocus_main_editor(editor, window, cx);
 }
 
 /// Tab after the last cell. Keep the edit to that cell separate from the new row.

@@ -7001,7 +7001,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    table_arrows::finish(editor, false, window, cx);
+                    field_source::retire(editor, field_source::Exit::Command, window, cx);
                 })
                 .log_err();
             },
@@ -7028,7 +7028,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    table_arrows::finish(editor, true, window, cx);
+                    field_source::retire(editor, field_source::Exit::Cancel, window, cx);
                 })
                 .log_err();
             },

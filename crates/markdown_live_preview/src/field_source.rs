@@ -8,7 +8,8 @@ use crate::{
 use editor::{Editor, EditorEvent};
 use gpui::{App, Context, Entity, Focusable as _, Subscription, Window};
 use multi_buffer::{
-    Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+    Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
+    ToPoint as _,
 };
 use std::ops::Range;
 use text::Point;
@@ -111,11 +112,55 @@ pub(super) fn retire(
     cx: &mut Context<Editor>,
 ) -> Option<Left> {
     let focused = current(editor).is_some_and(|field| field.read(cx).is_focused(window));
+    // Keep the end of the card as an anchor. Escape can remove a new property line.
+    let card = editor.addon::<LivePreviewAddon>().and_then(|addon| {
+        addon
+            .active_property
+            .as_ref()
+            .map(|property| property.frontmatter_range.end)
+    });
     let left = leave(editor, how, cx)?;
+    if let Some(at) = left.at
+        && how != Exit::Removed
+        && !editor.read_only(cx)
+        && !crate::page_layer::is_partly_off_page(editor)
+    {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let end = if let Some(end) = card {
+            end.to_offset(&snapshot)
+        } else {
+            let at = at.to_offset(&snapshot);
+            parse_table_at(&snapshot, at).map_or(at, |(table, _)| table.end)
+        };
+        put_cursor(editor, end.to_point(&snapshot).row, true, window, cx);
+    }
     if focused {
         crate::refocus_main_editor(editor, window, cx);
     }
     Some(left)
+}
+
+/// Enter, Escape, an arrow leaving the table and a command all return
+/// the keys to a line in sight. The end of the note may have no next line.
+pub(super) fn put_cursor(
+    editor: &mut Editor,
+    row: u32,
+    onward: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let place = if onward {
+        Point::new(row + 1, 0).min(snapshot.max_point())
+    } else if row == 0 {
+        Point::zero()
+    } else {
+        Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
+    };
+    editor.change_selections(Default::default(), window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    crate::return_keys_to_cursor(editor);
 }
 
 /// Both kinds of field have the same lifetime. A blur of the previous field
@@ -146,7 +191,13 @@ pub(super) fn watch(
                         write(editor, cx);
                     }
                     EditorEvent::Blurred if window.is_window_active() => {
-                        leave(editor, Exit::Move, cx);
+                        if editor.is_focused(window) || editor.selections.pending_anchor().is_some()
+                        {
+                            leave(editor, Exit::Move, cx);
+                        } else {
+                            // A palette took focus. Choose where the keys return without taking focus back.
+                            retire(editor, Exit::Command, window, cx);
+                        }
                     }
                     _ => {}
                 }
