@@ -438,7 +438,7 @@ const IN_TWO_WINDOWS: &[Twice] = &[
         ],
     },
     Twice {
-        says: "written in both windows in the same moment: one is kept and told",
+        says: "written in both windows in the same moment: the first stays, the other is kept and told",
         saves: Saves::ByItself,
         steps: &[
             TWO_WINDOWS,
@@ -446,11 +446,11 @@ const IN_TWO_WINDOWS: &[Twice] = &[
             &[
                 Wait(AT_REST),
                 Wait(AT_REST),
-                Page("note.md", OMEGA),
-                File("note.md", OMEGA),
+                Page("note.md", ALPHA),
+                File("note.md", ALPHA),
             ],
             &[
-                PutAside("note.md", Why::CameWhileSaving, "Alpha:"),
+                PutAside("note.md", Why::CameWhileSaving, "Omega"),
                 Shows(LINE),
             ],
         ],

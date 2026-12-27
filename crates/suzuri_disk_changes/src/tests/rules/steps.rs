@@ -11,7 +11,7 @@
 
 use super::super::*;
 use super::program::{App, Change, Start};
-use anyhow::{bail, ensure};
+use anyhow::{Context as _, bail, ensure};
 use collections::HashSet;
 use suzuri_kept::Why;
 use workspace::{ActivatePaneLeft, ActivatePaneRight};
