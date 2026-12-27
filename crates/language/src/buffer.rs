@@ -118,8 +118,6 @@ pub struct Buffer {
     saving: Vec<clock::Global>,
     /// SUZURI: A save stopped after it had written into the file, so the page is not what is in it.
     is_half_saved: bool,
-    /// SUZURI: The file changed for a page with nothing unsaved while it was being written.
-    is_reload_due: bool,
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
@@ -1156,7 +1154,6 @@ impl Buffer {
             preview_version: buffer.version(),
             saving: Vec::new(),   // SUZURI
             is_half_saved: false, // SUZURI
-            is_reload_due: false, // SUZURI
             reload_task: None,
             given_up: None,
             transaction_depth: 0,
@@ -1588,7 +1585,7 @@ impl Buffer {
 
     // SUZURI: begin. While a save runs, `saved_version`, `saved_mtime` and the file itself tell of
     // no state that holds. So the page is compared with what is being written too, it does not
-    // follow its file, and a newer time is no conflict. That is looked at again when it has ended.
+    // follow its file, and a newer time is no conflict.
     /// A save of the page as it is begins. It ends with `did_save` or `save_failed`, which are
     /// given the version that this returns.
     pub fn will_save(&mut self) -> clock::Global {
@@ -1617,11 +1614,13 @@ impl Buffer {
             cx.emit(BufferEvent::DirtyChanged);
         }
         // What came into the file meanwhile was not followed, as the page had something unsaved.
-        self.is_reload_due |= self
-            .file
-            .as_ref()
-            .is_some_and(|file| file.disk_state().mtime() != self.saved_mtime);
-        self.reload_if_due(cx);
+        if !self.is_dirty()
+            && let Some(file) = self.file.as_ref()
+            && matches!(file.disk_state(), DiskState::Present { .. })
+            && file.disk_state().mtime() != self.saved_mtime
+        {
+            self.follow_file(cx);
+        }
         self.was_changed();
         cx.notify();
     }
@@ -1636,22 +1635,7 @@ impl Buffer {
     /// The page follows its file, but not while that is being written here: it would load what is
     /// half written.
     fn follow_file(&mut self, cx: &mut Context<Self>) {
-        if self.is_being_saved() {
-            self.is_reload_due = true;
-        } else {
-            cx.emit(BufferEvent::ReloadNeeded);
-        }
-    }
-
-    fn reload_if_due(&mut self, cx: &mut Context<Self>) {
-        if !self.is_being_saved()
-            && std::mem::take(&mut self.is_reload_due)
-            && !self.is_dirty()
-            && self
-                .file
-                .as_ref()
-                .is_some_and(|file| matches!(file.disk_state(), DiskState::Present { .. }))
-        {
+        if !self.is_being_saved() {
             cx.emit(BufferEvent::ReloadNeeded);
         }
     }
@@ -1685,7 +1669,6 @@ impl Buffer {
         self.saved_mtime = mtime;
         self.was_changed();
         cx.emit(BufferEvent::Saved);
-        self.reload_if_due(cx); // SUZURI
         cx.notify();
     }
 

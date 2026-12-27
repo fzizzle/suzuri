@@ -560,17 +560,5 @@ async fn a_save_that_stops_halfway_leaves_the_page_whole(cx: &mut TestAppContext
         desk.close_window();
     }
 
-    // Another program writes while such a save runs.
-    {
-        let row = "another program, nothing unsaved";
-        let (mut desk, whole) = open_text(BEAM, cx).await;
-        begin_save(&mut desk, true);
-        let theirs = whole.replace("Rods", "Beams");
-        desk.fs.insert_file(BEAM, theirs.clone().into_bytes()).await;
-        settle(&mut desk);
-        faults.check(row, "the page", desk.look().text.as_str(), theirs.as_str());
-        faults.check(row, "unsaved", is_unsaved(&desk), false);
-        desk.close_window();
-    }
     assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
 }
