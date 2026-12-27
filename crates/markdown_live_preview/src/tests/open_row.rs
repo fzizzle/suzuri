@@ -1673,6 +1673,12 @@ fn open_at(place: &str, cx: &mut EditorTestContext) {
 const ALIGNED_ROW: &str =
     "top\n\n$$\n\\begin{aligned}\na &= b \\\\\nc &= dˇ \\\\\ne &= f\n\\end{aligned}\n$$\n\nbelow\n";
 
+/// Every letter typed into a derivation has it drawn anew, so a long table is typed there in two
+/// halves, each well inside the time a test may take.
+fn halves(formulas: &'static [&'static str]) -> (&'static [&'static str], &'static [&'static str]) {
+    formulas.split_at(formulas.len() / 2)
+}
+
 /// Types `lead` and then each formula of the table letter by letter where `ˇ` stands in `place`,
 /// and takes it back with Undo. `empties` first takes the one letter of the row away, so that it is
 /// empty. In a derivation each letter is followed by a pause, and the row stays open.
@@ -1828,17 +1834,35 @@ async fn what_is_typed_in_full_stands_as_typed_brackets_in_the_middle_of_a_row(
 }
 
 #[gpui::test]
-async fn what_is_typed_in_full_stands_as_typed_fractions_in_an_aligned_row(
+async fn what_is_typed_in_full_stands_as_typed_fractions_in_an_aligned_row_first_half(
     cx: &mut TestAppContext,
 ) {
-    type_in_full(FRACTIONS_AND_ROOTS, ALIGNED_ROW, false, " + ", cx).await;
+    let formulas = halves(FRACTIONS_AND_ROOTS).0;
+    type_in_full(formulas, ALIGNED_ROW, false, " + ", cx).await;
 }
 
 #[gpui::test]
-async fn what_is_typed_in_full_stands_as_typed_left_and_right_in_an_aligned_row(
+async fn what_is_typed_in_full_stands_as_typed_fractions_in_an_aligned_row_second_half(
     cx: &mut TestAppContext,
 ) {
-    type_in_full(LEFT_AND_RIGHT, ALIGNED_ROW, false, " + ", cx).await;
+    let formulas = halves(FRACTIONS_AND_ROOTS).1;
+    type_in_full(formulas, ALIGNED_ROW, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_left_and_right_in_an_aligned_row_first_half(
+    cx: &mut TestAppContext,
+) {
+    let formulas = halves(LEFT_AND_RIGHT).0;
+    type_in_full(formulas, ALIGNED_ROW, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_left_and_right_in_an_aligned_row_second_half(
+    cx: &mut TestAppContext,
+) {
+    let formulas = halves(LEFT_AND_RIGHT).1;
+    type_in_full(formulas, ALIGNED_ROW, false, " + ", cx).await;
 }
 
 #[gpui::test]
