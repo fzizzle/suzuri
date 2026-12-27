@@ -4,9 +4,9 @@ Read the entry you need, not the whole file. It describes; the code decides.
 
 ## How it works: marks, hidden source, tables and their cells, blocks
 
-The live preview is an **`Editor` addon** that drives existing editor primitives. Most of it is
-in `src/markdown_live_preview.rs`, about 17,000 lines, so search it instead of reading it whole;
-the other files beside it hold one part each.
+The live preview is an **`Editor` addon** that drives existing editor primitives. Its state, what
+is registered and the order of the steps are in `src/markdown_live_preview.rs`; each subject has a
+file of its own beside it (see "Which file holds what").
 
 **Registration.** `init(cx)` calls `cx.observe_new(register_editor)`, so every `Editor`
 gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected image,
@@ -45,6 +45,24 @@ their widgets and only reveal source via the `</>` button (`source_revealed`).
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
+
+## Which file holds what
+
+All in `src/`. Who changes a thing stands apart from who reads or draws it.
+
+| File | What is in it |
+| --- | --- |
+| `markdown_live_preview.rs` | The state `LivePreviewAddon`, what is registered (`attach_live_preview`), the order of a new reading (`recompute`), what a press on a drawn block does, `is_note_extension` |
+| `extraction.rs`, `markers.rs` | Reads a note and says what is drawn; what can be found in it |
+| `blocks.rs` | Which blocks are drawn and when one is drawn anew (`apply_decorations`, `clear_decorations`), the rows and places of the selections |
+| `table_block.rs`, `tables.rs` | A table as drawn, with what is dragged in it; the text of a table |
+| `cells.rs` | Writing in a table and selecting in it, also changing its rows and columns |
+| `property_card.rs` | The properties of a note: reading, drawing, changing |
+| `block_edge.rs` | Arrow keys, Backspace and Delete beside a drawn block |
+| `callout_text.rs`, `callout_block.rs` | The text of a callout; the callout as drawn, the editors of its body |
+| `pictures.rs`, `links.rs`, `embeds.rs` | Pictures; links and what they name; notes inside a note |
+| `formulas.rs`, `folds.rs`, `highlights.rs` | Formulas and the room their lines take; what stands in place of marks; colours and sizes of letters |
+| `references.rs`, `note_style.rs`, `markdown_block.rs` | Quoted sources; settings and fonts; plain blocks |
 
 ## Leaving a table cell or a property
 
@@ -87,7 +105,7 @@ Files: `crates/markdown_live_preview/src/line_break.rs`, `crates/editor/src/brok
 
 Diagrams with a slider in a note: a page that holds one finished SVG for each setting (`<script id="frames">`) is read, never run, and drawn as shapes, without a texture; the slider below it can play, at five speeds (`diagram_speed`, or `0.5x` in the line), and by itself where the line says `autoplay`. Named by an iframe, an embed or the picture beside it; an export gets the start setting as a picture
 
-Files: `crates/markdown_live_preview/src/frames_page.rs` and `frames_page/` (reading, drawing, the block, the slider, playing, the words in a line), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`BlockRenderKind::SliderPage`), `crates/markdown_export/src/preprocess.rs` (`place_drawing`)
+Files: `crates/markdown_live_preview/src/frames_page.rs` and `frames_page/` (reading, drawing, the block, the slider, playing, the words in a line), `crates/markdown_live_preview/src/markers.rs`, `extraction.rs` and `blocks.rs` (`BlockRenderKind::SliderPage`), `crates/markdown_export/src/preprocess.rs` (`place_drawing`)
 
 ## On a page the keys go on by whole screens, the same ones in both directions
 
@@ -117,7 +135,7 @@ Files: `crates/markdown_live_preview/src/column.rs` (who has a column; `TextRoom
 
 What the exam asks live preview: to keep a part of a note off the page, also inside a callout, while the text and what is saved stay as they are, and how the question strip reads a note. `test_a_layer_can_keep_a_part_of_the_note_off_the_page` fails if a merge drops it. The reader's own sheet that an exam or the covers of a paper lift is put aside, stays remembered with the note and is laid again when they end (`put_sheet_aside`, `lay_sheet_again` in `sheet.rs`); `test_a_note_left_during_an_exam_keeps_the_readers_sheet` (suzuri_clock) fails if a merge drops it
 
-Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPage`), `markdown_live_preview.rs` (`question_text`; `apply_decorations` and `apply_heading_line_styles` ask `OffPage`), `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
+Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` and `highlights.rs` (`apply_decorations` and `apply_heading_line_styles` ask `OffPage`), `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
 
 ## Text from elsewhere uncovers nothing
 
@@ -129,7 +147,7 @@ Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `b
 
 What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first
 
-Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon, `page::placed_block` and `placed_ink` around drawn blocks)
+Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon), `formulas.rs`, `pictures.rs`, `table_block.rs` (`page::placed_ink` around drawn blocks)
 
 ## The open row: a formula on lines of its own is edited where it is drawn
 

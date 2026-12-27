@@ -67,7 +67,7 @@ Files: `crates/editor/src/display_map.rs`, `crates/editor/src/display_map/wrap_m
 
 Bold, italic and heading text in a note wraps at the width it is drawn in. Without it a row of bold words ends past the edge of the column, and the page can be moved sideways. A row is measured again only when what is bold in it changes. `test_bold_words_wrap_at_their_own_width` fails if a merge drops it
 
-Files: `crates/editor/src/display_map/wrap_faces.rs`, `crates/editor/src/display_map/wrap_map.rs` (`Face`), `crates/editor/src/display_map.rs`, `crates/markdown_live_preview/src/markdown_live_preview.rs` (`apply_heading_line_styles`)
+Files: `crates/editor/src/display_map/wrap_faces.rs`, `crates/editor/src/display_map/wrap_map.rs` (`Face`), `crates/editor/src/display_map.rs`, `crates/markdown_live_preview/src/highlights.rs` (`apply_heading_line_styles`)
 
 ### Native heading search reveal and Vim integration regressions
 
@@ -121,7 +121,7 @@ Files: `crates/editor/src/display_map/row_layout.rs` (`DisplayMap::set_opening`,
 
 A change of theme gives the marks of a note their new colours where they stand, instead of going through the whole note, which cost 18 times a plain picture with 300 formulas. **A new kind of highlight in the preview has to be added to `HighlightColors::paint`, or it keeps the colour of the old theme**; no test notices. `test_recolored_highlights_keep_their_ranges_and_wrapping` (editor) fails if a merge changes `recolor_text_highlights`, and without it the preview does not compile; `test_step_of_the_lamp_does_nothing_for_the_whole_note` fails if a theme goes through the whole note again
 
-Files: `crates/editor/src/display_map.rs` and `crates/editor/src/editor.rs` (`recolor_text_highlights`), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`HighlightColors`, `recolor_highlights`)
+Files: `crates/editor/src/display_map.rs` and `crates/editor/src/editor.rs` (`recolor_text_highlights`), `crates/markdown_live_preview/src/highlights.rs` (`HighlightColors`, `recolor_highlights`)
 
 ### Addons hear of an edit before the ranges it touches are worked out
 
