@@ -138,10 +138,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let callout_collapse = addon.callout_collapse.clone();
     let applied_blocks = std::mem::take(&mut addon.applied_blocks);
     let mut markdown_blocks = std::mem::take(&mut addon.markdown_blocks);
-    let diagrams_elsewhere = match &markers {
-        Some(_) => std::mem::take(&mut addon.diagrams_elsewhere),
-        None => HashMap::default(),
-    };
     let callout_bodies = std::mem::take(&mut addon.callout_bodies);
     let table_cells = std::mem::take(&mut addon.table_cells);
     let body_cache = addon.body_cache.clone();
@@ -166,7 +162,10 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             })
         })
         .collect::<HashSet<_>>();
-    markdown_blocks.retain(|range, _| markdown_ranges.contains(range));
+    // Until the end of the pass: a block that only went elsewhere takes over its diagram.
+    let _gone = markdown_blocks
+        .extract_if(|range, _| !markdown_ranges.contains(range))
+        .collect::<Vec<_>>();
 
     let callout_starts = markers
         .blocks
@@ -1018,12 +1017,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             )
                         })
                     });
-                    if let Some(elsewhere) = diagrams_elsewhere.get(&source) {
-                        let elsewhere = elsewhere.clone();
-                        markdown.update(cx, |markdown, cx| {
-                            markdown.show_diagrams_of(elsewhere.read(cx))
-                        });
-                    }
                     let subscription = cx.observe(&markdown, |editor, _, cx| {
                         apply_decorations(editor, cx);
                     });

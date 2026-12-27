@@ -31,7 +31,7 @@ use workspace::Workspace;
 
 use input::Frames;
 
-use super::{Find, Kind, Moved, Run, Said, Step, Tally, known, notes};
+use super::{Find, Kind, Moved, Run, STUCK, Said, Step, Tally, known, notes};
 use crate::tests::{desk::Desk, every_key};
 
 pub(super) fn play(run: &Run, said: Sender<Said>) {
@@ -65,6 +65,8 @@ struct Drawn {
     is_reading: bool,
     /// Counts what was written in the text. With other text a page may well be another.
     edits: usize,
+    /// The match that a search has taken the page to. It is found by a task, after the key.
+    found: Option<usize>,
     bounds: Bounds<Pixels>,
     /// How far down the page is, in rows.
     scroll: f64,
@@ -408,6 +410,14 @@ impl World {
                 self.open_note().await;
             }
         }
+        // How long a change waits for its parse goes by the real clock. A busy computer would make
+        // another run of the same seed.
+        self.desk.editor.update(&mut self.desk.cx, |editor, cx| {
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one note");
+            buffer.update(cx, |buffer, _| {
+                buffer.set_sync_parse_timeout(Some(STUCK));
+            });
+        });
         self.desk.frame();
     }
 
@@ -819,6 +829,12 @@ fn on_screen(editor: &Editor) -> Option<Drawn> {
     Some(Drawn {
         is_reading: is_reading(editor),
         edits: snapshot.buffer_snapshot().edit_count(),
+        found: editor
+            .background_highlight(editor::HighlightKey::BufferSearchHighlights)
+            .map(|_| {
+                let newest = editor.selections.newest_anchor();
+                newest.start.to_offset(snapshot.buffer_snapshot()).0
+            }),
         widgets: widgets_of(&snapshot.display_snapshot),
         bounds: drawn.bounds(),
         scroll: snapshot.scroll_position().y,

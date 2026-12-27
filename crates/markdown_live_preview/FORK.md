@@ -52,8 +52,11 @@ returns, also in a macro, after `g v` or a search, and for `.` (`SourceForComman
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
 
-**Move the page only through `reading::arrive`.** It runs in each layout of a frame before the frame
-is shown. What `on_next_frame` or `cx.defer` puts right afterwards is seen as a jump.
+## Moving the page
+
+Only through `reading::arrive`, which runs in each layout of a frame before the frame is shown. What
+`on_next_frame` or `cx.defer` puts right afterwards is seen as a jump. A callout that is out of sight
+still says where it was drawn last, so ask `page::is_drawn` before its place.
 
 ## Which file holds what
 

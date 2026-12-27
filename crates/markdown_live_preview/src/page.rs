@@ -597,6 +597,8 @@ struct BlockPlace {
     whole: Option<Bounds<Pixels>>,
     /// The formula, picture or table in it, without the space around it.
     ink: Option<Bounds<Pixels>>,
+    /// The ink is a formula with an open row, as wide as the text and with other heights.
+    has_open_row: bool,
 }
 
 enum Part {
@@ -608,6 +610,7 @@ enum Part {
         /// What of the element is around the thing itself.
         around: Edges<Pixels>,
     },
+    OpenRow,
 }
 
 /// Records where a block is drawn.
@@ -637,6 +640,14 @@ pub(crate) fn drawn_bodies(note: &Editor) -> HashMap<EntityId, Vec<WeakEntity<Ed
         .unwrap_or_default()
 }
 
+/// Whether `body` is on the page of the note that `addon` is of, or of one of its bodies. Any other
+/// still says where it was when it was drawn last.
+pub(crate) fn is_drawn(addon: &LivePreviewAddon, body: &Entity<Editor>) -> bool {
+    let places = addon.places.lock();
+    let mut bodies = places.drawn.bodies.values().flatten();
+    bodies.any(|drawn| drawn.entity_id() == body.entity_id())
+}
+
 /// Records where the formula, picture or table of a block is drawn, which can
 /// begin further in than the text.
 pub(crate) fn placed_ink(
@@ -646,6 +657,16 @@ pub(crate) fn placed_ink(
     cx: &App,
 ) -> AnyElement {
     placed_ink_within(editor, Edges::default(), child, block_id, cx)
+}
+
+/// The same for a formula while a row of it is open.
+pub(crate) fn placed_open_row(
+    editor: &WeakEntity<Editor>,
+    child: AnyElement,
+    block_id: BlockId,
+    cx: &App,
+) -> AnyElement {
+    placed(editor, Part::OpenRow, child, block_id, cx)
 }
 
 /// The same, for an element that has handles or buttons `around` that.
@@ -829,6 +850,10 @@ impl gpui::Element for Placed {
                     bounds.size.width -= around.left + around.right;
                     bounds.size.height -= around.top + around.bottom;
                     place.ink = Some(bounds);
+                }
+                Part::OpenRow => {
+                    place.ink = Some(bounds);
+                    place.has_open_row = true;
                 }
             }
         }
@@ -1136,7 +1161,8 @@ impl<'a> Page<'a> {
         let BlockRenderKind::Math { source } = &applied.kind else {
             return None;
         };
-        if applied.held {
+        let has_open_row = self.place(applied).is_some_and(|place| place.has_open_row);
+        if applied.held || has_open_row {
             return None;
         }
         let key = applied.math_keys.first()?;

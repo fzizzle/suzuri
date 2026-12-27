@@ -6,7 +6,8 @@ use editor::{DisplayPoint, Editor, SelectionEffects, display_map::ToDisplayPoint
 use gpui::{App, Bounds, Entity, Focusable as _, Pixels, Window, px};
 use markdown_live_preview::{
     MeantBy, TextColumn, bounds_of, choose_row, chosen_row, drawn_column, drawn_line,
-    reading::is_reading, row_meant, thing_nearest, thing_of_attention,
+    reading::{arrive, is_reading},
+    row_meant, thing_nearest, thing_of_attention,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use text::Bias;
@@ -38,6 +39,8 @@ pub struct OpenPage {
     /// Whether a wish that is kept laid the text out anew, so that the scroll position from before
     /// is another place now.
     pub is_laid_out_anew: bool,
+    /// Where the row was when it was last asked to go to its place. That can be out of reach.
+    asked_at: Cell<Option<Pixels>>,
 }
 
 impl OpenPage {
@@ -74,8 +77,13 @@ impl OpenPage {
             y_before: line.top(),
             y_open,
             is_laid_out_anew: false,
+            asked_at: Cell::new(None),
             note: note.clone(),
         })
+    }
+
+    pub fn is_read(&self, cx: &App) -> bool {
+        is_reading(self.note.read(cx))
     }
 
     pub fn has_choice(&self) -> bool {
@@ -110,6 +118,40 @@ impl OpenPage {
             note.set_opening(Some((anchor, (height / row).max(LEAST_ROOM))), cx);
             note.scroll_text_to_window_y(anchor, y, cx);
         });
+    }
+
+    /// Has `act` run in each layout of the note while its text takes another form, in place of
+    /// whatever else holds the page.
+    pub fn follow(
+        &mut self,
+        window: &Window,
+        cx: &mut App,
+        act: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        self.is_laid_out_anew = true;
+        self.asked_at.set(None);
+        self.note.update(cx, |note, cx| {
+            arrive(note, window, cx, move |_, window, cx| act(window, cx));
+        });
+    }
+
+    /// The same as `open`, but does nothing to a page that is as it should be.
+    pub fn keep_open(&self, height: Pixels, y: Pixels, window: &Window, cx: &mut App) {
+        let Some(line) = drawn_line(&self.note, self.anchor, window, cx) else {
+            return;
+        };
+        let is_open = self.note.update(cx, |note, cx| {
+            let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
+            note.opening(cx).is_some_and(|(anchor, rows)| {
+                anchor == self.anchor && (row * rows - height).abs() < px(0.5)
+            })
+        });
+        let is_there = (line.top() - y).abs() <= px(1.);
+        if is_open && (is_there || self.asked_at.get() == Some(line.top())) {
+            return;
+        }
+        self.asked_at.set(Some(line.top()));
+        self.open(height, y, window, cx);
     }
 
     pub fn close(&self, cx: &mut App) {
