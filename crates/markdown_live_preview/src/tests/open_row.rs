@@ -4,7 +4,7 @@ use super::*;
 use crate::open_row::{OpenNow, open_now};
 use editor::actions::{
     Backspace, Backtab, Cancel, Copy, Delete, MoveLeft, MoveRight, MoveToBeginningOfLine,
-    MoveToEndOfLine, Newline, Paste, Redo, SelectLeft, Tab, Undo,
+    MoveToEndOfLine, Newline, Paste, Redo, SelectLeft, SelectToBeginningOfLine, Tab, Undo,
 };
 use gpui::{Action, Bounds, EntityInputHandler as _, MouseButton};
 use rand::{Rng as _, rngs::StdRng};
@@ -1699,7 +1699,10 @@ async fn type_in_full(
             let mut lost_after = None;
             for (index, character) in typed.char_indices() {
                 write(&character.to_string(), &mut cx);
-                settle(&mut cx);
+                // Long enough for a formula that closed to be forgotten. `settle` draws more than
+                // this needs, and the tables would come near the time a test may take.
+                cx.executor().advance_clock(Duration::from_millis(700));
+                draw(&mut cx);
                 if now(&mut cx).is_none() {
                     lost_after.get_or_insert(&typed[..index + character.len_utf8()]);
                 }
@@ -1849,6 +1852,49 @@ async fn what_is_typed_in_full_stands_as_typed_in_front_of_a_command(cx: &mut Te
     let place =
         "top\n\n$$\n\\begin{aligned}\na &= ˇ\\beta \\\\\nc &= d\n\\end{aligned}\n$$\n\nbelow\n";
     type_in_full(&[r"\alpha + ", r"\sin "], place, false, "", cx).await;
+}
+
+/// A whole derivation put into a formula of one row is no row of it: Enter behind it only starts a
+/// line, and leaves what was written alone.
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
+    cx: &mut TestAppContext,
+) {
+    cx.update(markdown_writing::init);
+    let mut cx = open("ˇ", cx).await;
+    let mut faults = Vec::new();
+    for place in [
+        "top\n\n$$\nx = 1ˇ\n$$\n\nbelow\n",
+        "top\n\n$$x = 1ˇ$$\n\nbelow\n",
+    ] {
+        for (derivation, is_pasted) in [
+            (
+                "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}",
+                true,
+            ),
+            (r"\begin{aligned} a &= b \end{aligned}", false),
+        ] {
+            open_at(place, &mut cx);
+            assert!(
+                now(&mut cx).is_some(),
+                "the row is open before {derivation}"
+            );
+            act(SelectToBeginningOfLine::default(), &mut cx);
+            if is_pasted {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(derivation.to_string()));
+                act(Paste, &mut cx);
+            } else {
+                write(derivation, &mut cx);
+            }
+            act(Newline, &mut cx);
+            let expected = place.replace("x = 1ˇ", &format!("{derivation}\n"));
+            let written = text(&mut cx);
+            if written != expected {
+                faults.push(format!("{derivation} in {place:?}: {written:?}"));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 /// Each help that the row gives, with the keys of somebody who uses it, and each closing sign that

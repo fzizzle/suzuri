@@ -391,12 +391,21 @@ impl OpenFormula {
         let (first, last) = (selected.start() - start, selected.end() - start);
 
         let previously_open = self.rows.get(self.open).map(|row| row.text_start);
-        let read = rows_to_open(&source).and_then(|OpenRows { kind, rows }| {
-            let open = rows
-                .iter()
-                .position(|row| row.cell.start <= first && last <= row.cell.end)?;
-            Some((kind, rows, open))
-        });
+        let has_selection = |range: &Range<usize>| range.start <= first && last <= range.end;
+        let read = match rows_to_open(&source) {
+            Some(OpenRows { kind, rows }) => {
+                match rows.iter().position(|row| has_selection(&row.cell)) {
+                    Some(open) => Some((kind, rows, open)),
+                    // A `\` typed in front of a command makes a row break of the two, with the
+                    // cursor inside.
+                    None if rows.iter().any(|row| has_selection(&row.line_break)) => None,
+                    // Before the rows or behind them, as after a whole derivation was put into a
+                    // formula of one row: what was the open row is no row of this.
+                    None => return false,
+                }
+            }
+            None => None,
+        };
         if let Some((kind, mut rows, open)) = read {
             if rows.len() > open + 1 && rows.last().is_some_and(|row| row.text.is_empty()) {
                 rows.pop();
@@ -412,9 +421,8 @@ impl OpenFormula {
             self.open = open;
         } else {
             // What is being written does not read as a row for the moment: something is not
-            // finished, such as a brace that is still open, and hides where the rows end, or a `\`
-            // typed in front of a command makes a row break of the two, with the cursor inside.
-            // That one row is between the same places as before.
+            // finished, such as a brace that is still open, and hides where the rows end, or a row
+            // break has the cursor inside. That one row is between the same places as before.
             let Some(row) = self.rows.get_mut(self.open) else {
                 return false;
             };
