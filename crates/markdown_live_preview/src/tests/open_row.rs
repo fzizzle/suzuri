@@ -1854,8 +1854,8 @@ async fn what_is_typed_in_full_stands_as_typed_in_front_of_a_command(cx: &mut Te
     type_in_full(&[r"\alpha + ", r"\sin "], place, false, "", cx).await;
 }
 
-/// A whole derivation put into a formula of one row is no row of it: Enter behind it only starts a
-/// line, and leaves what was written alone.
+/// A whole derivation put into a formula of one row is no row of it, alone or with more beside it:
+/// Enter behind it leaves what was written alone, and at most starts a line.
 #[gpui::test]
 async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
     cx: &mut TestAppContext,
@@ -1867,12 +1867,16 @@ async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
         "top\n\n$$\nx = 1ˇ\n$$\n\nbelow\n",
         "top\n\n$$x = 1ˇ$$\n\nbelow\n",
     ] {
-        for (derivation, is_pasted) in [
+        // What Enter adds: nothing where the formula does not read as rows.
+        for (derivation, is_pasted, added) in [
             (
                 "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}",
                 true,
+                "\n",
             ),
-            (r"\begin{aligned} a &= b \end{aligned}", false),
+            (r"\begin{aligned} a &= b \end{aligned}", false, "\n"),
+            (r"\begin{aligned} a &= b \end{aligned} + 1", false, ""),
+            (r"y = \begin{aligned} a &= b \end{aligned}", true, ""),
         ] {
             open_at(place, &mut cx);
             assert!(
@@ -1887,7 +1891,7 @@ async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
                 write(derivation, &mut cx);
             }
             act(Newline, &mut cx);
-            let expected = place.replace("x = 1ˇ", &format!("{derivation}\n"));
+            let expected = place.replace("x = 1ˇ", &format!("{derivation}{added}"));
             let written = text(&mut cx);
             if written != expected {
                 faults.push(format!("{derivation} in {place:?}: {written:?}"));

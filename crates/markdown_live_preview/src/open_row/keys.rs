@@ -496,11 +496,14 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     let Some(row) = formula.rows.get(from) else {
         return false;
     };
-    // Nothing can be carried on from a row that is empty or does not read.
-    let Some((drawing, _)) = formula
-        .drawing_of(from)
-        .filter(|(drawing, _)| drawing.is_certain && !is_unwritten && !row.text.trim().is_empty())
-    else {
+    // Nothing can be carried on from a row that is empty or does not read. While the formula does
+    // not read as rows, what is kept as the open row can be more than one.
+    let Some((drawing, _)) = formula.drawing_of(from).filter(|(drawing, _)| {
+        formula.reads_as_rows(&snapshot)
+            && drawing.is_certain
+            && !is_unwritten
+            && !row.text.trim().is_empty()
+    }) else {
         return true;
     };
     // Its row break was typed as the last thing in the formula.
