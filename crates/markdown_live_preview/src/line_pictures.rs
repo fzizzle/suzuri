@@ -9,8 +9,13 @@ use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapsho
 use text::Point;
 
 use crate::{
-    AppliedBlock, BlockMarker, BlockRenderKind, Extraction, LastDrawing, frames_page,
-    is_image_extension, note_files, pdf_page,
+    blocks::AppliedBlock,
+    extraction::Extraction,
+    frames_page,
+    markers::{BlockMarker, BlockRenderKind},
+    note_files, pdf_page,
+    pictures::is_image_extension,
+    still_page::LastDrawing,
 };
 
 /// Where a picture is drawn: under the line of `under`, as the `order`th of those there.

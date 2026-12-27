@@ -32,10 +32,16 @@ use super::{
     measures::{self, HEADING_WEIGHT, Measures},
 };
 use crate::{
-    AppliedBlock, BlockRenderKind, Extraction, HeadingMetrics, LivePreviewAddon,
-    MarkdownHeadingStyle, MarkerSet, callout_parent,
-    column::{self, TextRoom},
-    heading_metrics, heading_visual_rows, note_font,
+    LivePreviewAddon,
+    blocks::AppliedBlock,
+    callout_block::callout_parent,
+    column,
+    column::TextRoom,
+    extraction::Extraction,
+    markers::{BlockRenderKind, MarkerSet},
+    note_style::{
+        HeadingMetrics, MarkdownHeadingStyle, heading_metrics, heading_visual_rows, note_font,
+    },
     page_layer::OffPage,
     sheet::Sheet,
 };
@@ -875,7 +881,7 @@ fn is_blank_beside(line: &str, start: usize, pictures: &[Range<usize>]) -> bool 
     })
 }
 
-fn is_comment(block: &crate::BlockMarker, snapshot: &MultiBufferSnapshot) -> bool {
+fn is_comment(block: &crate::markers::BlockMarker, snapshot: &MultiBufferSnapshot) -> bool {
     if !matches!(block.kind, BlockRenderKind::Markdown) {
         return false;
     }
@@ -888,7 +894,7 @@ fn is_comment(block: &crate::BlockMarker, snapshot: &MultiBufferSnapshot) -> boo
 
 fn part_of(
     kind: &BlockRenderKind,
-    block: &crate::BlockMarker,
+    block: &crate::markers::BlockMarker,
     snapshot: &MultiBufferSnapshot,
 ) -> Part {
     match kind {

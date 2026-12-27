@@ -11,8 +11,12 @@ use theme::ActiveTheme as _;
 use ui::prelude::*;
 
 use crate::{
-    Extraction, InlineKind, InlineMarker, LivePreviewFoldTag, at_editor_font_size, comments,
-    reading::page::Look, sections,
+    LivePreviewFoldTag, comments,
+    extraction::Extraction,
+    formulas::at_editor_font_size,
+    markers::{InlineKind, InlineMarker},
+    reading::page::Look,
+    sections,
 };
 
 /// Apart from every other key of a concealment, which are small numbers or hashes.
@@ -140,7 +144,7 @@ impl Extraction<'_> {
     fn is_in_table(&self, offset: usize) -> bool {
         let offset = MultiBufferOffset(offset);
         self.blocks.iter().any(|block| {
-            matches!(block.kind, crate::BlockRenderKind::Table(_))
+            matches!(block.kind, crate::markers::BlockRenderKind::Table(_))
                 && block.range.start.to_offset(self.snapshot) <= offset
                 && offset < block.range.end.to_offset(self.snapshot)
         })

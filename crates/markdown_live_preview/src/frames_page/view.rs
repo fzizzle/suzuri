@@ -40,13 +40,9 @@ use super::{
     wish::PageWish,
 };
 use crate::{
-    note_editor,
+    callout_block::{note_editor, range_in_note},
     note_menu::WaysOn,
-    range_in_note,
-    reading::{
-        is_read,
-        page::{self, Look},
-    },
+    reading::{is_read, page, page::Look},
 };
 
 /// A hand that shakes while it presses is not dragging yet.

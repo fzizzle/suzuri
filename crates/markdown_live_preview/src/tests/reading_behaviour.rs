@@ -1346,7 +1346,7 @@ async fn test_a_result_is_marked_until_the_next_key_or_click(cx: &mut TestAppCon
         assert_eq!(marked(&mut vault, &editor, RESULT), ["velocity"]);
         let thing = vault
             .cx
-            .update(|_, cx| crate::thing_of_attention(&editor, cx))
+            .update(|_, cx| crate::page::thing_of_attention(&editor, cx))
             .expect("the result is on the screen");
         let found = editor.read_with(vault.cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);

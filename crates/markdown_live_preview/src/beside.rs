@@ -23,10 +23,16 @@ use multi_buffer::{
 use text::Point as TextPoint;
 
 use crate::{
-    AppliedBlock, BlockRenderKind, FrontmatterValue, LivePreviewAddon, active_cell_editor,
-    column::TextRoom, exclude_math_pipes, fresh_table_at, page, parse_frontmatter_properties,
-    reading::is_reading, start_cell_edit, start_property_edit, still_page::selections_open_source,
-    unescaped_table_pipes,
+    LivePreviewAddon,
+    blocks::AppliedBlock,
+    cells::{active_cell_editor, start_cell_edit},
+    column::TextRoom,
+    markers::BlockRenderKind,
+    page,
+    property_card::{FrontmatterValue, parse_frontmatter_properties, start_property_edit},
+    reading::is_reading,
+    still_page::selections_open_source,
+    tables::{exclude_math_pipes, fresh_table_at, unescaped_table_pipes},
 };
 
 /// A drawing and the room beside it, in this frame.

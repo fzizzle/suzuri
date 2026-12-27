@@ -16,9 +16,14 @@ use text::{Bias, Point};
 
 use super::{book, is_reading, page::Look};
 use crate::{
-    AppliedBlock, BlockRenderKind, BodyMapping, CalloutParent, LivePreviewAddon,
-    block_markdown_style, diagram_tab,
-    page::{self, Page, Thing},
+    LivePreviewAddon,
+    blocks::AppliedBlock,
+    callout_block::{BodyMapping, CalloutParent},
+    diagram_tab,
+    markers::BlockRenderKind,
+    note_style::block_markdown_style,
+    page,
+    page::{Page, Thing},
     page_layer, question_strip,
 };
 

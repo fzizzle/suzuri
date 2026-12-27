@@ -22,7 +22,12 @@ use super::{
     page::room_above,
     place::{is_blank, line_height},
 };
-use crate::{BlockRenderKind, LivePreviewAddon, MarkerSet, page::Page, page_layer, question_strip};
+use crate::{
+    LivePreviewAddon,
+    markers::{BlockRenderKind, MarkerSet},
+    page::Page,
+    page_layer, question_strip,
+};
 
 /// What stays free above the first line of a screen, and below the last one.
 pub(super) const ABOVE: f64 = 1.6;

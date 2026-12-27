@@ -36,9 +36,14 @@ use util::ResultExt as _;
 use vim_mode_setting::{HelixModeSetting, VimModeSetting};
 
 use crate::{
-    BlockMarker, BlockRenderKind, BodyMapping, CalloutParent, LivePreviewAddon, MATH_LAYOUT_EM,
-    MarkdownLivePreviewSettings, MarkerSet, MathCache, MathEntry, MathKey, aim, callout_parent,
-    formula_ink::FormulaInk, question_strip, selection_offset_ranges, still_page,
+    LivePreviewAddon, aim,
+    blocks::selection_offset_ranges,
+    callout_block::{BodyMapping, CalloutParent, callout_parent},
+    formula_ink::FormulaInk,
+    formulas::{MATH_LAYOUT_EM, MathCache, MathEntry, MathKey},
+    markers::{BlockMarker, BlockRenderKind, MarkerSet},
+    note_style::MarkdownLivePreviewSettings,
+    question_strip, still_page,
 };
 
 pub(crate) use keys::{register, type_in_row};

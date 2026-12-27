@@ -8,8 +8,8 @@ use gpui::{App, Bounds, MouseDownEvent, Pixels, Point, SharedString, WeakEntity,
 use multi_buffer::{Anchor, ToOffset as _};
 
 use crate::{
-    MathKey, cell_math_ranges, equation_numbers::NumbersAtEdge, note_editor, question_strip,
-    reading, sheet,
+    callout_block::note_editor, equation_numbers::NumbersAtEdge, formulas::MathKey, question_strip,
+    reading, sheet, tables::cell_math_ranges,
 };
 
 /// Whether a press on what is drawn shows the source there, with the cursor in it.

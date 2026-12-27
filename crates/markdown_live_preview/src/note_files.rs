@@ -21,10 +21,13 @@ use unicode_normalization::UnicodeNormalization as _;
 use workspace::{Pane, Workspace};
 
 use super::{
-    LinkDestination, LivePreviewAddon, apply_decorations, buffer_base_directory, is_note_extension,
-    jump_to_heading,
+    LivePreviewAddon, is_note_extension,
     missing_links::{MissingLinks, say_missing},
-    resolve_embed_target,
+};
+use crate::{
+    blocks::apply_decorations,
+    links::{buffer_base_directory, jump_to_heading, resolve_embed_target},
+    markers::LinkDestination,
 };
 
 /// How long an index is trusted when a name is not in it. A note opened on its

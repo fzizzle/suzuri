@@ -19,7 +19,10 @@ use text::Point;
 use ui::prelude::*;
 
 use crate::{
-    InlineKind, LivePreviewFoldTag, MarkerSet, at_editor_font_size, reading::page::Look,
+    LivePreviewFoldTag,
+    formulas::at_editor_font_size,
+    markers::{InlineKind, MarkerSet},
+    reading::page::Look,
     still_page::RevealSignature,
 };
 

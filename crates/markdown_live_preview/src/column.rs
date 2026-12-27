@@ -7,8 +7,7 @@ use settings::Settings as _;
 use ui::prelude::*;
 
 use crate::{
-    LivePreviewAddon, MarkdownLivePreviewSettings,
-    reading::{self, measures::Measures},
+    LivePreviewAddon, note_style::MarkdownLivePreviewSettings, reading, reading::measures::Measures,
 };
 
 /// Puts a note into its column or takes it out.

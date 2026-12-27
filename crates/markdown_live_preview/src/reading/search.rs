@@ -17,7 +17,10 @@ use text::Point;
 use theme::ActiveTheme as _;
 
 use super::{is_or_will_be_read, is_reading, place};
-use crate::{BodyMapping, LivePreviewAddon, unfold_callouts_around};
+use crate::{
+    LivePreviewAddon,
+    callout_block::{BodyMapping, unfold_callouts_around},
+};
 
 const FOUND: HighlightKey = HighlightKey::BufferSearchHighlights;
 /// What is drawn in place of its source.
@@ -312,7 +315,7 @@ fn index_after_dedent(source: &str, columns: u32, index: usize) -> usize {
     let mut line_start = 0;
     let mut dedented = 0;
     for line in source.split_inclusive('\n') {
-        let stripped = crate::indent_bytes(line, columns);
+        let stripped = crate::markdown_block::indent_bytes(line, columns);
         if index < line_start + line.len() {
             return dedented + (index - line_start).saturating_sub(stripped);
         }

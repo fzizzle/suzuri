@@ -35,18 +35,20 @@ use super::{
     wish::PageWish,
 };
 use crate::{
-    AppliedBlock, BlockRenderKind, BodyMapping, LivePreviewAddon, MarkerSet, buffer_base_directory,
-    callout_parent,
+    LivePreviewAddon,
+    blocks::AppliedBlock,
+    callout_block::{BodyMapping, callout_parent, range_in_callout_parent},
     column::TextRoom,
-    comments, image_destination,
-    note_files::{self, Lookup},
+    comments,
+    links::buffer_base_directory,
+    markers::{BlockRenderKind, MarkerSet},
+    note_files,
+    note_files::Lookup,
     page,
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
-    range_in_callout_parent,
-    reading::{
-        self,
-        page::{Look, room_above},
-    },
+    pictures::image_destination,
+    reading,
+    reading::page::{Look, room_above},
     recompute, reveal_source_on_mouse_down,
 };
 

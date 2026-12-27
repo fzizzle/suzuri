@@ -2,11 +2,12 @@ use std::{cell::RefCell, time::Duration};
 
 use super::*;
 use crate::{
-    LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, figures_on_page,
-    formulas_on_page,
+    page::{
+        Thing, ThingKind, bounds_of, figures_on_page, formulas_on_page, text_on_page, thing_at,
+        thing_containing, thing_nearest, thing_of_attention, tinted_boxes,
+    },
+    page_layer::{LayerElements, LayerOwner, PageLayer, set_page_layer},
     reading::{ToggleReadingMode, measures::Measures, selected_on_page},
-    set_page_layer, text_on_page, thing_at, thing_containing, thing_nearest, thing_of_attention,
-    tinted_boxes,
 };
 use editor::{DrawnText, SelectionEffects, TextOverlayContext, display_map::DisplayRow};
 use gpui::{Bounds, point, px, size};

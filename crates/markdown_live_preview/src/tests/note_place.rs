@@ -560,7 +560,7 @@ fn lay_after(vault: &mut Vault, text: &str) {
         let at = source.find(text).expect("in the note");
         let below = note.buffer().read(cx).snapshot(cx);
         let below = below.anchor_after(MultiBufferOffset(at));
-        crate::lay_sheet(note, below, window, cx);
+        crate::sheet::lay_sheet(note, below, window, cx);
     });
     frames(vault);
 }
@@ -577,7 +577,7 @@ fn put_cursor_at(vault: &mut Vault, text: &str) {
 /// The first line under the sheet.
 fn first_covered(vault: &mut Vault) -> Option<String> {
     active(vault).update(vault.cx, |note, cx| {
-        let row = crate::covered_from(note, cx)?.row as usize;
+        let row = crate::sheet::covered_from(note, cx)?.row as usize;
         note.text(cx).lines().nth(row).map(str::to_string)
     })
 }
@@ -623,7 +623,7 @@ async fn test_a_sheet_stays_when_the_note_is_emptied_and_written_again(cx: &mut 
         assert_eq!(first_covered(&mut vault), covered, "it is remembered");
         assert_no_secret(&mut vault);
         active(&mut vault).update_in(vault.cx, |note, window, cx| {
-            assert!(crate::lift_sheet(note, window, cx));
+            assert!(crate::sheet::lift_sheet(note, window, cx));
         });
         written(&mut vault, &note, |_| {}).await;
     }
@@ -668,7 +668,7 @@ async fn test_covered_rows_stay_covered_when_the_note_is_written_again(cx: &mut 
             );
         }
         active(&mut vault).update_in(vault.cx, |note, window, cx| {
-            assert!(crate::lift_sheet(note, window, cx));
+            assert!(crate::sheet::lift_sheet(note, window, cx));
         });
         written(&mut vault, &note, |_| {}).await;
     }

@@ -16,7 +16,7 @@ use super::{
     measures::Measures,
     page::{Look, space_width},
 };
-use crate::{LivePreviewFoldTag, at_editor_font_size, toggle_task_marker};
+use crate::{LivePreviewFoldTag, folds::toggle_task_marker, formulas::at_editor_font_size};
 
 #[derive(Clone)]
 pub(crate) enum Mark {

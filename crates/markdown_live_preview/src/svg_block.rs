@@ -8,7 +8,7 @@ use multi_buffer::{MultiBufferOffset, ToOffset as _, ToPoint as _};
 use pdf_viewer::lamp_pictures;
 use suzuri_ink::{DrawingCache, WrittenDrawing};
 
-use crate::{BlockRenderKind, Extraction};
+use crate::{extraction::Extraction, markers::BlockRenderKind};
 
 const OPENS: &str = "<svg";
 const CLOSES: &str = "</svg>";

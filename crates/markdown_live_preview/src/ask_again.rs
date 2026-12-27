@@ -21,10 +21,12 @@ use util::ResultExt as _;
 use workspace::{DismissDecision, Item as _, ModalView};
 
 use crate::{
-    LivePreviewAddon, ToggleSheet, fill_field,
-    question_strip::{self, Strip, show_asked_again},
-    reading,
-    sheet::{self, Sheet},
+    LivePreviewAddon, ToggleSheet,
+    cells::fill_field,
+    question_strip,
+    question_strip::{Strip, show_asked_again},
+    reading, sheet,
+    sheet::Sheet,
 };
 use persistence::SuzuriAskedLinesDb;
 
@@ -666,7 +668,7 @@ impl Room {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let (drawn_in, below) = crate::drawn_in(note, below, cx);
+        let (drawn_in, below) = crate::page::drawn_in(note, below, cx);
         let height_of_line = |editor: &mut Editor, window: &Window, cx: &App| {
             let text = editor.style(cx).text.clone();
             text.line_height_in_pixels(window.rem_size())
@@ -820,14 +822,14 @@ impl QuestionBox {
             && let Some(chosen) = reading::chosen_row(editor.read(cx))
         {
             // The chosen row can be in the middle of a formula. Leave all of it in view.
-            let Some(mut row) = crate::evening_line_bounds(&editor, chosen, cx) else {
+            let Some(mut row) = crate::page::evening_line_bounds(&editor, chosen, cx) else {
                 return;
             };
             let mut below = chosen.range.start;
-            if let Some(step) = crate::book_step(&editor, chosen, cx) {
+            if let Some(step) = crate::page::book_step(&editor, chosen, cx) {
                 row = row.union(&step.bounds);
                 below = step.formula;
-            } else if chosen.kind == crate::ThingKind::Text {
+            } else if chosen.kind == crate::page::ThingKind::Text {
                 below = chosen.range.end;
             }
             Self::open_at(editor, line, row, Some(below), window, cx);
@@ -848,7 +850,9 @@ impl QuestionBox {
         }
         if has_cell
             && editor
-                .update(cx, |editor, cx| crate::leave_note_field(editor, window, cx))
+                .update(cx, |editor, cx| {
+                    crate::cells::leave_note_field(editor, window, cx)
+                })
                 .is_none()
         {
             return;

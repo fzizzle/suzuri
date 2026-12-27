@@ -13,9 +13,12 @@ use text::Point;
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    LivePreviewAddon, active_cell_editor, beside,
-    field_source::{self, Exit},
-    parse_table_at, refocus_main_editor, start_cell_edit,
+    LivePreviewAddon, beside,
+    callout_block::refocus_main_editor,
+    cells::{active_cell_editor, start_cell_edit},
+    field_source,
+    field_source::Exit,
+    tables::parse_table_at,
 };
 
 pub(crate) fn enter(
@@ -146,10 +149,10 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
     }) else {
         return;
     };
-    crate::add_and_edit(
+    crate::cells::add_and_edit(
         note,
         &table,
-        crate::TableStructuralChange::AddRow,
+        crate::cells::TableStructuralChange::AddRow,
         window,
         cx,
     );

@@ -690,7 +690,7 @@ async fn test_a_link_in_a_note_that_was_never_saved(cx: &mut TestAppContext) {
         let follow = |target: &'static str, vault: &mut Vault| {
             vault
                 .cx
-                .update(|window, cx| crate::open_markdown_link(&link, target, window, cx));
+                .update(|window, cx| crate::links::open_markdown_link(&link, target, window, cx));
             vault.cx.run_until_parked();
         };
         let missing = vault.cx.debug_bounds("mdlp-missing-link");

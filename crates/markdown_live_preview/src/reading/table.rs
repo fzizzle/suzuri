@@ -7,7 +7,10 @@ use super::{
     measures::Measures,
     page::{Look, space_width},
 };
-use crate::{CellPiece, MathCache, MathEntry, TableColumnMetrics, cell_widths};
+use crate::{
+    formulas::{MathCache, MathEntry},
+    table_block::{CellPiece, TableColumnMetrics, cell_widths},
+};
 
 /// The widths last measured. A table is drawn again with every frame it is seen in.
 #[derive(Default)]

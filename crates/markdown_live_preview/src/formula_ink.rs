@@ -11,7 +11,7 @@ use suzuri_ink::PageColors;
 use ui::SharedString;
 use util::ResultExt as _;
 
-use crate::page_colors;
+use pdf_viewer::lamp_pictures::page_colors;
 
 /// What `readable` keeps between a colour and the page, as for the colours of a drawing.
 const LEAST_CONTRAST: f32 = 4.5;

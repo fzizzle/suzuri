@@ -34,12 +34,16 @@ use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
 
 use super::{
-    BlockRenderKind, LinkDestination, LivePreviewAddon,
+    LivePreviewAddon,
     column::TextRoom,
     missing_links::say_missing,
-    note_editor,
-    note_files::{self, Lookup, OpenIn},
+    note_files,
+    note_files::{Lookup, OpenIn},
     page, reading, reveal_source_on_mouse_down,
+};
+use crate::{
+    callout_block::note_editor,
+    markers::{BlockRenderKind, LinkDestination},
 };
 
 /// Close to the size A4 has on paper, so that a page can be read without

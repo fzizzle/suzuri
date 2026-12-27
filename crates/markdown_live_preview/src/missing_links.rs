@@ -13,8 +13,11 @@ use project::Project;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::{
-    LinkDestination, WikilinkTarget, has_scheme, is_note_extension,
-    note_files::{self, Lookup, RESCAN_INTERVAL},
+    is_note_extension,
+    links::{WikilinkTarget, has_scheme},
+    markers::LinkDestination,
+    note_files,
+    note_files::{Lookup, RESCAN_INTERVAL},
     pdf_page,
 };
 
