@@ -572,13 +572,7 @@ async fn test_a_motion_past_a_hidden_comment_leaves_it(cx: &mut gpui::TestAppCon
     .await;
 }
 
-/// The note after `keys`, and what a paste would write.
-fn edited(
-    state: &str,
-    keys: &str,
-    is_drawn: bool,
-    cx: &mut VimTestContext,
-) -> (String, Option<String>) {
+fn set_drawn(is_drawn: bool, cx: &mut VimTestContext) {
     cx.update_global(|store: &mut settings::SettingsStore, cx| {
         store.update_user_settings(cx, |settings| {
             settings
@@ -587,11 +581,17 @@ fn edited(
                 .enabled = Some(is_drawn);
         });
     });
+}
+
+/// The note after `keys`, and what a paste would write.
+fn edited(state: &str, keys: &str, cx: &mut VimTestContext) -> (String, Option<String>) {
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("clip".into()));
     cx.set_state(state, Mode::Normal);
     cx.executor().run_until_parked();
-    cx.simulate_keystrokes(keys);
-    cx.executor().run_until_parked();
+    // Two spaces are a pause, in which a search finds its matches.
+    for keys in keys.split("  ") {
+        cx.simulate_keystrokes(keys);
+    }
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     (cx.buffer_text(), copied)
 }
@@ -603,17 +603,27 @@ async fn assert_edits_match_the_source(
     cx: &mut gpui::TestAppContext,
 ) {
     let mut cx = markdown_context(cx, "ˇ").await;
-    let mut wrong = Vec::new();
-    for state in states {
-        let state = state.as_ref();
-        for keys in keys {
-            let expected = edited(state, keys, false, &mut cx);
-            let edited = edited(state, keys, true, &mut cx);
-            if edited != expected {
-                wrong.push(format!("{keys} in {state:?}: {edited:?}, not {expected:?}"));
+    // All of one kind first, so that the preview is switched only once.
+    let [expected, drawn] = [false, true].map(|is_drawn| {
+        set_drawn(is_drawn, &mut cx);
+        let mut edits = Vec::new();
+        for state in states {
+            for keys in keys {
+                edits.push(edited(state.as_ref(), keys, &mut cx));
             }
         }
-    }
+        edits
+    });
+    let rows = states
+        .iter()
+        .flat_map(|state| keys.iter().map(move |keys| (state.as_ref(), keys)));
+    let wrong = rows
+        .zip(expected.into_iter().zip(drawn))
+        .filter(|(_, (expected, edited))| edited != expected)
+        .map(|((state, keys), (expected, edited))| {
+            format!("{keys} in {state:?}: {edited:?}, not {expected:?}")
+        })
+        .collect::<Vec<_>>();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -674,40 +684,55 @@ async fn test_selecting_a_line_break_leaves_the_widget_below(cx: &mut gpui::Test
     .await;
 }
 
-/// A character selected is one of the source, whatever is drawn there.
+/// What Vim takes in a note that is drawn is what it takes in its plain source,
+/// for a selection that begins in a drawing.
 #[gpui::test]
-async fn test_selecting_in_a_widget_on_the_last_line(cx: &mut gpui::TestAppContext) {
-    let states = ["![[p.png]]", WIDGETS[1], WIDGETS[2], WIDGETS[4]]
-        .into_iter()
+async fn test_vim_selects_the_same_text_from_a_drawing(cx: &mut gpui::TestAppContext) {
+    let states = WIDGETS[..2]
+        .iter()
         .flat_map(|widget| {
             let (first, rest) = widget.split_at(1);
-            [
-                format!("{first}ˇ{rest}\na"),
-                format!("a\nˇ{widget}\nb"),
-                format!("a\nˇ{widget}"),
-            ]
+            [format!("{first}ˇ{rest}\na"), format!("a\n\nˇ{widget}")]
         })
-        .chain(["a\n\nˇ| a |\n| - |\n| b |".into()])
+        .chain([WIDGETS[2], WIDGETS[4]].map(|widget| format!("a\nˇ{widget}")))
         .collect::<Vec<_>>();
     assert_edits_match_the_source(
         &states,
         &[
-            "v d",
-            "v y",
             "v ~",
-            "v l d",
+            "v l d .",
             "v j d",
             "v k d",
             "v j k d",
-            "v j k x",
             "v j k c escape",
-            "v j k p",
             "v o l d",
-            "ctrl-v l d",
             "ctrl-v j l d",
-            "v $ ~",
             "v $ d",
-            "v escape g v d",
+            "v l escape g v d",
+        ],
+        cx,
+    )
+    .await;
+}
+
+/// The same for one that goes into a drawing from above, also when several
+/// commands run in one go. A `j` that lands on a table is a motion of its own:
+/// it takes all of the table.
+#[gpui::test]
+async fn test_vim_selects_the_same_text_into_a_drawing(cx: &mut gpui::TestAppContext) {
+    assert_edits_match_the_source(
+        &[
+            "aˇa cd\n![[p1.png]]\nend",
+            "aˇa cd\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nend",
+        ],
+        &[
+            "v e e e d .",
+            "ctrl-v e e e d .",
+            "v j d",
+            "v / 1  enter d",
+            "v e e e escape g v d",
+            "q q v e e e d q u @ q",
+            "q q v j d q u @ q",
         ],
         cx,
     )

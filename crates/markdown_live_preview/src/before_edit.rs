@@ -52,14 +52,26 @@ pub(crate) struct SourceForCommand {
     /// The widgets that motion ends in. A command opens more than one
     /// transaction, and the first is before the motion.
     landed_on: Option<HashSet<CustomBlockId>>,
-    /// The anchors before a command started choosing a selection in source.
-    before_selecting_source: Option<Arc<[Selection<Anchor>]>>,
+    /// The selections before a command started choosing others in the source.
+    before_choosing: Option<Arc<[Selection<Anchor>]>>,
+    /// The selections the last command chose there. News of a selection can
+    /// come long after it was made, so this stays until the next choice.
+    chosen: Option<Arc<[Selection<Anchor>]>>,
 }
 
 impl SourceForCommand {
     /// Whether a pass has something to put back.
     pub(crate) fn is_on_the_page(&self) -> bool {
         !self.taken_off.is_empty() || !self.shown.is_empty() || self.are_concealments_changed
+    }
+
+    /// Whether a command chose `selections` with the source showing.
+    fn is_choice(&self, selections: &[Selection<Anchor>]) -> bool {
+        self.chosen.as_deref() == Some(selections)
+            || self
+                .before_choosing
+                .as_deref()
+                .is_some_and(|before| before != selections)
     }
 }
 
@@ -125,29 +137,14 @@ pub(crate) fn prepare_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
     take_widgets_off(editor, &Reach::Page, cx);
 
     let selections = editor.selections.disjoint_anchors_arc();
-    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
-    };
-    let source = &mut addon.source_for_command;
-    if source.taken_off.is_empty() || source.before_selecting_source.is_some() {
-        return;
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        let source = &mut addon.source_for_command;
+        // Of a widget the motion ends in, the reader selects all.
+        if source.landed_on.as_ref().is_none_or(HashSet::is_empty) {
+            source.before_choosing.get_or_insert(selections);
+        }
     }
-    source.before_selecting_source = Some(selections);
-    let editor = cx.weak_entity();
-    cx.defer(move |cx| {
-        // Restoration can run before SelectionsChanged. Keep the original
-        // anchors until the effects queued by this command have been delivered.
-        cx.defer(move |cx| {
-            editor
-                .update(cx, |editor, _| {
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.source_for_command.before_selecting_source = None;
-                    }
-                })
-                // The editor was closed by the command.
-                .ok();
-        });
-    });
+    restore_page_after_command(editor, cx);
 }
 
 /// A selection can end inside the source of a table even though the
@@ -174,13 +171,9 @@ pub(crate) fn include_drawn_blocks(
     if addon.reading.on || addon.applied_blocks.is_empty() {
         return;
     }
-    // A command that chose new anchors with the source showing has already
-    // resolved the selection. Redrawing a widget cannot add to it.
     if addon
         .source_for_command
-        .before_selecting_source
-        .as_deref()
-        .is_some_and(|before| before != editor.selections.disjoint_anchors())
+        .is_choice(editor.selections.disjoint_anchors())
     {
         return;
     }
@@ -587,9 +580,14 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
     cx.defer(move |cx| {
         editor
             .update(cx, |editor, cx| {
+                let selections = editor.selections.disjoint_anchors_arc();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                     let source = &mut addon.source_for_command;
                     source.is_restore_scheduled = false;
+                    if source.is_choice(&selections) {
+                        source.chosen = Some(selections);
+                    }
+                    source.before_choosing = None;
                     source.shown.clear();
                     source.landed_on = None;
                     if std::mem::take(&mut source.are_concealments_changed) {
