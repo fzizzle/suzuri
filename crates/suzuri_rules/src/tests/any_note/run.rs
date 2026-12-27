@@ -1,5 +1,7 @@
 //! One run: the steps on a note in a window, and what is asked after each.
 
+mod input;
+
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -13,8 +15,8 @@ use editor::{
 };
 use gpui::{
     App, Bounds, Entity, Focusable as _, ForegroundExecutor, Keystroke, Modifiers, MouseButton,
-    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, UpdateGlobal as _,
-    point, px,
+    MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
+    UpdateGlobal as _, point, px,
 };
 use markdown_live_preview::{
     LayerOwner, covered_from, has_page_layer,
@@ -410,12 +412,6 @@ impl World {
         }
     }
 
-    fn keystroke(&mut self, keystroke: Keystroke) {
-        self.desk.cx.update(|window, cx| {
-            window.dispatch_keystroke(keystroke, cx);
-        });
-    }
-
     fn types(&mut self, letter: char) {
         let mut keystroke = Keystroke::parse("a").expect("a key");
         keystroke.key = if letter == ' ' {
@@ -436,7 +432,6 @@ impl World {
         };
         let before = cursor.map(|cursor| (cursor, self.text()));
         self.types(letter);
-        self.desk.cx.run_until_parked();
         let Some((cursor, mut expected)) = before else {
             return Ok(());
         };
@@ -497,44 +492,47 @@ impl World {
     async fn act(&mut self, step: Step) -> Result<(), (Kind, String)> {
         self.answer();
         match step {
-            Step::Key(key) => self.desk.one_key(key),
+            Step::Key(key) => self.press(key),
             Step::Letter(letter) => self.letter(letter)?,
             Step::Click(x, y) => {
                 if let Some(at) = self.in_text(x, y) {
-                    self.desk.cx.simulate_click(at, Modifiers::default());
+                    self.click(at);
                 }
             }
             Step::WindowClick(x, y) => {
-                let at = point(px(1320. * x as f32 / 1000.), px(800. * y as f32 / 1000.));
-                self.desk.cx.simulate_click(at, Modifiers::default());
+                self.click(point(
+                    px(1320. * x as f32 / 1000.),
+                    px(800. * y as f32 / 1000.),
+                ));
             }
             Step::Drag(x, y, other_x, other_y) => {
                 let ends = self.in_text(x, y).zip(self.in_text(other_x, other_y));
                 if let Some((from, to)) = ends {
-                    let left = MouseButton::Left;
-                    let none = Modifiers::default();
-                    self.desk.cx.simulate_mouse_down(from, left, none);
-                    self.desk.cx.simulate_mouse_move(to, left, none);
-                    self.desk.cx.simulate_mouse_up(to, left, none);
+                    self.button(from, true);
+                    self.mouse(MouseMoveEvent {
+                        position: to,
+                        modifiers: Modifiers::default(),
+                        pressed_button: Some(MouseButton::Left),
+                    });
+                    self.button(to, false);
                 }
             }
             Step::Scroll(lines) => {
                 if let Some(position) = self.in_text(500, 500) {
-                    self.desk.cx.simulate_event(ScrollEvent {
+                    self.mouse(ScrollEvent {
                         position,
                         delta: ScrollDelta::Lines(point(0., lines as f32)),
                         ..Default::default()
                     });
                 }
             }
-            Step::Save => self.desk.one_key("ctrl-s"),
+            Step::Save => self.press("ctrl-s"),
             Step::Reopen(after_a_letter) => {
                 if after_a_letter {
                     self.letter('q')?;
                 }
                 let written = self.text();
-                self.desk.one_key("ctrl-w");
-                self.desk.cx.run_until_parked();
+                self.press("ctrl-w");
                 self.answer();
                 self.wait();
                 if !self.is_open() {
@@ -545,6 +543,7 @@ impl World {
                         return Err((Kind::NotInFile, message));
                     }
                 }
+                let _arrival = self.follow_arrival();
                 self.back_to_the_note().await;
             }
             Step::Outside(way, after_a_letter) => {
@@ -554,54 +553,55 @@ impl World {
                 let path = self.folder.join("note.md");
                 let text = self.desk.fs.load(&path).await.unwrap_or_default();
                 let text = written_elsewhere(&text, way);
+                let _arrival = self.follow_arrival();
                 self.desk
                     .fs
                     .write(&path, text.as_bytes())
                     .await
                     .expect("written elsewhere");
+                self.desk.cx.run_until_parked();
             }
             Step::Column(what) => {
+                let _arrival = self.follow_arrival();
                 let columns = self
                     .desk
                     .workspace
                     .read_with(&self.desk.cx, |workspace, _| workspace.panes().len());
                 if columns == 1 {
-                    self.desk
-                        .cx
-                        .dispatch_action(workspace::SplitRight::default());
+                    self.action(workspace::SplitRight::default());
                 } else if what == 0 {
-                    self.desk.cx.dispatch_action(workspace::ActivateNextPane);
+                    self.action(workspace::ActivateNextPane);
                 } else {
-                    self.desk.one_key("ctrl-w");
+                    self.press("ctrl-w");
                 }
             }
-            Step::Undo => self.desk.one_key("ctrl-z"),
-            Step::Cover => self.desk.one_key("f7"),
-            Step::Reading => self.desk.cx.dispatch_action(ToggleReadingMode),
+            Step::Undo => self.press("ctrl-z"),
+            Step::Cover => self.press("f7"),
+            Step::Reading => self.action(ToggleReadingMode),
             Step::Exam => {
                 if !self.is_reading() {
-                    self.desk.cx.dispatch_action(ToggleReadingMode);
+                    self.action(ToggleReadingMode);
                     self.desk.frame();
                 }
-                self.desk.cx.dispatch_action(suzuri_clock::AnExam);
+                self.action(suzuri_clock::AnExam);
                 self.desk.frame();
-                self.desk.one_key("enter");
+                self.press("enter");
             }
             Step::Stand => {
                 if !self.is_reading() {
-                    self.desk.cx.dispatch_action(ToggleReadingMode);
+                    self.action(ToggleReadingMode);
                     self.desk.frame();
                 }
-                self.desk.one_key("f9");
+                self.press("f9");
             }
-            Step::Line => self.desk.one_key("ctrl-p"),
+            Step::Line => self.press("ctrl-p"),
             Step::Leave => {
                 for _ in 0..3 {
-                    self.desk.one_key("escape");
+                    self.press("escape");
                     self.desk.frame();
                 }
                 if self.is_reading() {
-                    self.desk.cx.dispatch_action(ToggleReadingMode);
+                    self.action(ToggleReadingMode);
                 }
             }
         }
@@ -671,7 +671,7 @@ impl World {
     }
 
     /// Compares three frames with nothing between them. The first is the one that a person sees
-    /// first: a window that changed is drawn by GPUI itself, so it is on the screen already.
+    /// first. It is on the screen already, as `input` has it drawn.
     /// Each pair is asked about on its own, so that a known move hides no move after it.
     fn stands_still(&mut self, run: &Run, step: usize, was_reading: bool) -> Result<(), Find> {
         let slow = |(kind, message)| Find {
@@ -764,7 +764,7 @@ impl World {
         let mut still = 0;
         let mut text = self.text();
         for _ in 0..400 {
-            self.desk.one_key("ctrl-z");
+            self.press("ctrl-z");
             self.desk.frame();
             let now = self.text();
             still = if now == text { still + 1 } else { 0 };
