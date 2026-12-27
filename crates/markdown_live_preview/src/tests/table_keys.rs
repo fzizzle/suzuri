@@ -400,7 +400,7 @@ async fn test_a_field_closes_when_the_window_comes_back_with_a_click_elsewhere(
         draw(&mut vault);
         vault.editor.read_with(vault.cx, |editor, _| {
             let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
-            assert!(addon.active_cell.is_none() && addon.active_property.is_none());
+            assert!(addon.open.is_none());
         });
     }
 }
@@ -522,12 +522,7 @@ const SMALL_TABLE: &str = "| a | b |\n| - | - |\n| CH4 | 2 |\n";
 fn cell_editor(vault: &mut Vault) -> Entity<Editor> {
     vault.editor.read_with(vault.cx, |editor, _| {
         let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
-        addon
-            .active_cell
-            .as_ref()
-            .expect("a cell is open")
-            .editor
-            .clone()
+        addon.open_cell().expect("a cell is open").editor.clone()
     })
 }
 
@@ -1549,8 +1544,7 @@ async fn a_cell_or_property_cannot_write_after_the_note_is_locked(cx: &mut TestA
                     editor
                         .addon::<LivePreviewAddon>()
                         .unwrap()
-                        .active_property
-                        .as_ref()
+                        .open_property()
                         .unwrap()
                         .editor
                         .clone()
@@ -1625,7 +1619,7 @@ async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppCon
         editor
             .addon::<LivePreviewAddon>()
             .unwrap()
-            .active_property
+            .open_property()
             .is_none()
     }));
 }

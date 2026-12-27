@@ -5,6 +5,7 @@ use crate::{
     aim::DrawnFormula,
     callout_block::{callout_parent, range_in_callout_parent},
     cell_steps, cell_text,
+    field_source::Asks,
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
     },
@@ -158,6 +159,9 @@ pub(super) fn fold_placeholder(
                 // pages where theme borders are faint.
                 h_flex()
                     .id(fold_id)
+                    .debug_selector(move || {
+                        format!("mdlp-task-{}", if checked { "done" } else { "open" })
+                    })
                     .size(Checkbox::container_size())
                     .justify_center()
                     .cursor_pointer()
@@ -509,18 +513,19 @@ pub(super) fn toggle_task_marker(
     }
     editor
         .update(cx, |editor, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let range =
-                marker_range.start.to_offset(&snapshot)..marker_range.end.to_offset(&snapshot);
-            let existing: String = snapshot.text_for_range(range.clone()).collect();
-            let expected = if currently_checked { "[x]" } else { "[ ]" };
-            if existing.eq_ignore_ascii_case(expected) {
+            let changed = cell_steps::change_note(editor, Asks::Tick, cx, |note| {
+                let snapshot = note.snapshot();
+                let range =
+                    marker_range.start.to_offset(&snapshot)..marker_range.end.to_offset(&snapshot);
+                let existing: String = snapshot.text_for_range(range.clone()).collect();
+                let expected = if currently_checked { "[x]" } else { "[ ]" };
+                if existing.eq_ignore_ascii_case(expected) {
+                    let replacement = if currently_checked { "[ ]" } else { "[x]" };
+                    note.replace([(range, replacement)]);
+                }
+            });
+            if changed.is_ok() {
                 leave_formula_cursor(editor, cx);
-                let replacement = if currently_checked { "[ ]" } else { "[x]" };
-                // The one change that is made on a page, where the editor takes no others.
-                cell_steps::edit(editor, cx, |buffer, cx| {
-                    buffer.edit([(range, replacement)], None, cx)
-                });
             }
         })
         .log_err();

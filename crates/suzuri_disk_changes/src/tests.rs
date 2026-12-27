@@ -975,6 +975,28 @@ async fn other_files_are_never_joined(cx: &mut TestAppContext) {
     assert!(!is_told(&workspace, &editor, cx));
 }
 
+/// Another program has written the note, and saving over that keeps its version before it fails.
+#[gpui::test]
+async fn what_a_failed_save_kept_is_told_of(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    fs.set_cannot_change_places(true);
+    fs.set_read_only_path(path!("/notes/note.md").as_ref());
+    fs.pause_events();
+    let theirs = NOTE.replace("Fourth.", "Theirs.");
+    fs.insert_file(path!("/notes/note.md"), theirs.clone().into())
+        .await;
+    let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let save = project.update(cx, |project, cx| project.save_buffer(buffer, cx));
+    assert!(save.await.is_err());
+    wait(SETTLED, cx);
+    assert!(is_kept(fs.as_ref(), "Theirs.", cx).await);
+    assert_eq!(file(&fs).await, theirs);
+    assert!(page(&editor, cx).contains("Mine."));
+}
+
 /// Autosave that fails only writes a line into the log.
 #[cfg(unix)]
 #[gpui::test]

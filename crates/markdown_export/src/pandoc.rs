@@ -210,7 +210,7 @@ fn pandoc_dir() -> PathBuf {
 /// The archive's internal layout differs by platform and has changed between
 /// releases, so the binary is discovered in the unpacked tree rather than
 /// predicted from a path that a version bump would quietly invalidate.
-fn provisioned_pandoc() -> Option<PathBuf> {
+pub(crate) fn provisioned_pandoc() -> Option<PathBuf> {
     find_binary(&pandoc_dir(), &executable_name("pandoc"), 4)
 }
 
@@ -710,7 +710,7 @@ fn number_after(text: &str, prefix: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::tool;
+    use crate::test_support::tool;
     use std::sync::Arc;
 
     #[test]
@@ -932,9 +932,6 @@ mod tests {
     /// real citeproc accepts. If it is not, exports silently fall back to
     /// Pandoc's default style and every reference comes out in the wrong
     /// format, which is the kind of thing nobody notices until a submission.
-    ///
-    /// Skipped where Pandoc is not installed, so this does not turn CI red on
-    /// a machine that was never going to run an export.
     #[test]
     fn pandoc_accepts_the_style_the_preview_renders() {
         let Some(pandoc) = tool("pandoc") else {

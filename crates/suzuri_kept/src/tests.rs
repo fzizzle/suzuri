@@ -1,7 +1,7 @@
 use super::*;
 use crate::{left_behind::clean, store::hash};
 use encoding_rs::UTF_8;
-use fs::{FakeFs, Fs};
+use fs::{FakeFs, Fs, MTime};
 use futures::FutureExt as _;
 use gpui::{BackgroundExecutor, TestAppContext};
 use serde_json::json;
@@ -9,6 +9,7 @@ use std::{path::Path, time::SystemTime};
 use text::LineEnding;
 
 mod questions;
+mod taking_apart;
 
 const NOTE: &str = "/notes/note.md";
 const STORE: &str = "/kept";
@@ -37,20 +38,27 @@ async fn disk(cx: &TestAppContext, text: &str) -> Arc<FakeFs> {
     fs
 }
 
+/// What came of a save that wrote the note, and that came upon at most one other version.
+struct Done {
+    mtime: MTime,
+    kept: Option<Kept>,
+}
+
+fn done(mut saved: Saved) -> anyhow::Result<Done> {
+    let kept = saved.kept.pop();
+    assert_eq!(saved.kept, []);
+    let mtime = saved.mtime?;
+    Ok(Done { mtime, kept })
+}
+
 async fn save_page(
     fs: &FakeFs,
     executor: &BackgroundExecutor,
     expected: Option<&str>,
-) -> anyhow::Result<Saved> {
+) -> anyhow::Result<Done> {
     let store = Store::new(STORE.into());
-    save(
-        fs,
-        executor,
-        &store,
-        Path::new(NOTE),
-        new_text(OURS, expected),
-    )
-    .await
+    let new = new_text(OURS, expected);
+    done(save(fs, executor, &store, Path::new(NOTE), new).await)
 }
 
 fn text_of(fs: &FakeFs, path: &Path) -> String {
@@ -172,6 +180,7 @@ async fn a_note_gets_another_encoding(cx: &mut TestAppContext) {
         let mut new = new_text("La clé.\n", Some(&there));
         new.format.encoding = encoding_rs::WINDOWS_1252;
         let saved = save(fs.as_ref(), &cx.executor(), &store, NOTE.as_ref(), new).await;
+        let saved = done(saved);
         saved.unwrap();
         assert_eq!(fs.read_file_sync(NOTE).unwrap(), b"La cl\xe9.\n");
         assert!(
@@ -215,15 +224,54 @@ async fn bytes_that_are_no_text_are_kept_as_they_are(cx: &mut TestAppContext) {
     assert_eq!(fs.read_file_sync(kept).unwrap(), there);
 }
 
+/// Somebody can delete it at any moment of the saving, until the file has the new text.
 #[gpui::test]
 async fn a_note_that_is_gone_is_not_made_again_unasked(cx: &mut TestAppContext) {
+    let mut wrong = Vec::new();
+    for cannot_change_places in [false, true] {
+        let mut tried = 0;
+        for steps in 0..STEPS {
+            let fs = disk(cx, OLD).await;
+            fs.set_cannot_change_places(cannot_change_places);
+            let executor = cx.executor();
+            let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+            let mut is_over = false;
+            for _ in 0..steps {
+                is_over = futures::poll!(saving.as_mut()).is_ready();
+                if is_over {
+                    break;
+                }
+            }
+            if is_over || text_of(&fs, NOTE.as_ref()) != OLD {
+                break;
+            }
+            fs.remove_file(NOTE.as_ref(), Default::default())
+                .await
+                .unwrap();
+            let error = saving.await.err().map(|error| error.to_string());
+            let files = fs.files().into_iter();
+            let there = files
+                .filter(|path| path.starts_with("/notes"))
+                .collect::<Vec<_>>();
+            if error.as_deref() != Some(IS_GONE) || !there.is_empty() {
+                wrong.push((cannot_change_places, steps, error, there));
+            }
+            tried += 1;
+        }
+        assert!(tried > 0 && tried < STEPS, "{tried} steps were tried");
+    }
+    assert!(
+        wrong.is_empty(),
+        "cannot change places, steps, error, files: {wrong:#?}"
+    );
+
+    // Asked for, it is made again, with its folder.
     let fs = disk(cx, OLD).await;
-    fs.remove_file(NOTE.as_ref(), Default::default())
-        .await
-        .unwrap();
-    let error = save_page(&fs, &cx.executor(), Some(OLD)).await.err();
-    assert_eq!(error.unwrap().to_string(), IS_GONE);
-    assert!(!fs.is_file(NOTE.as_ref()).await);
+    let all = fs::RemoveOptions {
+        recursive: true,
+        ignore_if_not_exists: false,
+    };
+    fs.remove_dir("/notes".as_ref(), all).await.unwrap();
     save_page(&fs, &cx.executor(), None).await.unwrap();
     assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
 }
@@ -537,6 +585,53 @@ async fn what_cannot_be_kept_stays_in_the_file(cx: &mut TestAppContext) {
     }
 }
 
+/// Another program writes one version after the other while a page is saved, where two files cannot
+/// change places. The student hears now of every version that is kept, whatever becomes of the save.
+#[gpui::test]
+async fn a_save_tells_of_all_that_it_kept(cx: &mut TestAppContext) {
+    let (mut has_failed, mut most) = (false, 0);
+    for every in 1..60 {
+        for gets_full in [false, true] {
+            let fs = disk(cx, THEIRS).await;
+            fs.set_cannot_change_places(true);
+            let (executor, store) = (cx.executor(), Store::new(STORE.into()));
+            let new = new_text(OURS, Some(OLD));
+            let mut saving = save(fs.as_ref(), &executor, &store, NOTE.as_ref(), new).boxed_local();
+            let mut steps = 0;
+            let saved = loop {
+                if let std::task::Poll::Ready(saved) = futures::poll!(saving.as_mut()) {
+                    break saved;
+                }
+                steps += 1;
+                if steps % every == 0 {
+                    if gets_full {
+                        fs.set_full(true);
+                    } else {
+                        let theirs = format!("{OLD}\nTheirs {steps}.\n");
+                        fs.write(NOTE.as_ref(), theirs.as_bytes()).await.unwrap();
+                    }
+                }
+            };
+            fs.set_full(false);
+            let paths = |kept: Vec<Kept>| {
+                let mut paths = kept.into_iter().map(|kept| kept.path).collect::<Vec<_>>();
+                paths.sort();
+                paths
+            };
+            let (is_saved, told) = (saved.mtime.is_ok(), paths(saved.kept));
+            has_failed |= !is_saved && !told.is_empty();
+            most = most.max(told.len());
+            let untold = store.all_untold(fs.as_ref()).await.unwrap();
+            assert_eq!(
+                told,
+                paths(untold),
+                "{every} steps, full: {gets_full}, saved: {is_saved}"
+            );
+        }
+    }
+    assert!(has_failed && most > 1, "{has_failed}, {most} at once");
+}
+
 /// The text that a page took to be in the file, when its note is gone from the folder.
 #[gpui::test]
 async fn the_last_text_of_a_note_is_never_removed(cx: &mut TestAppContext) {
@@ -562,23 +657,47 @@ async fn the_last_text_of_a_note_is_never_removed(cx: &mut TestAppContext) {
     }
 }
 
-/// Of a number that is part of another one, nothing is kept yet.
+/// A version stands for what goes only if it has each paragraph whole, and as often: of two that
+/// are the same, one is not both. Of a number that is part of another one, nothing is kept yet.
 #[gpui::test]
 async fn a_version_counts_for_its_whole_paragraphs(cx: &mut TestAppContext) {
-    let fs = disk(cx, OLD).await;
-    let store = Store::new(STORE.into());
-    for (text, count) in [("Turns = 10", 1), ("Turns = 1", 2), ("Turns = 1", 2)] {
-        let missing = [text.to_string()];
-        let keep = store.keep(
-            fs.as_ref(),
-            NOTE.as_ref(),
-            text.as_bytes(),
-            Some(&missing),
-            Why::GaveWay,
-        );
-        keep.await.unwrap();
-        assert_eq!(kept_texts(&fs).len(), count);
+    // An older version, the text that goes, what of it the note lacks, and whether that text is
+    // kept beside the older one.
+    let rows: [(&str, &[u8], &[&str], bool); 8] = [
+        ("Turns = 10", b"Turns = 1", &["Turns = 1"], true),
+        ("A", b"A\n\nA", &["A"], true),
+        ("A\n\nA", b"A\n\nA\n\nB", &["A"], false),
+        ("A", b"A\n\nB", &["A"], false),
+        ("A\n\nB", b"A\n\nA\n\nB", &["A", "B"], true),
+        // Neither a mark at the start nor Windows line ends hide one of the two.
+        ("A", b"\xef\xbb\xbfA\n\nA", &["A"], true),
+        ("A\nB", b"A\r\nB\r\n\r\nA\r\nB", &["A\nB"], true),
+        // What is no text cannot be counted.
+        ("A", b"A\n\n\xe9", &["A"], true),
+    ];
+    let mut wrong = Vec::new();
+    for (older, goes, missing, is_kept) in rows {
+        let fs = disk(cx, OLD).await;
+        let store = Store::new(STORE.into());
+        let missing = missing
+            .iter()
+            .map(|text| text.to_string())
+            .collect::<Vec<_>>();
+        let keep = async |text: &[u8], missing: Option<&[String]>| {
+            let why = Why::GaveWay;
+            let keep = store.keep(fs.as_ref(), NOTE.as_ref(), text, missing, why);
+            keep.await.unwrap()
+        };
+        keep(older.as_bytes(), None).await;
+        let first = keep(goes, Some(&missing)).await;
+        // The same text is not kept a second time.
+        assert_eq!(keep(goes, Some(&missing)).await, first);
+        let versions = store.versions(fs.as_ref(), NOTE.as_ref()).await.unwrap();
+        if versions.len() != 1 + usize::from(is_kept) {
+            wrong.push((older, String::from_utf8_lossy(goes), is_kept));
+        }
     }
+    assert!(wrong.is_empty(), "older, goes, to be kept: {wrong:#?}");
 }
 
 /// Files of other programs, and one that is being used.
@@ -702,9 +821,9 @@ mod on_disk {
             self.folder.path().join("notes/note.md")
         }
 
-        async fn save(&self, note: &Path, text: &str, old: &str) -> anyhow::Result<Saved> {
+        async fn save(&self, note: &Path, text: &str, old: &str) -> anyhow::Result<Done> {
             let new = new_text(text, Some(old));
-            save(self.fs.as_ref(), &self.executor, &self.store, note, new).await
+            done(save(self.fs.as_ref(), &self.executor, &self.store, note, new).await)
         }
 
         /// All files with a text of the note, also those that only the program knows of.
@@ -1102,6 +1221,7 @@ async fn last_look_keep_the_last_handwritten_paragraph_before_an_agent_continues
         new_text(mine, Some(OLD)),
     )
     .await
+    .mtime
     .unwrap();
     let mut before = mine.to_string();
     for word in [" open", " until", " noon"] {

@@ -259,7 +259,7 @@ async fn test_text_is_selected_from_beside_a_table(cx: &mut TestAppContext) {
     draw(&mut vault);
     vault.editor.read_with(vault.cx, |editor, _| {
         let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
-        assert!(addon.active_cell.is_none());
+        assert!(addon.open_cell().is_none());
         let selection = editor.selections.newest_anchor();
         assert_ne!(selection.start, selection.end, "text is selected");
     });
@@ -493,7 +493,7 @@ fn lines_in(holder: Holder, drawing: &str, index: usize) -> String {
 
 /// The editor that draws the drawing, and where: its block and, in that, what is drawn.
 #[track_caller]
-fn drawn(vault: &mut Vault) -> (Bounds<Pixels>, Bounds<Pixels>) {
+pub(super) fn drawn(vault: &mut Vault) -> (Bounds<Pixels>, Bounds<Pixels>) {
     let mut editors = vec![vault.editor.clone()];
     let mut index = 0;
     while let Some(editor) = editors.get(index).cloned() {
@@ -521,7 +521,7 @@ fn drawn(vault: &mut Vault) -> (Bounds<Pixels>, Bounds<Pixels>) {
     found.expect("the drawing is on the screen")
 }
 
-fn drag(vault: &mut Vault, from: Point<Pixels>, to: Point<Pixels>) {
+pub(super) fn drag(vault: &mut Vault, from: Point<Pixels>, to: Point<Pixels>) {
     let button = MouseButton::Left;
     vault
         .cx

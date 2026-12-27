@@ -11,6 +11,7 @@ use std::{
     any::TypeId,
     cell::Cell,
     ops::{Range, RangeInclusive},
+    sync::Arc,
 };
 
 use collections::HashSet;
@@ -20,6 +21,7 @@ use editor::{
     display_map::{BlockId, Concealment, CustomBlockId, DisplaySnapshot},
 };
 use gpui::{Action, Context, Subscription, Window};
+use language::Selection;
 use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
@@ -50,12 +52,26 @@ pub(crate) struct SourceForCommand {
     /// The widgets that motion ends in. A command opens more than one
     /// transaction, and the first is before the motion.
     landed_on: Option<HashSet<CustomBlockId>>,
+    /// The selections before a command started choosing others in the source.
+    before_choosing: Option<Arc<[Selection<Anchor>]>>,
+    /// The selections the last command chose there. News of a selection can
+    /// come long after it was made, so this stays until the next choice.
+    chosen: Option<Arc<[Selection<Anchor>]>>,
 }
 
 impl SourceForCommand {
     /// Whether a pass has something to put back.
     pub(crate) fn is_on_the_page(&self) -> bool {
         !self.taken_off.is_empty() || !self.shown.is_empty() || self.are_concealments_changed
+    }
+
+    /// Whether a command chose `selections` with the source showing.
+    fn is_choice(&self, selections: &[Selection<Anchor>]) -> bool {
+        self.chosen.as_deref() == Some(selections)
+            || self
+                .before_choosing
+                .as_deref()
+                .is_some_and(|before| before != selections)
     }
 }
 
@@ -119,11 +135,21 @@ pub(crate) fn prepare_edit(
 pub(crate) fn prepare_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
     show_hidden_text(editor, &Reach::Page, true, cx);
     take_widgets_off(editor, &Reach::Page, cx);
+
+    let selections = editor.selections.disjoint_anchors_arc();
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        let source = &mut addon.source_for_command;
+        // Of a widget the motion ends in, the reader selects all.
+        if source.landed_on.as_ref().is_none_or(HashSet::is_empty) {
+            source.before_choosing.get_or_insert(selections);
+        }
+    }
+    restore_page_after_command(editor, cx);
 }
 
 /// A selection can end inside the source of a table even though the
-/// whole table is highlighted. Settle its anchors on mouse-up, before a
-/// drag, an edit or Copy can remove the widget and see a shorter range.
+/// whole table is highlighted. Settle its anchors before a drag, an edit or
+/// Copy can remove the widget and see a shorter range.
 pub(crate) fn include_drawn_blocks(
     editor: &mut Editor,
     window: &mut Window,
@@ -143,6 +169,12 @@ pub(crate) fn include_drawn_blocks(
         return;
     };
     if addon.reading.on || addon.applied_blocks.is_empty() {
+        return;
+    }
+    if addon
+        .source_for_command
+        .is_choice(editor.selections.disjoint_anchors())
+    {
         return;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -548,9 +580,14 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
     cx.defer(move |cx| {
         editor
             .update(cx, |editor, cx| {
+                let selections = editor.selections.disjoint_anchors_arc();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                     let source = &mut addon.source_for_command;
                     source.is_restore_scheduled = false;
+                    if source.is_choice(&selections) {
+                        source.chosen = Some(selections);
+                    }
+                    source.before_choosing = None;
                     source.shown.clear();
                     source.landed_on = None;
                     if std::mem::take(&mut source.are_concealments_changed) {

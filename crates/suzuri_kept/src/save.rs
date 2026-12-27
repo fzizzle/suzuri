@@ -135,12 +135,15 @@ impl Unseen {
     }
 }
 
+/// What came of saving a note.
+#[must_use]
 pub struct Saved {
     /// When the text of the page was written, and not what the file has a moment later: that can
     /// already be another one.
-    pub mtime: MTime,
-    /// Another version that came in the meantime.
-    pub kept: Option<Kept>,
+    pub mtime: Result<MTime>,
+    /// Other versions that came in the meantime. The student is to be told of them, also if the note
+    /// was not saved after all.
+    pub kept: Vec<Kept>,
 }
 
 /// Whatever goes wrong, the page is to keep what it has, and the file has its old text or the new
@@ -152,7 +155,20 @@ pub async fn save(
     store: &Store,
     note: &Path,
     new: NewText,
-) -> Result<Saved> {
+) -> Saved {
+    let mut kept = Vec::new();
+    let mtime = write(fs, executor, store, note, new, &mut kept).await;
+    Saved { mtime, kept }
+}
+
+async fn write(
+    fs: &dyn Fs,
+    executor: &BackgroundExecutor,
+    store: &Store,
+    note: &Path,
+    new: NewText,
+    kept: &mut Vec<Kept>,
+) -> Result<MTime> {
     let file = where_it_leads(fs, note).await?;
     let bytes = new.format.write(&new.text)?;
     let written = store.note_written(fs, note, new.expected_text(), &new.text);
@@ -177,24 +193,22 @@ pub async fn save(
         last_saved: &last_saved,
         questions: &questions,
     };
-    let mut saved = saving.run().await?;
+    let mtime = saving.run(kept).await?;
     last_saved.set(new.page, &new.text, new.expected_text());
     if let Err(error) = store.questions_saved(fs, note, &new.text).await {
         // They are found again by comparing the texts.
         log::error!("what is asked about {note:?} is noted down for an older text: {error:#}");
     }
-    drop(last_saved);
-    note_down(fs, store, note, &new.text, &mut saved).await;
-    Ok(saved)
+    // Before anybody else can have `last_saved`: a page that follows the file now says what goes from
+    // it by what is noted down here.
+    note_down(fs, store, note, &new.text, kept).await;
+    Ok(mtime)
 }
 
 /// The note is saved, whatever comes of this.
-async fn note_down(fs: &dyn Fs, store: &Store, note: &Path, text: &str, saved: &mut Saved) {
+async fn note_down(fs: &dyn Fs, store: &Store, note: &Path, text: &str, kept: &mut Vec<Kept>) {
     match store.ask_about(fs, note, None, text).await {
-        Ok(Some(kept)) => {
-            saved.kept.get_or_insert(kept);
-        }
-        Ok(None) => {}
+        Ok(replaced) => kept.extend(replaced),
         Err(error) => log::error!("a version that was asked about is still to be kept: {error:#}"),
     }
     if let Err(error) = store.remember(fs, note, text).await {
@@ -240,15 +254,18 @@ impl Saving<'_> {
         } else {
             let mut unseen = self.new.unseen_in(old);
             if let Unseen::Paragraphs(paragraphs) = &mut unseen {
-                paragraphs.retain(|paragraph| !self.questions.have(paragraph));
+                self.questions.take_out_of(paragraphs);
             }
             unseen
         }
     }
 
-    async fn run(&self) -> Result<Saved> {
+    async fn run(&self, kept: &mut Vec<Kept>) -> Result<MTime> {
         let folder = self.note.parent().context("The note has no folder")?;
-        if self.fs.metadata(self.note).await?.is_none() {
+        // One look says whether the note is new. One that goes after it is found gone by what
+        // writes it, and is not made again.
+        let is_new = self.fs.metadata(self.note).await?.is_none();
+        if is_new {
             if let Expected::Text(_) = self.new.expected {
                 bail!(IS_GONE);
             }
@@ -259,24 +276,24 @@ impl Saving<'_> {
             log::error!("nothing will be looked for in {folder:?}: {error:#}");
         }
         let beside = fs::path_beside(self.note, &self.label());
-        if self.fs.metadata(self.note).await?.is_none() {
-            return self.make(&beside).await;
+        if is_new {
+            return self.make(&beside, kept).await;
         }
         let written = self
             .fs
             .write_beside(&beside, Some(self.note), self.bytes)
             .await;
         let Some(mtime) = written.map_err(say_gone)? else {
-            return self.write_over().await;
+            return self.write_over(kept).await;
         };
         match self.fs.change_places(&beside, self.note).await {
-            Ok(()) => self.look_at_old(&beside, mtime).await,
+            Ok(()) => self.look_at_old(&beside, mtime, kept).await,
             Err(error) => {
                 remove(self.fs, &beside).await?;
                 if error.kind() == io::ErrorKind::NotFound {
                     return Err(say_gone(error));
                 }
-                self.write_over().await
+                self.write_over(kept).await
             }
         }
     }
@@ -295,17 +312,17 @@ impl Saving<'_> {
         format!("{}-{}", hash(name.as_encoded_bytes()), hash(&expected))
     }
 
-    async fn make(&self, beside: &Path) -> Result<Saved> {
+    async fn make(&self, beside: &Path, kept: &mut Vec<Kept>) -> Result<MTime> {
         let mtime = self.fs.write_beside(beside, None, self.bytes).await?;
         let mtime = mtime.context("The file could not be made")?;
         match self.fs.rename(beside, self.note, Default::default()).await {
-            Ok(()) => Ok(Saved { mtime, kept: None }),
+            Ok(()) => Ok(mtime),
             Err(error) => {
                 // Somebody else made one at this very moment.
                 if is_already_there(&error)
                     && self.fs.change_places(beside, self.note).await.is_ok()
                 {
-                    return self.look_at_old(beside, mtime).await;
+                    return self.look_at_old(beside, mtime, kept).await;
                 }
                 remove(self.fs, beside).await?;
                 Err(error)
@@ -314,7 +331,12 @@ impl Saving<'_> {
     }
 
     /// The two have changed places, and `beside` has what was in the file until then.
-    async fn look_at_old(&self, beside: &Path, mtime: MTime) -> Result<Saved> {
+    async fn look_at_old(
+        &self,
+        beside: &Path,
+        mtime: MTime,
+        kept: &mut Vec<Kept>,
+    ) -> Result<MTime> {
         let (old, unseen) = loop {
             let (old, written_at) =
                 self.fs
@@ -333,31 +355,26 @@ impl Saving<'_> {
             }
             self.executor.timer(AT_REST).await;
         };
-        let kept = if unseen.is_nothing() {
-            None
-        } else {
-            match self.keep(&old, &unseen).await {
-                Ok(kept) => Some(kept),
-                Err(error) => {
-                    self.put_back(beside, mtime).await?;
-                    return Err(error);
-                }
-            }
-        };
+        if !unseen.is_nothing()
+            && let Err(error) = self.keep(&old, &unseen, kept).await
+        {
+            self.put_back(beside, mtime).await?;
+            return Err(error);
+        }
         self.finish_with(beside).await;
-        Ok(Saved { mtime, kept })
+        Ok(mtime)
     }
 
-    async fn keep(&self, old: &[u8], unseen: &Unseen) -> Result<Kept> {
-        self.store
-            .keep(
-                self.fs,
-                self.name,
-                old,
-                unseen.paragraphs(),
-                Why::CameWhileSaving,
-            )
-            .await
+    async fn keep(&self, old: &[u8], unseen: &Unseen, all: &mut Vec<Kept>) -> Result<()> {
+        let why = Why::CameWhileSaving;
+        let keep = self
+            .store
+            .keep(self.fs, self.name, old, unseen.paragraphs(), why);
+        let kept = keep.await?;
+        if !all.contains(&kept) {
+            all.push(kept);
+        }
+        Ok(())
     }
 
     /// The other version could not be kept, so it goes back to its place. The page has the new one.
@@ -386,22 +403,21 @@ impl Saving<'_> {
     /// Where two files cannot change places, or the note would not be the same file afterwards: it
     /// can have a second name or belong to somebody else. It stays there all the time, for whoever
     /// watches it. What it had is put aside meanwhile, as the program can end in the middle.
-    async fn write_over(&self) -> Result<Saved> {
+    async fn write_over(&self, kept: &mut Vec<Kept>) -> Result<MTime> {
         const TRIES: usize = 5;
 
-        let mut kept = None;
         for _ in 0..TRIES {
             let (old, _) = self.fs.read_with_mtime(self.note).await.map_err(say_gone)?;
             let unseen = self.unseen_in(&old);
             if !unseen.is_nothing() {
-                kept = Some(self.keep(&old, &unseen).await?);
+                self.keep(&old, &unseen, kept).await?;
             }
             let (aside, _writing) = self.store.put_aside(self.fs, self.name, &old).await?;
             let written = self.fs.overwrite_if(self.note, &old, self.bytes).await;
             let error = match written {
                 Ok(Some(mtime)) => {
                     self.finish_with(&aside).await;
-                    return Ok(Saved { mtime, kept });
+                    return Ok(mtime);
                 }
                 // Somebody else has written it since it was read.
                 Ok(None) => {

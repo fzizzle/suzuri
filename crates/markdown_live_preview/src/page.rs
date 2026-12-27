@@ -166,8 +166,7 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
     let addon = page.addon;
     let picture = addon.selected_image.as_ref();
     let table = addon
-        .active_cell
-        .as_ref()
+        .open_cell()
         .map(|cell| &cell.cell_range)
         .or(addon
             .selected_cells

@@ -1,7 +1,7 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
-use crate::{join, questions::is_of_questions, save::where_it_leads};
+use crate::{join, questions::is_of_questions, save::where_it_leads, taking_apart::Syncs};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
@@ -55,6 +55,8 @@ pub enum Why {
     WhileClosed,
     /// It was not saved, and its page could not be opened again.
     NotOpened,
+    /// A cell or property still had words that could not reach its note.
+    NotWritten,
     /// A sync program put it into a second file beside the note.
     SecondFile,
     /// A paragraph was changed on both sides, and this is the whole text of the side that is not in
@@ -73,6 +75,7 @@ impl Why {
             Self::Replaced => "not answered",
             Self::WhileClosed => "changed while closed",
             Self::NotOpened => "unsaved",
+            Self::NotWritten => "not written",
             Self::SecondFile => "from a second file",
             Self::OtherVersion => "the other version",
         }
@@ -83,7 +86,7 @@ impl Why {
         matches!(self, Self::GaveWay | Self::WhileClosed)
     }
 
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::CameWhileSaving,
         Self::LeftBehind,
         Self::GaveWay,
@@ -92,6 +95,7 @@ impl Why {
         Self::Replaced,
         Self::WhileClosed,
         Self::NotOpened,
+        Self::NotWritten,
         Self::SecondFile,
         Self::OtherVersion,
     ];
@@ -167,6 +171,7 @@ pub struct Store {
     /// The notes whose file is about to be written with a question open, and a hash of what is
     /// there until then.
     pub(crate) giving_way: Mutex<HashMap<PathBuf, String>>,
+    pub(crate) syncs: Syncs,
 }
 
 /// What was put into the file of a note last, and by which page.
@@ -226,6 +231,7 @@ impl Store {
             notes: Default::default(),
             asking: Default::default(),
             giving_way: Default::default(),
+            syncs: Default::default(),
         }
     }
 
@@ -249,7 +255,7 @@ impl Store {
     }
 
     /// Keeps `text`, unless a version is there that has all of it, or at least the paragraphs
-    /// `missing` in the note. Nobody is told of it yet.
+    /// `missing` in the note, each as often as `text` has it. Nobody is told of it yet.
     pub async fn keep(
         &self,
         fs: &dyn Fs,
@@ -320,9 +326,10 @@ impl Store {
             let there = fs.load_bytes(&kept.path).await?;
             let has_it = there == text
                 || missing.is_some_and(|missing| {
-                    std::str::from_utf8(&there).is_ok_and(|there| {
-                        let blocks = join::blocks(there);
-                        missing.iter().all(|paragraph| blocks.contains(paragraph))
+                    let there = std::str::from_utf8(&there);
+                    there.is_ok_and(|there| {
+                        std::str::from_utf8(text)
+                            .is_ok_and(|text| join::has_as_often(there, text, missing))
                     })
                 });
             if has_it {
@@ -511,7 +518,7 @@ impl Store {
                 missing.retain(|paragraph| not_known.contains(paragraph));
             }
             let questions = self.questions(fs, note).await?;
-            missing.retain(|paragraph| !questions.have(paragraph));
+            questions.take_out_of(&mut missing);
             if !missing.is_empty() {
                 let text = before.as_bytes();
                 let keep = self.keep(fs, note, text, Some(&missing), Why::Replaced);
@@ -547,7 +554,7 @@ impl Store {
             let mut missing = join::gives_way(&seen, file);
             let not_on_page = join::gives_way(&seen, page);
             missing.retain(|paragraph| not_on_page.contains(paragraph));
-            missing.retain(|paragraph| !questions.have(paragraph));
+            questions.take_out_of(&mut missing);
             if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
                 let texts = [seen.as_str(), file];
                 let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;

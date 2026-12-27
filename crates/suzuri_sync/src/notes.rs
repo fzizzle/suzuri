@@ -18,7 +18,7 @@ use std::{
     time::SystemTime,
 };
 use suzuri_kept::{
-    Asking, Expected, Format, NewText, Store,
+    Asking, Expected, Format, Kept, NewText, Store,
     join::{self, Apart, BEFORE, Base, HERE, MIDDLE, NEXT, START, THERE},
 };
 use tempfile::TempDir;
@@ -157,14 +157,17 @@ enum Joined {
 }
 
 /// Joins the versions that git has put into the file of a note, or leaves marks where they differ.
-/// Any other file stays as it is. `written` is when the other side was written. Resolves to whether
-/// there is something to ask now.
+/// Any other file stays as it is. `written` is when the other side was written.
+///
+/// Resolves to whether something is asked about the note now. Versions that came while it was being
+/// written go into `kept`, also if it fails after that: nobody was told of them yet.
 pub(crate) async fn settle(
     fs: &dyn Fs,
     executor: &BackgroundExecutor,
-    store: Option<&Store>,
+    store: &Store,
     note: &Path,
     written: Option<SystemTime>,
+    kept: &mut Vec<Kept>,
 ) -> Result<bool> {
     if !suzuri_kept::is_note(note) || !fs.is_file(note).await {
         return Ok(false);
@@ -178,7 +181,7 @@ pub(crate) async fn settle(
     let mut asked = None;
     let text = match versions.joined() {
         Joined::Clean(text) => text,
-        Joined::Apart(apart) if let Some(store) = store => {
+        Joined::Apart(apart) => {
             let asking = Asking {
                 note,
                 apart: &apart,
@@ -189,7 +192,7 @@ pub(crate) async fn settle(
             };
             match store.ask(fs, asking).await {
                 Ok(before) => {
-                    asked = Some((store, before));
+                    asked = Some(before);
                     apart.text
                 }
                 Err(error) => {
@@ -198,7 +201,7 @@ pub(crate) async fn settle(
                 }
             }
         }
-        Joined::Apart(_) | Joined::NotAtAll => join::with_marks(versions.ours, versions.theirs),
+        Joined::NotAtAll => join::with_marks(versions.ours, versions.theirs),
     };
     let format = Format {
         line_ending: if has_windows_ends {
@@ -208,25 +211,23 @@ pub(crate) async fn settle(
         },
         ..Format::default()
     };
-    match store {
-        Some(store) => {
-            let new = NewText {
-                page: 0,
-                text,
-                format,
-                expected: Expected::Text(there),
-            };
-            let saved = suzuri_kept::save(fs, executor, store, note, new).await;
-            if let Err(error) = saved {
-                if let Some((store, before)) = &asked {
-                    store.did_not_ask(fs, note, before).await?;
-                }
-                return Err(error);
+    let new = NewText {
+        page: 0,
+        text,
+        format,
+        expected: Expected::Text(there),
+    };
+    let saved = suzuri_kept::save(fs, executor, store, note, new).await;
+    kept.extend(saved.kept);
+    match saved.mtime {
+        Ok(_) => Ok(asked.is_some()),
+        Err(error) => {
+            if let Some(before) = &asked {
+                store.did_not_ask(fs, note, before).await?;
             }
+            Err(error)
         }
-        None => fs.write(note, &format.write(&text)?).await?,
     }
-    Ok(asked.is_some())
 }
 
 #[cfg(test)]
@@ -235,6 +236,9 @@ mod two_computers;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures::FutureExt as _;
+    use std::{cell::RefCell, rc::Rc, sync::Arc};
+    use suzuri_kept::{KeptEvent, KeptVersions};
 
     const BASE: &str = "# Beam\n\nFirst.\n\nSecond.\n\n$$\n\\begin{aligned}\nM &= q L^2 / 2 \\\\\nS &= M / W\n\\end{aligned}\n$$\n";
 
@@ -263,7 +267,8 @@ mod tests {
         assert_eq!(apart.contested.len(), 1);
         assert!(theirs.contains(&apart.contested[0].theirs));
 
-        // With formulas of both in other paragraphs too, the student has to see both notes.
+        // With a formula from there in another paragraph too, no answer would leave this one as it
+        // is here without mixing the two. The student has to see both notes.
         let theirs = theirs.replace("Second.", "Second, $x = 1$.");
         let file = in_file(&ours, BASE, &theirs);
         let joined = Versions::in_file(&file).unwrap().joined();
@@ -312,6 +317,74 @@ mod tests {
         )));
     }
 
+    /// A third program writes the note between git's stop and the save of the sync, at any moment.
+    #[gpui::test]
+    async fn what_a_sync_puts_aside_is_told_of_at_once(cx: &mut gpui::TestAppContext) {
+        const THIRD: &str = "# Beam\n\nWritten by a third program.\n";
+        let note = PathBuf::from("/notes/note.md");
+        // Joined without a word, and asked about.
+        let ours = BASE.replace("First.", "Ours.");
+        let joined = ours.replace("M / W", "50 / W");
+        let row = BASE.replace("L^2 / 2", "L^2 / 8");
+        let theirs = BASE.replace("M / W", "50 / W");
+        let rows = [(&ours, &joined), (&row, &row)];
+        let disks = [false, true].into_iter();
+        for (cannot_change_places, (ours, written)) in
+            disks.flat_map(|disk| rows.map(|row| (disk, row)))
+        {
+            let mut found = 0;
+            for steps in 0.. {
+                assert!(steps < 150, "more steps are needed");
+                let fs = fs::FakeFs::new(cx.executor());
+                fs.set_cannot_change_places(cannot_change_places);
+                let both = in_file(ours, BASE, &theirs);
+                fs.insert_tree("/notes", serde_json::json!({ "note.md": both }))
+                    .await;
+                let shared: Arc<dyn Fs> = fs.clone();
+                let told = Rc::new(RefCell::new(Vec::new()));
+                cx.update(|cx| {
+                    KeptVersions::init("/kept".into(), shared.clone(), cx);
+                    let kept = KeptVersions::global(cx).unwrap();
+                    let told = told.clone();
+                    cx.subscribe(&kept, move |_, event, _| {
+                        if let KeptEvent::Kept(kept) = event {
+                            told.borrow_mut().push(kept.path.clone());
+                        }
+                    })
+                    .detach();
+                });
+                let mut async_cx = cx.to_async();
+                let mut settling =
+                    crate::settle_notes(&shared, [&note], None, &mut async_cx).boxed_local();
+                let mut is_over = false;
+                for _ in 0..steps {
+                    is_over = futures::poll!(settling.as_mut()).is_ready();
+                    if is_over {
+                        break;
+                    }
+                }
+                if is_over {
+                    break;
+                }
+                fs.insert_file(&note, THIRD.into()).await;
+                settling.await;
+                cx.run_until_parked();
+
+                let file = fs.load(&note).await.unwrap();
+                // Else the sync had not read the note yet, or had written it already.
+                if file == *written {
+                    let told = told.borrow();
+                    assert_eq!(told.len(), 1, "after {steps} steps");
+                    assert_eq!(fs.load(&told[0]).await.unwrap(), THIRD);
+                    found += 1;
+                } else {
+                    assert_eq!(file, THIRD, "after {steps} steps");
+                }
+            }
+            assert!(found > 0, "nothing came in between");
+        }
+    }
+
     #[gpui::test]
     async fn notes_safe_an_underlined_heading(cx: &mut gpui::TestAppContext) {
         let base = BASE.replace("# Beam", "Beam loads\n==========");
@@ -323,7 +396,8 @@ mod tests {
             .await;
         let note = Path::new("/notes/note.md");
         let store = Store::new("/kept".into());
-        settle(fs.as_ref(), &cx.executor(), Some(&store), note, None)
+        let (executor, mut kept) = (cx.executor(), Vec::new());
+        settle(fs.as_ref(), &executor, &store, note, None, &mut kept)
             .await
             .unwrap();
         assert_eq!(

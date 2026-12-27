@@ -262,10 +262,7 @@ pub fn gives_way(old: &str, new: &str) -> Vec<String> {
     if old == new {
         return Vec::new();
     }
-    let mut left = HashMap::default();
-    for block in Blocks::of(new).blocks {
-        *left.entry(block.text).or_insert(0usize) += 1;
-    }
+    let mut left = counts(new);
     let mut missing = Vec::new();
     for block in Blocks::of(old).blocks {
         match left.get_mut(block.text) {
@@ -274,6 +271,33 @@ pub fn gives_way(old: &str, new: &str) -> Vec<String> {
         }
     }
     missing
+}
+
+/// How often each block stands in a text.
+fn counts(text: &str) -> HashMap<&str, usize> {
+    let mut counts = HashMap::default();
+    for block in Blocks::of(text).blocks {
+        *counts.entry(block.text).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// Whether `there` has each of the paragraphs `missing`, and as often as `text`, from which they
+/// go, has it. Of two that are the same, one is not both.
+pub(crate) fn has_as_often(there: &str, text: &str, missing: &[String]) -> bool {
+    // A mark at the start and other line ends would hide one from the count.
+    fn plain(text: &str) -> String {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    }
+    let text = plain(text);
+    let (there, text) = (counts(there), counts(&text));
+    missing.iter().all(|paragraph| {
+        let there = there.get(paragraph.as_str()).copied().unwrap_or(0);
+        let paragraph = plain(paragraph);
+        let goes = text.get(paragraph.trim_end_matches('\n'));
+        there > 0 && there >= goes.copied().unwrap_or(0)
+    })
 }
 
 /// A continuation at the end of one paragraph. Words put before it can reverse its meaning.
