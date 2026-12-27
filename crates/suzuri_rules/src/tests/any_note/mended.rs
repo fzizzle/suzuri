@@ -105,6 +105,30 @@ const MENDED: &[Mended] = &[
         steps: &[Step::Key("ctrl-end"), Step::Stand],
     },
     Mended {
+        what: "the height of a quote in a quote in a quote, twelve deep",
+        seed: 5048,
+        note: || {
+            "---\ntitle: never ended\n\n>>>>>>>>>>>> very deep\n\n\
+               ![a picture](does-not-exist.png) ![[gone.svg|900]]\n\n\
+               | a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 | 5 | 6 |\n\n# A title\n\n***\n___\n\n\
+               ````\n\n- one\n  - > [!warning]-\n    > | a |\n    > | - |\n    > | 1 |\n\n\
+               A price of 5 $ and of 7 $.\n\n![[note]]\n\n$$\na &= b\n"
+                .into()
+        },
+        steps: &[
+            Step::Undo,
+            Step::Click(610, 146),
+            Step::Leave,
+            Step::Letter('u'),
+            Step::Outside(1, false),
+            Step::Column(0),
+            Step::Key("alt-down"),
+            Step::Key("ctrl-z"),
+            Step::Leave,
+            Step::Reading,
+        ],
+    },
+    Mended {
         what: "the end of the drawing, as a formula with an open row had two heights in turn",
         seed: 5062,
         note: || include_str!("../../../notes/everyday/long.md").into(),

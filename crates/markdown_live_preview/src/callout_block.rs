@@ -761,6 +761,9 @@ pub(super) struct CalloutBodyElement {
     places: Arc<parking_lot::Mutex<page::Places>>,
 }
 
+/// In rows, far less than a pixel. Heights go to the editor and back in pixels.
+const ROUNDING: f64 = 0.01;
+
 impl CalloutBodyElement {
     /// In rows, of which some are higher than others.
     fn height(&self, cx: &mut App) -> f64 {
@@ -805,8 +808,13 @@ impl gpui::Element for CalloutBodyElement {
         page::record_body(&self.places, self.outer, &self.editor);
         let measured = self.height(cx);
         self.child.prepaint(window, cx);
-        if self.height(cx) != measured {
-            note_editor(&self.editor.downgrade(), cx)
+        let grown = self.height(cx) - measured;
+        if grown.abs() > ROUNDING {
+            let body = self.editor.downgrade();
+            if let Some(parent) = callout_parent(&body, cx) {
+                heights::body_has_grown(&parent.editor, parent.range.start, grown, cx);
+            }
+            note_editor(&body, cx)
                 .update(cx, |note, _| note.height_changed_in_layout())
                 .log_err();
         }
