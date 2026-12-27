@@ -11,9 +11,11 @@ use crate::{
     },
     column,
     column::TextRoom,
-    field_source, is_locked, level_text, math_source_fallback, note_menu,
+    field_source, level_text, math_source_fallback, note_menu,
     note_style::block_markdown_style,
-    number_check, open_rendered_link, page, reading,
+    number_check, open_rendered_link, page,
+    property_card::is_locked,
+    reading,
     reading::{
         measures::{Measures, TABLE_HEADER_WEIGHT},
         page::Look,
