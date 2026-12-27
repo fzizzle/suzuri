@@ -5,6 +5,8 @@ use crate::join::{Apart, Base, blocks, join_apart};
 use futures::future::FusedFuture as _;
 use std::task::Poll;
 
+mod new_name;
+
 const BASE: &str = "# Kiln\n\nIt holds.\n\nWarm it slowly.\n\nThe door is thick.\n\nEnd.\n";
 const HERE: &str = "Warm it for two hours.";
 const THERE: &str = "Warm it until noon.";
@@ -331,7 +333,7 @@ async fn a_question_goes_along_with_the_note(cx: &mut TestAppContext) {
     let (fs, store) = asked(cx).await;
     let new = Path::new("/notes/other name.md");
     store
-        .note_moved(fs.as_ref(), NOTE.as_ref(), new)
+        .note_moved(fs.as_ref(), NOTE.as_ref(), new, Local::now())
         .await
         .unwrap();
     assert_eq!(open(&fs).await, []);
@@ -345,7 +347,7 @@ async fn a_question_goes_along_with_the_note(cx: &mut TestAppContext) {
     let fs = disk(cx, &theirs()).await;
     let store = Store::new(STORE.into());
     ask(&fs, &store).await.unwrap();
-    let moved = store.note_moved(fs.as_ref(), NOTE.as_ref(), new);
+    let moved = store.note_moved(fs.as_ref(), NOTE.as_ref(), new, Local::now());
     moved.await.unwrap();
     let read = store.questions_in(fs.as_ref(), new, &theirs()).await;
     assert_eq!(read.unwrap().open.len(), 1);
@@ -387,9 +389,20 @@ async fn attempt_with(
     ours: String,
     theirs: String,
 ) -> Attempt {
+    attempt_at(Path::new(NOTE), fs, store, text, ours, theirs).await
+}
+
+async fn attempt_at(
+    note: &Path,
+    fs: &FakeFs,
+    store: &Store,
+    text: &str,
+    ours: String,
+    theirs: String,
+) -> Attempt {
     let apart = apart(text, &ours, &theirs).unwrap();
     let asking = Asking {
-        note: Path::new(NOTE),
+        note,
         apart: &apart,
         ours: &ours,
         is_typed: true,
@@ -524,7 +537,8 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 store.answer(fs.as_ref(), note, answered).await.unwrap();
             }
             Renamed => {
-                store.note_moved(fs.as_ref(), note, new).await.unwrap();
+                let moved = store.note_moved(fs.as_ref(), note, new, Local::now());
+                moved.await.unwrap();
             }
         }
         let take_back = store.did_not_ask(fs.as_ref(), &taken.asked, now_at);
@@ -541,7 +555,8 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             take_back.await.unwrap();
         }
         if let RenamedHeardLater = between {
-            store.note_moved(fs.as_ref(), note, new).await.unwrap();
+            let moved = store.note_moved(fs.as_ref(), note, new, Local::now());
+            moved.await.unwrap();
         }
         // The newer attempt has not written the file yet. What is in it is no answer to it.
         if let Some(newer) = newer {
@@ -1199,7 +1214,7 @@ async fn nothing_takes_a_question_away_while_it_is_written_down(cx: &mut TestApp
                         read.await.unwrap();
                     }
                     Meanwhile::Renamed => {
-                        let moved = store.note_moved(fs.as_ref(), note, new);
+                        let moved = store.note_moved(fs.as_ref(), note, new, Local::now());
                         moved.await.unwrap();
                     }
                 }

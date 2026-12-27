@@ -26,7 +26,7 @@ use std::{
 use uuid::Uuid;
 
 /// Has the path of the note.
-const OF_NOTE: &str = ".note";
+pub(crate) const OF_NOTE: &str = ".note";
 /// Stands before the name of a version that nobody was told of yet.
 const UNTOLD: &str = ".untold ";
 /// Stands before the name of a text that is being written over in its file at this moment.
@@ -159,7 +159,7 @@ impl Kept {
 }
 
 /// The last one, as the name of the note stands before it and can have a time too.
-fn time_in(name: &str) -> Option<NaiveDateTime> {
+pub(crate) fn time_in(name: &str) -> Option<NaiveDateTime> {
     const LENGTH: usize = "2026-12-25 10.20.30.456".len();
     let mut starts = name.char_indices().rev();
     starts.find_map(|(start, _)| {
@@ -212,6 +212,11 @@ impl LastSaved {
 
     pub(crate) fn is(&self, page: u64, text: &str) -> bool {
         self.page == page && self.has(text)
+    }
+
+    /// Whether any page has put something there.
+    pub(crate) fn is_known(&self) -> bool {
+        !self.text.is_empty()
     }
 
     /// Whether a page put this there last, whichever it was.
@@ -338,7 +343,7 @@ impl Store {
         kept.await.map(Some)
     }
 
-    async fn keep_alone(
+    pub(crate) async fn keep_alone(
         &self,
         fs: &dyn Fs,
         note: &Path,
@@ -398,7 +403,7 @@ impl Store {
         Ok(kept)
     }
 
-    async fn make_folder(&self, fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
+    pub(crate) async fn make_folder(&self, fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
         let folder = self.folder_of(note);
         let of_note = folder.join(OF_NOTE);
         if !fs.is_file(&of_note).await {
@@ -430,7 +435,7 @@ impl Store {
         kept.path.with_file_name(format!("{UNTOLD}{name}"))
     }
 
-    async fn mark_untold(&self, fs: &dyn Fs, kept: &Kept) -> Result<()> {
+    pub(crate) async fn mark_untold(&self, fs: &dyn Fs, kept: &Kept) -> Result<()> {
         let mark = Self::untold_mark(kept);
         if !fs.is_file(&mark).await {
             write_new(fs, &mark, b"").await?;
@@ -599,34 +604,6 @@ impl Store {
         self.untold(fs, note).await
     }
 
-    /// The versions of a note go along with it to its new name.
-    /// Resolves to whether there were any.
-    pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
-        // Nobody writes down under the old name what was read there before.
-        let _asking = self.asking.lock().await;
-        let _change = self.changes.lock().await;
-        for extension in ["asked", "own", "file", "unread", "questions"] {
-            let path = self.seen_path(old, extension);
-            if fs.is_file(&path).await {
-                let options = RenameOptions {
-                    overwrite: true,
-                    ..Default::default()
-                };
-                let new = self.seen_path(new, extension);
-                fs.rename(&path, &new, options).await?;
-            }
-        }
-        let (old_folder, new_folder) = (self.folder_of(old), self.folder_of(new));
-        if fs.is_dir(&old_folder).await && !fs.is_dir(&new_folder).await {
-            fs.rename(&old_folder, &new_folder, Default::default())
-                .await?;
-            let new = new.to_string_lossy().into_owned();
-            fs.atomic_write(new_folder.join(OF_NOTE), new).await?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     /// Such a file is not a note of its own.
     pub fn is_kept(&self, path: &Path) -> bool {
         path.starts_with(&self.folder)
@@ -636,15 +613,6 @@ impl Store {
     pub async fn note_of(&self, fs: &dyn Fs, kept: &Path) -> Result<PathBuf> {
         let folder = kept.parent().context("a kept version is in a folder")?;
         Ok(PathBuf::from(fs.load(&folder.join(OF_NOTE)).await?))
-    }
-
-    /// Where a version is after its note has moved.
-    pub fn moved(&self, kept: &Kept, new: &Path) -> Kept {
-        let name = kept.path.file_name().unwrap_or_default();
-        Kept {
-            note: new.to_path_buf(),
-            path: self.folder_of(new).join(name),
-        }
     }
 
     /// Removes the oldest versions when they are older than a season or take too much room. Never

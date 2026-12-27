@@ -424,7 +424,8 @@ async fn what_was_not_read_goes_along_with_the_note(cx: &mut TestAppContext) {
         Unread::new("Second.", written),
     ];
     store.set_unread(fs.as_ref(), old, &unread).await.unwrap();
-    store.note_moved(fs.as_ref(), old, new).await.unwrap();
+    let moved = store.note_moved(fs.as_ref(), old, new, Local::now());
+    moved.await.unwrap();
     assert_eq!(store.unread(fs.as_ref(), old).await.unwrap(), []);
     let found = store.unread(fs.as_ref(), new).await.unwrap();
     assert_eq!(found, unread);
@@ -465,7 +466,8 @@ async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
     assert!(!change(NOTE, OURS, &longer).await, "it has all of it");
     let store = Store::new(STORE.into());
     let new_name = Path::new(THE_OTHER_NAME);
-    store.note_moved(fs.as_ref(), note, new_name).await.unwrap();
+    let moved = store.note_moved(fs.as_ref(), note, new_name, Local::now());
+    moved.await.unwrap();
     let without = "# Beam\n\nIts own.\n\nSecond.\n";
     assert!(change(THE_OTHER_NAME, &longer, without).await);
     // It comes back, and goes again.
@@ -794,7 +796,8 @@ async fn the_newest_is_the_first_whatever_the_name(cx: &mut TestAppContext) {
                     .parse::<chrono::DateTime<chrono::Utc>>()
                     .unwrap()
         );
-        store.note_moved(fs.as_ref(), first, then).await.unwrap();
+        let moved = store.note_moved(fs.as_ref(), first, then, Local::now());
+        moved.await.unwrap();
         let older = store.moved(&older, then);
         let newer = store.keep(fs.as_ref(), then, b"two", None, why).await;
         let newer = newer.unwrap();

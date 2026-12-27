@@ -6,6 +6,7 @@
 
 pub mod join;
 mod left_behind;
+mod new_name;
 mod own;
 mod questions;
 mod save;
@@ -233,13 +234,15 @@ impl KeptVersions {
         let Some((store, fs)) = Self::store(cx) else {
             return;
         };
+        // A page can have been saved under the new name right before this was heard of.
+        let at = Local::now() - SOON;
         cx.spawn(async move |cx| {
             // Its file can have been put aside, and another is laid in its place.
             cx.background_executor().timer(SOON).await;
             if fs.is_file(&old).await {
                 return;
             }
-            match store.note_moved(fs.as_ref(), &old, &new).await {
+            match store.note_moved(fs.as_ref(), &old, &new, at).await {
                 Ok(true) => cx.update(|cx| {
                     if let Some(this) = Self::global(cx) {
                         this.update(cx, |_, cx| cx.emit(KeptEvent::Moved { old, new }));

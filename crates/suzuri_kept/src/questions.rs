@@ -8,9 +8,10 @@
 use crate::{
     join::{self, Apart},
     save::{text_in, where_it_leads},
-    store::{Kept, Store, Why, hash, names_in, remove, write_flushed},
+    store::{Kept, Store, Why, hash, names_in, remove, time_in, write_flushed},
 };
 use anyhow::{Context as _, Result, ensure};
+use chrono::{DateTime, Local};
 use collections::HashSet;
 use fs::Fs;
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,7 @@ use std::{
 };
 use uuid::Uuid;
 
-const QUESTIONS: &str = "questions";
+pub(crate) const QUESTIONS: &str = "questions";
 /// So many attempts are noted down for one note. Of more, the oldest came to an end long ago: its
 /// window was closed, and nobody said so.
 const ATTEMPTS_AT_MOST: usize = 8;
@@ -67,7 +68,7 @@ pub struct Questions {
 /// is stands apart from what each attempt still hopes for, and an attempt that comes to nothing
 /// takes nothing with it but itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Noted {
+pub(crate) struct Noted {
     /// What is asked about the file as it is, whatever becomes of the attempts.
     settled: Questions,
     /// In the order in which they asked. Each is here until the file has its text, or it is taken
@@ -108,7 +109,7 @@ struct NotedFile {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum By {
+pub(crate) enum By {
     Student,
     SomebodyElse,
 }
@@ -270,6 +271,31 @@ impl Noted {
             self.settled.text.clear();
         }
     }
+
+    /// Another note can have had the name before `at`. Nothing is asked about that one here.
+    pub(crate) fn forget_before(&mut self, at: DateTime<Local>) {
+        let at = at.naive_local();
+        let is_since =
+            |question: &Question| time_in(&question.kept).is_none_or(|kept_at| kept_at >= at);
+        self.settled.open.retain(is_since);
+        self.attempts
+            .retain(|attempt| attempt.asked.iter().all(is_since));
+    }
+
+    /// Takes in what was noted down under the name that the note has now, while this was still under
+    /// the one before. `file` is what is in the file, if that can be told, and `by` whom.
+    pub(crate) fn take_in(&mut self, mut newer: Self, file: Option<String>, by: By, run: Uuid) {
+        let last = Some(&newer.settled.text).filter(|text| !text.is_empty());
+        if let Some(text) = file.or(last.cloned()) {
+            self.follow(&text, by, run);
+            newer.follow(&text, By::SomebodyElse, run);
+            self.settled.add(newer.settled.open);
+            if !self.settled.open.is_empty() {
+                self.settled.text = text;
+            }
+        }
+        self.attempts.extend(newer.attempts);
+    }
 }
 
 /// One time that was asked, as [`Store::did_not_ask`] needs it to take back that and no more.
@@ -306,7 +332,7 @@ impl Store {
         Ok(self.noted(fs, note).await?.list())
     }
 
-    async fn noted(&self, fs: &dyn Fs, note: &Path) -> Result<Noted> {
+    pub(crate) async fn noted(&self, fs: &dyn Fs, note: &Path) -> Result<Noted> {
         match self.seen(fs, note, QUESTIONS).await? {
             Some(json) => Noted::read(&json)
                 .with_context(|| format!("what is asked about {note:?} cannot be read")),
@@ -348,7 +374,7 @@ impl Store {
         };
         let _asking = self.asking.lock().await;
         let mut noted = self.noted(fs, note).await?;
-        if noted.attempts.len() == ATTEMPTS_AT_MOST {
+        if noted.attempts.len() >= ATTEMPTS_AT_MOST {
             noted.attempts.remove(0);
         }
         noted.attempts.push(attempt);
@@ -475,7 +501,7 @@ impl Store {
             .await
     }
 
-    async fn write_noted(
+    pub(crate) async fn write_noted(
         &self,
         fs: &dyn Fs,
         note: &Path,
