@@ -10,7 +10,7 @@ use std::{any::TypeId, ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
 use editor::{
-    Editor, RowExt as _, TextOverlayContext,
+    BlockSpace, Editor, RowExt as _,
     display_map::{BlockId, CustomBlockId},
 };
 use gpui::{App, Context, Entity, Pixels, Subscription, Task, WeakEntity, Window, px, size};
@@ -29,7 +29,6 @@ use crate::{
     markers::BlockRenderKind,
     reading::{
         book::{self, BlockHeight},
-        is_reading,
         measures::Measures,
         page::{Look, room_above, stands_in},
     },
@@ -53,13 +52,6 @@ pub(crate) struct Setting {
     width: Pixels,
     beside_formula: (Pixels, Pixels),
     scale_factor: f32,
-}
-
-/// As the editor has it. The style of the window has the size of the text, but not its font.
-fn em_width(look: Look, cx: &App) -> Option<Pixels> {
-    let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&look.font(cx));
-    text_system.em_width(font_id, look.text_size(cx)).ok()
 }
 
 #[derive(Default)]
@@ -88,54 +80,25 @@ impl Heights {
 }
 
 impl Setting {
-    fn of(
-        editor: &Entity<Editor>,
-        page: &TextOverlayContext,
-        window: &Window,
-        cx: &App,
-    ) -> Option<Self> {
-        let editor = editor.read(cx);
+    fn of(editor: &Editor, space: BlockSpace, window: &Window, cx: &App) -> Self {
         let look = Look::of(editor);
-        let em = em_width(look, cx)?;
-        let width = match editor.page_column(cx).zip(editor.last_bounds()) {
-            Some((column, bounds)) => column.text_width(bounds.size.width),
-            // The editor wraps lines two characters short of its edge.
-            None => page.text_bounds.size.width - page.margin - em * 2.,
-        };
-        Some(Self {
+        let line_height = space.line_height;
+        Self {
             look,
-            text_size: look.text_size(cx),
-            line_height: page.line_height,
+            text_size: space.style.text.font_size.to_pixels(window.rem_size()),
+            line_height,
             formula_scale: look.formula_scale(cx),
-            em,
-            width,
+            em: space.em_width,
+            width: space.margins.text_width(),
             beside_formula: match look {
                 Look::Writing => {
-                    let padding = writing_padding(page.line_height);
+                    let padding = writing_padding(line_height);
                     (padding, padding)
                 }
                 Look::Reading => Measures::new(cx).beside_formula(),
             },
             scale_factor: window.scale_factor(),
-        })
-    }
-
-    /// What a page that is about to be read will be laid out in. Without it the first layout would
-    /// have the heights of the note as it is written, and all of it would be laid out again.
-    fn when_read(self, editor: &Editor, cx: &App) -> Option<Self> {
-        let look = Look::Reading;
-        let measures = Measures::new(cx);
-        let (column, bounds) = editor.page_column(cx).zip(editor.last_bounds())?;
-        Some(Self {
-            look,
-            text_size: measures.text_size(),
-            line_height: measures.line_height(),
-            formula_scale: look.formula_scale(cx),
-            em: em_width(look, cx)?,
-            width: column.text_width(bounds.size.width),
-            beside_formula: measures.beside_formula(),
-            scale_factor: self.scale_factor,
-        })
+        }
     }
 
     /// The layout has every length in whole pixels of the screen.
@@ -179,61 +142,36 @@ impl Setting {
     }
 }
 
-/// Runs on every layout of a note, so it only looks whether anything is new.
-pub(crate) fn follow_layout(
+/// The first place where the width and style of this view are both known.
+pub(crate) fn before_layout(
     editor: &Entity<Editor>,
-    page: &TextOverlayContext,
-    window: &Window,
+    space: BlockSpace,
+    window: &mut Window,
     cx: &mut App,
-) {
-    let Some(known) = editor
-        .read(cx)
-        .addon::<LivePreviewAddon>()
-        .filter(|addon| !addon.applied_blocks.is_empty() || !addon.inline_math.is_empty())
-        .map(|addon| addon.heights.setting)
-    else {
-        return;
+) -> bool {
+    let note = editor.read(cx);
+    let Some(addon) = note.addon::<LivePreviewAddon>() else {
+        return false;
     };
-    let setting = Setting::of(editor, page, window, cx);
-    if setting.is_none() || setting == known {
-        return;
+    if (addon.applied_blocks.is_empty() && addon.inline_math.is_empty())
+        || (space.viewport.is_some() && addon.callout.is_some())
+    {
+        return false;
     }
-    editor.update(cx, |editor, cx| set(editor, setting, cx));
-}
-
-/// The same for the body of a callout in `outer`, before it is laid out.
-pub(crate) fn follow_note(body: &Entity<Editor>, outer: &WeakEntity<Editor>, cx: &mut App) {
-    let setting = outer.upgrade().and_then(|outer| {
-        let addon = outer.read(cx).addon::<LivePreviewAddon>()?;
-        addon.heights.setting
-    });
-    let Some(setting) = setting else {
-        return;
-    };
-    body.update(cx, |body, cx| {
-        let setting = Setting {
-            // Not known before the body was laid out once, and then nothing is too wide.
-            width: body.wrap_width(cx).unwrap_or(Pixels::MAX),
-            ..setting
-        };
-        let known = body
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.heights.setting);
-        if known != Some(setting) {
-            set(body, Some(setting), cx);
+    let setting = Setting::of(note, space, window, cx);
+    if addon.heights.setting == Some(setting) {
+        return false;
+    }
+    editor.update(cx, |editor, cx| {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.heights = Heights {
+                setting: Some(setting),
+                ..Heights::default()
+            };
+            refresh_page(editor, cx);
         }
     });
-}
-
-fn set(editor: &mut Editor, setting: Option<Setting>, cx: &mut Context<Editor>) {
-    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
-    };
-    addon.heights = Heights {
-        setting,
-        ..Heights::default()
-    };
-    refresh_page(editor, cx);
+    true
 }
 
 /// Some formulas of the note were typeset, all of them if `is_last`. The editor hears of it after
@@ -268,19 +206,6 @@ pub(crate) fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Tells the editor what is known of the heights and widths now. Runs when the note has other
 /// widgets, and when formulas were typeset.
 pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
-    if is_reading(editor)
-        && let Some(addon) = editor.addon::<LivePreviewAddon>()
-        && addon.callout.is_none()
-        && let Some(written) = addon.heights.setting
-        && written.look == Look::Writing
-        && let Some(setting) = written.when_read(editor, cx)
-        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-    {
-        addon.heights = Heights {
-            setting: Some(setting),
-            ..Heights::default()
-        };
-    }
     set_widths(editor, cx);
 
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {

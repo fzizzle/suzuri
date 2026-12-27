@@ -12,10 +12,101 @@
 use std::{any::TypeId, cmp::Reverse, ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
-use gpui::{App, Context, Pixels};
+use gpui::{App, Context, Entity, Pixels, TextStyleRefinement, Window};
 use multi_buffer::Anchor;
 
-use crate::{Editor, display_map::CustomBlockId, scroll::ScrollAnchor};
+use crate::{
+    Editor, EditorStyle, GutterDimensions,
+    display_map::{CustomBlockId, EditorMargins},
+    scroll::ScrollAnchor,
+};
+
+/// True if the editor needs a fresh snapshot before scrolling. Run outside
+/// an editor update so the widgets can read the editor they belong to.
+pub type BeforeLayout = fn(&Entity<Editor>, BlockSpace<'_>, &mut Window, &mut App) -> bool;
+
+#[derive(Clone, Copy)]
+pub struct BlockSpace<'a> {
+    /// A body grows to fit all its text and therefore has no viewport yet.
+    pub viewport: Option<Pixels>,
+    pub margins: EditorMargins,
+    pub line_height: Pixels,
+    pub em_width: Pixels,
+    pub style: &'a EditorStyle,
+}
+
+impl EditorMargins {
+    pub(crate) fn for_width(
+        viewport_width: Pixels,
+        mut gutter: GutterDimensions,
+        page_margin: Option<Pixels>,
+        right: Pixels,
+        em: Pixels,
+    ) -> Self {
+        if let Some(margin) = page_margin {
+            gutter.margin = margin;
+        }
+        Self {
+            viewport_width,
+            gutter,
+            right: page_margin.unwrap_or(right),
+            extended_right: page_margin.unwrap_or(em * 2. + right),
+        }
+    }
+
+    pub fn text_width(&self) -> Pixels {
+        self.viewport_width - self.gutter.width - self.gutter.margin - self.extended_right
+    }
+}
+
+impl BlockSpace<'_> {
+    pub(crate) fn prepare(
+        self,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let prepare = editor
+            .read(cx)
+            .addons
+            .values()
+            .find_map(|addon| addon.before_layout());
+        prepare.is_some_and(|prepare| prepare(editor, self, window, cx))
+    }
+
+    /// The enclosing block already knows the width of its auto-height editor.
+    /// Once the layout engine asks for its height it is too late to lay out children.
+    pub fn prepare_body(body: &Entity<Editor>, width: Pixels, window: &mut Window, cx: &mut App) {
+        let style = body.read(cx).create_style(cx);
+        let font = window.text_system().resolve_font(&style.text.font());
+        let size = style.text.font_size.to_pixels(window.rem_size());
+        let Ok(em_width) = window.text_system().em_width(font, size) else {
+            return;
+        };
+        let margins = body.update(cx, |editor, cx| {
+            editor.set_style(style.clone(), window, cx);
+            let snapshot = editor.snapshot(window, cx);
+            let gutter = snapshot.gutter_dimensions(font, size, &style, window, cx);
+            let page = snapshot.page_column.map(|column| column.side_margin(width));
+            let margins = EditorMargins::for_width(width, gutter, page, Pixels::ZERO, em_width);
+            editor.set_wrap_width(Some(margins.text_width()), cx);
+            margins
+        });
+        let space = BlockSpace {
+            viewport: None,
+            margins,
+            line_height: style.text.line_height_in_pixels(window.rem_size()),
+            em_width,
+            style: &style,
+        };
+        let text = TextStyleRefinement {
+            font_size: Some(style.text.font_size),
+            line_height: Some(style.text.line_height),
+            ..Default::default()
+        };
+        window.with_text_style(Some(text), |window| space.prepare(body, window, cx));
+    }
+}
 
 /// How long a frame may go on laying out blocks nobody sees. It always does one.
 pub(crate) const TIME_PER_FRAME: Duration = Duration::from_millis(3);

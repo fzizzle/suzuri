@@ -9415,15 +9415,12 @@ impl Element for EditorElement {
                     let em_layout_width = window.text_system().em_layout_width(font_id, font_size);
                     let glyph_grid_cell = size(em_advance, line_height);
 
-                    let mut gutter_dimensions =
+                    let gutter_dimensions =
                         snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
                     // SUZURI: See `PageColumn`.
                     let page_margin = snapshot
                         .page_column
                         .map(|column| column.side_margin(bounds.size.width));
-                    if let Some(page_margin) = page_margin {
-                        gutter_dimensions.margin = page_margin;
-                    }
                     let text_width = bounds.size.width - gutter_dimensions.width;
 
                     let settings = EditorSettings::get_global(cx);
@@ -9447,13 +9444,16 @@ impl Element for EditorElement {
 
                     let right_margin = minimap_width + vertical_scrollbar_width;
 
-                    let extended_right = page_margin.unwrap_or(2 * em_width + right_margin); // SUZURI
-                    let editor_width = text_width - gutter_dimensions.margin - extended_right;
-                    let editor_margins = EditorMargins {
-                        gutter: gutter_dimensions,
-                        right: page_margin.unwrap_or(right_margin), // SUZURI
-                        extended_right,
-                    };
+                    // SUZURI: The same width for wrapping, preparing blocks and drawing.
+                    let editor_margins = EditorMargins::for_width(
+                        bounds.size.width,
+                        gutter_dimensions,
+                        page_margin,
+                        right_margin,
+                        em_width,
+                    );
+                    let gutter_dimensions = editor_margins.gutter;
+                    let editor_width = editor_margins.text_width();
 
                     snapshot = self.editor.update(cx, |editor, cx| {
                         editor.last_bounds = Some(bounds);
@@ -9484,6 +9484,21 @@ impl Element for EditorElement {
                             }
                         }
                     });
+
+                    // SUZURI: begin. Install block heights before computing the scroll limit.
+                    let space = blocks_ahead::BlockSpace {
+                        viewport: Some(bounds.size.height),
+                        margins: editor_margins,
+                        line_height,
+                        em_width,
+                        style,
+                    };
+                    if space.prepare(&self.editor, window, cx) {
+                        snapshot = self
+                            .editor
+                            .update(cx, |editor, cx| editor.snapshot(window, cx));
+                    }
+                    // SUZURI: end
 
                     let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
                     let gutter_hitbox = window.insert_hitbox(
@@ -12540,19 +12555,12 @@ fn compute_auto_height_layout(
     let em_width = window.text_system().em_width(font_id, font_size).unwrap();
 
     let mut snapshot = editor.snapshot(window, cx);
-    let mut gutter_dimensions = snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
-    // SUZURI: See `PageColumn`.
+    let gutter = snapshot.gutter_dimensions(font_id, font_size, style, window, cx);
+    // SUZURI: The same as when the parent prepares this body.
     let page_margin = snapshot.page_column.map(|column| column.side_margin(width));
-    if let Some(page_margin) = page_margin {
-        gutter_dimensions.margin = page_margin;
-    }
-
-    editor.gutter_dimensions = gutter_dimensions;
-    let text_width = width - gutter_dimensions.width;
-    let overscroll = size(em_width, px(0.));
-
-    let editor_width =
-        text_width - gutter_dimensions.margin - page_margin.unwrap_or(overscroll.width + em_width); // SUZURI
+    let margins = EditorMargins::for_width(width, gutter, page_margin, Pixels::ZERO, em_width);
+    editor.gutter_dimensions = margins.gutter;
+    let editor_width = margins.text_width();
     let wrap_width = calculate_wrap_width(editor.soft_wrap_mode(cx), editor_width, em_width)
         .map(|width| width.min(editor_width));
     if wrap_width.is_some() && editor.set_wrap_width(wrap_width, cx) {

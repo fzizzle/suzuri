@@ -81,20 +81,7 @@ pub(super) fn render_markdown_block(
         let drawing_cache = drawing_cache.clone();
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // The scroll range can exceed the pane width because of other source
-        // lines. Rendered prose must wrap inside the visible editor instead.
-        let visible_width = editor
-            .upgrade()
-            .and_then(|entity| {
-                entity
-                    .read(block_cx.app)
-                    .last_bounds()
-                    .map(|bounds| bounds.size.width)
-            })
-            .unwrap_or(block_cx.max_width);
-        let max_width = block_cx
-            .max_width
-            .min((visible_width - block_cx.margins.right).max(gpui::px(1.)));
+        let max_width = crate::column::prose_width(block_cx);
         let source_click_editor = editor.clone();
         div()
             .debug_selector(|| "mdlp-prose-block".into())

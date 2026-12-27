@@ -144,17 +144,7 @@ pub(super) fn render_callout_block(
         let line_color = block_cx.app.theme().colors().border_variant;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // The scroll range and the scrollbar are both in `max_width`, and the
-        // text must wrap short of them.
-        let right_margin = block_cx.margins.right;
-        let width = editor
-            .upgrade()
-            .and_then(|entity| entity.read(block_cx.app).last_bounds().copied())
-            .map_or(block_cx.max_width, |bounds| {
-                (bounds.size.width - right_margin)
-                    .max(gpui::px(1.))
-                    .min(block_cx.max_width)
-            });
+        let width = column::prose_width(block_cx);
         // The title row is the only stateful element in the block, so the
         // block's own id is enough to keep it distinct from every other
         // callout on screen.
@@ -195,9 +185,15 @@ pub(super) fn render_callout_block(
             block_cx.app,
         );
         let title_element = reading::marked_title(title_element, &editor, &range, block_cx.app);
-        let editor_body = body
-            .as_ref()
-            .map(|body| body.render(block_cx.window, block_cx.app));
+        let editor_body = body.as_ref().map(|body| {
+            let side = if side_line {
+                SIDE_LINE_WIDTH + SIDE_LINE_GAP
+            } else {
+                Pixels::ZERO
+            };
+            let width = column::body_width(width, &[gutter_width, side], block_cx.window);
+            body.render(width, block_cx.window, block_cx.app)
+        });
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
@@ -285,23 +281,16 @@ pub(super) fn render_quote_block(
         let start = range.start;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // The scroll range can exceed the pane width because of other source
-        // lines. Rendered prose must wrap inside the visible editor instead.
-        let visible_width = editor
-            .upgrade()
-            .and_then(|entity| {
-                entity
-                    .read(block_cx.app)
-                    .last_bounds()
-                    .map(|bounds| bounds.size.width)
-            })
-            .unwrap_or(block_cx.max_width);
-        let max_width = block_cx
-            .max_width
-            .min((visible_width - block_cx.margins.right).max(gpui::px(1.)));
-        let body_element = body
-            .as_ref()
-            .map(|body| body.render(block_cx.window, block_cx.app));
+        let max_width = crate::column::prose_width(block_cx);
+        let body_element = body.as_ref().map(|body| {
+            let insets = [
+                gutter_width,
+                border_width.unwrap_or(gpui::px(4.)),
+                gap.unwrap_or(block_cx.window.rem_size()),
+            ];
+            let width = column::body_width(max_width, &insets, block_cx.window);
+            body.render(width, block_cx.window, block_cx.app)
+        });
 
         div()
             .debug_selector(|| "mdlp-prose-block".into())
@@ -572,7 +561,12 @@ impl CalloutParent {
 }
 
 impl CalloutBodyEditor {
-    pub(super) fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
+    pub(super) fn render(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> CalloutBodyElement {
         let (editor, muted, look) = {
             let state = self.body.state.lock();
             let look = if state.parent.reading {
@@ -598,7 +592,6 @@ impl CalloutBodyEditor {
             editor
         });
         let outer_editor = self.body.state.lock().parent.editor.clone();
-        heights::follow_note(&editor, &outer_editor, cx);
         {
             let mut cache = self.cache.lock();
             if cache.drawn.is_empty() && cache.measured.is_empty() {
@@ -627,6 +620,7 @@ impl CalloutBodyEditor {
             editor.set_page_column(column, cx);
         });
         CalloutBodyElement {
+            width,
             child: editor.clone().into_any_element(),
             editor,
             outer: outer_editor.entity_id(),
@@ -754,6 +748,7 @@ impl CalloutBodyEditor {
 /// prepainted, by which time the block around it has been given the height they
 /// were estimated to need.
 pub(super) struct CalloutBodyElement {
+    width: Pixels,
     editor: Entity<Editor>,
     child: AnyElement,
     /// The editor that the callout or the quote is in.
@@ -793,6 +788,7 @@ impl gpui::Element for CalloutBodyElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        editor::BlockSpace::prepare_body(&self.editor, self.width, window, cx);
         (self.child.request_layout(window, cx), ())
     }
 

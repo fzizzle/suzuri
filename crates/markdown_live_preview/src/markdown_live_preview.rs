@@ -1114,6 +1114,12 @@ impl Addon for LivePreviewAddon {
             .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
     }
 
+    fn before_layout(&self) -> Option<editor::BeforeLayout> {
+        self.markers
+            .as_ref()
+            .map(|_| heights::before_layout as editor::BeforeLayout)
+    }
+
     fn after_layout(&self) -> Option<editor::AfterLayout> {
         // The body of a callout is laid out with its note.
         self.callout

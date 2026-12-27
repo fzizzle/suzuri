@@ -58,6 +58,7 @@ impl Render for Measurements {
             .expect("font");
         let line_height = style.text.line_height_in_pixels(window.rem_size());
         let margins = EditorMargins {
+            viewport_width: width,
             gutter: Default::default(),
             right: width / 4.,
             extended_right: width / 4.,
