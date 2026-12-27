@@ -16,7 +16,7 @@ use markdown_live_preview::{covered_from, reading::ToggleReadingMode};
 use multi_buffer::ToOffset as _;
 use project::{FakeFs, Fs as _};
 use serde_json::json;
-use settings::SettingsStore;
+use settings::{RootUserSettings as _, SettingsStore};
 use util::test::TempTree;
 
 use super::{Find, Kind, Run, Said, Step, Tally, notes};
@@ -103,6 +103,12 @@ impl World {
         cx.update(|cx| {
             SettingsStore::update_global(cx, |store, cx| {
                 store.update_user_settings(cx, |settings| {
+                    // The settings of tests say nothing of any language. The app's do: a note is
+                    // wrapped, and saving changes none of its spaces.
+                    let app = settings::default_settings();
+                    let app = settings::SettingsContent::parse_json_with_comments(&app)
+                        .expect("the app's settings");
+                    settings.project.all_languages = app.project.all_languages;
                     settings.workspace.autosave = Some(settings::AutosaveSetting::AfterDelay {
                         milliseconds: settings::DelayMs(1000),
                     });
