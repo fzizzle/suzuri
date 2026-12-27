@@ -14,7 +14,7 @@ name any crate, so `suzuri_disk_changes` needs no study tool for its own.
 tables, properties in every form, pictures with a drawing and an embed, callouts and quotes in one
 another, Windows line ends, one very long line, an empty one.
 
-In the three tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
+In the four tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
 `crates/suzuri_rules/src/tests/` and `sdc/` is `crates/suzuri_disk_changes/src/`. "None yet" under
 Home means that no one place decides the rule today. Under Test it means that no test goes through
 the rule; "in part" names tests that try some of it.
