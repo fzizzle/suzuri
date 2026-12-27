@@ -425,6 +425,14 @@ Files: `crates/vim/src/visual.rs` (`visual_block_motion`)
 
 ## workspace
 
+### A discard covers only the words in the question
+
+“Discard all” applies to the buffers in the question, at the versions shown. When its turn comes, a changed or unlisted note follows the usual close path. The last tab asks if needed. “Don't Save” leaves the tab open if more words arrived while the question was open. A command such as Vim's `:qa!` skips the question. “Close Without Saving” after a failed write still closes. A group of texts that can all be saved automatically on close needs no question.
+
+`TextsThen` remembers versions by buffer, so two tabs can share an answer. The window also checks for new edits after waiting for saves. `nothing_is_closed_unasked_and_nothing_asked_twice` and `refused_words_after_a_question_survive_discarding_the_note` guard these choices.
+
+Files: `crates/workspace/src/texts_then.rs`, `crates/workspace/src/pane.rs` (`close_items`, `save_item`), `crates/workspace/src/workspace.rs` (`save_all_internal`)
+
 ### A note is written at the latest five seconds after its first unsaved letter
 
 A note is written at the latest five seconds after its first unsaved letter, also while the typing goes on: autosave after a delay starts its wait anew with every key, so nothing was written until a pause, and a kill lost all of it. Only Markdown and `.study` files. `a_note_is_written_while_typing_goes_on` (suzuri_disk_changes) fails if a merge drops it
