@@ -5,7 +5,6 @@ use crate::{
     MathKey, QUARTO_EXTENSION, SOFT_BREAK_CONTENT_KEY, apply_math_line_styles,
     atx_heading_marker_offsets, before_edit,
     beside::Beside,
-    buffer_base_directory,
     callout_block::{
         BodyMapping, CalloutBody, CalloutBodyEditor, CalloutBodyState, CalloutParent,
         render_callout_block, render_quote_block, set_callout_parent,
@@ -22,8 +21,9 @@ use crate::{
     embeds::{EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_state, render_embed_block},
     fold_placeholder, frames_page, heights, hidden_placeholder,
     highlights::QUOTE_PARAGRAPH_GAP,
-    image_destination, is_quarto_editor, line_break, line_pictures, list_hang, marker_content_key,
-    math_rows, note_files,
+    image_destination, is_quarto_editor, line_break, line_pictures,
+    links::{buffer_base_directory, wikilink_link_text},
+    list_hang, marker_content_key, math_rows, note_files,
     note_style::MarkdownLivePreviewSettings,
     open_row, other_views,
     other_views::note_is_covered,
@@ -36,7 +36,7 @@ use crate::{
     still_page::reveal_signature,
     svg_block,
     table_block::{CellPiece, RemovedTable, TableCells, render_table_block},
-    update_math_requests, wikilink_link_text,
+    update_math_requests,
 };
 use collections::{HashMap, HashSet};
 use editor::{

@@ -2,9 +2,10 @@
 
 use crate::{
     callout_block::{CalloutBodyEditor, note_editor},
+    links::{open_wikilink, resolve_embed_target},
     note_files,
     note_files::OpenIn,
-    open_wikilink, reading, recompute, resolve_embed_target, reveal_source_on_mouse_down, sections,
+    reading, recompute, reveal_source_on_mouse_down, sections,
 };
 use collections::HashMap;
 use editor::{Editor, display_map::RenderBlock};

@@ -13,9 +13,11 @@ use crate::{
     },
     column,
     column::TextRoom,
-    field_source, level_text, math_source_fallback, note_menu,
+    field_source, level_text,
+    links::open_rendered_link,
+    math_source_fallback, note_menu,
     note_style::block_markdown_style,
-    number_check, open_rendered_link, page,
+    number_check, page,
     property_card::is_locked,
     reading,
     reading::{
