@@ -188,6 +188,7 @@ pub(crate) struct NoteReading {
     held: Option<(usize, place::Place)>,
     arrival: Option<arrival::Arrival>,
     opening: Option<place::Opening>,
+    top_inside: Option<stays::TopInside>,
     matches: search::Matches,
     page: page::PageState,
     pub(crate) book: book::Book,

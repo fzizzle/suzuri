@@ -237,10 +237,20 @@ pub(super) fn scroll_by_lines(
     if to == from {
         return false;
     }
-    let mut position = editor.scroll_position(cx);
-    position.y = editor.display_snapshot(cx).row_for_visual_y(to);
-    editor.set_scroll_position(position, window, cx);
+    scroll_to_line(editor, to, window, cx);
     true
+}
+
+/// Has the page begin so many lines down, also where the keys do not go.
+pub(super) fn scroll_to_line(
+    editor: &mut Editor,
+    line: f64,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let mut position = editor.scroll_position(cx);
+    position.y = editor.display_snapshot(cx).row_for_visual_y(line);
+    editor.set_scroll_position(position, window, cx);
 }
 
 fn glide(editor: &mut Editor, lines: f64, window: &mut Window, cx: &mut Context<Editor>) {

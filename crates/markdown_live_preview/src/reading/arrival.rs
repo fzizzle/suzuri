@@ -10,7 +10,7 @@ use gpui::{App, Context, Entity, Window};
 
 use super::{
     place,
-    stays::{ScrolledTo, scrolled_to},
+    stays::{self, ScrolledTo, scrolled_to},
 };
 use crate::{LivePreviewAddon, sheet};
 
@@ -70,6 +70,7 @@ pub(crate) fn arrive_with(
 
 /// For `editor::Addon`: runs in every layout of a note, once it is known where all of it is drawn.
 pub(crate) fn after_layout(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    let drawn_at = scrolled_to(editor.read(cx), cx);
     place::go_on_opening(editor, window, cx);
     sheet::keep_piece_in_view(editor, window, cx);
     let act = editor.read_with(cx, |editor, _| {
@@ -82,6 +83,7 @@ pub(crate) fn after_layout(editor: &Entity<Editor>, window: &mut Window, cx: &mu
     if let Some(act) = act {
         act(editor, window, cx);
     }
+    stays::hold_top(editor, drawn_at, window, cx);
     editor.update(cx, |editor, cx| {
         let now = scrolled_to(editor, cx);
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()

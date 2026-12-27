@@ -265,6 +265,31 @@ pub(crate) fn screen_y(
     Some(y)
 }
 
+/// The same for the text of a widget, by the editor that draws it: where its line starts.
+pub(super) fn screen_y_in(
+    body: &WeakEntity<Editor>,
+    position: Anchor,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Pixels> {
+    let y = body.update(cx, |body, cx| screen_y(body, position, window, cx));
+    Some(y.ok()??.start)
+}
+
+/// The first line below `top` that `body` draws.
+pub(super) fn first_text_in(
+    body: &WeakEntity<Editor>,
+    top: Pixels,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Anchor> {
+    let screen = top - px(1.)..window.viewport_size().height;
+    let place = body.update(cx, |body, cx| {
+        first_text_within(body, &screen, Wanted::Anything, window, cx)
+    });
+    Some(place.ok()??.text)
+}
+
 /// Where the row of a table or a formula or the line of code is that has the text at `position`. `None` for the
 /// very start of the widget, which stands for all of it, and until the widget is drawn.
 fn row_in_widget(
