@@ -19003,6 +19003,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assets",
+ "flate2",
  "gpui",
  "image",
  "log",

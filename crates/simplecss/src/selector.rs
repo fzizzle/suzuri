@@ -168,50 +168,45 @@ impl<'a> Selector<'a> {
             "the first component must not have a combinator"
         );
 
-        self.matches_impl(self.components.len() - 1, element)
-    }
-
-    fn matches_impl<E: Element>(&self, idx: usize, element: &E) -> bool {
-        let component = &self.components[idx];
-
-        if !match_selector(&component.selector, element) {
+        let Some((mut remaining, mut ancestor)) = match_run(&self.components, element) else {
             return false;
+        };
+        // Each run takes the nearest ancestor that fits, for good. One further up has no ancestors
+        // that the nearest does not have, so it would leave less for the runs still to come.
+        while !remaining.is_empty() {
+            let Some(candidate) = ancestor else {
+                return false;
+            };
+            match match_run(remaining, &candidate) {
+                Some(rest) => (remaining, ancestor) = rest,
+                None => ancestor = candidate.parent_element(),
+            }
         }
-
-        match component.combinator {
-            Combinator::Descendant => {
-                let mut parent = element.parent_element();
-                while let Some(e) = parent {
-                    if self.matches_impl(idx - 1, &e) {
-                        return true;
-                    }
-
-                    parent = e.parent_element();
-                }
-
-                false
-            }
-            Combinator::Child => {
-                if let Some(parent) = element.parent_element() {
-                    if self.matches_impl(idx - 1, &parent) {
-                        return true;
-                    }
-                }
-
-                false
-            }
-            Combinator::AdjacentSibling => {
-                if let Some(prev) = element.prev_sibling_element() {
-                    if self.matches_impl(idx - 1, &prev) {
-                        return true;
-                    }
-                }
-
-                false
-            }
-            Combinator::None => true,
-        }
+        true
     }
+}
+
+/// Matches the last components, back to the nearest descendant combinator. Up to there `>` and `+`
+/// leave no choice of elements. Returns the components before that combinator, none if the selector
+/// has ended, and the first element to try them on.
+fn match_run<'s, 'a, E: Element>(
+    components: &'s [Component<'a>],
+    element: &E,
+) -> Option<(&'s [Component<'a>], Option<E>)> {
+    let mut moved_to: Option<E> = None;
+    for (idx, component) in components.iter().enumerate().rev() {
+        let element = moved_to.as_ref().unwrap_or(element);
+        if !match_selector(&component.selector, element) {
+            return None;
+        }
+        moved_to = match component.combinator {
+            Combinator::None => break,
+            Combinator::Descendant => return Some((&components[..idx], element.parent_element())),
+            Combinator::Child => Some(element.parent_element()?),
+            Combinator::AdjacentSibling => Some(element.prev_sibling_element()?),
+        };
+    }
+    Some((&[], None))
 }
 
 fn match_selector<E: Element>(selector: &SimpleSelector<'_>, element: &E) -> bool {
@@ -635,6 +630,165 @@ impl<'a> Iterator for SelectorTokenizer<'a> {
                 self.after_combinator = false;
                 Some(Ok(SelectorToken::TypeSelector(ident)))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+
+    /// The matching of 0.2.2, which starts again from every ancestor.
+    fn matches_trying_all<E: Element>(selector: &Selector<'_>, idx: usize, element: &E) -> bool {
+        let component = &selector.components[idx];
+        if !match_selector(&component.selector, element) {
+            return false;
+        }
+        let further = |next: Option<E>| {
+            next.map_or(false, |next| matches_trying_all(selector, idx - 1, &next))
+        };
+        match component.combinator {
+            Combinator::None => true,
+            Combinator::Child => further(element.parent_element()),
+            Combinator::AdjacentSibling => further(element.prev_sibling_element()),
+            Combinator::Descendant => {
+                let mut parent = element.parent_element();
+                while let Some(ancestor) = parent {
+                    if matches_trying_all(selector, idx - 1, &ancestor) {
+                        return true;
+                    }
+                    parent = ancestor.parent_element();
+                }
+                false
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct Node {
+        parent: Option<usize>,
+        prev_sibling: Option<usize>,
+        name: &'static str,
+        class: Option<&'static str>,
+    }
+
+    /// An element of a tree, and how many more elements may be compared.
+    #[derive(Clone, Copy)]
+    struct InTree<'a>(&'a [Node], usize, &'a Cell<usize>);
+
+    impl InTree<'_> {
+        fn node(&self) -> &Node {
+            &self.0[self.1]
+        }
+    }
+
+    impl Element for InTree<'_> {
+        fn parent_element(&self) -> Option<Self> {
+            Some(Self(self.0, self.node().parent?, self.2))
+        }
+
+        fn prev_sibling_element(&self) -> Option<Self> {
+            Some(Self(self.0, self.node().prev_sibling?, self.2))
+        }
+
+        fn has_local_name(&self, name: &str) -> bool {
+            let left = self.2.get().checked_sub(1);
+            self.2.set(left.expect("the search takes far too long"));
+            self.node().name == name
+        }
+
+        fn attribute_matches(&self, name: &str, operator: AttributeOperator<'_>) -> bool {
+            name == "class" && self.node().class.map_or(false, |it| operator.matches(it))
+        }
+
+        fn pseudo_class_matches(&self, class: PseudoClass<'_>) -> bool {
+            class == PseudoClass::FirstChild && self.node().prev_sibling.is_none()
+        }
+    }
+
+    #[test]
+    fn finds_what_trying_every_ancestor_finds() {
+        // Always the same numbers, so that a failure comes back.
+        let mut state = 1_u64;
+        let mut random = |below: usize| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) as usize % below
+        };
+        let (mut found, mut missed) = (0, 0);
+        for _ in 0..100_000 {
+            let mut tree: Vec<Node> = Vec::new();
+            for idx in 0..1 + random(9) {
+                // Often the last one, for trees that are deep.
+                let parent = idx.checked_sub(1 + random(3).min(idx.saturating_sub(1)));
+                tree.push(Node {
+                    parent,
+                    prev_sibling: tree.iter().rposition(|it| idx > 0 && it.parent == parent),
+                    name: ["a", "b"][random(2)],
+                    class: [None, Some("x"), Some("x y"), Some("x-y")][random(4)],
+                });
+            }
+            let mut text = String::new();
+            for idx in 0..1 + random(6) {
+                if idx > 0 {
+                    text += [" ", " ", " > ", " + "][random(4)];
+                }
+                text += [
+                    "*",
+                    "a",
+                    "b",
+                    "a",
+                    "b",
+                    "a:first-child",
+                    ".x",
+                    "b.y",
+                    "[class]",
+                ][random(9)];
+                text += ["", "", "", "[class='x']", "[class|='x']", ":first-child"][random(6)];
+            }
+            let selector = Selector::parse(&text).unwrap();
+            for idx in 0..tree.len() {
+                let element = InTree(&tree, idx, &Cell::new(usize::MAX));
+                let expected =
+                    matches_trying_all(&selector, selector.components.len() - 1, &element);
+                assert_eq!(
+                    selector.matches(&element),
+                    expected,
+                    "{text} at {idx} of {tree:?}"
+                );
+                *(if expected { &mut found } else { &mut missed }) += 1;
+            }
+        }
+        assert!(
+            found > 10_000 && missed > 10_000,
+            "{found} found, {missed} not"
+        );
+    }
+
+    #[test]
+    fn a_deep_rule_in_a_deep_tree_comes_to_an_end() {
+        const DEPTH: usize = 1_000;
+        // Every element has a sibling before it, and nothing is called `b`.
+        let tree: Vec<Node> = (0..2 * DEPTH)
+            .map(|idx| Node {
+                parent: (idx / 2).checked_sub(1).map(|above| 2 * above + 1),
+                prev_sibling: (idx % 2 == 1).then(|| idx - 1),
+                name: "a",
+                class: None,
+            })
+            .collect();
+        for (first, repeated) in [
+            ("b", " a"),
+            ("b", " a > a"),
+            ("b", " a + a"),
+            ("b > a", " a"),
+        ] {
+            let text = String::from(first) + &repeated.repeat(DEPTH / 4);
+            let comparisons = Cell::new(3 * DEPTH);
+            let element = InTree(&tree, tree.len() - 1, &comparisons);
+            assert!(!Selector::parse(&text).unwrap().matches(&element), "{text}");
         }
     }
 }
