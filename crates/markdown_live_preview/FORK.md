@@ -24,8 +24,9 @@ a `MarkerSet` of `InlineMarker`s and `BlockMarker`s → `recompute` →
    by this fork in `fold_map.rs`, deliberately separate from real folds: user folds and other
    fold consumers must not see them. `test_concealments_invisible_to_fold_machinery` pins that.
 2. **Text highlights** — all under `HighlightKey::MarkdownLivePreview(index)`, where the
-   index is one of the module-level constants from `PLAIN` to `CODE` (12, 13, 100 and up, and 199
-   are taken as well). Each index is an independent namespace so one can be cleared without
+   index is one of the constants `PLAIN` to `CODE` in `highlights.rs` (12 in `reading/page.rs`, 13 in
+   `reading/book.rs`, 100 to 199, 200 to 1000 in `formulas.rs` and 1001 in `reading/light.rs` are
+   taken as well). Each index is an independent namespace so one can be cleared without
    disturbing the others; that is a contract, not an implementation detail. A change of theme
    does not go through the cycle: `recolor_highlights` gives each index its colours, so a new
    one needs a line in `HighlightColors::paint`.
@@ -48,21 +49,37 @@ invalidates the obvious-looking fix for image-sizing bugs.
 
 ## Which file holds what
 
-All in `src/`. Who changes a thing stands apart from who reads or draws it.
+All in `src/`, where a folder with the name of a file belongs to that file. Every file there but
+the tests has a row. Who changes a thing stands apart from who reads or draws it.
 
 | File | What is in it |
 | --- | --- |
 | `markdown_live_preview.rs` | The state `LivePreviewAddon`, what is registered (`attach_live_preview`), the order of a new reading (`recompute`), what a press on a drawn block does, `is_note_extension` |
-| `extraction.rs`, `markers.rs` | Reads a note and says what is drawn; what can be found in it |
+| `extraction.rs`, `markers.rs` | Reads a note and says what is drawn, also whether it is Quarto's; the markers and their kinds that this produces |
+| `empty_rows.rs`, `quiet_letter.rs` | A table row with nothing in it, at which the grammar gives up; letters after which the note is not read anew at once |
 | `blocks.rs` | Which blocks are drawn and when one is drawn anew (`apply_decorations`, `clear_decorations`), the rows and places of the selections |
-| `table_block.rs`, `tables.rs` | A table as drawn, with what is dragged in it; the text of a table |
-| `cells.rs` | Writing in a table and selecting in it, also changing its rows and columns |
+| `column.rs`, `note_style.rs`, `highlights.rs`, `level_text.rs` | The column of a note; settings and fonts; colours and sizes of letters; text beside formulas on one baseline |
+| `folds.rs`, `list_hang.rs`, `line_break.rs`, `spaces.rs`, `comments.rs` | What stands in place of marks; the wrapped rows of a list item; `<br>`; signs without a picture of their own; text hidden between `%%` |
+| `deleting.rs`, `block_edge.rs` | What Backspace and Delete may not cut away beside something drawn; arrows, Backspace and Delete at the edge of a drawn block. For Backspace and Delete the selected cells of `cells.rs` come first, then `deleting.rs`, then `block_edge.rs` |
+| `beside.rs`, `before_edit.rs`, `still_page.rs`, `held_space.rs` | A press beside a drawing; source back on the page while a command edits or copies; the page stays still as the cursor moves; Space held in a formula's source |
+| `note_menu.rs`, `title_press.rs` | The right-click menu; a press on the title of a callout |
+| `table_block.rs`, `tables.rs`, `table_scroll.rs`, `cell_text.rs` | A table as drawn, with what is dragged in it; the text of a table; its sideways scrolling; the text of a cell around its formulas |
+| `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |
+| `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open cell |
 | `property_card.rs` | The properties of a note: reading, drawing, changing |
-| `block_edge.rs` | Arrow keys, Backspace and Delete beside a drawn block |
-| `callout_text.rs`, `callout_block.rs` | The text of a callout; the callout as drawn, the editors of its body |
-| `pictures.rs`, `links.rs`, `embeds.rs` | Pictures; links and what they name; notes inside a note |
-| `formulas.rs`, `folds.rs`, `highlights.rs` | Formulas and the room their lines take; what stands in place of marks; colours and sizes of letters |
-| `references.rs`, `note_style.rs`, `markdown_block.rs` | Quoted sources; settings and fonts; plain blocks |
+| `formulas.rs`, `display_lines.rs`, `formula_ink.rs`, `formula_text.rs` | Formulas: set, kept, drawn as blocks, the room their lines take; which `$$` belong together; the colour a formula is painted in; words and formulas for a layer |
+| `math_rows.rs`, `heights.rs`, `equation_numbers.rs`, `number_check.rs` | The height of a row with formulas; how high formulas and widgets are before they are drawn; numbers of formulas; the line under numbers that disagree |
+| `open_row.rs`, `aim.rs` | A formula edited where it is drawn; a press on a sign of a formula |
+| `callout_text.rs`, `callout_block.rs`, `callout_title.rs`, `reading/callout.rs` | The text of a callout; the callout as drawn, the editors of its body; its title line; its box, colour and icon on a page being read |
+| `markdown_block.rs` | Blocks drawn as plain Markdown, and the line across the page |
+| `pictures.rs`, `line_pictures.rs`, `svg_block.rs`, `book_picture.rs` | Pictures: finding, drawing, sizing, moving; pictures in a line of text; a drawing written as `<svg>`; a formula book's formula kept as a picture |
+| `pdf_page.rs`, `diagram_tab.rs`, `frames_page.rs` | Pages of PDF files; a Mermaid diagram in a tab of its own; diagrams with a slider (the width and other words of a line: `frames_page/wish.rs`) |
+| `links.rs`, `missing_links.rs`, `note_files.rs` | Links and what they name; links that lead nowhere; the files a note names |
+| `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
+| `reading.rs` | Reading mode |
+| `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
+| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share |
+| `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
 
 ## Leaving a table cell or a property
 
@@ -123,7 +140,7 @@ Files: `crates/markdown_live_preview/src/reading/book.rs`, `reading/place.rs` (`
 
 Reading mode (Ctrl+E, Cmd+E on the Mac): the notes of a window as finished pages, without source or cursor, and without gutter, toolbar and status bar around them. The page has measures of its own (Obsidian's), a column in the middle, the room of its parts instead of blank lines, and boxes for callouts. The text stays where it is on the screen when switching, but for what the cursor needs to be in view when writing goes on, the keys scroll (one that goes on never turns a page back, also where a sheet or a cover ends it: `test_a_key_that_goes_on_never_turns_back`), a click opens a link, and only the tick of a task can be changed. `test_every_note_of_the_window_follows`, `test_the_place_stays_when_switching` and `test_parts_stand_as_far_apart_as_they_should` fail if a merge drops it, and `test_a_page_is_read_not_written` and `test_a_page_is_in_the_middle_and_can_be_clicked` if one drops the editor's part. The tests in `tests/reading_slider.rs` hold it together with the diagrams: whatever gives the note the keys goes through `take_keys`, or a diagram takes them back. What lies under a pinned question counts as not seen: `test_nothing_is_missed_under_a_pinned_question` fails if a merge drops it. No cursor shows where a list of results has led, so that text is marked until the next key or click, and a callout around it is unfolded: `test_a_result_is_marked_until_the_next_key_or_click`, `test_a_result_in_a_callout_is_brought_into_view` and, in search, `test_a_page_is_told_what_was_found` fail if a merge drops it. A window that was reading reads again after a start, written down for each workspace in a table whose rows go with the workspace (`test_a_window_reads_again_after_a_start` and its neighbours in `tests/reading.rs` fail if a merge drops it)
 
-Files: `crates/markdown_live_preview/src/reading.rs` and `reading/` (state; `behaviour.rs`, `place.rs`, `links.rs`, `search.rs`: what it does; `measures.rs`; `page.rs`: `Look`, which everything drawn asks for its font, sizes and colours, and `Plan`, the room and the indentation; `marks.rs`, `callout.rs`, `table.rs`, `kept.rs`: which windows read, over a restart), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`look`, `is_read`), `crates/editor/src/page.rs` (what an editor that is a page leaves out; `is_page` in the crates below asks it; `show_result`, called by `open_buffers_in_workspace` and `crates/search/src/text_finder/delegate.rs`) and `page_column.rs`, `crates/editor/src/element.rs` (`page_margin`, `text_origin`), `crates/editor/src/display_map/wrap_map.rs` (`is_indentation`), `crates/editor/src/editor.rs` (`hide_local_cursors`), `crates/workspace/src/` (`item.rs`, `pane.rs`, `toolbar.rs`, `workspace.rs`), `crates/title_bar/src/application_menu.rs` and `crates/zed/src/zed/app_menus/document_menu.rs` (the tick in the menu), `crates/settings_content/src/settings_content.rs`, `assets/settings/default.json`, `assets/keymaps/default-*.json`
+Files: `crates/markdown_live_preview/src/reading.rs` and `reading/` (state; `behaviour.rs`, `place.rs`, `links.rs`, `search.rs`: what it does; `measures.rs`; `page.rs`: `Look`, which everything drawn asks for its font, sizes and colours, and `Plan`, the room and the indentation; `marks.rs`, `callout.rs`, `table.rs`, `kept.rs`: which windows read, over a restart), `crates/markdown_live_preview/src/markdown_live_preview.rs` (the field `reading`, and what is registered), `crates/editor/src/page.rs` (what an editor that is a page leaves out; `is_page` in the crates below asks it; `show_result`, called by `open_buffers_in_workspace` and `crates/search/src/text_finder/delegate.rs`) and `page_column.rs`, `crates/editor/src/element.rs` (`page_margin`, `text_origin`), `crates/editor/src/display_map/wrap_map.rs` (`is_indentation`), `crates/editor/src/editor.rs` (`hide_local_cursors`), `crates/workspace/src/` (`item.rs`, `pane.rs`, `toolbar.rs`, `workspace.rs`), `crates/title_bar/src/application_menu.rs` and `crates/zed/src/zed/app_menus/document_menu.rs` (the tick in the menu), `crates/settings_content/src/settings_content.rs`, `assets/settings/default.json`, `assets/keymaps/default-*.json`
 
 ## The column of a note, while writing and reading
 
@@ -135,7 +152,7 @@ Files: `crates/markdown_live_preview/src/column.rs` (who has a column; `TextRoom
 
 What the exam asks live preview: to keep a part of a note off the page, also inside a callout, while the text and what is saved stay as they are, and how the question strip reads a note. `test_a_layer_can_keep_a_part_of_the_note_off_the_page` fails if a merge drops it. The reader's own sheet that an exam or the covers of a paper lift is put aside, stays remembered with the note and is laid again when they end (`put_sheet_aside`, `lay_sheet_again` in `sheet.rs`); `test_a_note_left_during_an_exam_keeps_the_readers_sheet` (suzuri_clock) fails if a merge drops it
 
-Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` and `highlights.rs` (`apply_decorations` and `apply_heading_line_styles` ask `OffPage`), `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
+Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPage`), `markdown_live_preview.rs` (`question_text`), `blocks.rs` (`apply_decorations`) and `highlights.rs` (`apply_heading_line_styles`), which both ask `OffPage`, `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
 
 ## Text from elsewhere uncovers nothing
 
@@ -147,7 +164,7 @@ Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `b
 
 What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first
 
-Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon), `formulas.rs`, `pictures.rs`, `table_block.rs` (`page::placed_ink` around drawn blocks)
+Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon), `formulas.rs`, `pictures.rs`, `pdf_page.rs`, `frames_page/block.rs`, `open_row/picture.rs` (`page::placed_ink` around drawn blocks), `table_block.rs` (`page::placed_ink_within`)
 
 ## The open row: a formula on lines of its own is edited where it is drawn
 

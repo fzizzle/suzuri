@@ -1,4 +1,4 @@
-//! What the reader of a note can find in it.
+//! What a reading of a note produces: its markers and their kinds.
 
 use crate::{
     callout_text::{CalloutKind, CalloutSyntax},
