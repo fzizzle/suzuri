@@ -1436,14 +1436,40 @@ async fn writing_a_question_brings_back_the_resting_talk(cx: &mut TestAppContext
 #[gpui::test]
 async fn shift_twice_brings_back_the_resting_talk(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
-    desk.start_aloud();
-    desk.is_listening();
-    stand(&mut desk, true);
-    desk.is_paused();
-    desk.cx.dispatch_action(ToggleTalking);
-    draw(desk.cx);
-    desk.wait_a_moment();
-    desk.is_listening();
+    for in_writing in [true, false] {
+        if in_writing {
+            desk.write("Why?");
+            desk.answer("Because.\n");
+            // Closing the stand alone never asks for a written talk aloud.
+            stand(&mut desk, true);
+            desk.is_away();
+            stand(&mut desk, false);
+            desk.wait_a_moment();
+            assert_eq!(desk.devices().openings(), 0);
+        } else {
+            desk.start_aloud();
+            desk.is_listening();
+        }
+        stand(&mut desk, true);
+        desk.is_away();
+        desk.cx.dispatch_action(ToggleTalking);
+        draw(desk.cx);
+        desk.wait_a_moment();
+        desk.is_listening();
+        let top = desk.note.read_with(desk.cx, |note, _| {
+            markdown_live_preview::layer_at_foot(note)
+        });
+        assert_eq!(top, Some(markdown_live_preview::LayerOwner::Voice));
+
+        let opened = desk.devices().openings();
+        stand(&mut desk, false);
+        desk.is_listening();
+        assert_eq!(desk.devices().openings(), opened);
+        desk.cx.dispatch_action(ToggleTalking);
+        draw(desk.cx);
+        desk.wait_a_moment();
+        desk.has_ended();
+    }
 }
 
 #[gpui::test]

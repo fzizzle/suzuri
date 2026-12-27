@@ -219,6 +219,10 @@ impl TalkView {
         if !self.is_drawn_on(note) {
             self.hang_layer(note, true, cx);
         }
+        Self::bring_to_foot(note, cx);
+    }
+
+    fn bring_to_foot(note: &Entity<Editor>, cx: &mut App) {
         note.update(cx, |editor, cx| {
             markdown_live_preview::bring_to_foot(editor, LayerOwner::Voice, cx);
         });
@@ -811,21 +815,28 @@ impl TalkView {
     /// on. One in writing goes on aloud first, unless a question is being written.
     /// Does nothing with neither. Returns whether it did something.
     pub(crate) fn toggle(&mut self, note: Option<Entity<Editor>>, cx: &mut Context<Self>) -> bool {
-        let goes_on_aloud = self.is_in_writing && self.field.is_none();
-        match note {
-            Some(note) if goes_on_aloud || !self.is_about(&note, cx) => {
+        if let Some(note) = note {
+            let same_talk = self.is_about(&note, cx);
+            let bring_back = same_talk && self.is_covered;
+            if bring_back {
+                Self::bring_to_foot(&note, cx);
+            }
+            // A resting talk begun in writing needs both its place and speech.
+            if !same_talk || self.is_in_writing && self.field.is_none() {
                 cx.emit(UserRequest::Start {
                     note,
                     by: StartedBy::Voice,
-                })
+                });
+                return true;
             }
-            Some(note) if self.is_covered => note.update(cx, |editor, cx| {
-                markdown_live_preview::bring_to_foot(editor, LayerOwner::Voice, cx);
-            }),
-            _ if self.is_talking => cx.emit(UserRequest::End),
-            _ => return false,
+            if bring_back {
+                return true;
+            }
         }
-        true
+        if self.is_talking {
+            cx.emit(UserRequest::End);
+        }
+        self.is_talking
     }
 
     /// Ends the talk and takes everything off the page at once.
