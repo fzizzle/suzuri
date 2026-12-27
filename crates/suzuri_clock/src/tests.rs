@@ -2082,25 +2082,35 @@ fn told_too_early<'a>(notes: &[(&'a str, &str)]) -> Vec<&'a str> {
 #[test]
 fn test_an_answer_right_below_its_question_is_covered() {
     // Below "Compute the force with", where dollars are written in ways that are easy to misread.
+    // A displayed formula can close with anything behind it, and the answer can follow that.
+    let closings = [
+        "",
+        ".",
+        ",",
+        " (3)",
+        " (3).",
+        " (eq. 3)",
+        " (see figure 3)",
+        " {#eq-e},",
+        " —",
+    ];
+    let answers = [
+        "**Answer.** namely 3 N.",
+        "Solution: namely 3 N.",
+        "It is namely 3 N.",
+        "(It is namely 3 N.)",
+    ];
+    let mut behind_closings = Vec::new();
+    for formula in ["$$\nE = 210\n$$", "$$E = 210$$"] {
+        for closing in closings {
+            for answer in answers {
+                behind_closings.push(format!(
+                    "## Question 1\n\nCompute the force with\n\n{formula}{closing} {answer}\n"
+                ));
+            }
+        }
+    }
     let beside_dollars = [
-        ("behind a full stop", "$$\nE = 210\n$$. Answer: namely 3 N."),
-        ("behind a comma", "$$\nE = 210\n$$, Answer: namely 3 N."),
-        (
-            "behind a number",
-            "$$\nE = 210\n$$ (3) **Answer.** namely 3 N.",
-        ),
-        (
-            "behind a number and a stop",
-            "$$\nE = 210\n$$ (3). Solution: namely 3 N.",
-        ),
-        (
-            "behind a one-line formula",
-            "$$E = 210$$. Answer: namely 3 N.",
-        ),
-        (
-            "behind a one-line formula and a comma",
-            "$$E = 210$$, Answer: namely 3 N.",
-        ),
         (
             "a second sentence behind it",
             "$$\nE = 210\n$$ where E is stiff. It is namely 3 N.",
@@ -2157,12 +2167,6 @@ fn test_an_answer_right_below_its_question_is_covered() {
             "behind a one-line formula and dollars that are left over",
             "$$E = 210$$ $$ Answer: namely 3 N.",
         ),
-        ("in brackets", "$$\nE = 210\n$$ (It is namely 3 N.)"),
-        (
-            "in brackets behind a number",
-            "$$E = 210$$ (3) (It is namely 3 N.)",
-        ),
-        ("behind a dash", "$$\nE = 210\n$$ — **Answer:** namely 3 N."),
     ]
     .map(|(name, below)| {
         let note = format!("## Question 1\n\nCompute the force with\n\n{below}\n");
@@ -2212,6 +2216,11 @@ fn test_an_answer_right_below_its_question_is_covered() {
         beside_dollars
             .iter()
             .map(|(name, note)| (*name, note.as_str())),
+    );
+    notes.extend(
+        behind_closings
+            .iter()
+            .map(|note| (note.as_str(), note.as_str())),
     );
     let told = told_too_early(&notes);
     assert!(told.is_empty(), "the answer shows: {told:?}");

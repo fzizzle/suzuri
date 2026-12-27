@@ -346,24 +346,19 @@ pub(crate) fn opens_answer(text: &str) -> bool {
     is_name && (is_marked || after.is_empty() || after.starts_with(':'))
 }
 
-/// Words written beside a formula, without what only punctuates or numbers it, as `.`, `(3)` and
-/// `{#eq-e}` do. Brackets with a space or a formula in them can say something, and stay.
-fn past_label(mut words: &str) -> &str {
-    loop {
-        words = words.trim_start_matches([' ', '.', ',', ';', ':', '–', '—']);
-        let label = [('(', ')'), ('{', '}')]
-            .into_iter()
-            .find_map(|(open, close)| words.strip_prefix(open)?.split_once(close));
-        match label {
-            Some((inside, rest))
-                if !inside.contains(|it: char| it.is_whitespace() || it == '$')
-                    && !opens_answer(inside) =>
-            {
-                words = rest;
-            }
-            _ => return words,
-        }
+/// Words written beside a formula as they stand, and then what is left behind each pair of
+/// brackets they open with. What `(3)`, `(eq. 3)` or `{#eq-e}` holds cannot tell whether it is
+/// only a label, so each of these is judged.
+fn behind_labels(words: &str) -> impl Iterator<Item = &str> {
+    fn past_marks(words: &str) -> &str {
+        words.trim_start_matches([' ', '.', ',', ';', ':', '–', '—'])
     }
+    std::iter::successors(Some(past_marks(words)), |words| {
+        let (_, behind) = [('(', ')'), ('{', '}')]
+            .into_iter()
+            .find_map(|(open, close)| words.strip_prefix(open)?.split_once(close))?;
+        Some(past_marks(behind))
+    })
 }
 
 /// Whether a heading stands over what is given for the question above it: "Data", "Given values".
@@ -395,8 +390,8 @@ pub(crate) fn sentences(text: &str) -> Vec<Range<usize>> {
                 at += length_inside(rest, character);
                 // Behind a displayed formula an answer can start behind a comma or a number.
                 if rest.starts_with("$$") {
-                    let behind = past_label(text.get(at..).unwrap_or_default());
-                    if opens_answer(behind) {
+                    let words = text.get(at..).unwrap_or_default();
+                    if let Some(behind) = behind_labels(words).find(|it| opens_answer(it)) {
                         at = text.len() - behind.len();
                         ends.push(at);
                     }
@@ -1288,11 +1283,12 @@ impl<'a> Reader<'a> {
 
     /// Whether a sentence of the words beside a formula tells an answer.
     fn tells_beside(&self, words: &str) -> bool {
-        let words = past_label(words);
-        sentences(words).into_iter().any(|range| {
-            words
-                .get(range)
-                .is_some_and(|it| opens_answer(it) || self.tells(&plain(it)))
+        behind_labels(words).any(|words| {
+            sentences(words).into_iter().any(|range| {
+                words
+                    .get(range)
+                    .is_some_and(|it| opens_answer(it) || self.tells(&plain(it)))
+            })
         })
     }
 
