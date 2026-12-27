@@ -35,8 +35,7 @@ use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
     callout_block::callout_parent,
-    column,
-    column::TextRoom,
+    column::{self, TextRoom},
     extraction::Extraction,
     markers::{BlockRenderKind, MarkerSet},
     note_style::{

@@ -24,10 +24,9 @@ use crate::{
     links::replace_wikilinks,
     markers::BlockRenderKind,
     note_style::MarkdownLivePreviewSettings,
-    page, page_layer,
-    page_layer::{TextColumn, text_column},
-    reading,
-    reading::page::Look,
+    page,
+    page_layer::{self, TextColumn, text_column},
+    reading::{self, page::Look},
     recompute, sheet,
     tables::cell_math_ranges,
 };

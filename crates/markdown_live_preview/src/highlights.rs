@@ -4,8 +4,8 @@ use crate::{
     LivePreviewAddon, cell_text,
     markers::{BlockRenderKind, MarkerSet},
     note_style::inline_code_font_family,
-    page_layer, reading,
-    reading::page::Look,
+    page_layer,
+    reading::{self, page::Look},
 };
 use citations::Bibliography;
 use editor::{Editor, HighlightKey};

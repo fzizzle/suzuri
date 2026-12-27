@@ -25,8 +25,7 @@ use zed_actions::editor::MoveDown;
 use crate::{
     LivePreviewAddon, ToggleSheet, ask_again,
     blocks::apply_decorations,
-    field_source,
-    field_source::Exit,
+    field_source::{self, Exit},
     folds::hidden_placeholder,
     formulas::{MathCache, MathEntry, MathKey, render_math_entry},
     highlights::apply_heading_line_styles,

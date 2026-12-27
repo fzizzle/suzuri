@@ -3,8 +3,7 @@
 use crate::{
     column::TextRoom,
     markers::{BlockRenderKind, InlineKind, InlineMarker, MarkerSet, ReferencesNote},
-    reading,
-    reading::{measures::Measures, page::Look},
+    reading::{self, measures::Measures, page::Look},
     reveal_source_on_mouse_down,
 };
 use citations::Bibliography;

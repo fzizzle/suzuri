@@ -12,8 +12,8 @@ use crate::{
     links::open_link,
     markers::{InlineKind, InlineMarker},
     note_style::note_font,
-    number_check, page_layer, reading,
-    reading::page::Look,
+    number_check, page_layer,
+    reading::{self, page::Look},
 };
 use collections::HashSet;
 use editor::{Editor, FoldPlaceholder};

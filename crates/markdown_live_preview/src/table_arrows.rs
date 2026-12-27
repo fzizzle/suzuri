@@ -16,8 +16,7 @@ use crate::{
     LivePreviewAddon, beside,
     callout_block::refocus_main_editor,
     cells::{active_cell_editor, start_cell_edit},
-    field_source,
-    field_source::Exit,
+    field_source::{self, Exit},
     tables::parse_table_at,
 };
 

@@ -1,9 +1,15 @@
 //! Pictures: finding, drawing, sizing and moving them.
 
 use crate::{
-    LivePreviewAddon, callout_block::refocus_main_editor, cell_steps, column, column::TextRoom,
-    comments, frames_page, note_files, note_menu, note_style::block_markdown_style, page, reading,
-    reading::page::Look, svg_block,
+    LivePreviewAddon,
+    callout_block::refocus_main_editor,
+    cell_steps,
+    column::{self, TextRoom},
+    comments, frames_page, note_files, note_menu,
+    note_style::block_markdown_style,
+    page,
+    reading::{self, page::Look},
+    svg_block,
 };
 use editor::{Editor, RowHighlightOptions, display_map::RenderBlock};
 use gpui::{

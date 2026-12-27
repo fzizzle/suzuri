@@ -23,10 +23,9 @@ use workspace::{DismissDecision, Item as _, ModalView};
 use crate::{
     LivePreviewAddon, ToggleSheet,
     cells::fill_field,
-    question_strip,
-    question_strip::{Strip, show_asked_again},
-    reading, sheet,
-    sheet::Sheet,
+    question_strip::{self, Strip, show_asked_again},
+    reading,
+    sheet::{self, Sheet},
 };
 use persistence::SuzuriAskedLinesDb;
 

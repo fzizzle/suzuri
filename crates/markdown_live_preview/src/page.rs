@@ -39,9 +39,8 @@ use crate::{
     note_files,
     pictures::IMAGE_BORDER,
     property_card::parse_frontmatter_properties,
-    reading,
     reading::{
-        chosen_row, is_reading, marks_result, measures::Measures, page::background,
+        self, chosen_row, is_reading, marks_result, measures::Measures, page::background,
         selected_on_page,
     },
     sheet::{list_marker, pieces},

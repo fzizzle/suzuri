@@ -22,8 +22,7 @@ use crate::{
     diagram_tab,
     markers::BlockRenderKind,
     note_style::block_markdown_style,
-    page,
-    page::{Page, Thing},
+    page::{self, Page, Thing},
     page_layer, question_strip,
 };
 

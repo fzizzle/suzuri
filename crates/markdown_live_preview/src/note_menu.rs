@@ -19,8 +19,8 @@ use util::ResultExt as _;
 use workspace::GoToItemBefore;
 
 use crate::{
-    LivePreviewAddon, MARKDOWN, ToggleSheet, ask_again,
-    ask_again::AskMeLater,
+    LivePreviewAddon, MARKDOWN, ToggleSheet,
+    ask_again::{self, AskMeLater},
     callout_block::{callout_parent, note_editor, range_in_note, refocus_main_editor},
     cells::{
         TableStructuralChange, TableUnitSelection, add_and_edit, apply_table_structural_change,

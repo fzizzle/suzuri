@@ -8,8 +8,7 @@ use crate::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, update_math_requests,
     },
     page_layer::{LayerOwner, TextColumn},
-    question_strip,
-    question_strip::{Piece, PieceStyle, Word, WordWriter, draw_words},
+    question_strip::{self, Piece, PieceStyle, Word, WordWriter, draw_words},
     still_page::FormulaDrawing,
 };
 use editor::Editor;

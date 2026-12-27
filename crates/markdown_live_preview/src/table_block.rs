@@ -10,8 +10,7 @@ use crate::{
         clear_cell_press, extend_cell_selection, middle_click_text, record_drag_source,
         set_drop_boundary, start_cell_edit, write_in_cell,
     },
-    column,
-    column::TextRoom,
+    column::{self, TextRoom},
     field_source,
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
@@ -23,8 +22,8 @@ use crate::{
     number_check, page,
     pictures::{EmptyDragPreview, resolve_image_source},
     property_card::is_locked,
-    reading,
     reading::{
+        self,
         measures::{Measures, TABLE_HEADER_WEIGHT},
         page::Look,
     },

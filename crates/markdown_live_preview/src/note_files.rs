@@ -20,14 +20,13 @@ use ui::prelude::*;
 use unicode_normalization::UnicodeNormalization as _;
 use workspace::{Pane, Workspace};
 
-use super::{
-    LivePreviewAddon, is_note_extension,
-    missing_links::{MissingLinks, say_missing},
-};
 use crate::{
+    LivePreviewAddon,
     blocks::apply_decorations,
+    is_note_extension,
     links::{buffer_base_directory, jump_to_heading, resolve_embed_target},
     markers::LinkDestination,
+    missing_links::{MissingLinks, say_missing},
 };
 
 /// How long an index is trusted when a name is not in it. A note opened on its

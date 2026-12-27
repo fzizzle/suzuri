@@ -15,8 +15,7 @@ use crate::{
     markers::MarkerSet,
     math_rows::InlineMath,
     question_strip::DrawnStrip,
-    reading,
-    reading::{measures::Measures, page::Look},
+    reading::{self, measures::Measures, page::Look},
     sheet,
 };
 use editor::{

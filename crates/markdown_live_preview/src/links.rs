@@ -7,8 +7,7 @@ use crate::{
     markdown_block::code_span_ranges,
     markers::LinkDestination,
     missing_links::say_missing,
-    note_files,
-    note_files::OpenIn,
+    note_files::{self, OpenIn},
     pdf_page, reading, sections,
     tables::cell_math_ranges,
 };

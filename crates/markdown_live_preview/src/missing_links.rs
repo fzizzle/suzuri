@@ -16,8 +16,7 @@ use crate::{
     is_note_extension,
     links::{WikilinkTarget, has_scheme},
     markers::LinkDestination,
-    note_files,
-    note_files::{Lookup, RESCAN_INTERVAL},
+    note_files::{self, Lookup, RESCAN_INTERVAL},
     pdf_page,
 };
 

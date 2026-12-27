@@ -10,8 +10,7 @@ use crate::{
     formulas::MathKey,
     found_piece::PieceFormulas,
     markers::BlockRenderKind,
-    reading,
-    reading::page::Look,
+    reading::{self, page::Look},
     table_arrows,
     tables::{
         CellAlignment, TableBoundary, TableCellPosition, TableStructure, TableUnit,

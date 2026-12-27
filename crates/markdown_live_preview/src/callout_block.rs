@@ -3,14 +3,13 @@
 use crate::{
     LivePreviewAddon, aim, attach_live_preview,
     callout_text::{CalloutKind, quote_line_prefix_len},
-    callout_title,
-    callout_title::CalloutTitle,
+    callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
     formulas::awaits_formulas,
     frames_page, heights, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
-    page, pdf_page, reading,
-    reading::page::Look,
+    page, pdf_page,
+    reading::{self, page::Look},
     recompute, reveal_source_on_mouse_down,
     title_press::DrawnTitle,
 };

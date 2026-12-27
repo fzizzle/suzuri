@@ -4,8 +4,7 @@ use crate::{
     LivePreviewAddon,
     callout_block::{CalloutBodyEditor, note_editor},
     links::{open_wikilink, resolve_embed_target},
-    note_files,
-    note_files::OpenIn,
+    note_files::{self, OpenIn},
     reading, recompute, reveal_source_on_mouse_down, sections,
 };
 use collections::HashMap;

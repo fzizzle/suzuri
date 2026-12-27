@@ -1,8 +1,9 @@
 //! The settings, fonts and colors in which a note is drawn.
 
 use crate::{
-    LivePreviewAddon, reading,
+    LivePreviewAddon,
     reading::{
+        self,
         measures::CODE_SCALE,
         page::{Look, Typesetting},
     },

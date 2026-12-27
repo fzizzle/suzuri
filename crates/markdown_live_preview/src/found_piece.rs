@@ -8,8 +8,7 @@ use crate::{
     level_text,
     note_style::inline_code_font_family,
     page_layer::{TextColumn, drawn_column},
-    question_strip,
-    question_strip::{Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted},
+    question_strip::{self, Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted},
     reading::{
         measures::{CODE_SCALE, Measures},
         page::Look,

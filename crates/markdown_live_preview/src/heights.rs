@@ -23,8 +23,7 @@ use crate::{
     formulas::{InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math},
     markers::BlockRenderKind,
     reading::{
-        book,
-        book::BlockHeight,
+        book::{self, BlockHeight},
         is_reading,
         measures::Measures,
         page::{Look, room_above, stands_in},

@@ -6,10 +6,10 @@ use crate::{
     column::TextRoom,
     equation_numbers,
     formula_ink::FormulaInk,
-    heights, number_check, open_row, page, reading,
-    reading::{measures::Measures, page::Look},
-    reveal_source_on_mouse_down, still_page,
-    still_page::{FormulaDrawing, LastDrawing},
+    heights, number_check, open_row, page,
+    reading::{self, measures::Measures, page::Look},
+    reveal_source_on_mouse_down,
+    still_page::{self, FormulaDrawing, LastDrawing},
 };
 use collections::{HashMap, HashSet};
 use editor::{Editor, HighlightKey, display_map::RenderBlock};

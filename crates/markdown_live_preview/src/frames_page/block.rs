@@ -42,13 +42,14 @@ use crate::{
     comments,
     links::buffer_base_directory,
     markers::{BlockRenderKind, MarkerSet},
-    note_files,
-    note_files::Lookup,
+    note_files::{self, Lookup},
     page,
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
     pictures::image_destination,
-    reading,
-    reading::page::{Look, room_above},
+    reading::{
+        self,
+        page::{Look, room_above},
+    },
     recompute, reveal_source_on_mouse_down,
 };
 

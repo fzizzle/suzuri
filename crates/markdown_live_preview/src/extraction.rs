@@ -13,8 +13,7 @@ use crate::{
     markers::{BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LinkDestination, MarkerSet},
     reading,
     references::{citation_keys, is_quarto_cross_reference, is_references_heading},
-    sections,
-    sections::OwnSection,
+    sections::{self, OwnSection},
     still_page::LastDrawing,
     tables::{
         TableStructure, cell_math_ranges, continues_table, loose_dollars, parse_table_at,

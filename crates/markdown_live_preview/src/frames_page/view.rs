@@ -42,7 +42,10 @@ use super::{
 use crate::{
     callout_block::{note_editor, range_in_note},
     note_menu::WaysOn,
-    reading::{is_read, page, page::Look},
+    reading::{
+        is_read,
+        page::{self, Look},
+    },
 };
 
 /// A hand that shakes while it presses is not dragging yet.

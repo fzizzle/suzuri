@@ -33,17 +33,14 @@ use project::{FS_WATCH_LATENCY, Fs, PathChange, UpdatedEntriesSet, Worktree};
 use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
 
-use super::{
-    LivePreviewAddon,
-    column::TextRoom,
-    missing_links::say_missing,
-    note_files,
-    note_files::{Lookup, OpenIn},
-    page, reading, reveal_source_on_mouse_down,
-};
 use crate::{
+    LivePreviewAddon,
     callout_block::note_editor,
+    column::TextRoom,
     markers::{BlockRenderKind, LinkDestination},
+    missing_links::say_missing,
+    note_files::{self, Lookup, OpenIn},
+    page, reading, reveal_source_on_mouse_down,
 };
 
 /// Close to the size A4 has on paper, so that a page can be read without
