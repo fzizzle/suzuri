@@ -380,6 +380,11 @@ impl Room {
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([cursor..cursor]);
             });
+            // The drawing can still reach this cursor until the note is parsed again.
+            // Only the first letter needs a paragraph.
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.after_field = None;
+            }
         });
     }
 }

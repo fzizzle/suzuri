@@ -524,22 +524,22 @@ async fn outside_field_removed(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn the_words_of_a_field_are_never_lost_in_a_cell(cx: &mut TestAppContext) {
-    check_field(cx, "mdlp-cell-0-0", "| 1 |", "| 1j |", 33).await;
+    check_field(cx, "mdlp-cell-0-0", "| 1 |", "| 1j |", 37).await;
 }
 
 #[gpui::test]
 async fn the_words_of_a_field_are_never_lost_in_an_empty_cell(cx: &mut TestAppContext) {
-    check_field(cx, "mdlp-cell-1-0", "|   |", "| j |", 32).await;
+    check_field(cx, "mdlp-cell-1-0", "|   |", "| j |", 36).await;
 }
 
 #[gpui::test]
 async fn the_words_of_a_field_are_never_lost_in_a_property_value(cx: &mut TestAppContext) {
-    check_field(cx, "mdlp-property-field-0", "Rods", "Rodsj", 28).await;
+    check_field(cx, "mdlp-property-field-0", "Rods", "Rodsj", 29).await;
 }
 
 #[gpui::test]
 async fn the_words_of_a_field_are_never_lost_in_a_new_property_name(cx: &mut TestAppContext) {
-    check_field(cx, "mdlp-add-property", "Rods\n", "Rods\nj: \n", 42).await;
+    check_field(cx, "mdlp-add-property", "Rods\n", "Rods\nj: \n", 43).await;
 }
 
 /// Where these keys can write, including the two letters after the interruption.
@@ -577,6 +577,10 @@ async fn check_field(
     let last = note.split_once("\n\n##").unwrap().0;
     for way in [
         "erase below",
+        "fast last",
+        "fast accent",
+        "fast undo",
+        "fast below",
         "heading below",
         "text below",
         "short row",
@@ -624,6 +628,7 @@ async fn check_field(
         "split",
         "duplicate",
     ] {
+        let at_end = matches!(way, "last" | "fast last" | "fast accent" | "fast undo");
         if (way == "erase below" && field != "mdlp-cell-0-0")
             || (!name
                 && (way.starts_with("list")
@@ -637,7 +642,7 @@ async fn check_field(
                             | "dash"
                             | "unclosed"
                     )))
-            || (!cell && matches!(way, "last" | "question" | "focus away" | "short row"))
+            || (!cell && (at_end || matches!(way, "question" | "focus away" | "short row")))
         {
             continue;
         }
@@ -652,13 +657,13 @@ async fn check_field(
             picture.as_str()
         } else if way == "heading below" {
             heading.as_str()
-        } else if way == "text below" {
+        } else if matches!(way, "text below" | "fast below") {
             text.as_str()
         } else if way == "short row" {
             short.as_str()
         } else if way.starts_with("list") {
             list.as_str()
-        } else if way == "last" {
+        } else if at_end {
             last
         } else {
             note
@@ -704,7 +709,9 @@ async fn check_field(
         let scroll = off_screen.then(|| desk.look().scroll);
         match way {
             "erase below" => desk.one_key("escape"),
-            "heading below" => desk.one_key(if name { "shift-tab" } else { "enter" }),
+            "heading below" | "fast last" | "fast accent" | "fast undo" | "fast below" => {
+                desk.one_key(if name { "shift-tab" } else { "enter" })
+            }
             "f7 below" | "last" | "short row" => desk.one_key("f7"),
             "focus away" => {
                 let other = other.expect("second pane");
@@ -914,7 +921,31 @@ async fn check_field(
         if way == "short row" {
             desk.one_key("space");
         }
-        if way == "erase below" {
+        if way.starts_with("fast ") {
+            // Let the entire word arrive before the first letter can be parsed.
+            desk.editor.update(&mut desk.cx, |editor, cx| {
+                let buffer = editor.buffer().read(cx).as_singleton().expect("one note");
+                buffer.update(cx, |buffer, _| buffer.set_sync_parse_timeout(None));
+            });
+            if way == "fast accent" {
+                use gpui::EntityInputHandler as _;
+                let marked = if field == "mdlp-cell-0-0" { "´" } else { "e" };
+                desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                    editor.replace_and_mark_text_in_range(None, marked, None, window, cx);
+                    editor.replace_text_in_range(None, "é", window, cx);
+                });
+                desk.cx.simulate_input("lan");
+            } else {
+                if way == "fast undo" {
+                    desk.editor.update(&mut desk.cx, |editor, cx| {
+                        editor.finalize_last_transaction(cx)
+                    });
+                    desk.one_key("h");
+                    desk.one_key("ctrl-z");
+                }
+                desk.cx.simulate_input("hello");
+            }
+        } else if way == "erase below" {
             desk.one_key("a");
             desk.one_key("b");
             desk.one_key("backspace");
@@ -970,6 +1001,10 @@ async fn check_field(
             expected.replacen("---\n\nTop.", "---\nzx\nTop.", 1)
         };
         let wanted = match way {
+            "fast last" | "fast undo" => format!("{expected}\n\nhello"),
+            "fast accent" => format!("{expected}\n\nélan"),
+            "fast below" if cell => expected.replace("\nBelow.", "\n\nhello\n\nBelow."),
+            "fast below" => expected.replace("\nTop.", "\nhello\n\nTop."),
             "erase below" => expected.replacen("\n\n##", "\na\n##", 1),
             "heading below" if cell => expected.replacen("\n##", "\n\nzx\n\n##", 1),
             "heading below" => expected.replace("\n# Law", "\nzx\n\n# Law"),
