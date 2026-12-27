@@ -1621,3 +1621,221 @@ async fn closing_a_drawn_row_keeps_what_was_appended_to_the_offer(cx: &mut TestA
         assert_eq!(&text(&mut cx), expected);
     }
 }
+
+/// Formulas as somebody writes them who types every sign, the closing ones too.
+const FRACTIONS_AND_ROOTS: &[&str] = &[
+    r"\frac{1}{2} m v^2",
+    r"\frac{\frac{a}{b}}{c}",
+    r"\frac{a}{\frac{b}{c}}",
+    r"\dfrac{x+1}{y} \tfrac{1}{3}",
+    r"\frac{1} {2}",
+    r"\sqrt{2} \sqrt[3]{x}",
+    r"\sqrt{\frac{g}{l}}",
+    r"e^{-\frac{t}{\tau}}",
+    r"x^{2}_{i}",
+    r"\text{a b}",
+    r"\frac{\text{a b}}{2}",
+    r"\vec{u} \cdot \vec{v}",
+];
+
+/// Where the row writes `\right)` itself, and where one like it must stay.
+const LEFT_AND_RIGHT: &[&str] = &[
+    r"\left( x \right)",
+    r"\left( \frac{a}{2} \right)",
+    r"\left( a \left( b \right) c \right)",
+    r"\left( 0, 1 \right]",
+    r"\left( \left. x \right| + 1 \right)",
+    r"\left( x \right.",
+    r"a \rightarrow \left( b \rightarrow c \right)",
+];
+
+/// Where the editor closes a bracket itself, and an environment.
+const OTHER_BRACKETS: &[&str] = &[
+    r"\left[ \frac{x}{2} \right]",
+    r"\left\{ \frac{1}{2} \right\}",
+    r"\{ \frac{x}{2} \}",
+    r"f(\frac{1}{2})",
+    r"\begin{cases}",
+];
+
+/// Sets the note, with the cursor outside, and then goes to `ˇ`, once the formula is drawn.
+fn open_at(place: &str, cx: &mut EditorTestContext) {
+    let at = place.find('ˇ').expect("the place is marked");
+    cx.set_state(&format!("ˇ{}", place.replace('ˇ', "")));
+    settle(cx);
+    go_to(at, cx);
+}
+
+/// Types `lead` and then each formula of the table letter by letter where `ˇ` stands in `place`,
+/// and takes it back with Undo. `empties` first takes the one letter of the row away, so that it is
+/// empty.
+async fn type_in_full(
+    formulas: &[&str],
+    place: &str,
+    empties: bool,
+    lead: &str,
+    cx: &mut TestAppContext,
+) {
+    cx.update(markdown_writing::init);
+    let mut cx = open("ˇ", cx).await;
+    let mut faults = Vec::new();
+    for formula in formulas {
+        let typed = &format!("{lead}{formula}");
+        open_at(place, &mut cx);
+        if empties {
+            act(Backspace, &mut cx);
+        }
+        let start = text(&mut cx);
+        let at = head(&mut cx);
+        assert!(now(&mut cx).is_some(), "the row is open before {typed}");
+        write(typed, &mut cx);
+        let written = text(&mut cx);
+        let expected = format!("{}{typed}{}", &start[..at], &start[at..]);
+        if written != expected {
+            faults.push(format!("{typed}: {written:?}"));
+            continue;
+        }
+        let mut undone = vec![written];
+        while undone.last() != Some(&start) && undone.len() <= typed.len() {
+            cx.dispatch_action(Undo);
+            let now = text(&mut cx);
+            if undone.last() == Some(&now) {
+                break;
+            }
+            undone.push(now);
+        }
+        if undone.last() != Some(&start) {
+            faults.push(format!("{typed}: Undo does not get back, {undone:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_fractions_in_an_empty_row(cx: &mut TestAppContext) {
+    let place = "top\n\n$$\nqˇ\n$$\n\nbelow\n";
+    type_in_full(FRACTIONS_AND_ROOTS, place, true, "", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_left_and_right_in_an_empty_row(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$\nqˇ\n$$\n\nbelow\n";
+    type_in_full(LEFT_AND_RIGHT, place, true, "", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_brackets_in_an_empty_row(cx: &mut TestAppContext) {
+    let place = "top\n\n$$\nqˇ\n$$\n\nbelow\n";
+    type_in_full(OTHER_BRACKETS, place, true, "", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_fractions_at_the_end_of_a_row(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$\nE = m c^2ˇ\n$$\n\nbelow\n";
+    type_in_full(FRACTIONS_AND_ROOTS, place, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_left_and_right_at_the_end_of_a_row(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$\nE = m c^2ˇ\n$$\n\nbelow\n";
+    type_in_full(LEFT_AND_RIGHT, place, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_brackets_at_the_end_of_a_row(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$\nE = m c^2ˇ\n$$\n\nbelow\n";
+    type_in_full(OTHER_BRACKETS, place, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_fractions_before_the_dollars(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$E = m c^2ˇ$$\n\nbelow\n";
+    type_in_full(FRACTIONS_AND_ROOTS, place, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_left_and_right_before_the_dollars(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$E = m c^2ˇ$$\n\nbelow\n";
+    type_in_full(LEFT_AND_RIGHT, place, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_brackets_before_the_dollars(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$E = m c^2ˇ$$\n\nbelow\n";
+    type_in_full(OTHER_BRACKETS, place, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_fractions_in_the_middle_of_a_row(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$\na = ˇ + b\n$$\n\nbelow\n";
+    type_in_full(FRACTIONS_AND_ROOTS, place, false, "", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_left_and_right_in_the_middle_of_a_row(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$\na = ˇ + b\n$$\n\nbelow\n";
+    type_in_full(LEFT_AND_RIGHT, place, false, "", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_brackets_in_the_middle_of_a_row(
+    cx: &mut TestAppContext,
+) {
+    let place = "top\n\n$$\na = ˇ + b\n$$\n\nbelow\n";
+    type_in_full(OTHER_BRACKETS, place, false, "", cx).await;
+}
+
+/// Each help that the row gives, with the keys of somebody who uses it.
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut TestAppContext) {
+    let mut cx = open("ˇ", cx).await;
+    let mut faults = Vec::new();
+    // `→` and `←` are the arrow keys.
+    for (keys, expected) in [
+        (r"\frac{1→2", r"\frac{1}{2}"),
+        (r"\dfrac{1→2", r"\dfrac{1}{2}"),
+        (r"\tfrac{1→2", r"\tfrac{1}{2}"),
+        (r"\frac{1}{2", r"\frac{1}{2}"),
+        (r"\frac{1→2→ x", r"\frac{1}{2} x"),
+        (r"\left(x→ y", r"\left(x\right) y"),
+        (r"\left(\frac{1→2→→ y", r"\left(\frac{1}{2}\right) y"),
+        // A pair typed inside does not take what was written for the outer one.
+        (r"\left(\left[x\right]→ y", r"\left(\left[x\right]\right) y"),
+        // The arrows keep what the editor closed itself.
+        (r"f(x←→)", r"f(x)"),
+    ] {
+        open_at("top\n\n$$\nqˇ\n$$\n\nbelow\n", &mut cx);
+        act(Backspace, &mut cx);
+        assert!(now(&mut cx).is_some(), "the row is open before {keys}");
+        for character in keys.chars() {
+            match character {
+                '→' => act(MoveRight, &mut cx),
+                '←' => act(MoveLeft, &mut cx),
+                _ => write(&character.to_string(), &mut cx),
+            }
+        }
+        let written = text(&mut cx);
+        if written != format!("top\n\n$$\n{expected}\n$$\n\nbelow\n") {
+            faults.push(format!("{keys}: {written:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

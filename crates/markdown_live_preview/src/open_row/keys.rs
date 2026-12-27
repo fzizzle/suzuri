@@ -133,8 +133,33 @@ fn go_to(
     };
     // It is known only once it is drawn where on the page the cursor is.
     formula.motion.borrow_mut().scrolls_to_cursor = true;
-    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-        selections.select_ranges([tail..head]);
+    move_selection(
+        editor,
+        tail,
+        head,
+        SelectionEffects::no_scroll(),
+        window,
+        cx,
+    );
+}
+
+/// Moves the one selection without making another of it: the editor keeps the brackets it closed
+/// itself by the selection they were typed with, and would write them a second time.
+fn move_selection(
+    editor: &mut Editor,
+    tail: MultiBufferOffset,
+    head: MultiBufferOffset,
+    effects: SelectionEffects,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    editor.change_selections(effects, window, cx, |selections| {
+        selections.move_offsets_with(&mut |_, selection| {
+            selection.start = tail.min(head);
+            selection.end = tail.max(head);
+            selection.reversed = head < tail;
+            selection.goal = SelectionGoal::None;
+        });
     });
 }
 
@@ -783,9 +808,7 @@ fn replace_range(
             )],
             cx,
         );
-        editor.change_selections(Default::default(), window, cx, |selections| {
-            selections.select_ranges([place..place]);
-        });
+        move_selection(editor, place, place, Default::default(), window, cx);
     });
 }
 
@@ -823,6 +846,17 @@ pub(crate) fn type_in_row(
     let (before, after) = (&row.text[..start], &row.text[end..]);
     let at = formula.offset_in_note(formula.open, start, &snapshot);
     let selected = end - start;
+    if selected == 0
+        && let Some(standing) = standing_closer(before, typed, after)
+    {
+        // Nothing is written where the very same stands already, so Undo has no step of it.
+        if after[..standing] == *typed {
+            replace_range(editor, at..at, "", standing, window, cx);
+        } else {
+            replace_range(editor, at..at + standing, typed, typed.len(), window, cx);
+        }
+        return true;
+    }
     if is_in_text_command(before) {
         return false;
     }
@@ -848,7 +882,7 @@ pub(crate) fn type_in_row(
             replace_range(editor, at..at, "{}{}", 1, window, cx);
         }
         // From the first argument, which is closed, into the second.
-        "{" if selected == 0 && before.ends_with('}') && after.starts_with("{}") => {
+        "{" if selected == 0 && before.trim_end().ends_with('}') && after.starts_with("{}") => {
             replace_range(editor, at..at, "", 1, window, cx);
         }
         "(" if selected == 0 && before.ends_with(r"\left") => {
@@ -857,6 +891,79 @@ pub(crate) fn type_in_row(
         _ => return false,
     }
     true
+}
+
+/// How much of `after` is a closing sign that gives way to `typed`, the closing sign somebody
+/// types themselves. The row writes `}` and `\right)` without being asked, and whoever types them
+/// too must not get them twice. The editor steps over only what it closed itself, and takes no
+/// word of what others wrote.
+///
+/// It gives way only where it closes what is open before the cursor.
+fn standing_closer(before: &str, typed: &str, after: &str) -> Option<usize> {
+    if typed == "}" {
+        let closes = !is_escaped(before, before.len())
+            && after.starts_with('}')
+            && !unclosed(before, "{", "}").is_empty();
+        return closes.then_some(1);
+    }
+    // The sign of `\right`. A letter is the rest of a longer word, as in `\rightarrow`.
+    let sign = typed.chars().next()?;
+    let before = before.trim_end();
+    if sign.is_alphanumeric()
+        || sign.is_whitespace()
+        || tex_tokens(before).last() != Some(r"\right")
+    {
+        return None;
+    }
+    let standing = after.strip_prefix(r"\right")?;
+    let before = &before[..before.len() - r"\right".len()];
+    let opened_with = unclosed(before, r"\left", r"\right").pop()?;
+    let standing = if standing.starts_with(typed) {
+        typed
+    } else if opened_with == Some("(") && standing.starts_with(')') {
+        // The one the row wrote behind `\left(` gives way to another sign, as in `(0, 1]`.
+        ")"
+    } else {
+        return None;
+    };
+    Some(r"\right".len() + standing.len())
+}
+
+/// For each `open` of `text` that nothing closes, what stands behind it, the innermost last.
+fn unclosed<'a>(text: &'a str, open: &str, close: &str) -> Vec<Option<&'a str>> {
+    let mut found = Vec::new();
+    let mut tokens = tex_tokens(text).peekable();
+    while let Some(token) = tokens.next() {
+        if token == open {
+            found.push(tokens.peek().copied());
+        } else if token == close {
+            found.pop();
+        }
+    }
+    found
+}
+
+/// The commands, such as `\left` or `\{`, and the single signs of `text`.
+fn tex_tokens(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let mut characters = text.chars();
+        let first = characters.next()?;
+        let mut length = first.len_utf8();
+        if first == '\\' {
+            let rest = characters.as_str();
+            let name = rest.len()
+                - rest
+                    .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                    .len();
+            length += match name {
+                0 => characters.next().map_or(0, char::len_utf8),
+                _ => name,
+            };
+        }
+        let (token, rest) = text.split_at(length);
+        text = rest;
+        Some(token)
+    })
 }
 
 /// Whether what is written next is words, as in `\text{…}`.
