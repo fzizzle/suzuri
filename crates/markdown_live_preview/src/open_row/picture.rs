@@ -24,7 +24,7 @@ use crate::{
     column::TextRoom,
     equation_numbers::{formula_left, least_width_em, room_for_formula},
     formula_ink::FormulaInk,
-    formulas::{MathCache, MathEntry, fit_display_math},
+    formulas::{MathCache, MathEntry, fit_display_math, writing_padding},
     page,
     reading::page::Look,
 };
@@ -254,7 +254,13 @@ struct WholePlace {
 
 impl WholePlace {
     /// The same as what `render_math_block` comes to.
-    fn new(width_em: f32, height_em: f32, numbers: Option<NumbersPlace>, page: &Page) -> Self {
+    fn new(
+        width_em: f32,
+        height_em: f32,
+        numbers: Option<NumbersPlace>,
+        page: &Page,
+        window: &Window,
+    ) -> Self {
         let Page {
             em,
             available,
@@ -264,7 +270,11 @@ impl WholePlace {
         let full = size(em * width_em, em * height_em);
         let room = room_for_formula(width_em, numbers, page.column(), available);
         let fitted = fit_display_math(full, room);
-        let height = whole_lines(fitted.height + line_height * 0.5, line_height);
+        // GPUI snaps the picture and its padding separately. Report that natural
+        // height even during the glide. The editor centres it in whole lines.
+        let padding = window.pixel_snap(writing_padding(line_height));
+        let height = window.pixel_snap(fitted.height) + padding * 2.;
+        let allocated = line_height * (height / line_height).ceil().max(1.);
         let em = if full.width > Pixels::ZERO {
             em * (fitted.width / full.width)
         } else {
@@ -278,7 +288,7 @@ impl WholePlace {
         };
         Self {
             left,
-            top: (height - fitted.height) / 2.,
+            top: (allocated - fitted.height) / 2.,
             em,
             height,
         }
@@ -415,7 +425,8 @@ pub(crate) fn draw(
         .relative()
         .flex_none()
         .w(text_width)
-        .h(height)
+        .min_h(height)
+        .h_full()
         .overflow_hidden()
         .cursor(CursorStyle::IBeam)
         .child(
@@ -448,6 +459,7 @@ pub(crate) fn draw(
     Some(
         div()
             .w(room.left + text_width)
+            .h_full()
             .pl(room.left)
             .child(content)
             .into_any_element(),
@@ -485,7 +497,7 @@ impl OpenFormula {
     ) -> Option<(Vec<AnyElement>, Pixels)> {
         let motion = &mut *self.motion.borrow_mut();
         let is_open = self.is_open();
-        let whole = self.whole(page, cx);
+        let whole = self.whole(page, window, cx);
         if !is_open && matches!(whole, Whole::Failed) {
             return None;
         }
@@ -495,6 +507,7 @@ impl OpenFormula {
             self.base.height_em,
             self.base.numbers,
             page,
+            window,
         );
         // Where the formula is does not change, as long as every row has room there.
         let drawn = || {
@@ -551,7 +564,7 @@ impl OpenFormula {
             bottom += (0..self.rows.len()).map(growth).fold(0., f32::max);
         }
         let height = whole_lines(
-            top + em * bottom + top.min(page.line_height * 0.25),
+            top + em * bottom + top.min(writing_padding(page.line_height)),
             page.line_height,
         );
         let height = match &whole {
@@ -930,7 +943,7 @@ impl OpenFormula {
     }
 
     /// The formula as it is written now, as one picture.
-    fn whole(&self, page: &Page, cx: &App) -> Whole {
+    fn whole(&self, page: &Page, window: &Window, cx: &App) -> Whole {
         if self.is_open() {
             return Whole::Pending;
         }
@@ -952,7 +965,7 @@ impl OpenFormula {
                     rows.to_vec()
                 };
                 Whole::Ready {
-                    place: WholePlace::new(*width_em, *height_em, *numbers, page),
+                    place: WholePlace::new(*width_em, *height_em, *numbers, page, window),
                     rows,
                 }
             }

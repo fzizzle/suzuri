@@ -23,7 +23,9 @@ use crate::{
     blocks::AppliedBlock,
     diagram_tab,
     equation_numbers::room_for_formula,
-    formulas::{InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math},
+    formulas::{
+        InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math, writing_padding,
+    },
     markers::BlockRenderKind,
     reading::{
         book::{self, BlockHeight},
@@ -108,7 +110,10 @@ impl Setting {
             em,
             width,
             beside_formula: match look {
-                Look::Writing => (page.line_height * 0.25, page.line_height * 0.25),
+                Look::Writing => {
+                    let padding = writing_padding(page.line_height);
+                    (padding, padding)
+                }
                 Look::Reading => Measures::new(cx).beside_formula(),
             },
             scale_factor: window.scale_factor(),

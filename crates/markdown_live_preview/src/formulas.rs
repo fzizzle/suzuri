@@ -676,6 +676,11 @@ impl InlineMathLayout {
     }
 }
 
+/// Space above and below a displayed formula in the writing view.
+pub(crate) fn writing_padding(line_height: Pixels) -> Pixels {
+    line_height * 0.25
+}
+
 /// Renders display math as a centered formula.
 ///
 /// In replace mode (`below == false`) the widget stands in for the source
@@ -697,8 +702,11 @@ pub(super) fn render_math_block(
     Arc::new(move |block_cx| {
         let editor = editor.clone();
         let start = range.start;
-        // Nor one that the sheet covers part of: the open row would show the rest.
+        let look = Look::of_weak(&editor, block_cx.app);
+        // Reading places the whole formula at once, even if its editing row is still
+        // closing. A row would also show what the sheet covers.
         if !below
+            && !look.is_reading()
             && !is_covered
             && let Some(drawing) = open_row::draw(&editor, &range, indent_columns, block_cx)
         {
@@ -717,7 +725,6 @@ pub(super) fn render_math_block(
                 .math_blocks_rendered
                 .set(addon.math_blocks_rendered.get() + 1);
         }
-        let look = Look::of_weak(&editor, cx);
         let (placed, scale) = if below {
             (None, 1.)
         } else {
@@ -859,7 +866,7 @@ pub(super) fn render_math_block(
             .pl(room.left + horizontal_padding)
             .pr(horizontal_padding)
             .map(|this| match look {
-                Look::Writing => this.py(block_cx.line_height * 0.25),
+                Look::Writing => this.py(writing_padding(block_cx.line_height)),
                 Look::Reading => {
                     let (above, below) = Measures::new(cx).beside_formula();
                     this.pt(above).pb(below)
