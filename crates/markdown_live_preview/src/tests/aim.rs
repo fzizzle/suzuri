@@ -683,9 +683,6 @@ async fn test_a_click_and_an_edit_after_an_escaped_bar(cx: &mut TestAppContext) 
     click("P(A|B)+x", MathStyle::Inline, 6, Right, &mut cx);
     cx.cx.simulate_input("2");
     cx.executor().run_until_parked();
-    cx.update_editor(|editor, _, cx| {
-        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx)
-    });
     assert_eq!(
         cx.buffer_text(),
         format!("top\n\n{}", table.replace("+x", "+2x"))
@@ -740,7 +737,7 @@ async fn adding_to_a_table_after_opening_an_inline_formula_keeps_the_keys(cx: &m
         click_control(&mut vault, add);
         vault.cx.simulate_input("QQ");
         column::draw(&mut vault);
-        let note = super::beside::finished_note(&mut vault);
+        let note = super::beside::note_text(&mut vault);
         assert!(note.contains("Force $F = 6$"), "{add}: {note}");
         let expected = if add == "mdlp-add-row" {
             "| QQ |   |"
@@ -766,7 +763,7 @@ async fn deleting_a_table_row_does_not_send_keys_to_the_formula(cx: &mut TestApp
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
         column::draw(&mut vault);
-        let note = super::beside::finished_note(&mut vault);
+        let note = super::beside::note_text(&mut vault);
         assert_eq!(
             note,
             ABOVE_TABLE
@@ -787,7 +784,7 @@ async fn a_tick_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
     column::draw(&mut vault);
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(note.contains("[x]"), "{note}");
     assert!(note.contains("Force $F = 6$"), "{note}");
     vault
@@ -795,7 +792,7 @@ async fn a_tick_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
         .dispatch_action(editor::actions::MoveToEndOfLine::default());
     column::draw(&mut vault);
     vault.cx.simulate_input("Z");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(note.contains("Force $F = 6$ here.Z"), "{note}");
 }
 
@@ -809,7 +806,7 @@ async fn a_property_field_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
     open_six(&mut vault);
     click_control(&mut vault, "mdlp-property-field-0");
     vault.cx.simulate_input("QQ");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(
         note.contains("dryQQ") && note.contains("Force $F = 6$"),
         "{note}"
@@ -834,7 +831,7 @@ async fn a_property_tick_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
     );
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(note.contains("flag: true"), "{note}");
     assert!(note.contains("Force $F = 6$"), "{note}");
 }
@@ -850,7 +847,7 @@ async fn a_callout_fold_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
     click_control(&mut vault, "mdlp-callout-title-Example");
     vault.cx.simulate_input("QQ");
     column::draw(&mut vault);
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(note.contains("Force $F = 6$"), "{note}");
 }
 
@@ -861,7 +858,7 @@ async fn a_diagram_control_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) 
     let track = super::slider_page::track(&mut vault, 0);
     super::slider_page::click(&mut vault, track.center());
     vault.cx.simulate_input("QQ");
-    assert!(super::beside::finished_note(&mut vault).contains("Force $F = 6$"));
+    assert!(super::beside::note_text(&mut vault).contains("Force $F = 6$"));
 }
 
 #[gpui::test]
@@ -878,7 +875,7 @@ async fn enter_and_escape_from_a_cell_put_the_cursor_below_the_table(cx: &mut Te
         }
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
-        let note = super::beside::finished_note(&mut vault);
+        let note = super::beside::note_text(&mut vault);
         assert!(note.contains("|\n\nQQ\n\n## End"), "{note}");
         assert_eq!(note.contains('A'), !cancel);
     }
@@ -899,7 +896,7 @@ async fn tab_in_the_last_table_cell_adds_one_row(cx: &mut TestAppContext) {
     vault.cx.dispatch_action(editor::actions::Newline);
     column::draw(&mut vault);
     vault.cx.simulate_input("11");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(note.contains("| 9 | 10 |\n\n11\n\n## End"), "{note}");
     assert!(note.contains("Force $F = 6$"), "{note}");
 }
@@ -914,7 +911,7 @@ async fn one_undo_removes_the_empty_row_added_by_tab_in_a_cell(cx: &mut TestAppC
     column::bounds(&mut vault, "mdlp-cell-2-0");
     vault.cx.dispatch_action(editor::actions::Undo);
     column::draw(&mut vault);
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert_eq!(note, ABOVE_TABLE.replace(" 4 |", " 4A |"));
 }
 
@@ -926,7 +923,7 @@ async fn backtab_in_the_first_cell_keeps_the_keys_there(cx: &mut TestAppContext)
     vault.cx.dispatch_action(editor::actions::Backtab);
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(
         note.contains("Force $F = 6$") && note.lines().nth(4).expect("header").contains("QQ"),
         "{note}"
@@ -947,7 +944,7 @@ async fn closing_a_property_field_keeps_keys_out_of_a_formula(cx: &mut TestAppCo
         }
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
-        let note = super::beside::finished_note(&mut vault);
+        let note = super::beside::note_text(&mut vault);
         assert!(note.contains("Force $F = 6$"), "{leave}: {note}");
     }
 }
@@ -969,7 +966,7 @@ async fn a_cell_menu_does_not_send_keys_to_an_open_formula(cx: &mut TestAppConte
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
     assert_eq!(
-        super::beside::finished_note(&mut vault),
+        super::beside::note_text(&mut vault),
         ABOVE_TABLE.replace("## End", "QQ\n\n## End")
     );
 }
@@ -987,7 +984,7 @@ async fn enter_after_a_new_table_row_at_the_end_keeps_the_next_text_outside(
     vault.cx.dispatch_action(editor::actions::Newline);
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(note.ends_with("| 99 |   |\n\nQQ"), "{note}");
 }
 
@@ -1013,7 +1010,7 @@ async fn undo_in_a_new_cell_takes_its_own_text_back_first(cx: &mut TestAppContex
     vault.cx.dispatch_action(editor::actions::Undo);
     column::draw(&mut vault);
     vault.cx.simulate_input("Z");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert_eq!(note, ABOVE_TABLE.replace(" 4 |", " 4Z |"));
 }
 
@@ -1027,7 +1024,7 @@ async fn deleting_a_column_leaves_the_cursor_below_the_table(cx: &mut TestAppCon
     vault.cx.dispatch_action(editor::actions::Backspace);
     vault.cx.simulate_input("QQ");
     column::draw(&mut vault);
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(
         !note.contains("$x$") && note.contains("Force $F = 6$"),
         "{note}"
@@ -1035,7 +1032,7 @@ async fn deleting_a_column_leaves_the_cursor_below_the_table(cx: &mut TestAppCon
     vault.cx.dispatch_action(editor::actions::MoveRight);
     column::draw(&mut vault);
     vault.cx.simulate_input("Z");
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(
         note.contains("Force $F = 6$") && note.contains("QQ\nZ\n## End"),
         "{note}"
@@ -1062,7 +1059,7 @@ async fn tab_in_a_short_last_row_adds_a_row_and_keeps_other_edits_on_undo(cx: &m
     column::draw(&mut vault);
     vault.cx.dispatch_action(editor::actions::Undo);
     column::draw(&mut vault);
-    let note = super::beside::finished_note(&mut vault);
+    let note = super::beside::note_text(&mut vault);
     assert!(
         note.starts_with("Other Readings") && note.contains("|   |   |"),
         "{note}"
@@ -1081,7 +1078,7 @@ async fn returning_to_the_same_line_below_a_table_takes_the_keys_back(cx: &mut T
         vault.cx.dispatch_action(editor::actions::Newline);
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
-        let note = super::beside::finished_note(&mut vault);
+        let note = super::beside::note_text(&mut vault);
         assert!(note.contains("|\n\nQQ\n\n## End"), "{add}: {note}");
     }
 }
@@ -1134,7 +1131,7 @@ async fn returning_to_the_same_cursor_after_a_table_command(cx: &mut TestAppCont
         }
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
-        let note = super::beside::finished_note(&mut vault);
+        let note = super::beside::note_text(&mut vault);
         let deleted = ABOVE_TABLE.replace("| 1 | $2$ |\n", "");
         let expected = match action {
             "click" => format!("QQ{ABOVE_TABLE}"),

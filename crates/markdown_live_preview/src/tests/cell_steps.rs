@@ -1,29 +1,29 @@
 //! Undo and Redo that go on from an open cell to what was done in the note before.
 
-use super::beside::type_text;
+use super::beside::{note_text, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
-use super::table_keys::{NOTE, act, active_text, click, drag_over_cells, put_cursor, text};
+use super::table_keys::{NOTE, act, active_text, click, drag_over_cells, put_cursor};
 use super::*;
 use editor::actions::{Redo, Tab, Undo};
 
 /// What is in the open cell, after a step the note has to be like `note`.
 #[track_caller]
 fn assert_cell(vault: &mut Vault, note: &str, cell: &str) {
-    assert_eq!(text(vault), note);
+    assert_eq!(note_text(vault), note);
     assert_eq!(active_text(vault).as_deref(), Some(cell), "{note}");
 }
 
 /// Undo or Redo until nothing changes.
 fn all_steps(vault: &mut Vault, is_back: bool) {
     for _ in 0..200 {
-        let before = (text(vault), active_text(vault));
+        let before = (note_text(vault), active_text(vault));
         if is_back {
             act(vault, Undo);
         } else {
             act(vault, Redo);
         }
-        if (text(vault), active_text(vault)) == before {
+        if (note_text(vault), active_text(vault)) == before {
             return;
         }
     }
@@ -49,9 +49,9 @@ async fn undo_in_a_new_row_goes_on_to_the_steps_before_it(cx: &mut TestAppContex
     click(&mut vault, "mdlp-cell-0-0");
     type_text(&mut vault, "x");
     click(&mut vault, "mdlp-add-row");
-    let with_row = text(&mut vault);
+    let with_row = note_text(&mut vault);
     type_text(&mut vault, "n");
-    let all = text(&mut vault);
+    let all = note_text(&mut vault);
     assert_ne!(all, with_row);
 
     act(&mut vault, Undo);
@@ -94,10 +94,10 @@ async fn undo_brings_back_the_cells_that_were_typed_over(cx: &mut TestAppContext
     let mut vault = open(cx, NOTE).await;
     drag_over_cells(&mut vault);
     type_text(&mut vault, "z");
-    let typed = text(&mut vault);
+    let typed = note_text(&mut vault);
     assert_eq!(active_text(&mut vault).as_deref(), Some("z"));
     act(&mut vault, Undo);
-    let emptied = text(&mut vault);
+    let emptied = note_text(&mut vault);
     assert_eq!(active_text(&mut vault).as_deref(), Some(""));
     act(&mut vault, Undo);
     assert_cell(&mut vault, NOTE, "1");
@@ -134,7 +134,7 @@ async fn a_step_out_of_sight_is_shown(cx: &mut TestAppContext) {
     assert_cell(&mut vault, &with_letter, "1");
 
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
     assert_eq!(active_text(&mut vault), None);
     let scrolled = |vault: &mut Vault| {
         vault
@@ -144,16 +144,19 @@ async fn a_step_out_of_sight_is_shown(cx: &mut TestAppContext) {
     assert_eq!(scrolled(&mut vault), 0.);
 
     act(&mut vault, Redo);
-    assert_eq!(text(&mut vault), with_letter);
+    assert_eq!(note_text(&mut vault), with_letter);
     act(&mut vault, Redo);
-    assert_eq!(text(&mut vault), with_letter.replace("| 1 |", "| 1x |"));
+    assert_eq!(
+        note_text(&mut vault),
+        with_letter.replace("| 1 |", "| 1x |")
+    );
     assert_in_window(&mut vault, "mdlp-cell-0-0");
 
     // And back, with the cursor still at the top.
     put_cursor(&mut vault, 0);
     assert_eq!(scrolled(&mut vault), 0.);
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), with_letter);
+    assert_eq!(note_text(&mut vault), with_letter);
     assert_in_window(&mut vault, "mdlp-cell-0-0");
 }
 
@@ -165,9 +168,9 @@ async fn the_cursor_follows_a_step_outside_the_table(cx: &mut TestAppContext) {
     type_text(&mut vault, "Q");
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
     type_text(&mut vault, "Z");
-    assert_eq!(text(&mut vault), NOTE.replace("end", "endZ"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("end", "endZ"));
 }
 
 /// Of a table that is taller than the window the changed cell is shown.
@@ -200,7 +203,7 @@ async fn a_step_in_another_table_opens_its_cell(cx: &mut TestAppContext) {
     click(&mut vault, "mdlp-cell-0-0");
     let first = active_text(&mut vault).expect("a cell is open");
     type_text(&mut vault, "x");
-    let written = text(&mut vault);
+    let written = note_text(&mut vault);
     // Both tables have a cell of that name, so the other one is opened by its place.
     let other = if first == "1" { "| 5 |" } else { "| 1 |" };
     let cell = vault.editor.read_with(vault.cx, |editor, cx| {
@@ -228,13 +231,13 @@ async fn a_step_in_the_properties_leaves_them_whole(cx: &mut TestAppContext) {
     click(&mut vault, "mdlp-property-field-0");
     type_text(&mut vault, "A");
     click(&mut vault, "mdlp-cell-0-0");
-    assert_ne!(text(&mut vault), note);
+    assert_ne!(note_text(&mut vault), note);
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
     bounds(&mut vault, "mdlp-property-field-0");
     type_text(&mut vault, "Z");
     assert_eq!(
-        text(&mut vault),
+        note_text(&mut vault),
         note.replacen("---\n\ntop", "---\nZ\n\ntop", 1)
     );
 }
@@ -268,12 +271,12 @@ async fn all_steps_go_back_and_on_from_a_cell(cx: &mut TestAppContext) {
                 }
             }
         }
-        let all = text(&mut vault);
+        let all = note_text(&mut vault);
         all_steps(&mut vault, true);
-        let first = text(&mut vault);
+        let first = note_text(&mut vault);
         let is_open = active_text(&mut vault).is_some();
         all_steps(&mut vault, false);
-        let last = text(&mut vault);
+        let last = note_text(&mut vault);
         if first != NOTE || last != all || !is_open || active_text(&mut vault).is_none() {
             wrong.push((seed, done, all, first, last));
         }

@@ -31,14 +31,11 @@ pub(super) fn set_note(vault: &mut Vault, note: &str) {
     draw(vault);
 }
 
-/// The note, with what is being written in a table or in the properties.
-pub(super) fn finished_note(vault: &mut Vault) -> String {
-    let note = vault.editor.update(vault.cx, |editor, cx| {
-        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx);
-        editor.text(cx)
-    });
-    draw(vault);
-    note
+/// The text of the note's buffer as it is now. An open field stays open.
+pub(super) fn note_text(vault: &mut Vault) -> String {
+    vault
+        .editor
+        .read_with(vault.cx, |editor, cx| editor.text(cx))
 }
 
 pub(super) fn type_text(vault: &mut Vault, text: &str) {
@@ -121,7 +118,7 @@ async fn test_a_letter_typed_after_a_click_beside_a_widget(cx: &mut TestAppConte
         draw(&mut vault);
         type_text(&mut vault, "x");
         assert_eq!(
-            finished_note(&mut vault),
+            note_text(&mut vault),
             format!("top\n\n{expected}\n\nend\n"),
             "{side:?} of {widget:?} at {part}"
         );
@@ -143,7 +140,7 @@ async fn test_a_letter_typed_after_a_click_beside_the_properties(cx: &mut TestAp
         draw(&mut vault);
         type_text(&mut vault, "x");
         assert_eq!(
-            finished_note(&mut vault),
+            note_text(&mut vault),
             format!("{expected}\n\nend\n"),
             "{side:?} of line {line}"
         );
@@ -164,7 +161,7 @@ async fn test_a_letter_typed_after_a_click_below_the_last_widget(cx: &mut TestAp
         vault.cx.simulate_click(at, Modifiers::none());
         draw(&mut vault);
         type_text(&mut vault, "x");
-        assert_eq!(finished_note(&mut vault), format!("{note}{typed}"));
+        assert_eq!(note_text(&mut vault), format!("{note}{typed}"));
     }
 }
 
@@ -182,7 +179,7 @@ async fn test_a_letter_typed_after_a_click_on_a_picture(cx: &mut TestAppContext)
     });
     assert!(is_selected, "a click selects the picture");
     type_text(&mut vault, "x");
-    assert_eq!(finished_note(&mut vault), "top\n\n![shot](a.png)x\n\nend\n");
+    assert_eq!(note_text(&mut vault), "top\n\n![shot](a.png)x\n\nend\n");
 }
 
 /// A picture stands in place of its line, so the cursor on that line is drawn beside it.
@@ -219,10 +216,7 @@ async fn test_the_cursor_is_seen_beside_a_picture(cx: &mut TestAppContext) {
             );
         }
         type_text(&mut vault, "x");
-        assert_eq!(
-            finished_note(&mut vault),
-            format!("top\n\n{typed}\n\nend\n")
-        );
+        assert_eq!(note_text(&mut vault), format!("top\n\n{typed}\n\nend\n"));
         // The line itself is there now, with the cursor in it.
         assert_eq!(vault.cx.debug_bounds(CURSOR), None);
     }
@@ -305,7 +299,7 @@ async fn test_the_middle_button_pastes_into_a_cell_and_over_no_widget(cx: &mut T
             .update(|_, cx| cx.write_to_primary(ClipboardItem::new_string("word".into())));
         let at = at(vault);
         middle_click(vault, at);
-        finished_note(vault)
+        note_text(vault)
     };
 
     let note = format!("top\n\n{TABLE}\n\nend\n");
@@ -367,7 +361,7 @@ async fn test_the_middle_button_let_go_over_a_cell_ends_its_selection(cx: &mut T
     vault.editor.read_with(vault.cx, |editor, _| {
         assert!(!editor.has_pending_selection(), "the selection has ended");
     });
-    assert_eq!(finished_note(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
 }
 
 #[gpui::test]
@@ -620,7 +614,7 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             if !matches!(press, Press::MiddleOn | Press::MiddleBeside) {
                 type_text(&mut vault, "z");
             }
-            let after = finished_note(&mut vault);
+            let after = note_text(&mut vault);
 
             let side = match press {
                 Press::Margin(side) | Press::Near(side) => Some(side),
