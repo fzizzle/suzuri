@@ -10545,25 +10545,24 @@ fn render_image_block(
             // deploying and replaces it with one that targets the image file.
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
-                let image_path = image_path.clone();
-                let range = menu_range.clone();
                 menu_editor
                     .update(cx, |editor, cx| {
+                        if note_menu::close_field(editor, window, cx).is_none() {
+                            return;
+                        }
                         if let Some(addon) = editor
                             .addon_mut::<LivePreviewAddon>()
                             .filter(|addon| !addon.reading.on)
                         {
-                            addon.selected_image = Some(range);
+                            addon.selected_image = Some(menu_range.clone());
                         }
-                        let project = editor.project().cloned();
-                        let ways_on = note_menu::WaysOn::new(editor, cx);
                         let menu = image_context_menu(
                             cx.weak_entity(),
                             editor.focus_handle(cx),
-                            ways_on,
+                            note_menu::WaysOn::new(editor, cx),
                             menu_range.clone(),
-                            image_path,
-                            project,
+                            image_path.clone(),
+                            editor.project().cloned(),
                             window,
                             cx,
                         );

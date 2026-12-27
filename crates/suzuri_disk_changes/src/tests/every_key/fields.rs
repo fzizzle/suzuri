@@ -539,6 +539,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
     let text = note
         .replace("---\n\nTop.", "---\nTop.")
         .replacen("\n\n##", "\nBelow.\n\n##", 1);
+    let picture = note.replace("Top.", "Top.\n\n![Rod](rod.png)");
     let short = note.replace("|   | 3 |", "|   | 3 |\n| short |");
     let mut faults = vec![];
     for (field, old, with_letter) in [
@@ -561,6 +562,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             "focus away",
             "line",
             "menu on cell",
+            "menu on picture",
             "menu on words",
             "list click",
             "list value",
@@ -618,6 +620,8 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 cell && matches!(way, "question" | "focus away" | "line" | "enter" | "escape");
             let note = if off_screen {
                 tall.as_str()
+            } else if way == "menu on picture" {
+                picture.as_str()
             } else if way == "heading below" {
                 heading.as_str()
             } else if way == "text below" {
@@ -713,16 +717,20 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                     });
                     desk.pause(300);
                 }
-                "menu on cell" | "menu on words" => {
+                "menu on cell" | "menu on picture" | "menu on words" => {
                     desk.pause(150);
-                    let words = on_words("Top.", &mut desk);
-                    let at = if way == "menu on cell" {
-                        desk.cx
+                    let at = match way {
+                        "menu on cell" => desk
+                            .cx
                             .debug_bounds("mdlp-cell-0-1")
                             .expect("another cell")
-                            .center()
-                    } else {
-                        words
+                            .center(),
+                        "menu on picture" => desk
+                            .cx
+                            .debug_bounds("MDLP-IMAGE-rod.png")
+                            .expect("picture")
+                            .center(),
+                        _ => on_words("Top.", &mut desk),
                     };
                     let button = gpui::MouseButton::Right;
                     desk.cx.simulate_mouse_down(at, button, Default::default());
@@ -736,11 +744,6 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                     }
                     desk.one_key("escape");
                     desk.pause(150);
-                    if way == "menu on cell" {
-                        // A cell menu keeps the old selection. Choose a place to type.
-                        let at = on_words("Top.", &mut desk);
-                        desk.cx.simulate_click(at, Default::default());
-                    }
                 }
                 "other sheet" => {
                     let other = other.expect("second pane");
@@ -954,7 +957,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 }
                 "late lock" => expected.clone(),
                 "split" => expected.replacen("---\n\nTop.", "---\nzx\n\nTop.", 1),
-                "menu on cell" | "menu on words" => expected.replace("Top.", "Top.zx"),
+                "menu on words" => expected.replace("Top.", "Top.zx"),
                 "row" | "block" => format!("{expected}zx"),
                 "click" | "list click" | "list value" => {
                     let target = if cell || way == "list value" {

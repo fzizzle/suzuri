@@ -21,8 +21,8 @@ use workspace::GoToItemBefore;
 use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
     MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableUnit, ToggleSheet, ask_again, callout_parent,
-    copy_selected_in_table, cut_selected_in_table, fresh_table_at, note_editor, open_link_in,
-    range_in_note, reading, sheet,
+    copy_selected_in_table, cut_selected_in_table, field_source, fresh_table_at, note_editor,
+    open_link_in, range_in_note, reading, sheet,
 };
 
 /// What was clicked.
@@ -348,6 +348,17 @@ fn is_of_another_note(body: &WeakEntity<Editor>, cx: &App) -> bool {
         .is_some_and(|parent| !parent.edits_parent() || is_of_another_note(&parent.editor, cx))
 }
 
+/// Choose where typing resumes before the menu takes note of the selection.
+/// A menu over a drawing does not place the cursor as a click in text does.
+pub(super) fn close_field(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<bool> {
+    let left = field_source::retire(editor, field_source::Exit::Command, window, cx)?;
+    Some(left.at.is_some())
+}
+
 /// The menu of a right click in a cell of a table, which knows what the editor does not: which
 /// cell it was, and what is drawn there.
 pub(crate) fn open_for_cell(
@@ -381,6 +392,13 @@ pub(crate) fn open_for_cell(
                 return;
             }
 
+            let Some(left_field) = close_field(editor, window, cx) else {
+                return;
+            };
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+                return;
+            };
             let is_of_this_table = |table: &Range<Anchor>| {
                 let start = cell.start.to_offset(&snapshot);
                 !is_body
@@ -462,7 +480,10 @@ pub(crate) fn open_for_cell(
             });
             // The menu keeps the old selection so that it can act on the table.
             // That selection is no place to type when the menu closes.
-            if !is_read && let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            if !is_read
+                && !left_field
+                && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+            {
                 addon.cursor_left_behind = true;
             }
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
