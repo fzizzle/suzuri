@@ -707,7 +707,8 @@ impl Room {
 
     fn close(&self, note: &mut Editor, cx: &mut Context<Editor>) {
         let close = |editor: &mut Editor, cx: &mut Context<Editor>| {
-            if editor.opening(cx) == Some(self.ours) {
+            let opening = editor.opening(cx);
+            if opening.is_some_and(|(anchor, _)| anchor == self.ours.0) {
                 editor.set_opening(self.before, cx);
             }
         };

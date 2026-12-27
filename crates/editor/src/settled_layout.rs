@@ -93,6 +93,7 @@ pub(crate) fn settled<T>(
         (layout, is_settled)
     };
     if editor.read(cx).lays_out_again() {
+        editor.update(cx, |editor, cx| editor.keep_opening_height(window, cx));
         for _ in 1..LAYOUTS_PER_FRAME {
             let layout = window.transact(|window| match attempt(window, cx) {
                 (layout, true) => Ok(layout),
