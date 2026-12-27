@@ -96,7 +96,7 @@ const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: "long.md: a row of a formula",
         steps: &[4],
-        why: "not known",
+        why: BEHIND_A_WIDGET,
     },
     StillMoves {
         row: "windows.md: a cell given up",
