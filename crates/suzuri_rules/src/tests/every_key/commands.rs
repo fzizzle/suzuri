@@ -246,6 +246,64 @@ async fn every_command_acts_in_sight_or_not_at_all_sheet(cx: &mut TestAppContext
 struct PretendFormat;
 
 #[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_formula(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = r#"Before.
+
+$$
+\begin{aligned}
+a &= b \\
+&= c
+\end{aligned}
+$$
+
+| x | y |
+| --- | --- |
+| 1 | 2 |
+| 3 | 4 |
+
+End.
+"#;
+    let mut desk = open_in(note, "formula.md", cx, Desk::settle).await;
+    let mut faults = Vec::new();
+    for (name, word, moves_only) in [
+        ("editor::Tab", "a &", true),
+        ("editor::Backtab", "&= c", true),
+        ("editor::Newline", "a &", false),
+        ("editor::Paste", "a &", false),
+        ("editor::Backspace", "a &", false),
+        ("editor::Delete", "a &", false),
+    ] {
+        desk.reset_field_note(note);
+        let at = note.find(word).unwrap() + word.len();
+        desk.select(&[at..at]);
+        desk.settle(700);
+        assert!(desk.cx.debug_bounds("open-row").is_some(), "{name}");
+        leave_a_selection_behind(&mut desk, note, at..at);
+        let before = desk.see();
+        send(&mut desk, name);
+        let after = desk.see();
+        if after.text != before.text || after.selections != before.selections {
+            faults.push(format!("{name} acted on the hidden formula"));
+        }
+
+        desk.reset_field_note(note);
+        desk.select(&[at..at]);
+        desk.settle(700);
+        assert!(desk.cx.debug_bounds("open-row").is_some(), "{name}");
+        let before = desk.see();
+        send(&mut desk, name);
+        let after = desk.see();
+        if moves_only && after.selections == before.selections
+            || !moves_only && after.text == before.text
+        {
+            faults.push(format!("{name} did nothing in the open formula"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
 async fn every_command_acts_in_sight_or_not_at_all_search(cx: &mut TestAppContext) {
     init(false, cx);
     let note = NOTE.replace("After.", "After the Fish.");
