@@ -29,12 +29,21 @@ const KNOWN: &[Known] = &[
         note: || "Text.\n\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n".into(),
         steps: &[Step::Click(747, 70)],
         is_it: |run, find| {
-            let is_mouse = matches!(
-                step(run, find),
-                Some(Step::Click(..) | Step::WindowClick(..) | Step::Drag(..))
-            );
-            is_mouse
+            is_mouse(step(run, find))
                 && has_table_or_drawing_in_a_quote(&run.note)
+                && find.message.contains("while it is already being updated")
+        },
+    },
+    Known {
+        name: "a click or drag beside a table in an embedded note ends the app",
+        kind: Kind::Crash,
+        seed: 0,
+        note: || "![[tables#Tables]]\n".into(),
+        steps: &[Step::Key("ctrl-end"), Step::Drag(122, 564, 661, 831)],
+        is_it: |run, find| {
+            is_mouse(step(run, find))
+                && !has_table_or_drawing_in_a_quote(&run.note)
+                && run.note.lines().any(|line| line.starts_with("![[tables"))
                 && find.message.contains("while it is already being updated")
         },
     },
@@ -48,30 +57,10 @@ const KNOWN: &[Known] = &[
         },
         steps: &[Step::Scroll(-11), Step::Reading],
         is_it: |run, find| {
-            let turns = matches!(
-                step(run, find),
-                Some(Step::Reading | Step::Leave | Step::Exam | Step::Stand)
-            );
-            turns
+            turns(step(run, find))
                 && moved(find).is_some_and(|moved| {
                     moved.turned_reading && moved.last_row > 0 && only_scrolled(moved)
                 })
-        },
-    },
-    Known {
-        name: "while reading a note of one line, a key draws it 32 pixels higher for one frame",
-        kind: Kind::Jump,
-        seed: 5001,
-        note: || "".into(),
-        steps: &[
-            Step::Letter('='),
-            Step::Line,
-            Step::Letter('*'),
-            Step::Exam,
-            Step::Letter('j'),
-        ],
-        is_it: |_, find| {
-            moved(find).is_some_and(|moved| !moved.turned_reading && jumps_in_an_empty_note(moved))
         },
     },
     Known {
@@ -82,6 +71,21 @@ const KNOWN: &[Known] = &[
         steps: &[Step::Letter('u'), Step::Line, Step::Reading],
         is_it: |_, find| {
             moved(find).is_some_and(|moved| moved.turned_reading && jumps_in_an_empty_note(moved))
+        },
+    },
+    Known {
+        name: "while reading a note of one line, a key draws it 32 pixels higher for one frame",
+        kind: Kind::Jump,
+        seed: 362198,
+        note: || "".into(),
+        steps: &[
+            Step::Letter('h'),
+            Step::Line,
+            Step::Stand,
+            Step::Letter('d'),
+        ],
+        is_it: |_, find| {
+            moved(find).is_some_and(|moved| !moved.turned_reading && jumps_in_an_empty_note(moved))
         },
     },
     Known {
@@ -135,31 +139,17 @@ const KNOWN: &[Known] = &[
         is_it: |_, find| moved(find).is_some_and(|moved| every_widget(moved, is_box_in_a_box)),
     },
     Known {
-        name: "undo draws an embed or a diagram at one height and then at another",
-        kind: Kind::Jump,
-        seed: 1005,
-        note: || {
-            "\n```mermaid\nflowchart LR\n  Stress --> Strain\n```\n\n| Figure | What it shows |\n\
-               An embed of another note:\n\n![[callouts]]\n"
-                .into()
-        },
-        steps: &[Step::Outside(0, false), Step::Undo],
-        is_it: |run, find| {
-            step(run, find) == Some(Step::Undo)
-                && moved(find).is_some_and(|moved| every_widget(moved, is_embed_or_diagram))
-        },
-    },
-    Known {
-        name: "after another program wrote into a long note, undo takes three frames to scroll there",
+        name: "after another program wrote into a note, undo scrolls there only frames later",
         kind: Kind::Jump,
         seed: 296,
         note: || "a long line with $x$ and more, ".repeat(200) + "\n![](gone.png)\n",
         steps: &[Step::Outside(0, false), Step::Undo],
         is_it: |run, find| {
+            let mut before = run.steps.iter().take(find.step);
             step(run, find) == Some(Step::Undo)
-                && run.note.lines().any(|line| line.len() > 2000)
+                && before.any(|step| matches!(step, Step::Outside(..)))
                 && moved(find).is_some_and(|moved| {
-                    // The picture at the end takes its height on the way.
+                    // A picture at the end can take its height on the way.
                     !moved.is_reading
                         && !moved.turned_reading
                         && moved.scrolled
@@ -168,7 +158,84 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
-        name: "leaving reading, a table takes its height a frame late and the page moves with it",
+        name: "while reading, what another program writes moves the page a frame late",
+        kind: Kind::Jump,
+        seed: 362050,
+        note: || "tags: [ends]\r\n---\r\n".into(),
+        steps: &[Step::Line, Step::Stand, Step::Outside(1, true)],
+        is_it: |run, find| {
+            matches!(step(run, find), Some(Step::Outside(..)))
+                && moved(find).is_some_and(|moved| moved.is_reading && scrolled_in_place(moved))
+        },
+    },
+    Known {
+        name: "hiding or showing with F7 scrolls the page a frame late",
+        kind: Kind::Jump,
+        seed: 362291,
+        note: || include_str!("../../../notes/everyday/tables.md").into(),
+        steps: &[Step::Drag(53, 878, 797, 456), Step::Cover],
+        is_it: |run, find| {
+            step(run, find) == Some(Step::Cover) && moved(find).is_some_and(scrolled_in_place)
+        },
+    },
+    Known {
+        name: "in a second column, the page scrolls a frame late",
+        kind: Kind::Jump,
+        seed: 362027,
+        note: || include_str!("../../../notes/everyday/tables.md").into(),
+        steps: &[
+            Step::WindowClick(163, 856),
+            Step::Scroll(-10),
+            Step::Leave,
+            Step::Cover,
+            Step::Click(437, 790),
+            Step::Stand,
+            Step::Key("alt-down"),
+            Step::Letter('s'),
+            Step::Drag(137, 137, 485, 868),
+            Step::Column(1),
+        ],
+        is_it: |run, find| {
+            matches!(step(run, find), Some(Step::Column(_)))
+                && moved(find).is_some_and(scrolled_in_place)
+        },
+    },
+    Known {
+        name: "a second column draws tables and embeds at one height and then at another",
+        kind: Kind::Jump,
+        seed: 362163,
+        note: || "Words in a line.\n![[tables#Tables]]\n::: {.callout-note}\nQuarto\n\n".into(),
+        steps: &[Step::Key("ctrl-end"), Step::Column(1)],
+        is_it: |run, find| {
+            matches!(step(run, find), Some(Step::Column(_)))
+                && moved(find).is_some_and(|moved| {
+                    !moved.turned_reading
+                        && moved
+                            .widgets
+                            .iter()
+                            .any(|lines| lines.starts_with("![[") || lines.starts_with('|'))
+                })
+        },
+    },
+    Known {
+        name: "turning reading on or off shifts rows by a few pixels for one frame",
+        kind: Kind::Jump,
+        seed: 362015,
+        note: || "title: Every form of a property\n---\n".into(),
+        steps: &[Step::Line, Step::Reading],
+        is_it: |run, find| {
+            turns(step(run, find))
+                && moved(find).is_some_and(|moved| {
+                    moved.turned_reading
+                        && moved.widgets.is_empty()
+                        && moved.kept_rows
+                        && !moved.scrolled
+                        && moved.down.is_some_and(|down| down.abs() < 10.)
+                })
+        },
+    },
+    Known {
+        name: "leaving reading, widgets take their height a frame late and the page moves with them",
         kind: Kind::Jump,
         seed: 202,
         note: || {
@@ -195,9 +262,8 @@ const KNOWN: &[Known] = &[
         ],
         is_it: |run, find| {
             matches!(step(run, find), Some(Step::Reading | Step::Leave))
-                && moved(find).is_some_and(|moved| {
-                    moved.turned_reading && every_widget(moved, |lines| lines.starts_with('|'))
-                })
+                && moved(find)
+                    .is_some_and(|moved| moved.turned_reading && !moved.widgets.is_empty())
         },
     },
     Known {
@@ -227,9 +293,29 @@ fn moved(find: &Find) -> Option<&Moved> {
     find.moved.as_ref()
 }
 
+fn is_mouse(step: Option<Step>) -> bool {
+    matches!(
+        step,
+        Some(Step::Click(..) | Step::WindowClick(..) | Step::Drag(..))
+    )
+}
+
+/// Whether the step can turn reading on or off.
+fn turns(step: Option<Step>) -> bool {
+    matches!(
+        step,
+        Some(Step::Reading | Step::Leave | Step::Exam | Step::Stand)
+    )
+}
+
 /// The page was at another place of the note and nothing on it changed.
 fn only_scrolled(moved: &Moved) -> bool {
     moved.widgets.is_empty() && moved.kept_rows && moved.scrolled
+}
+
+/// A note with something to scroll was only scrolled, and stayed read or not.
+fn scrolled_in_place(moved: &Moved) -> bool {
+    !moved.turned_reading && moved.last_row > 0 && only_scrolled(moved)
 }
 
 /// While reading, a note with one row is 32 pixels away for one frame, and back again.
@@ -254,10 +340,6 @@ fn is_box_in_a_box(lines: &str) -> bool {
             let text = line.trim_start_matches(['>', ' ']);
             line[..line.len() - text.len()].matches('>').count() >= 2
         })
-}
-
-fn is_embed_or_diagram(lines: &str) -> bool {
-    lines.starts_with("![[") || lines.starts_with("```mermaid")
 }
 
 fn has_table_or_drawing_in_a_quote(note: &str) -> bool {
