@@ -56,6 +56,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - editor: Selected text that is pressed and let go elsewhere
 - editor: A press on a sign of a drawn formula puts the cursor at that sign in the source
 - editor: The right-click menu of a note
+- editor: A note is shown only once its layout is right
 - editor: Many widgets on a page that get their real height at once
 - editor: Lines selected with the mouse stay as they are when the button is let go
 - editor: Toggle Comments and Toggle Block Comments beside a character of several bytes
@@ -75,6 +76,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - language: The test of bracket colors waits for its parser
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
+- markdown: The first frame of a text has its words, and the diagrams that another view has
 - markdown: A Mermaid diagram keeps its picture until the one for the new theme is ready
 - mermaid_render: Mermaid's `layered` layout, the stand-in for ELK
 - other: The speech program with its real engines

@@ -21,7 +21,7 @@ seconds without a question, and that a letter typed in plain text stands where t
 that only types and moves must undo to the beginning. A find is shortened to the fewest steps and
 lines that show it. `any_note/known.rs` holds what is found and not mended, each with the piece of the
 note, the kind of step and the widgets or the move that its find shows: a mend takes its entry out, or
-the test fails. A push takes one seed for each note and one more, and lets no move of the page
+the test fails. A move of the page that is mended becomes a row of `any_note/mended.rs`. A push takes one seed for each note and one more, and lets no move of the page
 through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
 there, so that what comes after it is tried too.
 It is not compiled on a Mac, whose keys are others.
