@@ -479,8 +479,5 @@ async fn undo_in_a_cell_keeps_the_other_column_covered(cx: &mut TestAppContext) 
             faults.push("covered words shown");
         }
     });
-    // 2.9. A change to the shared buffer in the other column lifts this
-    // column's sheet too. Remove these entries when it carries the sheet along.
-    const KNOWN: &[&str] = &["sheet lifted", "covered words shown"];
-    assert_eq!(faults, KNOWN);
+    assert!(faults.is_empty(), "{faults:?}");
 }
