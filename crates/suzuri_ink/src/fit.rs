@@ -11,10 +11,7 @@ use usvg::tiny_skia_path::{self, PathSegment};
 use usvg::{FillRule, Group, Node, Paint, Path, Rect, Transform};
 
 use crate::color::{blend_over, contrast, readable, rgb_to_hsla, turned};
-use crate::resolve::{
-    CascadeError, apply_edits, cascade_for_fit, expand_leading_space, opening_tag_insert_pos,
-    too_complex_svg,
-};
+use crate::resolve::{apply_edits, cascade_for_fit, expand_leading_space, opening_tag_insert_pos};
 use crate::{PageColors, hsla_to_rgb8};
 
 const MAX_DRAWN_SHAPES: usize = 20_000;
@@ -63,8 +60,8 @@ pub struct Fitted {
 }
 
 /// Resolves CSS rules and adapts unreadable colours in `svg` for `page`.
-/// Keeps unreadable input and SVGZ with `Ground::Own`. Drawings that exceed the
-/// cascade limits show a message on the page.
+/// On any parse trouble, SVGZ input, or excessive size, returns the original
+/// bytes with `Ground::Own`.
 pub fn fit(svg: &[u8], page: &PageColors, renderer: &SvgRenderer) -> Fitted {
     let fallback = || Fitted {
         svg: svg.to_vec(),
@@ -79,15 +76,8 @@ pub fn fit(svg: &[u8], page: &PageColors, renderer: &SvgRenderer) -> Fitted {
         return fallback();
     };
 
-    let (work_text, had_dynamic_rules) = match cascade_for_fit(text, page) {
-        Ok(expanded) => expanded,
-        Err(CascadeError::InvalidSvg) => return fallback(),
-        Err(CascadeError::TooComplex) => {
-            return Fitted {
-                svg: too_complex_svg(page).into_bytes(),
-                ground: Ground::Page,
-            };
-        }
+    let Some((work_text, had_dynamic_rules)) = cascade_for_fit(text, page) else {
+        return fallback();
     };
     let unchanged_bytes = || {
         if had_dynamic_rules {

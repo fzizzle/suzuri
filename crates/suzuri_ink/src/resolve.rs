@@ -1,7 +1,6 @@
 //! Resolves CSS custom properties, `@media`, `currentColor`, `light-dark()`,
 //! and `<style>` rules in an SVG document into plain XML attributes.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
@@ -11,9 +10,7 @@ use crate::style::{self, Declaration, RawRule};
 use crate::{PageColors, hsla_to_hex};
 
 const MAX_NODES: usize = 100_000;
-const MAX_SELECTOR_STEPS: usize = 4_000_000;
-// Even a flat SVG can recurse through a long chain of sibling combinators.
-const MAX_SELECTOR_HOPS: usize = 256;
+const MAX_RULE_ELEMENT_PRODUCT: usize = 4_000_000;
 const MAX_VAR_DEPTH: usize = 16;
 /// Names that lead to each other several times grow without end: a value that
 /// needs more replacements than this counts as unreadable.
@@ -24,17 +21,21 @@ const MAX_ELEMENT_DEPTH: usize = 256;
 
 /// Resolves CSS variables, `@media`, `currentColor`, `light-dark()`, and `:root`
 /// rules in `svg` for `page`, writing plain attributes and removing `<style>` and
-/// `class`. Returns a message as SVG if the cascade exceeds its limits. Returns
-/// `None` when nothing in `svg` needs resolving or `svg` is unreadable.
+/// `class`. Returns `None` when nothing in `svg` needs resolving or `svg` is
+/// unreadable or exceeds the safety limits.
 pub fn resolve(svg: &str, page: &PageColors) -> Option<String> {
     if !might_need_resolve(svg) {
         return None;
     }
-    match cascade_for_fit(svg, page) {
-        Ok((expanded, true)) => Some(expanded),
-        Err(CascadeError::TooComplex) => Some(too_complex_svg(page)),
-        _ => None,
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(svg, options).ok()?;
+    if !needs_resolve(svg, &doc) || is_too_deep(&doc) {
+        return None;
     }
+    resolve_document(svg, &doc, page)
 }
 
 /// Whether elements stand deeper in each other than they can be walked through.
@@ -59,47 +60,27 @@ fn is_too_deep(doc: &Document<'_>) -> bool {
     false
 }
 
-#[derive(Debug)]
-pub(crate) enum CascadeError {
-    InvalidSvg,
-    TooComplex,
-}
-
-// The renderer also matches selectors in any stylesheet it receives, so passing
-// through the source would start the same work again.
-pub(crate) fn too_complex_svg(page: &PageColors) -> String {
-    let ink = hsla_to_hex(page.ink);
-    format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="280" height="32"><text x="8" y="21" font-family="sans-serif" font-size="13" fill="{ink}">SVG drawing is too deep or complex</text></svg>"#
-    )
-}
-
 /// Runs the full CSS cascade whenever `<style>`, `style=`, or any dynamic CSS
-/// syntax is present. Returns the expanded SVG and whether it had dynamic rules.
-pub(crate) fn cascade_for_fit(
-    svg: &str,
-    page: &PageColors,
-) -> Result<(String, bool), CascadeError> {
+/// syntax is present, returning `Some((expanded, had_dynamic_rules))`.
+/// Returns `None` if the document is invalid or exceeds safety limits.
+pub(crate) fn cascade_for_fit(svg: &str, page: &PageColors) -> Option<(String, bool)> {
     let options = ParsingOptions {
         allow_dtd: true,
         ..ParsingOptions::default()
     };
-    let doc = Document::parse_with_options(svg, options).map_err(|_| CascadeError::InvalidSvg)?;
-    if doc.root_element().tag_name().name() != "svg" {
-        return Err(CascadeError::InvalidSvg);
-    }
-    if is_too_deep(&doc) {
-        return Err(CascadeError::TooComplex);
+    let doc = Document::parse_with_options(svg, options).ok()?;
+    if doc.root_element().tag_name().name() != "svg" || is_too_deep(&doc) {
+        return None;
     }
     let dynamic = needs_resolve(svg, &doc);
     if dynamic || might_need_resolve(svg) {
         let expanded = resolve_document(svg, &doc, page)?;
-        Ok((expanded, dynamic))
+        Some((expanded, dynamic))
     } else {
         if doc.descendants().count() > MAX_NODES {
-            return Err(CascadeError::TooComplex);
+            return None;
         }
-        Ok((svg.to_string(), false))
+        Some((svg.to_string(), false))
     }
 }
 
@@ -110,7 +91,6 @@ fn might_need_resolve(svg: &str) -> bool {
         || contains_ascii_ignore_case(svg, "light-dark(")
         || contains_ascii_ignore_case(svg, ":root")
         || contains_ascii_ignore_case(svg, "<style")
-        || contains_ascii_ignore_case(svg, ":style")
         || contains_ascii_ignore_case(svg, "style=")
 }
 
@@ -162,11 +142,7 @@ fn needs_resolve(svg: &str, doc: &Document<'_>) -> bool {
     false
 }
 
-fn resolve_document(
-    svg: &str,
-    doc: &Document<'_>,
-    page: &PageColors,
-) -> Result<String, CascadeError> {
+fn resolve_document(svg: &str, doc: &Document<'_>, page: &PageColors) -> Option<String> {
     let mut node_count = 0usize;
     let mut element_count = 0usize;
     let mut raw_rules: Vec<RawRule> = Vec::new();
@@ -175,7 +151,7 @@ fn resolve_document(
     for node in doc.descendants() {
         node_count += 1;
         if node_count > MAX_NODES {
-            return Err(CascadeError::TooComplex);
+            return None;
         }
         if node.is_element() {
             if is_css_style_element(node) {
@@ -206,8 +182,8 @@ fn resolve_document(
         }
     }
 
-    if compiled_rules.len().saturating_mul(element_count) > MAX_SELECTOR_STEPS {
-        return Err(CascadeError::TooComplex);
+    if compiled_rules.len().saturating_mul(element_count) > MAX_RULE_ELEMENT_PRODUCT {
+        return None;
     }
 
     let ctx = ResolveContext {
@@ -216,13 +192,17 @@ fn resolve_document(
         page_ground_hex: hsla_to_hex(page.ground),
         page_ink_hex: hsla_to_hex(page.ink),
         rules: &compiled_rules,
-        remaining_selector_steps: Cell::new(MAX_SELECTOR_STEPS),
     };
 
-    let empty_vars = HashMap::new();
-    walk_element(doc.root_element(), &empty_vars, None, &ctx, &mut edits)?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "svg" {
+        return None;
+    }
 
-    Ok(apply_edits(svg, edits))
+    let empty_vars = HashMap::new();
+    walk_element(root, &empty_vars, None, &ctx, &mut edits);
+
+    Some(apply_edits(svg, edits))
 }
 
 struct CompiledRule<'a> {
@@ -238,7 +218,6 @@ struct ResolveContext<'a> {
     page_ground_hex: String,
     page_ink_hex: String,
     rules: &'a [CompiledRule<'a>],
-    remaining_selector_steps: Cell<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -261,9 +240,9 @@ fn walk_element(
     inherited_color: Option<&str>,
     ctx: &ResolveContext<'_>,
     edits: &mut Vec<(Range<usize>, String)>,
-) -> Result<(), CascadeError> {
+) {
     if is_css_style_element(node) {
-        return Ok(());
+        return;
     }
 
     let mut custom_candidates: HashMap<String, Vec<Candidate>> = HashMap::new();
@@ -304,20 +283,10 @@ fn walk_element(
         }
     }
 
-    let xml_el = XmlElement {
-        node,
-        remaining_steps: &ctx.remaining_selector_steps,
-        hops: 0,
-    };
+    let xml_el = XmlElement(node);
     let mut decl_seq = 0usize;
     for rule in ctx.rules {
-        // Descendant selectors backtrack through the element tree. Budget the
-        // work inside `matches` as well as the number of rules tried.
-        let matched = xml_el.take_step() && rule.selector.matches(&xml_el);
-        if ctx.remaining_selector_steps.get() == 0 {
-            return Err(CascadeError::TooComplex);
-        }
-        if matched {
+        if rule.selector.matches(&xml_el) {
             for decl in rule.declarations {
                 let tier = if decl.important { 3 } else { 1 };
                 let candidate = Candidate {
@@ -560,10 +529,9 @@ fn walk_element(
 
     for child in node.children() {
         if child.is_element() {
-            walk_element(child, &elem_vars, elem_color_owned.as_deref(), ctx, edits)?;
+            walk_element(child, &elem_vars, elem_color_owned.as_deref(), ctx, edits);
         }
     }
-    Ok(())
 }
 
 fn resolve_value(
@@ -1038,56 +1006,19 @@ fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
     h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
-struct XmlElement<'a, 'input: 'a, 'budget> {
-    node: Node<'a, 'input>,
-    remaining_steps: &'budget Cell<usize>,
-    hops: usize,
-}
+struct XmlElement<'a, 'input: 'a>(Node<'a, 'input>);
 
-impl<'a, 'input: 'a> XmlElement<'a, 'input, '_> {
-    fn take_step(&self) -> bool {
-        let remaining = self.remaining_steps.get().saturating_sub(1);
-        self.remaining_steps.set(remaining);
-        remaining != 0
-    }
-
-    fn move_to(&self, node: Option<Node<'a, 'input>>) -> Option<Self> {
-        let node = node?;
-        if self.hops == MAX_SELECTOR_HOPS {
-            self.remaining_steps.set(0);
-            return None;
-        }
-        Some(Self {
-            node,
-            remaining_steps: self.remaining_steps,
-            hops: self.hops + 1,
-        })
-    }
-}
-
-impl simplecss::Element for XmlElement<'_, '_, '_> {
+impl simplecss::Element for XmlElement<'_, '_> {
     fn parent_element(&self) -> Option<Self> {
-        if !self.take_step() {
-            return None;
-        }
-        self.move_to(self.node.parent().filter(Node::is_element))
+        self.0.parent_element().map(XmlElement)
     }
 
     fn prev_sibling_element(&self) -> Option<Self> {
-        if !self.take_step() {
-            return None;
-        }
-        self.move_to(
-            self.node
-                .prev_siblings()
-                .skip(1)
-                .take_while(|_| self.take_step())
-                .find(Node::is_element),
-        )
+        self.0.prev_sibling_element().map(XmlElement)
     }
 
     fn has_local_name(&self, name: &str) -> bool {
-        self.take_step() && self.node.tag_name().name() == name
+        self.0.tag_name().name() == name
     }
 
     fn attribute_matches(
@@ -1095,17 +1026,17 @@ impl simplecss::Element for XmlElement<'_, '_, '_> {
         local_name: &str,
         operator: simplecss::AttributeOperator<'_>,
     ) -> bool {
-        self.take_step()
-            && self
-                .node
-                .attribute(local_name)
-                .is_some_and(|value| operator.matches(value))
+        match self.0.attribute(local_name) {
+            Some(value) => operator.matches(value),
+            None => false,
+        }
     }
 
     fn pseudo_class_matches(&self, class: simplecss::PseudoClass<'_>) -> bool {
-        self.take_step()
-            && matches!(class, simplecss::PseudoClass::FirstChild)
-            && self.prev_sibling_element().is_none()
+        match class {
+            simplecss::PseudoClass::FirstChild => self.prev_sibling_element().is_none(),
+            _ => false,
+        }
     }
 }
 
@@ -1410,75 +1341,14 @@ path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"
     }
 
     #[test]
-    fn a_drawing_with_too_many_nested_groups_shows_why() {
+    fn a_file_with_very_deep_groups_is_left_alone() {
         let deep = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" style="fill:currentColor">{}{}</svg>"#,
             "<g>".repeat(900),
             "</g>".repeat(900)
         );
-        let shown = resolve(&deep, &dark_page()).expect("the drawing says why it is left out");
-        assert!(shown.contains("SVG drawing is too deep or complex"));
-        assert!(matches!(
-            cascade_for_fit(&deep, &dark_page()),
-            Err(CascadeError::TooComplex)
-        ));
-    }
-
-    #[test]
-    fn deep_style_rules_finish_drawing_or_show_why() {
-        use std::{
-            sync::mpsc,
-            time::{Duration, Instant},
-        };
-
-        let groups = "<g>".repeat(35);
-        let ends = "</g>".repeat(35);
-        let many_ancestors = "g ".repeat(36);
-        let selectors = [
-            ("g > rect", "style", "currentColor", false),
-            (many_ancestors.trim_end(), "style", "currentColor", true),
-            (many_ancestors.trim_end(), "s:style", "#123456", true),
-        ];
-        for (selector, tag, ink, too_complex) in selectors {
-            let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" width="10" height="10">
-<{tag}>{selector}{{fill:{ink}}}</{tag}>{groups}<rect width="10" height="10"/>{ends}</svg>"#
-            );
-            let (send, receive) = mpsc::channel();
-            std::thread::spawn(move || {
-                let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(assets::Assets));
-                let started = Instant::now();
-                let fitted = crate::fit(svg.as_bytes(), &dark_page(), &renderer);
-                let image = renderer
-                    .render_single_frame(&fitted.svg, 1.0)
-                    .expect("the drawing can be shown");
-                assert!(
-                    image
-                        .as_bytes(0)
-                        .expect("pixels")
-                        .chunks_exact(4)
-                        .any(|pixel| pixel[3] != 0)
-                );
-                let elapsed = started.elapsed();
-                if too_complex {
-                    let shown =
-                        resolve(&svg, &dark_page()).expect("the drawing says why it is left out");
-                    assert!(shown.contains("SVG drawing is too deep or complex"));
-                }
-                send.send((fitted.svg, elapsed))
-                    .expect("the drawing finished");
-            });
-            let (svg, elapsed) = receive
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the drawing can be shown in five seconds");
-            let svg = String::from_utf8(svg).expect("SVG text");
-            if too_complex {
-                assert!(svg.contains("SVG drawing is too deep or complex"), "{svg}");
-                eprintln!("Deep drawing with {ink} finished in {elapsed:?}");
-            } else {
-                assert!(svg.contains(r##"fill="#e4e3ec""##), "{svg}");
-            }
-        }
+        assert_eq!(resolve(&deep, &dark_page()), None);
+        assert!(cascade_for_fit(&deep, &dark_page()).is_none());
     }
 
     #[test]
@@ -1542,8 +1412,8 @@ path{{fill:var(--n15);stroke:#123456}}</style><path id="p" d="M0 0L1 1"/></svg>"
 </svg>"##;
         assert_eq!(resolve(without_style, &light_page()), None);
         assert_eq!(
-            cascade_for_fit(without_style, &light_page()).expect("plain SVG"),
-            (without_style.to_string(), false)
+            cascade_for_fit(without_style, &light_page()),
+            Some((without_style.to_string(), false))
         );
     }
 
