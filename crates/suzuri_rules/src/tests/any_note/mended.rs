@@ -1,5 +1,5 @@
-//! The shortest runs that once moved the page while nobody did, one for each way in which it came
-//! about. A find leaves `known.rs` for here only if no other row has its cause.
+//! The shortest runs that once moved the page while nobody did, or drew it without end, one for each
+//! way in which it came about. A find leaves `known.rs` for here only if no other row has its cause.
 
 use super::{Run, STUCK, Step, play};
 
@@ -78,6 +78,22 @@ const MENDED: &[Mended] = &[
         seed: 362025,
         note: || "![[force.svg]]\n".into(),
         steps: &[Step::Column(0)],
+    },
+    Mended {
+        what: "the end of the drawing, as a formula with an open row had two heights in turn",
+        seed: 5062,
+        note: || include_str!("../../../notes/everyday/long.md").into(),
+        steps: &[
+            Step::Click(811, 851),
+            Step::Reading,
+            Step::Scroll(-3),
+            Step::Key("home"),
+            Step::Letter('}'),
+            Step::Save,
+            Step::Key("ctrl-v"),
+            Step::Line,
+            Step::Leave,
+        ],
     },
 ];
 
