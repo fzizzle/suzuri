@@ -444,7 +444,7 @@ impl App {
         self.settle();
     }
 
-    /// Neither the notes nor the database take anything more, or take it again.
+    /// Neither a note nor a draft is taken any more, or both are taken again.
     pub(super) fn disk_full(&self, is_full: bool) {
         self.fs.set_full(is_full);
         let rows = if is_full {
