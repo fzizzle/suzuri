@@ -286,7 +286,7 @@ async fn test_rename_a_file_opened_by_itself(cx: &mut TestAppContext) {
     let shown = panel.update_in(cx, |panel, window, cx| {
         let mut names = Vec::new();
         panel.for_each_visible_entry(0..10, window, cx, &mut |_, entry, _, _| {
-            names.push(entry.filename.clone());
+            names.push(entry.filename);
         });
         names.join(" ")
     });
