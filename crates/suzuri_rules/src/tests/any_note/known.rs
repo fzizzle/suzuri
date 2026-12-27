@@ -21,23 +21,7 @@ struct Known {
     is_it: fn(&Run, &Find) -> bool,
 }
 
-const KNOWN: &[Known] = &[Known {
-    name: "a drawing with a style rule that asks for more groups than there are is never drawn",
-    kind: Kind::Hang,
-    seed: 0,
-    note: || {
-        concat!(
-            "<svg viewBox=\"0 0 9 9\"><style>",
-            "g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g rect{fill:red}</style>",
-            "<g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g>",
-            "<g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><rect/></g></g></g></g></g></g>",
-            "</g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g>",
-            "</g></g></g></g></g></g></g></g></svg>\n",
-        ).into()
-    },
-    steps: &[],
-    is_it: |run, _| run.note.contains("<style>g g g"),
-}];
+const KNOWN: &[Known] = &[];
 
 /// The entries that this find is. More than one would be a fault of the list.
 pub(super) fn all_of(run: &Run, find: &Find) -> Vec<&'static str> {
