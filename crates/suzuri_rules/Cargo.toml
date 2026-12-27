@@ -15,6 +15,7 @@ doctest = false
 # Only tests. They put the whole app together, as no crate of the app does.
 [dev-dependencies]
 assets.workspace = true
+citations.workspace = true
 command_palette_hooks.workspace = true
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

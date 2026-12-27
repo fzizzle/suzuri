@@ -299,7 +299,10 @@ pub(crate) fn toggle(
         let Some(left) = field_source::retire(editor, Exit::Command, window, cx) else {
             return;
         };
-        if let Some(at) = left.at {
+        if let Some(at) = left
+            .at
+            .or_else(|| crate::keys::table(editor).map(|(range, _)| range.start))
+        {
             cover_below(editor, at, window, cx);
             return;
         }

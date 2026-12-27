@@ -1,6 +1,6 @@
 //! Actions installed in the app, including those without a key binding.
 use super::*;
-use gpui::MouseButton::Right;
+use gpui::MouseButton::{Left, Right};
 
 const TABLE: &str = "| a | b |\n| --- | --- |\n| 1 | one |\n| 2 | two |\n| 3 | three |\n| 4 | four |\n| 5 | five |\n| 6 | six |\n| 7 | seven |";
 
@@ -60,6 +60,7 @@ fn in_a_note(name: &str) -> bool {
             "editor"
                 | "markdown_writing"
                 | "markdown_live_preview"
+                | "citations"
                 | "git"
                 | "asked"
                 | "clock"
@@ -115,6 +116,168 @@ async fn every_command_acts_in_sight_or_not_at_all(cx: &mut TestAppContext) {
 }
 const NOTE: &str = "Before.\n  Alpha Fish 42\n    beta Pond\nAfter.\n\n| x | y |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nEnd.\n";
 
+fn select_table(desk: &mut Desk, cells: bool) {
+    if cells {
+        let start = desk.cx.debug_bounds("mdlp-cell-1-0").unwrap().center();
+        let end = desk.cx.debug_bounds("mdlp-cell-1-1").unwrap().center();
+        desk.cx.simulate_mouse_down(start, Left, Default::default());
+        desk.settle(150);
+        desk.cx.simulate_mouse_move(end, Left, Default::default());
+        desk.cx.simulate_mouse_up(end, Left, Default::default());
+        desk.settle(150);
+    } else {
+        desk.press_field("mdlp-row-handle-1");
+        assert!(desk.cx.debug_bounds("mdlp-unit-delete").is_some());
+    }
+    desk.one_key("ctrl-c");
+    assert_eq!(desk.seen().clipboard.as_deref(), Some("3\t4"));
+}
+
+fn send(desk: &mut Desk, name: &str) {
+    desk.cx.update(|window, cx| {
+        let action = build(name, cx).unwrap_or_else(|error| panic!("{name}: {error}"));
+        window.dispatch_action(action, cx);
+    });
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_citation(cx: &mut TestAppContext) {
+    init(false, cx);
+    cx.update(citations::init);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/notes"),
+        json!({
+            "pond.md": NOTE,
+            "refs": {"refs.bib": "@book{rod, title = {Rods}, author = {Hill, Jay}, date = {2024}}\n"},
+        }),
+    )
+    .await;
+    let mut desk = Desk::undrawn(fs, path!("/notes"), "pond.md", cx).await;
+    desk.cx.update(|window, _| window.activate_window());
+    desk.settle(400);
+
+    let mut faults = Vec::new();
+    for cells in [false, true] {
+        desk.reset_field_note(NOTE);
+        let at = NOTE.find("End.").unwrap();
+        desk.select(&[at..at]);
+        select_table(&mut desk, cells);
+        choose_citation(&mut desk);
+        let seen = desk.see();
+        if cells {
+            if seen.field.as_ref().map(|field| field.0.as_str()) != Some("[@rod]") {
+                faults.push(format!("cells: {seen:?}"));
+            }
+            desk.one_key("enter");
+            assert!(desk.see().text.contains("End."));
+        } else if seen.text != NOTE {
+            faults.push(format!("row: {seen:?}"));
+        }
+    }
+
+    desk.reset_field_note(NOTE);
+    let at = NOTE.find("End.").unwrap();
+    desk.select(&[at..at]);
+    choose_citation(&mut desk);
+    assert_eq!(desk.see().text, NOTE.replace("End.", "[@rod]End."));
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+fn choose_citation(desk: &mut Desk) {
+    send(desk, "citations::InsertCitation");
+    desk.settle(250);
+    assert!(desk.seen().contexts.contains("CitationPicker"));
+    desk.one_key("enter");
+    desk.settle(400);
+    assert!(!desk.seen().contexts.contains("CitationPicker"));
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_sheet(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut desk = open_in(NOTE, "pond.md", cx, Desk::settle).await;
+    let mut faults = Vec::new();
+    let note_cursor = NOTE.find("After.").unwrap();
+    let table_cursor = NOTE.find("| x |").unwrap();
+    let covered_row = NOTE.lines().position(|line| line == "End.").unwrap() as u32;
+
+    for cells in [false, true] {
+        desk.reset_field_note(NOTE);
+        desk.select(&[note_cursor..note_cursor]);
+        select_table(&mut desk, cells);
+        desk.one_key("f7");
+        let seen = desk.see();
+        if seen.covered != Some(covered_row) || seen.text != NOTE {
+            faults.push(format!("F7, cells={cells}: {seen:?}"));
+        }
+        desk.one_key("f7");
+        assert!(desk.see().covered.is_none());
+
+        desk.select(&[note_cursor..note_cursor]);
+        select_table(&mut desk, cells);
+        desk.one_key("shift-f7");
+        desk.settle(300);
+        assert!(desk.cx.debug_bounds("mdlp-question-box").is_some());
+        desk.cx.simulate_input("Why these numbers?");
+        desk.one_key("enter");
+        desk.settle(600);
+        desk.select(&[table_cursor..table_cursor]);
+        desk.one_key("shift-f7");
+        let seen = desk.see();
+        if seen.field.as_ref().map(|field| field.0.as_str()) != Some("Why these numbers?") {
+            faults.push(format!("Shift+F7, cells={cells}: {seen:?}"));
+        }
+        desk.one_key("escape");
+        desk.settle(300);
+        // Clear the question before exercising the next way of selecting the table.
+        desk.one_key("shift-f7");
+        desk.settle(300);
+        desk.one_key("ctrl-a");
+        desk.one_key("backspace");
+        desk.one_key("enter");
+        desk.settle(400);
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[derive(Clone, Default, PartialEq, Action)]
+#[action(namespace = editor, name = "Format", no_json, no_register)]
+struct PretendFormat;
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_search(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = NOTE.replace("After.", "After the Fish.");
+    let mut faults = Vec::new();
+    for (name, expected) in [
+        ("search::ReplaceNext", note.replacen("Fish", "Pike", 1)),
+        ("search::ReplaceAll", note.replace("Fish", "Pike")),
+    ] {
+        let mut desk = open_in(&note, "search.md", cx, Desk::settle).await;
+        desk.one_key("ctrl-f");
+        desk.settle(300);
+        desk.cx.simulate_input("Fish");
+        desk.settle(300);
+        send(&mut desk, "search::ToggleReplace");
+        desk.settle(200);
+        desk.cx.simulate_input("Pike");
+        desk.settle(200);
+        assert_eq!(desk.seen().field.unwrap().0, "Pike", "{name}");
+
+        leave_a_selection_behind(&mut desk, &note, 0..0);
+        let before = desk.see();
+        assert_eq!(before.text, note.replace("| 3 |", "| 9 |"));
+        send(&mut desk, name);
+        let after = desk.see();
+        if after.text != expected.replace("| 3 |", "| 9 |") {
+            faults.push(format!("{name}: {}", after.text));
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 fn hide_cursor(desk: &mut Desk) {
     desk.reset_field_note(NOTE);
     leave_a_selection_behind(
@@ -150,6 +313,56 @@ async fn check(cx: &mut TestAppContext, names: &BTreeSet<&'static str>) {
     let mut desk = open_in(NOTE, "pond.md", cx, Desk::settle).await;
     hide_cursor(&mut desk);
     let start = desk.seen();
+    for (name, action, refused) in [
+        ("Undo", editor::actions::Undo.boxed_clone(), false),
+        ("Redo", editor::actions::Redo.boxed_clone(), false),
+        (
+            "RestoreFile",
+            desk.cx
+                .update(|_, cx| build("git::RestoreFile", cx).unwrap()),
+            false,
+        ),
+        (
+            "ApplyAllDiffHunks",
+            editor::actions::ApplyAllDiffHunks.boxed_clone(),
+            false,
+        ),
+        ("Format", editor::actions::Format.boxed_clone(), false),
+        (
+            "OrganizeImports",
+            editor::actions::OrganizeImports.boxed_clone(),
+            false,
+        ),
+        (
+            "ConfirmCodeAction",
+            editor::actions::ConfirmCodeAction::default().boxed_clone(),
+            false,
+        ),
+        (
+            "ConfirmRename",
+            editor::actions::ConfirmRename.boxed_clone(),
+            false,
+        ),
+        (
+            "DeleteLine",
+            editor::actions::DeleteLine.boxed_clone(),
+            true,
+        ),
+        (
+            "a different action named Format",
+            PretendFormat.boxed_clone(),
+            true,
+        ),
+    ] {
+        let actual = desk.cx.update(|window, cx| {
+            desk.editor
+                .read(cx)
+                .refuses_command(action.as_ref(), window, cx)
+        });
+        if actual != refused {
+            faults.push(name);
+        }
+    }
     for &name in names {
         if !at_cursor(name) {
             continue;

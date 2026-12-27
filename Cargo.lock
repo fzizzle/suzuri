@@ -11126,6 +11126,7 @@ dependencies = [
  "extension",
  "futures 0.3.34",
  "fuzzy",
+ "git",
  "gpui",
  "gpui_platform",
  "grammars",
@@ -19274,6 +19275,7 @@ name = "suzuri_rules"
 version = "0.1.0"
 dependencies = [
  "assets",
+ "citations",
  "command_palette_hooks",
  "db",
  "editor",
