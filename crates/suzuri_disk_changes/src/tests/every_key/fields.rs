@@ -538,7 +538,24 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
     ] {
         let cell = field.contains("cell");
         let name = field == "mdlp-add-property";
+        let last = note.split_once("\n\n##").unwrap().0;
         for way in [
+            "f7 below",
+            "last",
+            "read twice",
+            "question",
+            "line",
+            "list click",
+            "list value",
+            "list f7",
+            "list f9",
+            "list read",
+            "list tab",
+            "separator",
+            "duplicate colon",
+            "hash",
+            "dash",
+            "unclosed",
             "list",
             "colon",
             "late lock",
@@ -563,11 +580,30 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             "split",
             "duplicate",
         ] {
-            if !name && matches!(way, "duplicate" | "colon" | "list") {
+            if (!name
+                && (way.starts_with("list")
+                    || matches!(
+                        way,
+                        "duplicate"
+                            | "colon"
+                            | "duplicate colon"
+                            | "separator"
+                            | "hash"
+                            | "dash"
+                            | "unclosed"
+                    )))
+                || (!cell && matches!(way, "last" | "question"))
+            {
                 continue;
             }
             cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
-            let note = if way == "list" { list.as_str() } else { note };
+            let note = if way.starts_with("list") {
+                list.as_str()
+            } else if way == "last" {
+                last
+            } else {
+                note
+            };
             let mut desk = open(note, cx).await;
             let other = if way == "other sheet" {
                 desk.does(workspace::SplitRight::default());
@@ -582,6 +618,9 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             } else {
                 None
             };
+            if way == "f7 below" {
+                desk.one_key("ctrl-end");
+            }
             desk.click(field);
             desk.one_key("end");
             desk.one_key("j");
@@ -593,6 +632,21 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 "{way} {field}"
             );
             match way {
+                "f7 below" | "last" => desk.one_key("f7"),
+                "question" | "line" | "read twice" => {
+                    desk.one_key(match way {
+                        "question" => "shift-f7",
+                        "line" => "ctrl-p",
+                        _ => "ctrl-e",
+                    });
+                    desk.pause(400);
+                    desk.one_key(if way == "read twice" {
+                        "ctrl-e"
+                    } else {
+                        "escape"
+                    });
+                    desk.pause(300);
+                }
                 "other sheet" => {
                     let mut other = other.unwrap();
                     if desk.cx.update(|window, cx| {
@@ -658,18 +712,50 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                         });
                     });
                     expected = expected.replacen(target, replacement, 1);
+                    if way != "words" {
+                        // The source is gone. Resume at an explicit cursor (see outside_field_removed).
+                        desk.pause(200);
+                        desk.one_key("ctrl-end");
+                    }
                 }
-                "duplicate" | "list" => {
+                "duplicate" | "duplicate colon" | "separator" | "hash" | "dash" | "unclosed" => {
                     desk.one_key("backspace");
-                    let keys: &[&str] = if way == "list" {
-                        &["t", "a", "g", "s"]
-                    } else {
-                        &["t", "i", "t", "l", "e"]
-                    };
-                    for key in keys {
+                    desk.cx.simulate_input(match way {
+                        "separator" => "status:",
+                        "duplicate colon" => "title:",
+                        "hash" => "#idea",
+                        "dash" => "- idea",
+                        "unclosed" => r#""abc"#,
+                        _ => "title",
+                    });
+                    desk.one_key("enter");
+                    expected = note.into();
+                }
+                key if key.starts_with("list") => {
+                    desk.one_key("backspace");
+                    for key in ["t", "a", "g", "s"] {
                         desk.one_key(key);
                     }
-                    desk.one_key("enter");
+                    desk.one_key(if way == "list tab" { "tab" } else { "enter" });
+                    desk.pause(150);
+                    match way {
+                        "list click" | "list value" => {
+                            desk.click(if way == "list click" {
+                                "mdlp-cell-0-0"
+                            } else {
+                                "mdlp-property-field-1"
+                            });
+                            desk.one_key("end");
+                        }
+                        "list f7" => desk.one_key("f7"),
+                        "list f9" => desk.one_key("f9"),
+                        "list read" => {
+                            desk.one_key("ctrl-e");
+                            desk.pause(300);
+                            desk.one_key("ctrl-e");
+                        }
+                        _ => {}
+                    }
                     expected = note.into();
                 }
                 "colon" => {
@@ -724,38 +810,69 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             }
             let seen = desk.look();
             let here = seen.field.as_ref().map(|(words, _)| words.as_str());
-            let mut permitted = vec![expected.clone()];
-            if way == "split" {
-                // In the new column the cursor is on the line under the properties.
-                permitted = vec![expected.replacen("---\n\nTop.", "---\nzx\n\nTop.", 1)];
-            } else if way == "click" {
-                let target = if cell { "Rods" } else { "1" };
-                for new in [format!("{target}zx"), format!("zx{target}")] {
-                    permitted.push(expected.replacen(target, &new, 1));
+            let after = if cell {
+                if way == "last" {
+                    format!("{expected}\n\nzx")
+                } else if way.starts_with("f7") {
+                    expected.replacen("\n\n##", "\n\nzx\n\n##", 1)
+                } else {
+                    expected.replacen("\n\n##", "\nzx\n##", 1)
                 }
-            } else if cell && matches!(way, "enter" | "escape") {
-                permitted = vec![expected.replacen("\n\n##", "\nzx\n##", 1)];
-            } else if cell && matches!(way, "tab" | "shift-tab") {
-                let target = match (field, way) {
-                    ("mdlp-cell-0-0", "tab") => "2",
-                    ("mdlp-cell-0-0", _) => "b",
-                    (_, "tab") => "3",
-                    _ => "2",
-                };
-                permitted = vec![expected.replacen(target, &format!("{target}zx"), 1)];
-            } else if name && way == "enter" {
-                permitted = vec![expected.replace("j: ", "j: zx")];
-            } else if way == "list" {
-                assert_eq!(open, Some("tags"));
-                permitted = vec![expected.replace("Rods\n", "Rods\ntagszx: \n")];
-            } else if way == "duplicate" {
-                permitted = vec![expected.replace("Rods", "Rodszx")];
-            } else if way == "colon" {
-                permitted = vec![expected.replace("j: ", r#""j:b": zx"#)];
-            } else if matches!(way, "ctrl-s" | "words" | "blur" | "f9") {
-                let word = if way == "words" { "fresh" } else { "j" };
-                permitted.push(expected.replacen(word, &format!("{word}zx"), 1));
-            }
+            } else {
+                expected.replacen("---\n\nTop.", "---\nzx\nTop.", 1)
+            };
+            let wanted = match way {
+                "ctrl-w" => {
+                    assert!(desk.workspace.read_with(&desk.cx, |workspace, cx| {
+                        workspace.active_item(cx).is_none()
+                    }));
+                    expected.clone()
+                }
+                "lock" | "file lock" | "exam" | "ctrl-e" => {
+                    assert!(
+                        desk.editor
+                            .read_with(&desk.cx, |editor, cx| editor.read_only(cx)),
+                        "{field} {way}"
+                    );
+                    expected.clone()
+                }
+                "late lock" => expected.clone(),
+                "split" => expected.replacen("---\n\nTop.", "---\nzx\n\nTop.", 1),
+                "row" | "block" => format!("{expected}zx"),
+                "click" | "list click" | "list value" => {
+                    let target = if cell || way == "list value" {
+                        "Rods"
+                    } else {
+                        "1"
+                    };
+                    expected.replacen(target, &format!("{target}zx"), 1)
+                }
+                "tab" | "shift-tab" if cell => {
+                    let target = match (field, way) {
+                        ("mdlp-cell-0-0", "tab") => "2",
+                        ("mdlp-cell-0-0", _) => "b",
+                        (_, "tab") => "3",
+                        _ => "2",
+                    };
+                    expected.replacen(target, &format!("{target}zx"), 1)
+                }
+                "enter" if name => expected.replace("j: ", "j: zx"),
+                "list" | "list tab" => expected.replace("Rods\n", "Rods\ntagszx: \n"),
+                "duplicate" | "duplicate colon" => expected.replace("Rods", "Rodszx"),
+                "colon" => expected.replace("j: ", r#""j:b": zx"#),
+                "separator" | "hash" | "dash" | "unclosed" => {
+                    let key = match way {
+                        "separator" => "status",
+                        "hash" => r##""#idea""##,
+                        "dash" => r#""- idea""#,
+                        _ => r#""\"abc""#,
+                    };
+                    expected.replace("Rods\n", &format!("Rods\n{key}: zx\n"))
+                }
+                "ctrl-s" | "blur" => expected.replacen("j", "jzx", 1),
+                "words" => expected.replacen("fresh", "freshzx", 1),
+                _ => after,
+            };
             // The locked file cannot be saved until the lock is lifted.
             if way == "file lock" {
                 desk.editor.update(&mut desk.cx, |editor, cx| {
@@ -780,20 +897,18 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             let saved = file(&desk.fs).await;
             let filed = |text: &str| text.replace(": \n", ":\n");
             let visible = here.is_some_and(|text| text.contains("zx"));
-            if !permitted
-                .iter()
-                .any(|text| filed(text) == filed(&seen.text))
+            if filed(&wanted) != filed(&seen.text)
                 || filed(&saved) != filed(&seen.text)
                 || (visible && !seen.text.contains("zx"))
-                || (matches!(way, "ctrl-s" | "words" | "blur" | "click")
-                    && !seen.text.contains("zx"))
+                || (matches!(way, "list" | "list tab") && open != Some("tags"))
                 // A sheet treats the properties and the first paragraph as one piece.
                 || (way == "f7" && before.covered != Some(if cell { 11 } else if name { 7 } else { 6 }))
                 || (matches!(way, "lock" | "file lock" | "other sheet" | "f7" | "ctrl-e")
                     && open.is_some_and(|text| text != before.text))
             {
                 faults.push(format!(
-                    "{field} {way}: {open:?} -> {here:?}, cover {:?}, {:?}, saved {}",
+                    "{field} {way}: {:?} {:?} -> {:?}, saved {}",
+                    before.selections,
                     before.covered,
                     seen.text,
                     filed(&saved) == filed(&seen.text)
@@ -802,7 +917,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             if !cell && !name && matches!(way, "enter" | "tab" | "shift-tab" | "escape") {
                 desk.one_key("ctrl-end");
                 desk.one_key("z");
-                assert_eq!(desk.look().text, format!("{expected}z"), "{way}");
+                assert_eq!(desk.look().text, format!("{}z", seen.text), "{way}");
             }
             desk.cx.update(|window, _| window.remove_window());
         }
