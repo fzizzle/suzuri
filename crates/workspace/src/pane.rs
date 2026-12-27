@@ -2636,6 +2636,11 @@ impl Pane {
                                 && item.suggested_filename(cx).ends_with(".md")
                             {
                                 "This note has unsaved changes. Do you want to save it?".to_string()
+                            } else if path.as_ref().is_some_and(|path| path.path.is_empty()) {
+                                // SUZURI: A note alone in its window has no path inside it.
+                                let name = item.tab_content_text(0, cx);
+                                let name = MarkdownInlineCode(&name);
+                                format!("{name} contains unsaved edits. Do you want to save it?")
                             } else {
                                 dirty_message_for(path, path_style)
                             };

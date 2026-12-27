@@ -492,6 +492,16 @@ fn typed(table: &mut Table) {
         nothing_kept(&mut app)
     });
 
+    table.row("typed, a note alone in its window, Tab", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.start(Start::File);
+        type_mine(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        has_page(&mut app, "note.md", &mine)
+    });
+
     // A command of Vim's can close without a question, or write everything.
     table.row("two typed, close all without saving (:qa!)", |cx| {
         let mut app = two_notes(AutosaveSetting::Off, cx);
