@@ -218,7 +218,11 @@ pub(super) fn watch(
                         write(editor, cx);
                     }
                     EditorEvent::Blurred if window.is_window_active() => {
-                        if editor.is_focused(window) || editor.selections.pending_anchor().is_some()
+                        // A right click has chosen its own place. Moving the cursor
+                        // again would dismiss the menu that just took focus.
+                        if editor.is_focused(window)
+                            || editor.mouse_menu_is_focused(window, cx)
+                            || editor.selections.pending_anchor().is_some()
                         {
                             leave(editor, Exit::Move, cx);
                         } else {

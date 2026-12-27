@@ -545,6 +545,8 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             "read twice",
             "question",
             "line",
+            "menu on cell",
+            "menu on words",
             "list click",
             "list value",
             "list f7",
@@ -646,6 +648,35 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                         "escape"
                     });
                     desk.pause(300);
+                }
+                "menu on cell" | "menu on words" => {
+                    desk.pause(150);
+                    let words = on_words("Top.", &mut desk);
+                    let at = if way == "menu on cell" {
+                        desk.cx
+                            .debug_bounds("mdlp-cell-0-1")
+                            .expect("another cell")
+                            .center()
+                    } else {
+                        words
+                    };
+                    let button = gpui::MouseButton::Right;
+                    desk.cx.simulate_mouse_down(at, button, Default::default());
+                    desk.cx.simulate_mouse_up(at, button, Default::default());
+                    desk.pause(400);
+                    if !desk
+                        .editor
+                        .read_with(&desk.cx, |editor, _| editor.has_mouse_context_menu())
+                    {
+                        faults.push(format!("{field} {way}: the menu closed"));
+                    }
+                    desk.one_key("escape");
+                    desk.pause(150);
+                    if way == "menu on cell" {
+                        // A cell menu keeps the old selection. Choose a place to type.
+                        let at = on_words("Top.", &mut desk);
+                        desk.cx.simulate_click(at, Default::default());
+                    }
                 }
                 "other sheet" => {
                     let mut other = other.unwrap();
@@ -838,6 +869,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 }
                 "late lock" => expected.clone(),
                 "split" => expected.replacen("---\n\nTop.", "---\nzx\n\nTop.", 1),
+                "menu on cell" | "menu on words" => expected.replace("Top.", "Top.zx"),
                 "row" | "block" => format!("{expected}zx"),
                 "click" | "list click" | "list value" => {
                     let target = if cell || way == "list value" {
