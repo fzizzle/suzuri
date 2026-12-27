@@ -58,16 +58,20 @@ Three differences from `AGENTS.md`:
 ```sh
 script/suzuri-check tests <part of a test's name>   # while you work
 script/suzuri-check                                 # before every push: formatting, Clippy, tests
-script/check-rules                                  # after a change in these files
+script/check-rules                                  # after a change in these files or a FORK.md
+cargo fmt --all                                     # if the check names formatting
+gh run list -R fzizzle/suzuri -b <branch>           # GitHub's run after a push
 cargo run ~/path/to/a/folder                        # not this repository itself
 ```
 
 The script finds the crates that you changed and those of the fork that use them. At home it leaves
-out `zed`. It can take longer than a tool call waits, so start it in the background. Clippy stops it
-only for what is an error; mend its other remarks in the lines you wrote, and leave the rest. GitHub
-runs the same script for each branch `lane/c<number>-<word>` or `lane/zed-<version>` that is pushed.
-Green means that nothing fails but the tests listed in the script, which fail for known reasons
-(`fork/merging.md`). Push when a step is done: a new push stops the run before it.
+out `zed`. It can take longer than a tool call waits, so start it in the background. All is well only
+if it ends with `Nothing is wrong`. Where a computer has its own rule for cargo, `CARGO` names that
+program. A change of words in a `FORK.md` alone needs only `script/check-rules`. Clippy stops the
+check only for what is an error; mend its other remarks in the lines you wrote, and leave the rest.
+GitHub runs the same script for each branch `lane/c<number>-<word>` or `lane/zed-<version>` that is
+pushed. Green means that nothing fails but the tests listed in the script, which fail for known
+reasons (`fork/merging.md`). Push when a step is done: a new push stops the run before it.
 
 Reuse the working copy and build folder that you were given. Each new one costs tens of gigabytes
 and a build from nothing.

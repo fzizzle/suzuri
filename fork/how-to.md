@@ -132,7 +132,7 @@ Large work is cut into chunks, and each chunk goes this way.
     copy with its build folder.
 
 A chunk that stops at one of its places to stop does the same, with the tag
-`after-chunk-<n>-<word>`.
+`chunk-<n>-<word>`.
 
 **A chunk is finished when both halves are true.** The owner can count on something that they could
 not count on before. And the rule has one home: the other places that decided it are gone, or the
@@ -148,15 +148,16 @@ notes, never with the owner's. Look at each picture. Delete the folder afterward
 
 Every time, go the everyday path first: start; open a note; scroll to its end and back; type in the
 text, a table, a property and a formula; undo to the beginning; type again and save; close the tab and
-open it; quit with unsaved words; start again. Look at the file each time: no crash, no hang, no jump,
-no lost word. Then try what the chunk changed.
+open it; let another program change the file while something is unsaved; quit with unsaved words;
+start again. Look at the file each time: no crash, no hang, no jump, no lost word. Then try what the
+chunk changed.
 
-**The owner's version.** On Linux each version is unpacked into a folder of its own that is named
-after its commit. The links that start the app point there, and one more link, `suzuri-previous`, at
-the version before. Change them while the app is closed. On a Mac it is installed as "Suzuri Try
-<n>" beside the app in use, with a data folder of its own, and its checksum is compared. The message to
-the owner has three lines: what they can now count on, one thing to try, how to go back. GitHub keeps
-an app for 14 days, so keep the folders of the last two chunks.
+**The owner's version.** On Linux each version is unpacked into a folder of its own that is named after
+its commit. The links that start the app point there, and one more link, `suzuri-previous`, at the
+version before. Change them while the app is closed. On a Mac it is installed as "Suzuri Preview
+<date>" beside the app in use, with a data folder of its own, and its checksum is compared. Its tag is
+`preview-<date>`. The message to the owner has three lines: what they can now count on, one thing to
+try, how to go back. GitHub keeps an app for 14 days, so keep the folders of the last two chunks.
 
 **Going back**
 
