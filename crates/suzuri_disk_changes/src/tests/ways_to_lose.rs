@@ -472,17 +472,25 @@ async fn one_line_is_enough_while_changes_go_on(cx: &mut TestAppContext) {
 /// The versions of a note are found under its new name too.
 #[gpui::test]
 async fn what_is_kept_goes_along_with_a_renamed_note(cx: &mut TestAppContext) {
+    let new_path = Path::new(path!("/notes/new.md"));
+    what_is_kept_goes_along(Path::new(PATH), new_path, new_path, cx).await;
+}
+
+#[gpui::test]
+async fn what_is_kept_goes_along_with_a_renamed_folder(cx: &mut TestAppContext) {
+    let [old, new] = [path!("/notes"), path!("/papers")].map(Path::new);
+    what_is_kept_goes_along(old, new, &new.join("note.md"), cx).await;
+}
+
+async fn what_is_kept_goes_along(old: &Path, new: &Path, note: &Path, cx: &mut TestAppContext) {
     let (fs, _workspace, editor, mut cx) = open_note(NOTE, cx).await;
     let cx = &mut cx;
     write_elsewhere(&fs, &NOTE.replace("Fourth.\n", ""), cx).await;
     wait(SETTLED, cx);
-    let new_path = Path::new(path!("/notes/new.md"));
-    fs.rename(Path::new(PATH), new_path, Default::default())
-        .await
-        .unwrap();
+    fs.rename(old, new, Default::default()).await.unwrap();
     wait(SETTLED, cx);
     assert_eq!(kept_lines(cx).len(), 1);
-    assert_eq!(kept_lines(cx)[0].note, new_path);
+    assert_eq!(kept_lines(cx)[0].note, note);
     assert!(is_kept(fs.as_ref(), "Fourth.", cx).await);
     assert!(!page(&editor, cx).contains("Fourth."));
 }

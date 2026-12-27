@@ -88,6 +88,10 @@ pub(super) enum Step {
     /// An answer below the page, and an answer to a question of the system.
     Button(&'static str),
     Answer(&'static str),
+    /// The same, and the person throws these words away by it.
+    AnswerGivesUp(&'static str, &'static str),
+    /// Saves the page in front under this name.
+    SaveAs(&'static str),
     /// So many thousandths of a second.
     Wait(u64),
     /// Another program writes over `old` with `new` in a file.
@@ -104,6 +108,8 @@ pub(super) enum Step {
     SavingTakes(u64),
     /// Two files cannot change places on this drive, so a note is written over.
     WrittenOver,
+    /// For this drive two names that differ in capitals only are one.
+    NoCapitals,
     HoldNews(bool),
     FilesFull(bool),
     ReadOnly(Option<&'static str>),
@@ -302,6 +308,11 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             // The answer can be what the program quits after.
             in_time(|| app.answer(label))?;
         }
+        AnswerGivesUp(label, word) => {
+            take(app, look, Answer(label))?;
+            take(app, look, GivesUp(word))?;
+        }
+        SaveAs(name) => app.save_as(name),
         Wait(time) => app.wait(Duration::from_millis(time)),
         Elsewhere(name, old, new) => {
             let text = app.file(name);
@@ -321,6 +332,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
         HoursAgo(hours) => app.clock_back(hours),
         SavingTakes(time) => app.saving_takes(Duration::from_millis(time)),
         WrittenOver => app.cannot_change_places(),
+        NoCapitals => app.no_capitals(),
         HoldNews(is_held) => app.hold_news(is_held),
         FilesFull(is_full) => app.files_full(is_full),
         ReadOnly(name) => app.read_only(name),

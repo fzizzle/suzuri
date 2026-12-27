@@ -137,7 +137,7 @@ impl Lines {
             cx.subscribe_in(
                 &kept_versions,
                 window,
-                |keeper, _, event, _, cx| match event {
+                |keeper, _, event, window, cx| match event {
                     KeptEvent::Kept(kept) => keeper.look_at_line(kept.clone(), cx),
                     KeptEvent::NotTakenIn { note, error } => keeper.not_taken_in(note, error, cx),
                     KeptEvent::Told(told) => {
@@ -157,9 +157,16 @@ impl Lines {
                         }
                         cx.notify();
                     }
-                    KeptEvent::Moved { old, new } => {
-                        keeper.move_lines(old, new, cx);
-                        keeper.look_at_questions(new, cx);
+                    KeptEvent::Renamed => {
+                        // The tab does not tell of it if the window has the note alone.
+                        keeper.check_all(window, cx);
+                        keeper.name_lines(cx);
+                        // Nor does a page change that stays with a name that has no questions now.
+                        for note in keeper.notes.values() {
+                            if let Some(versions) = &note.two_versions {
+                                versions.update(cx, |versions, cx| versions.load(cx));
+                            }
+                        }
                     }
                     KeptEvent::Asked { note } => keeper.look_at_questions(note, cx),
                 },
@@ -222,8 +229,8 @@ impl Keeper {
 
     /// A line is there unless all of that version is on the page after all: another program can empty
     /// a file before it fills it, and Undo can bring everything back.
-    fn look_at_line(&mut self, kept: Kept, cx: &mut Context<Self>) {
-        let Some((_, fs)) = KeptVersions::store(cx) else {
+    fn look_at_line(&mut self, mut kept: Kept, cx: &mut Context<Self>) {
+        let Some((store, fs)) = KeptVersions::store(cx) else {
             return;
         };
         let path = kept.path.clone();
@@ -233,6 +240,9 @@ impl Keeper {
             let is_open = page.unwrap_or_default();
             let wait = if is_open { AT_REST } else { 2 * AT_REST };
             cx.background_executor().timer(wait).await;
+            if let Ok(note) = store.note_of(fs.as_ref(), &kept.path).await {
+                kept.note = note;
+            }
             let page = keeper.read_with(cx, |keeper, cx| keeper.page_of(&kept.note, cx));
             let page = page.ok().flatten();
             let is_on_page = cx.background_spawn({
@@ -303,15 +313,33 @@ impl Keeper {
         }
     }
 
-    fn move_lines(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
-        let Some((store, _)) = KeptVersions::store(cx) else {
+    /// Each line is about the note by the name that it has now.
+    fn name_lines(&mut self, cx: &mut Context<Self>) {
+        let Some((store, fs)) = KeptVersions::store(cx) else {
             return;
         };
-        for kept in self.kept.kept.iter_mut().filter(|kept| kept.note == old) {
-            *kept = store.moved(kept, new);
-        }
-        self.kept.reading = None;
-        cx.notify();
+        let mut names = HashMap::default();
+        let lines = self.kept.kept.iter();
+        let paths = lines.map(|kept| kept.path.clone()).collect::<Vec<_>>();
+        cx.spawn(async move |keeper, cx| {
+            for path in paths {
+                if let Some(note) = store.note_of(fs.as_ref(), &path).await.log_err() {
+                    names.insert(path, note);
+                }
+            }
+            keeper
+                .update(cx, |keeper, cx| {
+                    for line in &mut keeper.kept.kept {
+                        if let Some(note) = names.remove(&line.path) {
+                            line.note = note;
+                        }
+                    }
+                    cx.notify();
+                })
+                // The window was closed.
+                .ok();
+        })
+        .detach();
     }
 
     fn look_at_questions(&mut self, path: &Path, cx: &mut Context<Self>) {

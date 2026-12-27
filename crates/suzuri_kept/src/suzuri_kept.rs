@@ -6,7 +6,7 @@
 
 pub mod join;
 mod left_behind;
-mod new_name;
+mod names;
 mod own;
 mod questions;
 mod save;
@@ -30,7 +30,7 @@ use chrono::Local;
 use collections::HashSet;
 use fs::Fs;
 use futures::{FutureExt as _, future::Shared};
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Task};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global, Task};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -38,8 +38,8 @@ use std::{
 };
 pub use text::LineEnding;
 use text::Rope;
+use uuid::Uuid;
 
-const SOON: Duration = Duration::from_secs(3);
 /// An agent or a sync that is at work all day changes a note again and again.
 const TIDIED_EVERY: Duration = Duration::from_secs(60 * 60);
 /// Two versions that git put into one file are taken apart by then if another program is at it, or
@@ -68,8 +68,8 @@ pub enum KeptEvent {
     NotTakenIn { note: PathBuf, error: String },
     /// The student knows of these.
     Told(Vec<Kept>),
-    /// What was kept of a note is in another folder now, as the note has another name.
-    Moved { old: PathBuf, new: PathBuf },
+    /// A note has another name now, or its old one again ([`Store::note_of`]).
+    Renamed,
     /// Something else may be asked about this note now.
     Asked { note: PathBuf },
 }
@@ -230,27 +230,59 @@ impl KeptVersions {
         Self::global(cx).is_some_and(|this| this.read(cx).followed_from_here.contains(note))
     }
 
-    /// Unless the old name still has a file.
-    pub fn note_moved(old: PathBuf, new: PathBuf, cx: &mut App) {
-        let Some((store, fs)) = Self::store(cx) else {
+    /// The page of a note has another name now, as its file has. All that is kept of the note is its
+    /// own under that name from now on.
+    pub fn renamed(page: EntityId, old: &Path, new: &Path, cx: &mut App) {
+        Self::has_name(page, old, new, false, cx);
+    }
+
+    /// The same for a page that was saved under another name, as its file was gone. A new file at the
+    /// old name is another note.
+    pub fn saved_as(page: EntityId, old: &Path, new: &Path, cx: &mut App) {
+        Self::has_name(page, old, new, true, cx);
+    }
+
+    fn has_name(page: EntityId, old: &Path, new: &Path, is_certain: bool, cx: &mut App) {
+        if is_note(old)
+            && let Some((store, _)) = Self::store(cx)
+            && let Some(turn) = store.renamed(page.as_u64(), old, new, is_certain)
+        {
+            Self::settle(turn, cx);
+        }
+    }
+
+    /// A new file has come to `path`. If a note had this name until a moment ago, that is still the
+    /// note, as a sync program can put a file aside and lay another in its place. Gives the
+    /// name in between, which its page has.
+    pub fn comes_back(path: &Path, cx: &mut App) -> Option<PathBuf> {
+        let (name, turn) = Self::store(cx)?.0.comes_back(path)?;
+        Self::settle(turn, cx);
+        Some(name)
+    }
+
+    fn settle(turn: Uuid, cx: &mut App) {
+        let Some((this, (store, fs))) = Self::global(cx).zip(Self::store(cx)) else {
             return;
         };
-        // A page can have been saved under the new name right before this was heard of.
-        let at = Local::now() - SOON;
+        this.update(cx, |_, cx| cx.emit(KeptEvent::Renamed));
         cx.spawn(async move |cx| {
-            // Its file can have been put aside, and another is laid in its place.
-            cx.background_executor().timer(SOON).await;
-            if fs.is_file(&old).await {
-                return;
+            if let Err(error) = store.write_down_renamings(fs.as_ref()).await {
+                log::error!("the next start will not know of a new name: {error:#}");
             }
-            match store.note_moved(fs.as_ref(), &old, &new, at).await {
-                Ok(true) => cx.update(|cx| {
-                    if let Some(this) = Self::global(cx) {
-                        this.update(cx, |_, cx| cx.emit(KeptEvent::Moved { old, new }));
+            cx.background_executor().timer(names::SOON).await;
+            let left = async {
+                let Some(note) = store.settle(fs.as_ref(), turn).await? else {
+                    return Ok(Vec::new());
+                };
+                store.take_over(fs.as_ref(), &note).await
+            };
+            match left.await {
+                Ok(kept) => cx.update(|cx| {
+                    for kept in kept {
+                        Self::tell(kept, cx);
                     }
                 }),
-                Ok(false) => {}
-                Err(error) => log::error!("what is kept of {new:?} has its old name: {error:#}"),
+                Err(error) => log::error!("a new name is not certain yet: {error:#}"),
             }
         })
         .detach();

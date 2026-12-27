@@ -3,20 +3,20 @@
 
 use crate::ProjectPath;
 use anyhow::Result;
-use collections::HashMap;
 use fs::MTime;
 use futures::channel::oneshot;
-use gpui::{App, AppContext as _, Entity, Task};
+use gpui::{App, AppContext as _, Entity, EntityId, Task};
 use language::{Buffer, DiskState};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
 };
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
-use text::BufferId;
-use util::rel_path::RelPath;
-use worktree::{Entry, File, Snapshot, Worktree};
+use util::{
+    paths::{PathStyle, SanitizedPath},
+    rel_path::RelPath,
+};
+use worktree::{Entry, File, ProjectEntryId, Snapshot, Worktree};
 
 /// The study list beside a Markdown note, whether or not it exists yet.
 pub fn study_file_for(note: &Path) -> Option<PathBuf> {
@@ -103,42 +103,66 @@ pub(crate) fn save(
     }))
 }
 
-/// Another program can put a file aside and take a moment to lay another in its place.
-const SOON: Duration = Duration::from_secs(2);
-
-/// The names that open notes had a moment ago.
-#[derive(Default)]
-pub(crate) struct OldNames(HashMap<ProjectPath, (BufferId, Instant)>);
-
-impl OldNames {
-    pub(crate) fn note(&mut self, old_file: &File, buffer: BufferId, now: Instant, cx: &App) {
-        self.0.retain(|_, (_, at)| now.duration_since(*at) < SOON);
-        if suzuri_kept::is_note(&old_file.worktree.read(cx).absolutize(&old_file.path)) {
-            let path = ProjectPath {
-                worktree_id: old_file.worktree.read(cx).id(),
-                path: old_file.path.clone(),
-            };
-            self.0.insert(path, (buffer, now));
-        }
-    }
-
-    pub(crate) fn take(&mut self, path: &ProjectPath, now: Instant) -> Option<BufferId> {
-        let (buffer, at) = self.0.remove(path)?;
-        (now.duration_since(at) < SOON).then_some(buffer)
+/// The page of a note goes along with its file to another name.
+pub(crate) fn renamed(page: EntityId, old: &File, new: &File, cx: &mut App) {
+    if old.worktree == new.worktree && old.path != new.path {
+        let worktree = old.worktree.read(cx);
+        let [old, new] = [old, new].map(|file| worktree.absolutize(&file.path));
+        KeptVersions::renamed(page, &old, &new, cx);
     }
 }
 
-/// The file that has the name of a note whose own file is somewhere else now.
+/// The same if the folder, or a note that a window has alone, was `old` until now.
+pub(crate) fn root_renamed(
+    page: &Entity<Buffer>,
+    old: &SanitizedPath,
+    path: &RelPath,
+    snapshot: &Snapshot,
+    cx: &mut App,
+) {
+    let mut old = old.as_path().to_path_buf();
+    if !path.is_empty() {
+        old.push(path.as_std_path());
+    }
+    KeptVersions::renamed(page.entity_id(), &old, &snapshot.absolutize(path), cx);
+}
+
+/// The page has another name because it was saved under it. If its file is still there, that is one
+/// more note, and the kept versions stay with the first.
+pub(crate) fn saved_as(page: &Entity<Buffer>, old: &dyn language::File, cx: &mut App) {
+    let new = page.read(cx).file().and_then(|file| file.as_local());
+    if let Some((old, new)) = old.as_local().zip(new)
+        && old.disk_state().is_deleted()
+    {
+        let [old, new] = [old, new].map(|file| file.abs_path(cx));
+        KeptVersions::saved_as(page.entity_id(), &old, &new, cx);
+    }
+}
+
+/// A new file has come to `path`. If a note had this name until a moment ago, this is the name of its
+/// page.
+pub(crate) fn comes_back(path: &RelPath, snapshot: &Snapshot, cx: &mut App) -> Option<ProjectPath> {
+    let name = KeptVersions::comes_back(&snapshot.absolutize(path), cx)?;
+    let path = name.strip_prefix(snapshot.abs_path()).ok()?;
+    Some(ProjectPath {
+        worktree_id: snapshot.id(),
+        path: RelPath::new(path, PathStyle::local()).ok()?.into_arc(),
+    })
+}
+
+/// The file that has the name of a note whose own file is somewhere else now. One that another page
+/// has is none: the two have swapped their names.
 pub(crate) fn in_its_place<'a>(
     old_file: &File,
     entry: &Entry,
     snapshot: &'a Snapshot,
+    is_of_a_page: impl Fn(ProjectEntryId) -> bool,
 ) -> Option<&'a Entry> {
     if entry.path == old_file.path || !suzuri_kept::is_note(&snapshot.absolutize(&old_file.path)) {
         return None;
     }
     let other = snapshot.entry_for_path(&old_file.path)?;
-    other.is_file().then_some(other)
+    (other.is_file() && !is_of_a_page(other.id)).then_some(other)
 }
 
 /// Whoever waits for a note to be saved may stop doing so, as when its file changes under the page.

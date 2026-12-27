@@ -1,0 +1,434 @@
+//! Which name a note has now, and where all is that is kept and noted down about it.
+//!
+//! That is in the home of the note, which it never leaves. A new name changes the list of names,
+//! which is written in one go, and nothing else on the disk. So it is never at two places, or half
+//! at one of them, wherever the program ends.
+//!
+//! A sync program can put a file aside and lay another in its place a moment later. The page then
+//! goes back to the old name. Until that can no longer happen ([`SOON`]) a new name counts already,
+//! and is written down apart from the others. Page and store both ask here.
+
+use crate::store::{Kept, OF_NOTE, SEEN_OF_A_NOTE, Store, hash, names_in, write_flushed};
+use anyhow::{Context as _, Result};
+use fs::{FileLock, FileLockKind, Fs};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use uuid::Uuid;
+
+const NAMES: &str = ".names";
+pub(crate) const SOON: Duration = Duration::from_secs(2);
+
+/// The name of a folder of kept versions: the first name of the note, and a hash, under which the
+/// rest is noted down.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Home(String);
+
+impl Home {
+    /// Of a note that never had another name, in a place where no other note was before.
+    fn of(name: &str) -> Self {
+        Self::with(name, hash(name.as_bytes()))
+    }
+
+    /// The first home of this name went along with another note.
+    fn one_more(name: &str) -> Self {
+        Self::with(name, hash(Uuid::new_v4().as_bytes()))
+    }
+
+    fn with(name: &str, hash: String) -> Self {
+        let name = Path::new(name).file_stem().unwrap_or_default();
+        let name = name.to_string_lossy().chars().take(60).collect::<String>();
+        Self(format!("{name} {hash}"))
+    }
+
+    /// Of a kept version, by the path of its file.
+    pub(crate) fn around(kept: &Path) -> Option<Self> {
+        let folder = kept.parent()?.file_name()?;
+        Some(Self(folder.to_string_lossy().into_owned()))
+    }
+
+    pub(crate) fn folder(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn hash(&self) -> &str {
+        self.0.rsplit(' ').next().unwrap_or_default()
+    }
+}
+
+/// The list, as it is on the disk.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Names {
+    /// Of a note that had another name, or the name of another one: its own home, and then those
+    /// that other notes left under this name.
+    homes: BTreeMap<String, Vec<Home>>,
+    /// Those of which it is not certain yet.
+    renamed: Vec<Renamed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Renamed {
+    old: String,
+    new: String,
+    /// Those that go along. Empty until the list was read.
+    homes: Vec<Home>,
+}
+
+/// One of this run of the program.
+#[derive(Clone, Debug)]
+pub(crate) struct Renaming {
+    /// Another one as soon as something changes about it.
+    turn: Uuid,
+    renamed: Renamed,
+    /// Each window has a page of its own, and tells of it by itself.
+    pages: Vec<u64>,
+    is: Is,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Is {
+    /// The page goes back if a new file comes to the old name.
+    Open,
+    /// The page stays with the new name.
+    Certain,
+    /// It has gone back. The page of another window may be about to.
+    Back,
+}
+
+fn name_of(note: &Path) -> String {
+    note.to_string_lossy().into_owned()
+}
+
+impl Names {
+    fn settled(&self, name: &str) -> Vec<Home> {
+        let homes = self.homes.get(name).cloned();
+        homes.unwrap_or_else(|| vec![Home::of(name)])
+    }
+
+    fn homes_of(&self, name: &str) -> Vec<Home> {
+        let mut renamed = self.renamed.iter().rev();
+        match renamed.find(|renamed| renamed.new == name) {
+            Some(renamed) => renamed.homes.clone(),
+            None => self.settled(name),
+        }
+    }
+
+    fn note_of(&self, home: &Home) -> Option<&str> {
+        let mut renamed = self.renamed.iter().rev();
+        if let Some(renamed) = renamed.find(|renamed| renamed.homes.contains(home)) {
+            return Some(&renamed.new);
+        }
+        let mut homes = self.homes.iter();
+        let (name, _) = homes.find(|(_, homes)| homes.contains(home))?;
+        Some(name)
+    }
+
+    /// What was known of the same note is no longer so.
+    fn forget(&mut self, homes: &[Home]) {
+        self.renamed
+            .retain(|renamed| renamed.homes.first() != homes.first());
+    }
+
+    fn set(&mut self, renamed: Renamed) {
+        self.forget(&renamed.homes);
+        self.renamed.push(renamed);
+    }
+
+    /// The name is certain. `left` is what other notes had left under it.
+    fn settle(&mut self, renamed: &Renamed, left: Vec<Home>) {
+        // The note can have got yet another name since, which stays.
+        self.renamed.retain(|other| other != renamed);
+        let mut old = self.settled(&renamed.old);
+        if old.iter().any(|home| renamed.homes.contains(home)) {
+            old.retain(|home| !renamed.homes.contains(home));
+            if old.is_empty() {
+                old.push(Home::one_more(&renamed.old));
+            }
+            self.homes.insert(renamed.old.clone(), old);
+        }
+        let homes = [renamed.homes.clone(), left].concat();
+        if homes != self.settled(&renamed.new) {
+            self.homes.insert(renamed.new.clone(), homes);
+        }
+    }
+
+    /// Of the homes under the new name, those of a note that has not gone on to another name.
+    fn left_under(&self, renamed: &Renamed) -> Vec<Home> {
+        let mut left = self.settled(&renamed.new);
+        left.retain(|home| {
+            let gone_along = self.renamed.iter().flat_map(|renamed| &renamed.homes);
+            !gone_along.chain(&renamed.homes).any(|other| other == home)
+        });
+        left
+    }
+}
+
+impl Store {
+    /// The page of a note has the name `new` now, as its file has, and had `old` until then. Unless
+    /// it `is_certain`, a new file at the old name takes the page back. Gives what
+    /// [`Self::settle`] needs, if that is news.
+    pub(crate) fn renamed(
+        &self,
+        page: u64,
+        old: &Path,
+        new: &Path,
+        is_certain: bool,
+    ) -> Option<Uuid> {
+        let (old, new) = (name_of(old), name_of(new));
+        let turn = Uuid::new_v4();
+        let is = if is_certain { Is::Certain } else { Is::Open };
+        let mut homes = Vec::new();
+        let mut renamings = self.renamings.lock();
+        let mut of_page = renamings.iter_mut().rev();
+        if let Some(known) = of_page.find(|known| known.pages.contains(&page)) {
+            match known.is {
+                // The page of another window was faster.
+                Is::Open if known.renamed.new == new => return None,
+                Is::Back if known.renamed.old == new => return None,
+                Is::Open if known.renamed.old == new => {
+                    (known.is, known.turn) = (Is::Back, turn);
+                    return Some(turn);
+                }
+                Is::Open => {
+                    (known.renamed.new, known.is, known.turn) = (new, is, turn);
+                    return Some(turn);
+                }
+                Is::Certain if known.renamed.new == old => {
+                    homes.clone_from(&known.renamed.homes);
+                }
+                Is::Certain | Is::Back => {}
+            }
+        }
+        // The page of another window can even have gone on to the name after this.
+        let mut open = renamings.iter_mut().filter(|known| known.is == Is::Open);
+        if let Some(known) = open.find(|known| known.renamed.old == old) {
+            known.pages.push(page);
+            return None;
+        }
+        renamings.push(Renaming {
+            turn,
+            renamed: Renamed { old, new, homes },
+            pages: vec![page],
+            is,
+        });
+        Some(turn)
+    }
+
+    /// A new file has come to `name`. If a note had this name until a moment ago, it has it again.
+    /// Gives the name it had in between, by which each window finds its page, and what
+    /// [`Self::settle`] needs.
+    pub(crate) fn comes_back(&self, name: &Path) -> Option<(PathBuf, Uuid)> {
+        let name = name_of(name);
+        let mut renamings = self.renamings.lock();
+        let mut known = renamings.iter_mut().rev();
+        let known = known.find(|known| known.is != Is::Certain && known.renamed.old == name)?;
+        if known.is == Is::Open {
+            (known.is, known.turn) = (Is::Back, Uuid::new_v4());
+        }
+        Some((PathBuf::from(&known.renamed.new), known.turn))
+    }
+
+    /// From now on the next start knows of it too.
+    pub(crate) async fn write_down_renamings(&self, fs: &dyn Fs) -> Result<()> {
+        let _change = self.change_names(fs).await?;
+        let names = self.names(fs).await?;
+        self.write_names(fs, &names).await
+    }
+
+    /// The page stays with the name it has. Resolves to that, unless something has changed since.
+    pub(crate) async fn settle(&self, fs: &dyn Fs, turn: Uuid) -> Result<Option<PathBuf>> {
+        {
+            let mut renamings = self.renamings.lock();
+            renamings.retain(|known| known.turn != turn || known.is != Is::Back);
+            let known = renamings.iter_mut().find(|known| known.turn == turn);
+            let Some(known) = known else {
+                return Ok(None);
+            };
+            known.is = Is::Certain;
+        }
+        let _change = self.change_names(fs).await?;
+        let mut names = self.names(fs).await?;
+        let renamed = {
+            let renamings = self.renamings.lock();
+            let known = renamings.iter().find(|known| known.turn == turn);
+            known.context("it was settled already")?.renamed.clone()
+        };
+        self.settle_one(fs, &mut names, &renamed).await;
+        self.write_names(fs, &names).await?;
+        // Only now, as who asks looks here first, and at the disk after that.
+        self.renamings.lock().retain(|known| known.turn != turn);
+        Ok(Some(PathBuf::from(renamed.new)))
+    }
+
+    /// Those that were not certain when the program ended.
+    pub(crate) async fn settle_those_before(&self, fs: &dyn Fs) -> Result<()> {
+        if !fs.is_file(&self.folder().join(NAMES)).await {
+            return Ok(());
+        }
+        let _change = self.change_names(fs).await?;
+        let mut names = self.names(fs).await?;
+        let mut before = names.renamed.clone();
+        before.retain(|renamed| {
+            let renamings = self.renamings.lock();
+            !renamings.iter().any(|known| known.renamed == *renamed)
+        });
+        if before.is_empty() {
+            return Ok(());
+        }
+        // Each is looked at before any is settled: two notes can have swapped their names, and then
+        // the file at the old one is that of the other note.
+        let mut are_certain = Vec::new();
+        for renamed in before {
+            let is_of_another = names.homes_of(&renamed.old).first() != renamed.homes.first();
+            if is_of_another || !is_another_file(fs, &renamed.old, &renamed.new).await? {
+                are_certain.push(renamed);
+            } else {
+                names.forget(&renamed.homes);
+            }
+        }
+        for renamed in are_certain {
+            self.settle_one(fs, &mut names, &renamed).await;
+        }
+        self.write_names(fs, &names).await
+    }
+
+    async fn settle_one(&self, fs: &dyn Fs, names: &mut Names, renamed: &Renamed) {
+        let mut left = Vec::new();
+        for home in names.left_under(renamed) {
+            if self.has_anything(fs, &home).await {
+                left.push(home);
+            }
+        }
+        names.settle(renamed, left);
+    }
+
+    async fn has_anything(&self, fs: &dyn Fs, home: &Home) -> bool {
+        for extension in SEEN_OF_A_NOTE {
+            if fs.is_file(&self.seen_path(home, extension)).await {
+                return true;
+            }
+        }
+        fs.is_dir(&self.folder_of(home)).await
+    }
+
+    /// As they are at this moment.
+    async fn names(&self, fs: &dyn Fs) -> Result<Names> {
+        // Before the disk: what goes from here is on the disk by then.
+        let renamings = self.renamings.lock().clone();
+        let path = self.folder().join(NAMES);
+        let mut names = Names::default();
+        if fs.is_file(&path).await {
+            names = serde_json::from_str(&fs.load(&path).await?)
+                .context("the names of the notes cannot be read")?;
+        }
+        for known in &renamings {
+            names.forget(&known.renamed.homes);
+        }
+        let before = names.clone();
+        for Renaming {
+            turn,
+            mut renamed,
+            is,
+            ..
+        } in renamings
+        {
+            if renamed.homes.is_empty() {
+                let mut left = before.renamed.iter();
+                if let Some(left) = left.find(|left| left.new == renamed.old) {
+                    // It goes on from where it was when the program ended.
+                    renamed.old.clone_from(&left.old);
+                    renamed.homes.clone_from(&left.homes);
+                } else {
+                    renamed.homes = before.settled(&renamed.old);
+                }
+                // Another window was much faster, and it is settled already.
+                if let Some(home) = renamed.homes.first()
+                    && !self.has_anything(fs, home).await
+                {
+                    renamed.homes = before.homes_of(&renamed.new);
+                }
+                let mut renamings = self.renamings.lock();
+                if let Some(known) = renamings.iter_mut().find(|known| known.turn == turn) {
+                    known.renamed.clone_from(&renamed);
+                }
+            }
+            if is == Is::Back {
+                names.forget(&renamed.homes);
+            } else {
+                names.set(renamed);
+            }
+        }
+        Ok(names)
+    }
+
+    async fn change_names(&self, fs: &dyn Fs) -> Result<FileLock> {
+        fs.create_private_dir(self.folder()).await?;
+        let path = self.folder().join(".naming");
+        fs.lock_file(&path, FileLockKind::Exclusive).await
+    }
+
+    async fn write_names(&self, fs: &dyn Fs, names: &Names) -> Result<()> {
+        let path = self.folder().join(NAMES);
+        write_flushed(fs, &path, &serde_json::to_vec(names)?, true).await
+    }
+
+    /// Its own home first, then those that other notes have left under its name.
+    pub(crate) async fn homes(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Home>> {
+        Ok(self.names(fs).await?.homes_of(&name_of(note)))
+    }
+
+    pub(crate) async fn home(&self, fs: &dyn Fs, note: &Path) -> Result<Home> {
+        let homes = self.homes(fs, note).await?;
+        homes.into_iter().next().context("a note has a home")
+    }
+
+    /// The home of the note that this is a kept version of.
+    pub(crate) async fn home_with(&self, fs: &dyn Fs, kept: &Kept) -> Result<Home> {
+        let home = Home::around(&kept.path).context("a kept version is in a folder")?;
+        let names = self.names(fs).await?;
+        let note = names.note_of(&home).map(|name| names.homes_of(name));
+        Ok(note
+            .and_then(|homes| homes.into_iter().next())
+            .unwrap_or(home))
+    }
+
+    /// The note that this is a kept version of, by the name it has now.
+    pub async fn note_of(&self, fs: &dyn Fs, kept: &Path) -> Result<PathBuf> {
+        let home = Home::around(kept).context("a kept version is in a folder")?;
+        self.note_in(fs, &self.names(fs).await?, &home).await
+    }
+
+    async fn note_in(&self, fs: &dyn Fs, names: &Names, home: &Home) -> Result<PathBuf> {
+        if let Some(name) = names.note_of(home) {
+            return Ok(PathBuf::from(name));
+        }
+        let name = fs.load(&self.folder_of(home).join(OF_NOTE)).await?;
+        Ok(PathBuf::from(name))
+    }
+
+    /// The homes in which anything is kept, each with the name of its note.
+    pub(crate) async fn all_homes(&self, fs: &dyn Fs) -> Result<Vec<(Home, PathBuf)>> {
+        let names = self.names(fs).await?;
+        let mut homes = Vec::new();
+        for folder in names_in(fs, self.folder()).await? {
+            let home = Home(folder);
+            if fs.is_file(&self.folder_of(&home).join(OF_NOTE)).await {
+                let note = self.note_in(fs, &names, &home).await?;
+                homes.push((home, note));
+            }
+        }
+        Ok(homes)
+    }
+}
+
+/// Whether there is a file at `old` that is not the one at `new`, by another name in capitals.
+async fn is_another_file(fs: &dyn Fs, old: &str, new: &str) -> Result<bool> {
+    let Some(old) = fs.metadata(Path::new(old)).await? else {
+        return Ok(false);
+    };
+    let new = fs.metadata(Path::new(new)).await?;
+    Ok(new.is_none_or(|new| new.inode != old.inode))
+}

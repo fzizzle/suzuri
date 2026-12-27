@@ -171,7 +171,7 @@ async fn a_question_that_came_to_nothing_leaves_the_one_before(cx: &mut TestAppC
     // Another window reads what the file has until it is written over.
     store.questions_in(fs.as_ref(), note, &there).await.unwrap();
     assert_eq!(open(&fs).await, new);
-    store.did_not_ask(fs.as_ref(), &last, note).await.unwrap();
+    store.did_not_ask(fs.as_ref(), &last).await.unwrap();
     assert_eq!(open(&fs).await, before);
 }
 
@@ -206,19 +206,24 @@ async fn what_is_asked_about_is_never_tidied_away(cx: &mut TestAppContext) {
 
 /// One that cannot be read may be about any of them.
 #[gpui::test]
-async fn with_a_question_that_cannot_be_read_nothing_is_old(cx: &mut TestAppContext) {
-    let (fs, store) = asked(cx).await;
-    let note = Path::new(NOTE);
-    let newest = store.keep_other_version(fs.as_ref(), note, b"newest", None);
-    newest.await.unwrap();
-    let path = store.seen_path(note, "questions");
-    fs.atomic_write(path, "{".into()).await.unwrap();
-    let later = Local::now() + chrono::TimeDelta::days(1000);
-    assert!(store.tidy(fs.as_ref(), later).await.is_err());
-    assert_eq!(kept_texts(&fs).len(), 2);
-    let saved = save_text(&fs, &cx.executor(), &store, BASE, &joined()).await;
-    saved.unwrap();
-    assert_eq!(text_of(&fs, NOTE.as_ref()), BASE);
+async fn with_a_list_that_cannot_be_read_nothing_is_old(cx: &mut TestAppContext) {
+    for list in ["questions", "names"] {
+        let (fs, store) = asked(cx).await;
+        let note = Path::new(NOTE);
+        let newest = store.keep_other_version(fs.as_ref(), note, b"newest", None);
+        newest.await.unwrap();
+        let path = match list {
+            "names" => store.folder().join(".names"),
+            _ => store.seen_path(&store.home(fs.as_ref(), note).await.unwrap(), list),
+        };
+        fs.atomic_write(path, "{".into()).await.unwrap();
+        let later = Local::now() + chrono::TimeDelta::days(1000);
+        assert!(store.tidy(fs.as_ref(), later).await.is_err(), "{list}");
+        assert_eq!(kept_texts(&fs).len(), 2, "{list}");
+        let saved = save_text(&fs, &cx.executor(), &store, BASE, &joined()).await;
+        saved.unwrap();
+        assert_eq!(text_of(&fs, NOTE.as_ref()), BASE, "{list}");
+    }
 }
 
 #[gpui::test]
@@ -332,10 +337,7 @@ async fn an_answer_can_be_taken_back(cx: &mut TestAppContext) {
 async fn a_question_goes_along_with_the_note(cx: &mut TestAppContext) {
     let (fs, store) = asked(cx).await;
     let new = Path::new("/notes/other name.md");
-    store
-        .note_moved(fs.as_ref(), NOTE.as_ref(), new, Local::now())
-        .await
-        .unwrap();
+    rename(&fs, &store, NOTE.as_ref(), new).await;
     assert_eq!(open(&fs).await, []);
     let questions = store.questions(fs.as_ref(), new).await.unwrap();
     assert_eq!(questions.open.len(), 1);
@@ -347,8 +349,7 @@ async fn a_question_goes_along_with_the_note(cx: &mut TestAppContext) {
     let fs = disk(cx, &theirs()).await;
     let store = Store::new(STORE.into());
     ask(&fs, &store).await.unwrap();
-    let moved = store.note_moved(fs.as_ref(), NOTE.as_ref(), new, Local::now());
-    moved.await.unwrap();
+    rename(&fs, &store, NOTE.as_ref(), new).await;
     let read = store.questions_in(fs.as_ref(), new, &theirs()).await;
     assert_eq!(read.unwrap().open.len(), 1);
 }
@@ -444,8 +445,8 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
         },
         OlderAnswered,
         Renamed,
-        /// The store hears of it only after the question was taken back.
-        RenamedHeardLater,
+        /// Only after the question was taken back.
+        RenamedLater,
     }
     use Between::*;
 
@@ -456,26 +457,21 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
     let other_paragraph = question("The door is thin.", "The door is open.");
     let same_paragraph = question("Warm it for three hours.", "Do not warm it.");
     let (note, new) = (Path::new(NOTE), Path::new(NEW));
-    // What comes in between, the name that the one who takes it back knows the note by, and what is
-    // then asked under the old name and under the new one. A page knows the new name, the sync the
-    // one it began with.
+    // What comes in between, and what is then asked under the old name and under the new one.
     let rows = [
-        (Nothing, note, vec![older.clone()], vec![]),
+        (Nothing, vec![older.clone()], vec![]),
         (
             AnotherParagraphAsked,
-            note,
             vec![older.clone(), other_paragraph.clone()],
             vec![],
         ),
         (
             AnotherParagraphAskedByAnOlderPage,
-            note,
             vec![older.clone(), other_paragraph],
             vec![],
         ),
         (
             SameParagraphAsked,
-            note,
             vec![older.clone(), same_paragraph],
             vec![],
         ),
@@ -483,7 +479,6 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             SameParagraphAskedInVain {
                 is_older_answered: false,
             },
-            note,
             vec![older.clone()],
             vec![],
         ),
@@ -491,20 +486,16 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             SameParagraphAskedInVain {
                 is_older_answered: true,
             },
-            note,
             vec![],
             vec![],
         ),
-        (OlderAnswered, note, vec![], vec![]),
-        (Renamed, new, vec![], vec![older.clone()]),
-        // Nobody has told the sync where the note went: one question too many stays.
-        (Renamed, note, vec![], vec![older.clone(), first.clone()]),
-        (RenamedHeardLater, new, vec![], vec![older.clone()]),
-        (RenamedHeardLater, note, vec![], vec![older.clone()]),
+        (OlderAnswered, vec![], vec![]),
+        (Renamed, vec![], vec![older.clone()]),
+        (RenamedLater, vec![], vec![older.clone()]),
     ];
 
     let mut faults = Vec::new();
-    for (between, now_at, under_old_name, under_new_name) in rows {
+    for (between, under_old_name, under_new_name) in rows {
         let fs = disk(cx, BASE).await;
         let store = Store::new(STORE.into());
         let about_older = [older.0.as_str(), older.1.as_str()];
@@ -515,7 +506,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
 
         let mut newer = None;
         match between {
-            Nothing | RenamedHeardLater => {}
+            Nothing | RenamedLater => {}
             AnotherParagraphAsked => {
                 let about = ["The door is thin.", "The door is open."];
                 let door = "The door is thick.";
@@ -537,11 +528,10 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 store.answer(fs.as_ref(), note, answered).await.unwrap();
             }
             Renamed => {
-                let moved = store.note_moved(fs.as_ref(), note, new, Local::now());
-                moved.await.unwrap();
+                rename(&fs, &store, note, new).await;
             }
         }
-        let take_back = store.did_not_ask(fs.as_ref(), &taken.asked, now_at);
+        let take_back = store.did_not_ask(fs.as_ref(), &taken.asked);
         take_back.await.unwrap();
         if let SameParagraphAskedInVain { is_older_answered } = between
             && let Some(newer) = newer.take()
@@ -551,12 +541,11 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let answer = store.answer(fs.as_ref(), note, &questions.open[0]);
                 answer.await.unwrap();
             }
-            let take_back = store.did_not_ask(fs.as_ref(), &newer.asked, note);
+            let take_back = store.did_not_ask(fs.as_ref(), &newer.asked);
             take_back.await.unwrap();
         }
-        if let RenamedHeardLater = between {
-            let moved = store.note_moved(fs.as_ref(), note, new, Local::now());
-            moved.await.unwrap();
+        if let RenamedLater = between {
+            rename(&fs, &store, note, new).await;
         }
         // The newer attempt has not written the file yet. What is in it is no answer to it.
         if let Some(newer) = newer {
@@ -566,8 +555,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
 
         let found = (open_at(&fs, NOTE).await, open_at(&fs, NEW).await);
         if found != (under_old_name, under_new_name) {
-            let name = now_at.display();
-            faults.push(format!("{between:?}, taken back at {name}: {found:?}"));
+            faults.push(format!("{between:?}: {found:?}"));
         }
     }
 
@@ -615,7 +603,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                     change_elsewhere(&fs, &store, &elsewhere).await;
                 }
                 let anew = ask(&fs, &store).await.unwrap();
-                let take_back = store.did_not_ask(fs.as_ref(), &anew, note);
+                let take_back = store.did_not_ask(fs.as_ref(), &anew);
                 take_back.await.unwrap();
                 vec![]
             }
@@ -644,7 +632,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             // It came to nothing, the student wants it all the same, and then another question
             // comes to nothing.
             Decided::AskedBack => {
-                let take_back = store.did_not_ask(fs.as_ref(), &asked, note);
+                let take_back = store.did_not_ask(fs.as_ref(), &asked);
                 take_back.await.unwrap();
                 let (executor, page, file) = (cx.executor(), joined(), theirs());
                 let ask_again = store.ask_again(fs.as_ref(), note, &page, &open[0]);
@@ -654,7 +642,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let about = ["The door is thin.", "The door is open."];
                 let door = "The door is thick.";
                 let other = attempt(&fs, &store, &joined(), door, about).await;
-                let take_back = store.did_not_ask(fs.as_ref(), &other.asked, note);
+                let take_back = store.did_not_ask(fs.as_ref(), &other.asked);
                 take_back.await.unwrap();
                 vec![first.clone()]
             }
@@ -664,7 +652,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let same = attempt_with(&fs, &store, BASE, ours(), file.clone()).await;
                 let saved = save_text(&fs, &cx.executor(), &store, &same.text, &file).await;
                 saved.unwrap();
-                let take_back = store.did_not_ask(fs.as_ref(), &asked, note);
+                let take_back = store.did_not_ask(fs.as_ref(), &asked);
                 take_back.await.unwrap();
                 vec![question(HERE, newer)]
             }
@@ -675,7 +663,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 saved.await.unwrap();
                 store = Store::new(STORE.into());
                 let again = ask(&fs, &store).await.unwrap();
-                let take_back = store.did_not_ask(fs.as_ref(), &again, note);
+                let take_back = store.did_not_ask(fs.as_ref(), &again);
                 take_back.await.unwrap();
                 vec![first.clone()]
             }
@@ -804,7 +792,7 @@ async fn go(way: &Way<'_>, cx: &TestAppContext) -> Option<String> {
                         had.push(std::mem::replace(&mut file, text));
                     }
                     End::GivesUp => {
-                        let take_back = store.did_not_ask(fs.as_ref(), &attempt.asked, note);
+                        let take_back = store.did_not_ask(fs.as_ref(), &attempt.asked);
                         take_back.await.unwrap();
                     }
                     End::Vanishes => {}
@@ -1087,7 +1075,7 @@ async fn the_next_start_asks_about_the_file_as_it_is(cx: &mut TestAppContext) {
                             let other = attempt_with(&fs, &store, BASE, ours, theirs()).await;
                             let saved = save_text(&fs, &executor, &store, &after.0, BASE);
                             saved.await.unwrap();
-                            let take_back = store.did_not_ask(fs.as_ref(), &other.asked, note);
+                            let take_back = store.did_not_ask(fs.as_ref(), &other.asked);
                             take_back.await.unwrap();
                         }
                     }
@@ -1105,7 +1093,14 @@ async fn the_next_start_asks_about_the_file_as_it_is(cx: &mut TestAppContext) {
                 let (_, expected) = if file == after.0 { &after } else { &before };
                 let mut found = Vec::new();
                 if file == after.0 {
-                    let list = fs.load(&store.seen_path(note, "questions")).await;
+                    let list = fs
+                        .load(
+                            &store.seen_path(
+                                &store.home(fs.as_ref(), note).await.unwrap(),
+                                "questions",
+                            ),
+                        )
+                        .await;
                     let is_awaited = list.is_ok_and(|list| list.contains("\"is_settled\":false"));
                     stopped_before_noting_down += usize::from(is_awaited);
                 }
@@ -1153,7 +1148,7 @@ async fn a_list_goes_from_one_version_of_the_program_to_another(cx: &mut TestApp
     for (file, expected) in [(joined(), is_open(HERE)), (theirs(), vec![])] {
         let fs = disk(cx, &file).await;
         let store = Store::new(STORE.into());
-        let path = store.seen_path(note, "questions");
+        let path = store.seen_path(&store.home(fs.as_ref(), note).await.unwrap(), "questions");
         fs.create_dir(path.parent().unwrap()).await.unwrap();
         let written = fs.atomic_write(path, list.to_string());
         written.await.unwrap();
@@ -1166,7 +1161,10 @@ async fn a_list_goes_from_one_version_of_the_program_to_another(cx: &mut TestApp
     let store = Store::new(STORE.into());
     ask(&fs, &store).await.unwrap();
     for _ in ["about to be written", "written"] {
-        let list = fs.load(&store.seen_path(note, "questions")).await.unwrap();
+        let list = fs
+            .load(&store.seen_path(&store.home(fs.as_ref(), note).await.unwrap(), "questions"))
+            .await
+            .unwrap();
         let list: serde_json::Value = serde_json::from_str(&list).unwrap();
         assert_eq!(list["text"], joined());
         assert_eq!(list["open"][0]["theirs"], THERE);
@@ -1214,17 +1212,12 @@ async fn nothing_takes_a_question_away_while_it_is_written_down(cx: &mut TestApp
                         read.await.unwrap();
                     }
                     Meanwhile::Renamed => {
-                        let moved = store.note_moved(fs.as_ref(), note, new, Local::now());
-                        moved.await.unwrap();
+                        rename(&fs, &store, note, new).await;
                     }
                 }
             };
             let (asked, ()) = futures::join!(asking, other);
-            // Where the other version went along with the name, nothing was asked, and the file
-            // is not written.
-            if asked.is_err() {
-                continue;
-            }
+            asked.unwrap();
             // A page of either name reads the file, which is as it was.
             let file = theirs();
             for name in [note, new] {

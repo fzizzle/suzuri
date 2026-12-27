@@ -7,19 +7,15 @@
 
 use crate::{
     join::{self, Apart},
+    names::Home,
     save::{text_in, where_it_leads},
-    store::{Kept, Store, Why, hash, names_in, remove, time_in, write_flushed},
+    store::{Kept, Store, Why, hash, names_in, remove, write_flushed},
 };
 use anyhow::{Context as _, Result, ensure};
-use chrono::{DateTime, Local};
 use collections::HashSet;
 use fs::Fs;
 use serde::{Deserialize, Serialize};
-use std::{
-    ops::Range,
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{ops::Range, path::Path, time::SystemTime};
 use uuid::Uuid;
 
 pub(crate) const QUESTIONS: &str = "questions";
@@ -205,7 +201,7 @@ impl Noted {
 
     /// The one place that says what is asked: what is settled, and on top of it each attempt that
     /// is under way.
-    fn list(&self) -> Questions {
+    pub(crate) fn list(&self) -> Questions {
         let mut list = self.settled.clone();
         for attempt in self.attempts.iter().filter(|attempt| !attempt.is_late) {
             attempt.add_to(&mut list);
@@ -271,45 +267,13 @@ impl Noted {
             self.settled.text.clear();
         }
     }
-
-    /// Another note can have had the name before `at`. Nothing is asked about that one here.
-    pub(crate) fn forget_before(&mut self, at: DateTime<Local>) {
-        let at = at.naive_local();
-        let is_since =
-            |question: &Question| time_in(&question.kept).is_none_or(|kept_at| kept_at >= at);
-        self.settled.open.retain(is_since);
-        self.attempts
-            .retain(|attempt| attempt.asked.iter().all(is_since));
-    }
-
-    /// Takes in what was noted down under the name that the note has now, while this was still under
-    /// the one before. `file` is what is in the file, if that can be told, and `by` whom.
-    pub(crate) fn take_in(&mut self, mut newer: Self, file: Option<String>, by: By, run: Uuid) {
-        let last = Some(&newer.settled.text).filter(|text| !text.is_empty());
-        if let Some(text) = file.or(last.cloned()) {
-            self.follow(&text, by, run);
-            newer.follow(&text, By::SomebodyElse, run);
-            self.settled.add(newer.settled.open);
-            if !self.settled.open.is_empty() {
-                self.settled.text = text;
-            }
-        }
-        self.attempts.extend(newer.attempts);
-    }
 }
 
 /// One time that was asked, as [`Store::did_not_ask`] needs it to take back that and no more.
 #[derive(Clone)]
 pub struct Asked {
     attempt: Uuid,
-    note: PathBuf,
-}
-
-impl Asked {
-    /// The name the note had then.
-    pub fn note(&self) -> &Path {
-        &self.note
-    }
+    home: Home,
 }
 
 /// A note of which the other version is in the file now, and the joined text is about to be put
@@ -329,13 +293,14 @@ pub struct Asking<'a> {
 impl Store {
     /// As it was noted down last.
     pub async fn questions(&self, fs: &dyn Fs, note: &Path) -> Result<Questions> {
-        Ok(self.noted(fs, note).await?.list())
+        let home = self.home(fs, note).await?;
+        Ok(self.noted(fs, &home).await?.list())
     }
 
-    pub(crate) async fn noted(&self, fs: &dyn Fs, note: &Path) -> Result<Noted> {
-        match self.seen(fs, note, QUESTIONS).await? {
+    pub(crate) async fn noted(&self, fs: &dyn Fs, home: &Home) -> Result<Noted> {
+        match self.seen(fs, home, QUESTIONS).await? {
             Some(json) => Noted::read(&json)
-                .with_context(|| format!("what is asked about {note:?} cannot be read")),
+                .with_context(|| format!("what is asked about {home:?} cannot be read")),
             None => Ok(Noted::default()),
         }
     }
@@ -348,14 +313,14 @@ impl Store {
         let theirs = asking.theirs.as_bytes();
         let kept = self.keep_other_version(fs, note, theirs, None).await?;
         let _reading = kept.while_reading(fs).await?;
-        let kept = name_of(&kept);
+        let name = name_of(&kept);
         let asked = asking.apart.contested.iter().map(|contested| Question {
             place: contested.place.clone(),
             original_start: Some(contested.place.start),
             theirs: contested.theirs.clone(),
             before: contested.before.clone(),
             written: asking.written,
-            kept: kept.clone(),
+            kept: name.clone(),
         });
         let attempt = Attempt {
             id: Uuid::new_v4(),
@@ -370,37 +335,34 @@ impl Store {
         };
         let asked = Asked {
             attempt: attempt.id,
-            note: note.to_path_buf(),
+            // The note can have got another name since.
+            home: self.home_with(fs, &kept).await?,
         };
         let _asking = self.asking.lock().await;
-        let mut noted = self.noted(fs, note).await?;
+        let mut noted = self.noted(fs, &asked.home).await?;
         if noted.attempts.len() >= ATTEMPTS_AT_MOST {
             noted.attempts.remove(0);
         }
         noted.attempts.push(attempt);
         // One that was there before can be tidied away until it is noted down that it is needed.
         let _tidying = self.changes.lock().await;
-        let is_there = fs.is_file(&self.folder_of(note).join(&kept)).await;
         ensure!(
-            is_there,
+            fs.is_file(&kept.path).await,
             "the other version of {note:?} is not kept any more"
         );
-        self.write_noted(fs, note, &noted, true).await?;
+        self.write_noted(fs, &asked.home, &noted, true).await?;
         Ok(asked)
     }
 
     /// The joined text did not come into the file after all. What has been asked or answered since
-    /// stays. `now_at` is the name the note has now, as far as the caller knows.
-    pub async fn did_not_ask(&self, fs: &dyn Fs, asked: &Asked, now_at: &Path) -> Result<()> {
+    /// stays.
+    pub async fn did_not_ask(&self, fs: &dyn Fs, asked: &Asked) -> Result<()> {
         let _asking = self.asking.lock().await;
-        // The store may not have heard of the new name yet.
-        for name in [asked.note.as_path(), now_at] {
-            let mut noted = self.noted(fs, name).await?;
-            let is_it = |attempt: &Attempt| attempt.id == asked.attempt;
-            if noted.attempts.iter().any(is_it) {
-                noted.attempts.retain(|attempt| !is_it(attempt));
-                return self.write_noted(fs, name, &noted, false).await;
-            }
+        let before = self.noted(fs, &asked.home).await?;
+        let mut noted = before.clone();
+        noted.attempts.retain(|attempt| attempt.id != asked.attempt);
+        if noted != before {
+            self.write_noted(fs, &asked.home, &noted, false).await?;
         }
         Ok(())
     }
@@ -431,8 +393,9 @@ impl Store {
         text: &str,
         by: By,
     ) -> Result<Questions> {
+        let home = self.home(fs, note).await?;
         let _asking = self.asking.lock().await;
-        let before = self.noted(fs, note).await?;
+        let before = self.noted(fs, &home).await?;
         // Nothing is asked about most notes, and this is done with every saving.
         if before == Noted::default() {
             return Ok(before.settled);
@@ -440,20 +403,21 @@ impl Store {
         let mut noted = before.clone();
         noted.follow(text, by, self.run);
         if noted != before {
-            self.write_noted(fs, note, &noted, false).await?;
+            self.write_noted(fs, &home, &noted, false).await?;
         }
         Ok(noted.list())
     }
 
     /// The paragraph stays as it is.
     pub async fn answer(&self, fs: &dyn Fs, note: &Path, question: &Question) -> Result<()> {
+        let home = self.home(fs, note).await?;
         let _asking = self.asking.lock().await;
-        let mut noted = self.noted(fs, note).await?;
+        let mut noted = self.noted(fs, &home).await?;
         noted.settled.open.retain(|open| !open.is(question));
         for attempt in &mut noted.attempts {
             attempt.asked.retain(|open| !open.is(question));
         }
-        self.write_noted(fs, note, &noted, false).await
+        self.write_noted(fs, &home, &noted, false).await
     }
 
     /// An answer was taken back. `page` is what is on the page now, and has the paragraph at the
@@ -466,7 +430,8 @@ impl Store {
         question: &Question,
     ) -> Result<()> {
         let mut question = question.clone();
-        if !fs.is_file(&self.folder_of(note).join(&question.kept)).await {
+        let versions = self.versions(fs, note).await?;
+        if !versions.iter().any(|kept| name_of(kept) == question.kept) {
             let theirs = question.theirs.as_bytes();
             question.kept = name_of(&self.keep_other_version(fs, note, theirs, None).await?);
         }
@@ -481,11 +446,12 @@ impl Store {
             question.place = place;
             text = file;
         }
+        let home = self.home(fs, note).await?;
         let _asking = self.asking.lock().await;
-        let mut noted = self.noted(fs, note).await?;
+        let mut noted = self.noted(fs, &home).await?;
         noted.settled.follow(&text, By::Student);
         noted.settled.add(vec![question]);
-        self.write_noted(fs, note, &noted, true).await
+        self.write_noted(fs, &home, &noted, true).await
     }
 
     /// Without a word, as the student knows of both.
@@ -504,11 +470,11 @@ impl Store {
     pub(crate) async fn write_noted(
         &self,
         fs: &dyn Fs,
-        note: &Path,
+        home: &Home,
         noted: &Noted,
         is_new: bool,
     ) -> Result<()> {
-        let path = self.seen_path(note, QUESTIONS);
+        let path = self.seen_path(home, QUESTIONS);
         if noted.kept().next().is_none() {
             return remove(fs, &path).await;
         }
@@ -517,7 +483,7 @@ impl Store {
     }
 
     pub(crate) async fn is_asked_about(&self, fs: &dyn Fs, kept: &Kept) -> Result<bool> {
-        let noted = self.noted(fs, &kept.note).await?;
+        let noted = self.noted(fs, &self.home_with(fs, kept).await?).await?;
         Ok(noted.kept().any(|name| name == name_of(kept)))
     }
 

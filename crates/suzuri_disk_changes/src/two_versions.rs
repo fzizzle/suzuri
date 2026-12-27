@@ -105,8 +105,9 @@ impl TwoVersions {
         }
     }
 
-    pub(super) fn note_moved(&mut self, note: Option<PathBuf>) {
+    pub(super) fn note_moved(&mut self, note: Option<PathBuf>, cx: &mut Context<Self>) {
         self.note = note;
+        self.load(cx);
     }
 
     pub(super) fn open(&self) -> &[Open] {

@@ -3,7 +3,7 @@
 
 use crate::{
     join,
-    store::{Kept, Store, Why, hash, names_in, remove},
+    store::{Kept, Store, WRITING, Why, hash, names_in, remove},
 };
 use anyhow::Result;
 use fs::Fs;
@@ -20,6 +20,9 @@ pub(crate) async fn clean(
     store: &Store,
     is_in_use: fn(&str) -> bool,
 ) -> Result<Vec<Kept>> {
+    if let Err(error) = store.settle_those_before(fs).await {
+        log::error!("the new names of notes are not certain yet: {error:#}");
+    }
     let mut pending = Vec::new();
     let folders = store.folders(fs).await?;
     let mut cleaned = Vec::new();
@@ -31,7 +34,7 @@ pub(crate) async fn clean(
     }
     for (note, aside) in store.put_aside_before(fs).await? {
         let Some(_writing) = fs
-            .try_lock_file(&store.writing(&note), fs::FileLockKind::Exclusive)
+            .try_lock_file(&aside.with_file_name(WRITING), fs::FileLockKind::Exclusive)
             .await?
         else {
             continue;

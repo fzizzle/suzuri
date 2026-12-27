@@ -11,6 +11,7 @@ use suzuri_kept::Why;
 /// The one note of every row.
 const N: &str = "note.md";
 const NEW: &str = "new.md";
+const CAPITALS: &str = "Note.md";
 const ASIDE: &str = "note.old.md";
 const SECOND_FILE: &str = "note.sync-conflict-20261225-101010-ABCDEFG.md";
 const CONFLICTED_COPY: &str = "note (conflicted copy 2026-12-25 101010).md";
@@ -1094,10 +1095,25 @@ const GONE: &[Row] = &[
             OPEN,
             &[Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST), Saved(N)],
             &[Deletes(N), Press(keys::TAB)],
-            // By the answer. What is not to be kept is kept all the same, a second later.
-            &[Asks("deleted somewhere else"), GivesUp("Alpha:")],
-            &[Answer("Close"), Tabs(&[]), Wait(AT_REST), NoFile(N)],
+            &[Asks("deleted somewhere else")],
+            &[AnswerGivesUp("Close", "Alpha:"), Tabs(&[])],
+            // What need not be kept is kept all the same, a second later.
+            &[Wait(AT_REST), NoFile(N)],
             &[PutAside(N, Why::Deleted, "Alpha:")],
+        ],
+    },
+    Row {
+        says: "saved here, deleted elsewhere, its tab closed at once, and then a crash",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            &[Writes(NEW, THIRD_NOTE)],
+            OPEN,
+            &[Open(NEW), Bottom("Omega"), Press(keys::SAVE)],
+            &[Open(N), Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST)],
+            &[Deletes(N), Press(keys::TAB)],
+            &[AnswerGivesUp("Close", "Alpha:"), Crash],
+            &[Start(Start::Folder), Wait(AT_REST), NoFile(N), Saved(NEW)],
         ],
     },
     Row {
@@ -1290,13 +1306,215 @@ const RENAMED: &[Row] = &[
             &[PutAside(N, Why::OtherVersion, "The long beam")],
         ],
     },
+    Row {
+        says: "renamed elsewhere, in a window with the note alone",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            ALONE,
+            &[Elsewhere(N, "The wall stands.", ""), Wait(AT_REST)],
+            &[PutAside(N, Why::GaveWay, "The wall")],
+            &[Renames(N, NEW), Wait(AT_REST), Wait(AT_REST)],
+            &[PutAside(NEW, Why::GaveWay, "The wall"), NothingPutAside(N)],
+        ],
+    },
+    Row {
+        says: "renamed elsewhere twice in a moment, open in two windows",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            OPEN,
+            ASKED_BESIDE_IT,
+            &[NewWindow(N), Wait(AT_REST), Renames(N, ASIDE), Wait(300)],
+            &[Renames(ASIDE, NEW), Wait(500), Shows(QUESTION)],
+            &[PutAside(NEW, Why::OtherVersion, "The long beam")],
+            &[Bottom("Omega"), Wait(AT_REST), Page(NEW, MINE_OMEGA)],
+            &[Saved(NEW), Shows(QUESTION), NothingPutAside(N)],
+            &[PutAside(NEW, Why::OtherVersion, "The long beam")],
+            &[NothingPutAside(ASIDE)],
+        ],
+    },
+    Row {
+        says: "renamed elsewhere, and only its capitals change",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            &[NoCapitals],
+            OPEN,
+            ASKED_BESIDE_IT,
+            &[Renames(N, CAPITALS), Wait(4000), Shows(QUESTION)],
+            &[Page(CAPITALS, MINE)],
+            &[PutAside(CAPITALS, Why::OtherVersion, "The long beam")],
+            &[Quit, Start(Start::Folder), Open(CAPITALS), Wait(AT_REST)],
+            &[Page(CAPITALS, MINE), Shows(QUESTION)],
+        ],
+    },
+    Row {
+        says: "renamed elsewhere to the name of a note that was deleted",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            &[Writes(NEW, THIRD_NOTE)],
+            OPEN,
+            &[Open(NEW), Top("Gamma:"), Wait(AT_REST), Saved(NEW)],
+            &[Press(keys::TAB), GivesUp("Gamma:"), DeletesHere(NEW)],
+            &[Open(N), Wait(AT_REST), Renames(N, NEW), Wait(4000)],
+            &[PutAside(NEW, Why::WhileClosed, "Gamma:"), Front(NOTE)],
+            &[TellsOf(Why::WhileClosed)],
+        ],
+    },
+    Row {
+        says: "put aside in the place of an older copy that is open too",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            &[Writes(ASIDE, THIRD_NOTE), Start(Start::Folder)],
+            &[Open(ASIDE), Open(N), Wait(AT_REST), HoldNews(true)],
+            &[Deletes(ASIDE), Renames(N, ASIDE), Writes(N, THEIR_ROOF)],
+            &[HoldNews(false), Wait(AT_REST)],
+            &[Page(N, THEIR_ROOF), Page(ASIDE, NOTE)],
+            &[Writes(ASIDE, THEIRS), Writes(N, JOINED), Wait(AT_REST)],
+            &[Page(N, JOINED), Page(ASIDE, THEIRS)],
+        ],
+    },
+    Row {
+        says: "deleted elsewhere, and saved under another name",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            OPEN,
+            &[Top("Alpha:"), Wait(AT_REST), Writes(N, NOTE)],
+            &[Wait(AT_REST), PutAside(N, Why::GaveWay, "Alpha:")],
+            &[Deletes(N), Wait(AT_REST), SaveAs(NEW), Wait(4000)],
+            &[File(NEW, NOTE), NoFile(N), Saved(NEW)],
+            &[PutAside(NEW, Why::GaveWay, "Alpha:")],
+        ],
+    },
 ];
+
+/// So long after a renaming something else happens. Another program can still lay a new file in the
+/// place of the one it has put aside at the first two, and no more at the others.
+const MOMENTS: &[(&str, u64)] = &[
+    ("at once", 300),
+    ("a moment later", 1500),
+    ("later", 2500),
+    ("much later", 4100),
+];
+
+/// The page and what is kept of its note never go to two names, also with a second window that has
+/// the note alone, or with no page by the time the new file comes.
+fn a_new_file_comes_to_the_old_name(cx: &TestAppContext) {
+    let mut table = Table::new(cx, KNOWN);
+    for &(when, time) in MOMENTS {
+        for windows in [1, 2, 0] {
+            let mut steps = OPEN.to_vec();
+            steps.extend(ASKED_BESIDE_IT);
+            if windows == 2 {
+                steps.extend([NewWindow(N), Wait(AT_REST)]);
+            }
+            steps.extend([Renames(N, ASIDE), Wait(150)]);
+            if windows == 0 {
+                steps.push(Press(keys::TAB));
+            }
+            steps.extend([Wait(time - 150), Writes(N, THIRD_NOTE)]);
+            steps.extend([Wait(AT_REST), Wait(AT_REST)]);
+            let is_back = time < 2000;
+            let (note, other) = if is_back { (N, ASIDE) } else { (ASIDE, N) };
+            steps.extend([
+                PutAside(note, Why::OtherVersion, "The long beam"),
+                NothingPutAside(other),
+            ]);
+            if windows > 0 && is_back {
+                steps.extend([Page(N, THIRD_NOTE), ShowsNot(QUESTION)]);
+                if windows == 2 {
+                    // It has only the file that was put aside.
+                    steps.push(Page(ASIDE, MINE));
+                }
+            } else if windows > 0 {
+                steps.extend([Page(ASIDE, MINE), Shows(QUESTION)]);
+            }
+            let name = format!("put aside, and a new file comes {when}, {windows} windows");
+            table.row(name, json!({ N: NOTE }), Saves::ByItself, &steps);
+        }
+    }
+    table.done();
+}
+
+/// Another program puts an old copy under the new name, over what was saved there since.
+fn an_old_copy_comes_to_the_new_name(cx: &TestAppContext) {
+    let ends: &[(&str, &[Step], &[Step])] = &[
+        ("its page is open", &[], &[Wait(AT_REST), Quit]),
+        (
+            "its page is closed",
+            &[Press(keys::TAB)],
+            &[Wait(4000), Quit],
+        ),
+        ("the program ends", &[Press(keys::TAB)], &[Crash]),
+    ];
+    let mut table = Table::new(cx, KNOWN);
+    for &(when, time) in MOMENTS {
+        for &(how, before, after) in ends {
+            let mut steps = OPEN.to_vec();
+            steps.extend([Renames(N, NEW), Wait(150), Top("Alpha:")]);
+            steps.extend([Press(keys::SAVE), Wait(time - 150)]);
+            steps.extend(before);
+            // Without a page they are only noted down, and kept when the note is opened.
+            steps.extend([GivesUp("Alpha:"), Writes(NEW, NOTE)]);
+            steps.extend(after);
+            steps.extend([Start(Start::Folder), Open(NEW), Wait(AT_REST)]);
+            steps.extend([Stays("Alpha:"), Saved(NEW), Front(NOTE)]);
+            let name = format!("renamed, saved, and an old copy comes {when}, {how}");
+            table.row(name, json!({ N: NOTE }), Saves::ByItself, &steps);
+        }
+    }
+    table.done();
+}
+
+/// Each of the two has a kept version, and it stays with the note and not with the name.
+fn two_notes_swap_their_names(cx: &TestAppContext) {
+    let both_open = [Open(NEW), Top("Gamma:"), Press(keys::SAVE), Open(N)];
+    let mut table = Table::new(cx, KNOWN);
+    for (how, before, between, after) in [
+        ("unheard of", Some(HoldNews(true)), Wait(0), HoldNews(false)),
+        ("in a moment", None, Wait(300), Wait(0)),
+        ("one by one", None, Wait(4000), Wait(0)),
+    ] {
+        for is_restarted in [false, true] {
+            let mut steps = vec![Writes(NEW, THIRD_NOTE), Start(Start::Folder)];
+            steps.extend(both_open);
+            steps.extend([Top("Alpha:"), Press(keys::SAVE), Wait(AT_REST)]);
+            steps.extend([Writes(N, NOTE), Writes(NEW, THIRD_NOTE), Wait(AT_REST)]);
+            steps.extend([
+                PutAside(N, Why::GaveWay, "Alpha:"),
+                PutAside(NEW, Why::GaveWay, "Gamma:"),
+            ]);
+            steps.extend(before);
+            steps.extend([Renames(N, ASIDE), between, Renames(NEW, N), between]);
+            steps.extend([Renames(ASIDE, NEW), after]);
+            if is_restarted {
+                steps.extend([Wait(500), Crash, Start(Start::Folder)]);
+                steps.extend([Open(N), Open(NEW)]);
+            }
+            steps.extend([
+                Wait(4000),
+                Page(NEW, NOTE),
+                Page(N, THIRD_NOTE),
+                PutAside(NEW, Why::GaveWay, "Alpha:"),
+                PutAside(N, Why::GaveWay, "Gamma:"),
+            ]);
+            let end = if is_restarted { ", then a crash" } else { "" };
+            let name = format!("two notes swap their names {how}{end}");
+            table.row(name, json!({ N: NOTE }), Saves::ByItself, &steps);
+        }
+    }
+    table.done();
+}
 
 const SECOND_FILES: &[Row] = &[
     Row {
         says: "a second file with something new comes",
         note: NOTE,
-        saves: EACH,
+        saves: BY_ITSELF,
         steps: &[
             OPEN,
             &[Writes(SECOND_FILE, THEIRS), Stays("The long beam")],
@@ -1309,7 +1527,7 @@ const SECOND_FILES: &[Row] = &[
     Row {
         says: "a second file with something new was there before",
         note: NOTE,
-        saves: EACH,
+        saves: BY_ITSELF,
         steps: &[
             &[Writes(SECOND_FILE, THEIRS)],
             OPEN,
@@ -1331,7 +1549,7 @@ const SECOND_FILES: &[Row] = &[
     Row {
         says: "a second file with nothing new was there before",
         note: NOTE,
-        saves: EACH,
+        saves: BY_ITSELF,
         steps: &[
             &[Writes(SECOND_FILE, HALF)],
             OPEN,
@@ -1498,5 +1716,24 @@ mod a_note_that_goes_and_comes_back {
     #[gpui::test]
     fn with_something_typed(cx: &mut TestAppContext) {
         it_goes_and_comes_back(cx, true);
+    }
+}
+
+mod a_note_takes_everything_along_to_a_new_name {
+    use super::*;
+
+    #[gpui::test]
+    fn and_a_new_file_comes_to_the_old_one(cx: &mut TestAppContext) {
+        a_new_file_comes_to_the_old_name(cx);
+    }
+
+    #[gpui::test]
+    fn and_an_old_copy_comes_to_the_new_one(cx: &mut TestAppContext) {
+        an_old_copy_comes_to_the_new_name(cx);
+    }
+
+    #[gpui::test]
+    fn when_two_swap(cx: &mut TestAppContext) {
+        two_notes_swap_their_names(cx);
     }
 }

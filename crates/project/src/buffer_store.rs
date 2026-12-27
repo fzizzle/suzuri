@@ -79,7 +79,6 @@ struct RemoteBufferStore {
 
 struct LocalBufferStore {
     local_buffer_ids_by_entry_id: HashMap<ProjectEntryId, BufferId>,
-    old_names: suzuri_note::OldNames, // SUZURI
     worktree_store: Entity<WorktreeStore>,
     _subscription: Subscription,
 }
@@ -582,6 +581,18 @@ impl LocalBufferStore {
             {
                 Self::local_worktree_entries_changed(this, &worktree, changes, cx);
             }
+            // SUZURI: The window has only this note, or its whole folder has another name.
+            if let worktree::Event::UpdatedRootAbsPath { old } = event {
+                let snapshot = worktree.read(cx).snapshot();
+                for (path, page) in &this.path_to_buffer_id {
+                    if path.worktree_id == snapshot.id()
+                        && let Some(page) =
+                            this.opened_buffers.get(page).and_then(OpenBuffer::upgrade)
+                    {
+                        suzuri_note::root_renamed(&page, old, &path.path, &snapshot, cx);
+                    }
+                }
+            }
         })
         .detach();
     }
@@ -622,12 +633,14 @@ impl LocalBufferStore {
         let taken_again = snapshot
             .entry_for_path(path)
             .is_some_and(|entry| entry.id == entry_id && entry.is_file())
-            && !this.path_to_buffer_id.contains_key(&project_path);
-        let now = cx.background_executor().now();
-        let had_name = this
-            .as_local_mut()
-            .filter(|_| taken_again)
-            .and_then(|local| local.old_names.take(&project_path, now));
+            && !this.path_to_buffer_id.contains_key(&project_path)
+            && !this
+                .as_local_mut()
+                .is_some_and(|local| local.local_buffer_ids_by_entry_id.contains_key(&entry_id));
+        let had_name = taken_again
+            .then(|| suzuri_note::comes_back(path, snapshot, cx))
+            .flatten()
+            .and_then(|name| this.path_to_buffer_id.get(&name).copied());
 
         let buffer_id = had_name
             .or_else(|| {
@@ -701,8 +714,13 @@ impl LocalBufferStore {
             let in_its_place = if had_name.is_some() {
                 snapshot.entry_for_path(path)
             } else {
-                snapshot_entry
-                    .and_then(|entry| suzuri_note::in_its_place(old_file, entry, snapshot))
+                let pages = this
+                    .as_local_mut()
+                    .map(|local| &local.local_buffer_ids_by_entry_id);
+                let is_of_a_page = |id| pages.is_some_and(|pages| pages.contains_key(&id));
+                snapshot_entry.and_then(|entry| {
+                    suzuri_note::in_its_place(old_file, entry, snapshot, is_of_a_page)
+                })
             };
             let snapshot_entry = in_its_place.or(snapshot_entry);
 
@@ -738,10 +756,14 @@ impl LocalBufferStore {
 
             let mut events = Vec::new();
             if new_file.path != old_file.path {
-                this.path_to_buffer_id.remove(&ProjectPath {
+                let old_path = ProjectPath {
                     path: old_file.path.clone(),
                     worktree_id: old_file.worktree_id(cx),
-                });
+                };
+                // SUZURI: Two notes can swap their names, and the other has this one already.
+                if this.path_to_buffer_id.get(&old_path) == Some(&buffer_id) {
+                    this.path_to_buffer_id.remove(&old_path);
+                }
                 this.path_to_buffer_id.insert(
                     ProjectPath {
                         worktree_id: new_file.worktree_id(cx),
@@ -755,10 +777,6 @@ impl LocalBufferStore {
                 });
             }
             let local = this.as_local_mut()?;
-            // SUZURI
-            if had_name.is_none() && new_file.path != old_file.path {
-                local.old_names.note(old_file, buffer_id, now, cx);
-            }
             if new_file.entry_id != old_file.entry_id {
                 if let Some(entry_id) = old_file.entry_id {
                     local.local_buffer_ids_by_entry_id.remove(&entry_id);
@@ -780,6 +798,7 @@ impl LocalBufferStore {
                     .ok();
             }
 
+            suzuri_note::renamed(cx.entity_id(), old_file, &new_file, cx); // SUZURI
             buffer.file_updated(Arc::new(new_file), cx);
             Some(events)
         })?;
@@ -997,7 +1016,6 @@ impl BufferStore {
         Self {
             state: BufferStoreState::Local(LocalBufferStore {
                 local_buffer_ids_by_entry_id: Default::default(),
-                old_names: Default::default(), // SUZURI
                 worktree_store: worktree_store.clone(),
                 _subscription: cx.subscribe(&worktree_store, |this, _, event, cx| {
                     if let WorktreeStoreEvent::WorktreeAdded(worktree) = event {
@@ -1178,6 +1196,10 @@ impl BufferStore {
                 worktree_id: file.worktree_id(cx),
                 path: file.path().clone(),
             });
+        }
+        // SUZURI
+        if let Some(old_file) = &old_file {
+            suzuri_note::saved_as(&buffer, old_file.as_ref(), cx);
         }
         cx.emit(BufferStoreEvent::BufferChangedFilePath { buffer, old_file });
     }

@@ -305,14 +305,10 @@ impl Versions {
         let Some(asked) = self.asked.clone() else {
             return;
         };
-        let known = cx.update(|_, cx| Some((self.note_path(cx), KeptVersions::store(cx)?)));
-        if let Some((path, (store, fs))) = known.ok().flatten() {
-            let take_back = cx.background_spawn(async move {
-                // A page without a file has the name it had.
-                let now_at = path.as_deref().unwrap_or(asked.note());
-                let take_back = store.did_not_ask(fs.as_ref(), &asked, now_at);
-                take_back.await
-            });
+        let known = cx.update(|_, cx| KeptVersions::store(cx));
+        if let Some((store, fs)) = known.ok().flatten() {
+            let take_back =
+                cx.background_spawn(async move { store.did_not_ask(fs.as_ref(), &asked).await });
             take_back.await.log_err();
         }
     }

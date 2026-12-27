@@ -65,6 +65,14 @@ fn text_of(fs: &FakeFs, path: &Path) -> String {
     String::from_utf8(fs.read_file_sync(path).unwrap()).unwrap()
 }
 
+/// The page of a note has another name, and keeps it.
+async fn rename(fs: &FakeFs, store: &Store, old: &Path, new: &Path) {
+    let turn = store.renamed(1, old, new, false).unwrap();
+    store.write_down_renamings(fs).await.unwrap();
+    store.settle(fs, turn).await.unwrap();
+    store.take_over(fs, new).await.unwrap();
+}
+
 /// Of the note.
 fn kept_texts(fs: &FakeFs) -> Vec<String> {
     let files = fs.files().into_iter();
@@ -354,6 +362,7 @@ async fn old_versions_are_tidied_away_while_the_program_runs(cx: &mut TestAppCon
                 .unwrap();
         }
     }
+    let home = store.home(fs.as_ref(), NOTE.as_ref()).await.unwrap();
     for _ in 0..3 {
         assert_eq!(kept_texts(&fs).len(), 2);
         cx.executor()
@@ -364,7 +373,7 @@ async fn old_versions_are_tidied_away_while_the_program_runs(cx: &mut TestAppCon
         assert_eq!(kept_texts(&fs), ["two"]);
         fs.write(
             &store
-                .folder_of(NOTE.as_ref())
+                .folder_of(&home)
                 .join("note, 2020-01-31 10.20.30.456, x.md"),
             b"one",
         )
@@ -424,8 +433,7 @@ async fn what_was_not_read_goes_along_with_the_note(cx: &mut TestAppContext) {
         Unread::new("Second.", written),
     ];
     store.set_unread(fs.as_ref(), old, &unread).await.unwrap();
-    let moved = store.note_moved(fs.as_ref(), old, new, Local::now());
-    moved.await.unwrap();
+    rename(&fs, &store, old, new).await;
     assert_eq!(store.unread(fs.as_ref(), old).await.unwrap(), []);
     let found = store.unread(fs.as_ref(), new).await.unwrap();
     assert_eq!(found, unread);
@@ -466,8 +474,7 @@ async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
     assert!(!change(NOTE, OURS, &longer).await, "it has all of it");
     let store = Store::new(STORE.into());
     let new_name = Path::new(THE_OTHER_NAME);
-    let moved = store.note_moved(fs.as_ref(), note, new_name, Local::now());
-    moved.await.unwrap();
+    rename(&fs, &store, note, new_name).await;
     let without = "# Beam\n\nIts own.\n\nSecond.\n";
     assert!(change(THE_OTHER_NAME, &longer, without).await);
     // It comes back, and goes again.
@@ -796,9 +803,9 @@ async fn the_newest_is_the_first_whatever_the_name(cx: &mut TestAppContext) {
                     .parse::<chrono::DateTime<chrono::Utc>>()
                     .unwrap()
         );
-        let moved = store.note_moved(fs.as_ref(), first, then, Local::now());
-        moved.await.unwrap();
-        let older = store.moved(&older, then);
+        rename(&fs, &store, first, then).await;
+        let note = then.to_path_buf();
+        let older = Kept { note, ..older };
         let newer = store.keep(fs.as_ref(), then, b"two", None, why).await;
         let newer = newer.unwrap();
         let note = store.note_of(fs.as_ref(), &older.path).await.unwrap();
@@ -853,7 +860,12 @@ mod on_disk {
 
         /// All files with a text of the note, also those that only the program knows of.
         fn kept_files(&self) -> Vec<String> {
-            let folder = self.store.folder_of(&self.note());
+            let folder = self.folder.path().join("kept");
+            let folder = std::fs::read_dir(folder).into_iter().flatten();
+            let mut folders = folder.map(|entry| entry.unwrap().path());
+            let Some(folder) = folders.find(|path| path.join(".note").is_file()) else {
+                return Vec::new();
+            };
             let Ok(entries) = std::fs::read_dir(folder) else {
                 return Vec::new();
             };

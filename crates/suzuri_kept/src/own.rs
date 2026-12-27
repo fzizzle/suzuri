@@ -3,6 +3,7 @@
 
 use crate::{
     join,
+    names::Home,
     store::{Store, Why, hash, remove},
 };
 use anyhow::Result;
@@ -67,8 +68,8 @@ pub fn has_to_be_told(known: Option<(&Own, &str)>, old: &str, new: &str, gone: &
 }
 
 impl Store {
-    async fn own(&self, fs: &dyn Fs, note: &Path) -> Result<Option<Own>> {
-        let own = self.seen(fs, note, "own").await?;
+    async fn own(&self, fs: &dyn Fs, home: &Home) -> Result<Option<Own>> {
+        let own = self.seen(fs, home, "own").await?;
         Ok(own.map(|own| Own(own.lines().map(str::to_string).collect())))
     }
 
@@ -81,11 +82,12 @@ impl Store {
         expected: &str,
         text: &str,
     ) -> Result<()> {
-        let own = self.own(fs, note).await?;
+        let home = self.home(fs, note).await?;
+        let own = self.own(fs, &home).await?;
         let mut new = own.clone().unwrap_or_else(|| Own::unknown(expected));
-        let seen = self.seen(fs, note, "file").await?;
+        let seen = self.seen(fs, &home, "file").await?;
         new.wrote(seen.as_deref().unwrap_or(expected), expected, text);
-        self.write_own(fs, note, own, new).await
+        self.write_own(fs, &home, own, new).await
     }
 
     /// Notes down what a page has read in the file, which was written somewhere else.
@@ -94,20 +96,21 @@ impl Store {
         if still_has.is_none() {
             return Ok(());
         }
-        let own = self.own(fs, note).await?;
-        let seen = self.seen(fs, note, "file").await?;
+        let home = self.home(fs, note).await?;
+        let own = self.own(fs, &home).await?;
+        let seen = self.seen(fs, &home, "file").await?;
         let seen = seen.as_deref().unwrap_or(text);
         let mut new = own.clone().unwrap_or_else(|| Own::unknown(seen));
         new.took_in(seen, text);
-        self.write_own(fs, note, own, new).await?;
+        self.write_own(fs, &home, own, new).await?;
         self.remember(fs, note, text).await
     }
 
-    async fn write_own(&self, fs: &dyn Fs, note: &Path, old: Option<Own>, new: Own) -> Result<()> {
+    async fn write_own(&self, fs: &dyn Fs, home: &Home, old: Option<Own>, new: Own) -> Result<()> {
         if old.as_ref() == Some(&new) {
             return Ok(());
         }
-        let path = self.seen_path(note, "own");
+        let path = self.seen_path(home, "own");
         let mut lines = new.0.into_iter().collect::<Vec<_>>();
         lines.sort_unstable();
         self.make_folder_of_seen(fs).await?;
@@ -122,7 +125,7 @@ impl Store {
     pub(crate) async fn has_to_be_told(
         &self,
         fs: &dyn Fs,
-        note: &Path,
+        home: &Home,
         why: Why,
         [old, new]: [&str; 2],
         gone: &[String],
@@ -131,11 +134,11 @@ impl Store {
             return true;
         }
         let known = async {
-            let own = self.own(fs, note).await?;
-            anyhow::Ok(own.zip(self.seen(fs, note, "file").await?))
+            let own = self.own(fs, home).await?;
+            anyhow::Ok(own.zip(self.seen(fs, home, "file").await?))
         };
         let known = known.await.unwrap_or_else(|error| {
-            log::error!("it is not known who wrote what in {note:?}: {error:#}");
+            log::error!("it is not known who wrote what in {home:?}: {error:#}");
             None
         });
         let known = known.as_ref().map(|(own, seen)| (own, seen.as_str()));

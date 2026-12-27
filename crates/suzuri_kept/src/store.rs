@@ -3,9 +3,11 @@
 
 use crate::{
     join,
-    questions::is_of_questions,
+    names::{Home, Renaming},
+    questions::{QUESTIONS, is_of_questions},
     save::{text_in, where_it_leads},
     taking_apart::Syncs,
+    unread::UNREAD,
 };
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
@@ -17,20 +19,21 @@ use futures::{
 };
 use sha2::{Digest as _, Sha256};
 use std::{
-    cmp::Reverse,
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use uuid::Uuid;
 
-/// Has the path of the note.
+/// Has the path that the note had when the folder was made.
 pub(crate) const OF_NOTE: &str = ".note";
 /// Stands before the name of a version that nobody was told of yet.
 const UNTOLD: &str = ".untold ";
 /// Stands before the name of a text that is being written over in its file at this moment.
 const WRITTEN_OVER: &str = ".written over ";
+/// Locked as long as a text is being written over.
+pub(crate) const WRITING: &str = ".writing";
 /// How the time is written in the name of a version.
 const WHEN: &str = "%Y-%m-%d %H.%M.%S%.3f";
 const KEPT_FOR: TimeDelta = TimeDelta::days(90);
@@ -42,6 +45,8 @@ const SEEN_FOR: TimeDelta = TimeDelta::days(365);
 const FOLDERS: &str = ".folders";
 /// Has the text of each note that was in its file last, for the next start.
 const SEEN: &str = ".seen";
+/// All that is noted down there of a note, by the ends of the names.
+pub(crate) const SEEN_OF_A_NOTE: [&str; 5] = ["file", "own", "asked", QUESTIONS, UNREAD];
 /// So many of the last versions are looked through for what is to be kept.
 const LOOKED_THROUGH: usize = 20;
 
@@ -172,6 +177,8 @@ pub(crate) fn time_in(name: &str) -> Option<NaiveDateTime> {
 /// each other: that of [`Store::last_saved`], `asking`, `changes`.
 pub struct Store {
     folder: PathBuf,
+    /// The notes that got another name a moment ago.
+    pub(crate) renamings: parking_lot::Mutex<Vec<Renaming>>,
     /// Tells what this run of the program has begun from what an earlier one left.
     pub(crate) run: Uuid,
     /// The folders that are noted down in this run of the program.
@@ -214,11 +221,6 @@ impl LastSaved {
         self.page == page && self.has(text)
     }
 
-    /// Whether any page has put something there.
-    pub(crate) fn is_known(&self) -> bool {
-        !self.text.is_empty()
-    }
-
     /// Whether a page put this there last, whichever it was.
     pub(crate) fn has(&self, text: &str) -> bool {
         self.text == hash(text.as_bytes())
@@ -238,14 +240,11 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn hash_of_path(path: &Path) -> String {
-    hash(path.as_os_str().as_encoded_bytes())
-}
-
 impl Store {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             folder,
+            renamings: Default::default(),
             run: Uuid::new_v4(),
             noted_folders: Default::default(),
             changes: Default::default(),
@@ -283,10 +282,12 @@ impl Store {
         Ok(text.is_some_and(|text| text == read).then_some(last_saved))
     }
 
-    pub(crate) fn folder_of(&self, note: &Path) -> PathBuf {
-        let name = note.file_stem().unwrap_or_default().to_string_lossy();
-        let name = name.chars().take(60).collect::<String>();
-        self.folder.join(format!("{name} {}", hash_of_path(note)))
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub(crate) fn folder_of(&self, home: &Home) -> PathBuf {
+        self.folder.join(home.folder())
     }
 
     /// Keeps `text`, unless a version is there that has all of it, or at least the paragraphs
@@ -404,7 +405,7 @@ impl Store {
     }
 
     pub(crate) async fn make_folder(&self, fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
-        let folder = self.folder_of(note);
+        let folder = self.folder_of(&self.home(fs, note).await?);
         let of_note = folder.join(OF_NOTE);
         if !fs.is_file(&of_note).await {
             fs.create_private_dir(&folder).await?;
@@ -414,20 +415,26 @@ impl Store {
         Ok(folder)
     }
 
-    /// The newest first.
+    /// The newest first, also of what another note has left under this name.
     pub async fn versions(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Kept>> {
-        let names = names_in(fs, &self.folder_of(note)).await?;
-        let mut names = names
-            .into_iter()
-            .filter(|name| !name.starts_with('.'))
-            .collect::<Vec<_>>();
+        let mut versions = Vec::new();
+        for home in self.homes(fs, note).await? {
+            let folder = self.folder_of(&home);
+            let mut names = names_in(fs, &folder).await?;
+            names.retain(|name| !name.starts_with('.'));
+            versions.extend(names.into_iter().map(|name| {
+                let kept = Kept {
+                    note: note.to_path_buf(),
+                    path: folder.join(&name),
+                };
+                (time_in(&name), name, kept)
+            }));
+        }
         // The note can have had another name in between.
-        names.sort_by_cached_key(|name| Reverse((time_in(name), name.clone())));
-        let kept = names.into_iter().map(|name| Kept {
-            note: note.to_path_buf(),
-            path: self.folder_of(note).join(name),
+        versions.sort_by(|(one, one_name, _), (other, other_name, _)| {
+            (other, other_name).cmp(&(one, one_name))
         });
-        Ok(kept.collect())
+        Ok(versions.into_iter().map(|(.., kept)| kept).collect())
     }
 
     fn untold_mark(kept: &Kept) -> PathBuf {
@@ -449,13 +456,13 @@ impl Store {
 
     /// The newest first.
     pub async fn untold(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Kept>> {
-        let marks = names_in(fs, &self.folder_of(note)).await?;
-        let mut kept = self.versions(fs, note).await?;
-        kept.retain(|kept| {
-            let mark = Self::untold_mark(kept);
-            marks.iter().any(|name| mark.ends_with(name))
-        });
-        Ok(kept)
+        let mut untold = Vec::new();
+        for kept in self.versions(fs, note).await? {
+            if fs.is_file(&Self::untold_mark(&kept)).await {
+                untold.push(kept);
+            }
+        }
+        Ok(untold)
     }
 
     /// Whether `new` was written in another window of this program, by somebody who had `old` before
@@ -483,6 +490,7 @@ impl Store {
         if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
             return Ok(None);
         }
+        let home = self.home(fs, note).await?;
         // A page can follow an agent word by word. Only skip copies after the first
         // change to what was typed here. An unsaved page can differ from the last file.
         if why == Why::GaveWay
@@ -490,14 +498,14 @@ impl Store {
             && let Ok(file) = where_it_leads(fs, note).await
             && self.last_saved(&file).await.lock().await.text != hash(old.as_bytes())
             && self
-                .seen(fs, note, "file")
+                .seen(fs, &home, "file")
                 .await?
                 .is_none_or(|seen| seen == old)
         {
             return Ok(None);
         }
         let texts = [old, new];
-        let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;
+        let is_told = self.has_to_be_told(fs, &home, why, texts, &missing).await;
         let kept = self.keep_and_tell(fs, note, old.as_bytes(), Some(&missing), why, is_told);
         kept.await.map(|kept| is_told.then_some(kept))
     }
@@ -510,25 +518,25 @@ impl Store {
         self.folder.join(SEEN)
     }
 
-    pub(crate) fn seen_path(&self, note: &Path, extension: &str) -> PathBuf {
-        let name = format!("{}.{extension}", hash_of_path(note));
+    pub(crate) fn seen_path(&self, home: &Home, extension: &str) -> PathBuf {
+        let name = format!("{}.{extension}", home.hash());
         self.folder_of_seen().join(name)
     }
 
     /// Notes down what the file has. Not flushed, as it is done with every saving.
     pub async fn remember(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
+        let path = self.seen_path(&self.home(fs, note).await?, "file");
         self.make_folder_of_seen(fs).await?;
-        let path = self.seen_path(note, "file");
         fs.atomic_write(path, text.to_string()).await
     }
 
     pub(crate) async fn seen(
         &self,
         fs: &dyn Fs,
-        note: &Path,
+        home: &Home,
         extension: &str,
     ) -> Result<Option<String>> {
-        let path = self.seen_path(note, extension);
+        let path = self.seen_path(home, extension);
         if !fs.is_file(&path).await {
             return Ok(None);
         }
@@ -544,15 +552,16 @@ impl Store {
         theirs: Option<&str>,
         page: &str,
     ) -> Result<Option<Kept>> {
+        let home = self.home(fs, note).await?;
         let mut kept = None;
-        if let Some(before) = self.seen(fs, note, "asked").await? {
+        if let Some(before) = self.seen(fs, &home, "asked").await? {
             let mut missing = join::gives_way(&before, page);
             // What was in the file from the beginning was taken away here.
-            for known in [theirs, self.seen(fs, note, "file").await?.as_deref()] {
+            for known in [theirs, self.seen(fs, &home, "file").await?.as_deref()] {
                 let not_known = join::gives_way(&before, known.unwrap_or_default());
                 missing.retain(|paragraph| not_known.contains(paragraph));
             }
-            let questions = self.questions(fs, note).await?;
+            let questions = self.noted(fs, &home).await?.list();
             questions.take_out_of(&mut missing);
             if !missing.is_empty() {
                 let text = before.as_bytes();
@@ -560,12 +569,12 @@ impl Store {
                 kept = Some(keep.await?);
             }
             if theirs.is_none() {
-                remove(fs, &self.seen_path(note, "asked")).await?;
+                remove(fs, &self.seen_path(&home, "asked")).await?;
             }
         }
         if let Some(theirs) = theirs {
             self.make_folder_of_seen(fs).await?;
-            let path = self.seen_path(note, "asked");
+            let path = self.seen_path(&home, "asked");
             fs.atomic_write(path, theirs.to_string()).await?;
         }
         Ok(kept)
@@ -580,10 +589,57 @@ impl Store {
         file: &str,
         page: &str,
     ) -> Result<Vec<Kept>> {
-        // It still knows what the note had when it was closed.
-        let questions = self.questions(fs, note).await?;
+        // Before the list of questions follows the file.
+        let homes = self.homes(fs, note).await?;
+        for home in &homes {
+            self.keep_what_went(fs, note, home, [file, page]).await?;
+        }
+        self.questions_in(fs, note, file).await?;
+        self.take_in(fs, note, file).await?;
+        for home in homes.iter().skip(1) {
+            self.forget_seen(fs, home).await?;
+        }
+        if let Some(home) = homes.first() {
+            remove(fs, &self.seen_path(home, "asked")).await?;
+        }
+        self.untold(fs, note).await
+    }
+
+    /// Another note had left something under the name that this one has got. Resolves to what has to
+    /// be told of it.
+    pub(crate) async fn take_over(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Kept>> {
+        let mut kept = Vec::new();
+        let Some(file) = text_in(fs, &where_it_leads(fs, note).await?).await else {
+            return Ok(kept);
+        };
+        for home in self.homes(fs, note).await?.iter().skip(1) {
+            let went = self.keep_what_went(fs, note, home, [&file, &file]);
+            kept.extend(went.await?);
+            self.forget_seen(fs, home).await?;
+        }
+        Ok(kept)
+    }
+
+    /// Of a note that is no more, once it is kept.
+    async fn forget_seen(&self, fs: &dyn Fs, home: &Home) -> Result<()> {
+        for extension in SEEN_OF_A_NOTE {
+            remove(fs, &self.seen_path(home, extension)).await?;
+        }
+        Ok(())
+    }
+
+    /// What the file had when it was seen last, and what was asked about, can be gone by now.
+    async fn keep_what_went(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        home: &Home,
+        [file, page]: [&str; 2],
+    ) -> Result<Vec<Kept>> {
+        let mut told = Vec::new();
+        let questions = self.noted(fs, home).await?.list();
         for (extension, why) in [("asked", Why::Replaced), ("file", Why::WhileClosed)] {
-            let Some(seen) = self.seen(fs, note, extension).await? else {
+            let Some(seen) = self.seen(fs, home, extension).await? else {
                 continue;
             };
             let mut missing = join::gives_way(&seen, file);
@@ -592,27 +648,18 @@ impl Store {
             questions.take_out_of(&mut missing);
             if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
                 let texts = [seen.as_str(), file];
-                let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;
+                let is_told = self.has_to_be_told(fs, home, why, texts, &missing).await;
                 let text = seen.as_bytes();
-                self.keep_and_tell(fs, note, text, Some(&missing), why, is_told)
-                    .await?;
+                let keep = self.keep_and_tell(fs, note, text, Some(&missing), why, is_told);
+                told.extend(Some(keep.await?).filter(|_| is_told));
             }
         }
-        self.questions_in(fs, note, file).await?;
-        self.take_in(fs, note, file).await?;
-        remove(fs, &self.seen_path(note, "asked")).await?;
-        self.untold(fs, note).await
+        Ok(told)
     }
 
     /// Such a file is not a note of its own.
     pub fn is_kept(&self, path: &Path) -> bool {
         path.starts_with(&self.folder)
-    }
-
-    /// The note that this is a kept version of.
-    pub async fn note_of(&self, fs: &dyn Fs, kept: &Path) -> Result<PathBuf> {
-        let folder = kept.parent().context("a kept version is in a folder")?;
-        Ok(PathBuf::from(fs.load(&folder.join(OF_NOTE)).await?))
     }
 
     /// Removes the oldest versions when they are older than a season or take too much room. Never
@@ -705,15 +752,9 @@ impl Store {
     }
 
     /// Of which anything is kept.
-    async fn notes(&self, fs: &dyn Fs) -> Result<Vec<PathBuf>> {
-        let mut notes = Vec::new();
-        for name in names_in(fs, &self.folder).await? {
-            let of_note = self.folder.join(name).join(OF_NOTE);
-            if fs.is_file(&of_note).await {
-                notes.push(PathBuf::from(fs.load(&of_note).await?));
-            }
-        }
-        Ok(notes)
+    async fn notes(&self, fs: &dyn Fs) -> Result<BTreeSet<PathBuf>> {
+        let homes = self.all_homes(fs).await?;
+        Ok(homes.into_iter().map(|(_, note)| note).collect())
     }
 
     /// Puts what a file has aside while the file is being written over, which can be interrupted.
@@ -728,7 +769,7 @@ impl Store {
         // A second program can start before the first byte changes. Hold this until
         // the file is safe again. The system releases it if the program stops.
         let writing = fs
-            .lock_file(&self.writing(note), fs::FileLockKind::Exclusive)
+            .lock_file(&folder.join(WRITING), fs::FileLockKind::Exclusive)
             .await?;
         let path = folder.join(format!("{WRITTEN_OVER}{}", hash(text)));
         if !fs.is_file(&path).await {
@@ -742,15 +783,11 @@ impl Store {
         Ok((path, writing))
     }
 
-    pub(crate) fn writing(&self, note: &Path) -> PathBuf {
-        self.folder_of(note).join(".writing")
-    }
-
     /// The notes that were being written over when the program ended, and what was in their files.
     pub(crate) async fn put_aside_before(&self, fs: &dyn Fs) -> Result<Vec<(PathBuf, PathBuf)>> {
         let mut found = Vec::new();
-        for note in self.notes(fs).await? {
-            let folder = self.folder_of(&note);
+        for (home, note) in self.all_homes(fs).await? {
+            let folder = self.folder_of(&home);
             for name in names_in(fs, &folder).await? {
                 if name.starts_with(WRITTEN_OVER) {
                     found.push((note.clone(), folder.join(name)));

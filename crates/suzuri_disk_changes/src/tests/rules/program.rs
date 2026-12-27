@@ -321,6 +321,14 @@ impl App {
         self.settle();
     }
 
+    /// Saves the page in front under a name that the person gives.
+    pub(super) fn save_as(&mut self, name: &str) {
+        self.command(Box::new(workspace::SaveAs));
+        self.front()
+            .simulate_new_path_selection(|_| Some(Path::new(NOTES).join(name)));
+        self.settle();
+    }
+
     /// Answers a question of the system, such as "Don't Save".
     pub(super) fn answer(&mut self, label: &str) {
         self.front().simulate_prompt_answer(label);
@@ -465,6 +473,11 @@ impl App {
     /// As on a drive where two files cannot change places, so that a file is written over.
     pub(super) fn cannot_change_places(&self) {
         self.fs.set_cannot_change_places(true);
+    }
+
+    /// As on a drive for which two names that differ in capitals only are one.
+    pub(super) fn no_capitals(&self) {
+        self.fs.set_case_sensitive(false);
     }
 
     /// From now on a write of a file takes this long.
