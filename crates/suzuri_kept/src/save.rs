@@ -143,8 +143,9 @@ pub struct Saved {
     pub kept: Option<Kept>,
 }
 
-/// Whatever goes wrong, the file has its old text or the new one afterwards, and the page is to
-/// keep what it has.
+/// Whatever goes wrong, the page is to keep what it has, and the file has its old text or the new
+/// one afterwards. Only a file that had to be written over, and can then be given neither, is left
+/// with a part; the old text is then in the store, and found at the next start.
 pub async fn save(
     fs: &dyn Fs,
     executor: &BackgroundExecutor,

@@ -1006,10 +1006,12 @@ impl Item for Editor {
                 // Fails for a file that was deleted, which its buffer knows then.
                 refresh.await.ok();
             }
+            // Of all the files together, so that many that hang are not waited for one by one.
+            let mut checks_during = 0;
             for buffer in buffers {
                 // What Suzuri itself has just written looks like a change until it is done. A save
                 // that runs is waited for, and a moment more for what it wrote to be known.
-                let (mut checks_during, mut checks_after) = (0, 0);
+                let mut checks_after = 0;
                 while buffer.read_with(cx, |buffer, _| has_newer_file(buffer)) {
                     let (checks, most) = match buffer.read_with(cx, |it, _| it.is_being_saved()) {
                         true => (&mut checks_during, RUNNING_SAVE_CHECKS),

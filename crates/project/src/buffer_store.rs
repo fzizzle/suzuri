@@ -416,25 +416,20 @@ impl LocalBufferStore {
         // SUZURI: begin
         let is_saved_as = old_file.is_some();
         let note = suzuri_note::save(&buffer_handle, is_saved_as, &worktree, path.clone(), cx);
-        // Only the save of a note leaves a whole text in the file, whatever happens. Any other one
-        // writes into the file itself.
-        let written_into = (note.is_none() && !is_saved_as)
-            .then(|| {
-                let worktree = worktree.read(cx);
-                let fs = worktree.as_local()?.fs().clone();
-                Some((fs, worktree.absolutize(&path)))
-            })
-            .flatten();
+        // What goes wrong with a save to another name leaves the page's own file as it was.
+        let is_own_file = !is_saved_as
+            || buffer_handle.read(cx).file().is_some_and(|file| {
+                file.path() == &path && file.worktree_id(cx) == worktree.read(cx).id()
+            });
         let save = match note {
             Some(save) => save,
             None => {
                 let save = worktree.update(cx, |worktree, cx| {
-                    worktree.write_file(path, text, line_ending, encoding, has_bom, cx)
+                    worktree.write_file_timed(path, text, line_ending, encoding, has_bom, cx)
                 });
                 cx.background_spawn(async move {
-                    let file = save.await?;
-                    let mtime = file.disk_state().mtime();
-                    Ok((file, mtime))
+                    let (file, written_at) = save.await?;
+                    Ok((file, Some(written_at)))
                 })
             }
         };
@@ -443,17 +438,10 @@ impl LocalBufferStore {
             let (new_file, mtime) = match save.await {
                 Ok(saved) => saved,
                 Err(error) => {
-                    // The time of the file tells whether it was written into.
-                    let is_half_saved = match written_into {
-                        Some((fs, path)) => {
-                            let file = fs.metadata(&path).await.ok().flatten();
-                            let time = file.map(|file| file.mtime);
-                            buffer_handle.read_with(cx, |buffer, _| buffer.saved_mtime() != time)
-                        }
-                        None => false,
-                    };
+                    let half_written = error.downcast_ref::<fs::HalfWritten>();
+                    let half_written = half_written.filter(|_| is_own_file).map(|half| half.at);
                     buffer_handle.update(cx, |buffer, cx| {
-                        buffer.save_failed(&version, is_half_saved, cx)
+                        buffer.save_failed(&version, half_written, cx)
                     });
                     return Err(error);
                 }

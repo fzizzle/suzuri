@@ -1599,16 +1599,20 @@ impl Buffer {
         !self.saving.is_empty()
     }
 
-    /// The save of this version did not get to its end. With `is_half_saved` it had written into
-    /// the file by then: the page stays unsaved until it is saved or loaded again.
+    /// The save of this version did not get to its end. `half_written` is given if it had written
+    /// into the file by then, with the time at which it did, if the file could still say it: the
+    /// page stays unsaved until it is saved or loaded again, and that time is not another program's.
     pub fn save_failed(
         &mut self,
         version: &clock::Global,
-        is_half_saved: bool,
+        half_written: Option<Option<MTime>>,
         cx: &mut Context<Self>,
     ) {
         let was_dirty = self.is_dirty();
-        self.is_half_saved |= is_half_saved;
+        if let Some(written_at) = half_written {
+            self.is_half_saved = true;
+            self.saved_mtime = written_at.or(self.saved_mtime);
+        }
         self.end_save(version);
         if was_dirty != self.is_dirty() {
             cx.emit(BufferEvent::DirtyChanged);

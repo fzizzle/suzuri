@@ -510,6 +510,23 @@ async fn test_realfs_atomic_write_non_existing_file(executor: BackgroundExecutor
     assert_eq!(content, "Hello");
 }
 
+// SUZURI: If the time that a write says is not the file's, every save is another program's.
+#[gpui::test]
+async fn test_realfs_save_says_the_time_of_the_file(executor: BackgroundExecutor) {
+    executor.allow_parking();
+    let fs = RealFs::new(None, executor);
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("folder").join("file.txt");
+    // Longer than what is gathered before it is written.
+    for text in ["short".to_string(), "long line\n".repeat(5000)] {
+        let parts = [text.as_bytes(), b"end".as_slice()];
+        let written_at = fs.write_into(&file, &parts).await.unwrap();
+        let metadata = fs.metadata(&file).await.unwrap().unwrap();
+        assert_eq!(metadata.mtime, written_at);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text + "end");
+    }
+}
+
 #[gpui::test]
 #[cfg(target_os = "windows")]
 async fn test_realfs_canonicalize(executor: BackgroundExecutor) {
