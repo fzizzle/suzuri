@@ -1,7 +1,7 @@
 //! A question keeps the other version until it is answered, whatever happens to the note.
 
 use super::*;
-use crate::join::{Base, blocks, join_apart};
+use crate::join::{Apart, Base, blocks, join_apart};
 use std::task::Poll;
 
 const BASE: &str = "# Kiln\n\nIt holds.\n\nWarm it slowly.\n\nThe door is thick.\n\nEnd.\n";
@@ -360,6 +360,11 @@ async fn attempt(
     attempt_with(fs, store, text, ours, theirs).await
 }
 
+fn apart(text: &str, ours: &str, theirs: &str) -> Option<Apart> {
+    let read = blocks(text);
+    join_apart(Base { text, read: &read }, ours, theirs)
+}
+
 /// `ours` and the file `theirs` were both written from `text`.
 async fn attempt_with(
     fs: &FakeFs,
@@ -368,9 +373,7 @@ async fn attempt_with(
     ours: String,
     theirs: String,
 ) -> Attempt {
-    let read = blocks(text);
-    let base = Base { text, read: &read };
-    let apart = join_apart(base, &ours, &theirs).unwrap();
+    let apart = apart(text, &ours, &theirs).unwrap();
     let asking = Asking {
         note: Path::new(NOTE),
         apart: &apart,
@@ -404,6 +407,8 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
     enum Between {
         Nothing,
         AnotherParagraphAsked,
+        /// By a page that lacks what the file has since, and what is asked about there.
+        AnotherParagraphAskedByAnOlderPage,
         SameParagraphAsked,
         /// And the newer attempt comes to nothing too, after the older one. Before that the
         /// question from before them both may have been answered.
@@ -431,6 +436,12 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
         (Nothing, note, vec![older.clone()], vec![]),
         (
             AnotherParagraphAsked,
+            note,
+            vec![older.clone(), other_paragraph.clone()],
+            vec![],
+        ),
+        (
+            AnotherParagraphAskedByAnOlderPage,
             note,
             vec![older.clone(), other_paragraph],
             vec![],
@@ -483,6 +494,12 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let door = "The door is thick.";
                 newer = Some(attempt(&fs, &store, &taken.text, door, about).await);
             }
+            AnotherParagraphAskedByAnOlderPage => {
+                let door = "The door is thick.";
+                let ours = BASE.replace(door, "The door is thin.");
+                let theirs = before.text.replace(door, "The door is open.");
+                newer = Some(attempt_with(&fs, &store, BASE, ours, theirs).await);
+            }
             SameParagraphAsked | SameParagraphAskedInVain { .. } => {
                 let about = ["Warm it for three hours.", "Do not warm it."];
                 newer = Some(attempt(&fs, &store, &taken.text, HERE, about).await);
@@ -531,14 +548,23 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
     enum Decided {
         Answered,
         ChangedElsewhere,
+        /// The page had been written on before it was saved, and is saved once more.
+        TypedOnAndChangedElsewhere,
+        /// The window that asked was closed before it could write anything.
+        WindowClosed,
         AskedBack,
+        /// Another window has saved the very same text, and asks about a newer version.
+        OtherVersionChanged,
         /// Nothing: it was saved by a run of the program before this one.
         InAnEarlierRun,
     }
     for decided in [
         Decided::Answered,
         Decided::ChangedElsewhere,
+        Decided::TypedOnAndChangedElsewhere,
+        Decided::WindowClosed,
         Decided::AskedBack,
+        Decided::OtherVersionChanged,
         Decided::InAnEarlierRun,
     ] {
         let fs = disk(cx, &theirs()).await;
@@ -552,6 +578,10 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                     let answer = store.answer(fs.as_ref(), note, &open[0]);
                     answer.await.unwrap();
                 } else {
+                    // A paragraph that is not in the file yet cannot be changed there.
+                    let (executor, page, file) = (cx.executor(), joined(), theirs());
+                    let saved = save_text(&fs, &executor, &store, &page, &file);
+                    saved.await.unwrap();
                     let elsewhere = joined().replace(HERE, "Leave it cold.");
                     let read = store.questions_in(fs.as_ref(), note, &elsewhere);
                     read.await.unwrap();
@@ -559,6 +589,32 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let anew = ask(&fs, &store).await.unwrap();
                 let take_back = store.did_not_ask(fs.as_ref(), &anew, note);
                 take_back.await.unwrap();
+                vec![]
+            }
+            Decided::TypedOnAndChangedElsewhere => {
+                let typed_on = joined().replace(HERE, "Warm it for two hours. Or");
+                let elsewhere = joined().replace(HERE, "Leave it cold.");
+                let once_more = elsewhere.replace("It holds.", "It holds well.");
+                let executor = cx.executor();
+                let saved = save_text(&fs, &executor, &store, &typed_on, BASE).await;
+                saved.unwrap();
+                assert_eq!(open_at(&fs, NOTE).await.len(), 1, "asked all the same");
+                let read = store.questions_in(fs.as_ref(), note, &elsewhere);
+                read.await.unwrap();
+                let saved = save_text(&fs, &executor, &store, &once_more, &elsewhere).await;
+                saved.unwrap();
+                vec![]
+            }
+            Decided::WindowClosed => {
+                let elsewhere = theirs().replace("It holds.", "It holds well.");
+                let once_more = elsewhere.replace(THERE, "Leave it cold.");
+                for file in [&elsewhere, &once_more] {
+                    let read = store.questions_in(fs.as_ref(), note, file);
+                    read.await.unwrap();
+                }
+                store = Store::new(STORE.into());
+                let read = store.questions_in(fs.as_ref(), note, &once_more);
+                read.await.unwrap();
                 vec![]
             }
             // It came to nothing, the student wants it all the same, and then another question
@@ -577,6 +633,16 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let take_back = store.did_not_ask(fs.as_ref(), &other.asked, note);
                 take_back.await.unwrap();
                 vec![first.clone()]
+            }
+            Decided::OtherVersionChanged => {
+                let newer = "Do not warm it.";
+                let file = theirs().replace(THERE, newer);
+                let same = attempt_with(&fs, &store, BASE, ours(), file.clone()).await;
+                let saved = save_text(&fs, &cx.executor(), &store, &same.text, &file).await;
+                saved.unwrap();
+                let take_back = store.did_not_ask(fs.as_ref(), &asked, note);
+                take_back.await.unwrap();
+                vec![question(HERE, newer)]
             }
             // The very same is asked once more, and in vain.
             Decided::InAnEarlierRun => {
@@ -598,15 +664,187 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-/// Every order in which each of so many windows comes up twice: to ask, and later to end.
+/// What becomes of a window that has asked about a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    /// Also over what another one has saved a moment ago: it had looked just before that.
+    Saves,
+    /// Something was typed between the joining and the saving.
+    SavesTypedOn,
+    GivesUp,
+    /// Then nobody says what came of it.
+    Vanishes,
+}
+
+/// A window with a page of [`BASE`] in which one paragraph was written on. It comes up three
+/// times: it reads the file, asks, and ends.
+#[derive(Clone, Copy)]
+struct Writes {
+    paragraph: &'static str,
+    here: &'static str,
+}
+
+struct Way<'a> {
+    windows: &'a [Writes],
+    /// Which window comes up.
+    order: &'a [usize],
+    ends: &'a [End],
+    /// Whether another page reads the file each time, or only at the end.
+    is_read_each_time: bool,
+    /// The student answers all that the file has a question about after so many times.
+    answered_after: Option<usize>,
+}
+
+/// A question about a paragraph of [`BASE`]: what stands there now, and the other version.
+#[derive(Clone, Debug, PartialEq)]
+struct About {
+    paragraph: &'static str,
+    here: String,
+    there: String,
+}
+
+/// How far a window has come.
+enum Has {
+    Begun,
+    Read(String),
+    /// And what the file will have a question about if it saves.
+    Asked(Attempt, Option<About>),
+    Ended,
+}
+
+/// Goes this way. What is asked in the end is what those have asked whose words stand in the
+/// file, also after the next start. If it is anything else: what happened, one after the other.
+async fn go(way: &Way<'_>, cx: &TestAppContext) -> Option<String> {
+    let note = Path::new(NOTE);
+    let mut file = theirs();
+    let fs = disk(cx, &file).await;
+    let store = Store::new(STORE.into());
+    let mut asked: Vec<About> = Vec::new();
+    let mut windows = way.windows.iter().map(|_| Has::Begun).collect::<Vec<_>>();
+    let mut happened = Vec::new();
+    if way.is_read_each_time {
+        happened.push("each time a page reads the file".to_string());
+    }
+    for (step, &window) in way.order.iter().enumerate() {
+        let Writes { paragraph, here } = way.windows[window];
+        windows[window] = match std::mem::replace(&mut windows[window], Has::Ended) {
+            Has::Begun => {
+                happened.push(format!("{window} reads"));
+                Has::Read(file.clone())
+            }
+            Has::Read(theirs) => {
+                let ours = BASE.replace(paragraph, here);
+                if let Some(apart) = apart(BASE, &ours, &theirs) {
+                    happened.push(format!("{window} asks"));
+                    let about = About {
+                        paragraph,
+                        here: here.to_string(),
+                        there: apart.contested[0].theirs.clone(),
+                    };
+                    let attempt = attempt_with(&fs, &store, BASE, ours, theirs).await;
+                    Has::Asked(attempt, Some(about))
+                } else {
+                    // Another one has written the same, and it is in the file.
+                    Has::Ended
+                }
+            }
+            Has::Asked(attempt, mut about) => {
+                let end = way.ends[window];
+                happened.push(format!("{window} {end:?}"));
+                match end {
+                    End::Saves | End::SavesTypedOn => {
+                        let mut text = attempt.text;
+                        if end == End::SavesTypedOn {
+                            let typed_on = format!("{here} Said {window} times.");
+                            text = text.replace(here, &typed_on);
+                            if let Some(about) = &mut about {
+                                about.here = typed_on;
+                            }
+                        }
+                        save_text(&fs, &cx.executor(), &store, &text, BASE)
+                            .await
+                            .unwrap();
+                        // Its question takes the place of an older one about the paragraph.
+                        asked.retain(|asked| {
+                            asked.paragraph != paragraph && text.contains(&asked.here)
+                        });
+                        asked.extend(about);
+                        asked.sort_by_key(|asked| BASE.find(asked.paragraph));
+                        file = text;
+                    }
+                    End::GivesUp => {
+                        let take_back = store.did_not_ask(fs.as_ref(), &attempt.asked, note);
+                        take_back.await.unwrap();
+                    }
+                    End::Vanishes => {}
+                }
+                Has::Ended
+            }
+            Has::Ended => Has::Ended,
+        };
+        if way.is_read_each_time || step + 1 == way.order.len() {
+            let read = store.questions_in(fs.as_ref(), note, &file);
+            read.await.unwrap();
+        }
+        if way.answered_after == Some(step + 1) {
+            happened.push("all is answered".to_string());
+            let questions = store.questions(fs.as_ref(), note).await.unwrap();
+            for question in &questions.open {
+                let here = &questions.text[question.place.clone()];
+                let is_it = |asked: &About| asked.here == here && asked.there == question.theirs;
+                let Some(answered) = asked.iter().position(is_it) else {
+                    continue;
+                };
+                let answer = store.answer(fs.as_ref(), note, question);
+                answer.await.unwrap();
+                let answered = asked.remove(answered);
+                // Whoever is about to ask the very same need not do so any more.
+                for window in &mut windows {
+                    if let Has::Asked(_, about) = window {
+                        about.take_if(|about| {
+                            about.paragraph == answered.paragraph && about.there == answered.there
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let expected = asked.into_iter().map(|asked| (asked.here, asked.there));
+    let expected = expected.collect::<Vec<_>>();
+    let mut found = Vec::new();
+    // Until the file is changed or the program starts again, a window that vanished can still be
+    // at it.
+    if !way.ends.contains(&End::Vanishes) {
+        found.push(("now", open(&fs).await));
+    }
+    let store = Store::new(STORE.into());
+    let opened = store.opened(fs.as_ref(), note, &file, &file).await;
+    opened.unwrap();
+    found.push(("after the next start", open(&fs).await));
+    let faults = found.iter().filter(|(_, found)| *found != expected);
+    let faults = faults.map(|(when, found)| format!("{when} {found:?} and not {expected:?}"));
+    let faults = faults.collect::<Vec<_>>();
+    (!faults.is_empty()).then(|| format!("{}: {}", happened.join(", "), faults.join("; ")))
+}
+
+/// Every order in which each of so many windows comes up three times. Of two that read the file one
+/// after the other, the first one reads first: the other way round is the same.
 fn orders(windows: usize) -> Vec<Vec<usize>> {
     let mut orders = vec![Vec::new()];
-    for _ in 0..2 * windows {
+    for _ in 0..3 * windows {
         let longer = orders.iter().flat_map(|order: &Vec<usize>| {
-            let comes_again =
-                |window: &usize| order.iter().filter(|seen| *seen == window).count() < 2;
+            let came = |window: usize, order: &[usize]| {
+                order.iter().filter(|seen| **seen == window).count()
+            };
+            let is_next = move |window: &usize| {
+                let is_the_same = order.split_last().is_some_and(|(last, before)| {
+                    window < last && came(*window, order) == 0 && came(*last, before) == 0
+                });
+                came(*window, order) < 3 && !is_the_same
+            };
             (0..windows)
-                .filter(comes_again)
+                .filter(is_next)
                 .map(|window| [order.as_slice(), &[window]].concat())
         });
         orders = longer.collect();
@@ -614,82 +852,292 @@ fn orders(windows: usize) -> Vec<Vec<usize>> {
     orders
 }
 
-/// Several windows read the same file, and each asks before any of them has saved. At most one of
-/// them gets to save, the others give up. In whatever order: what is asked then is what that one
-/// asked.
-#[gpui::test]
-async fn of_several_windows_only_what_the_saved_one_asked_stays(cx: &mut TestAppContext) {
-    let note = Path::new(NOTE);
-    let question = |here: &str, there: &str| (here.to_string(), there.to_string());
-    let first = (ours(), question(HERE, THERE));
-    let last = (
-        BASE.replace("End.", "End now."),
-        question("End now.", "Over."),
-    );
-    let day = "Warm it for a day.";
-    let otherwise = (BASE.replace("Warm it slowly.", day), question(day, THERE));
-    // Each with what it wrote and what it asks. The second asks about another paragraph or the
-    // very same, the third about that of the first, in the same words or in others.
-    let cases = [
-        vec![first.clone(), last.clone()],
-        vec![first.clone(), first.clone()],
-        vec![first.clone(), last.clone(), first.clone()],
-        vec![first, last, otherwise],
-    ];
+/// Every way in which each of so many windows can end.
+fn ends(windows: usize, each: &[End]) -> Vec<Vec<End>> {
+    let mut ends = vec![Vec::new()];
+    for _ in 0..windows {
+        let longer = ends.iter().flat_map(|ends: &Vec<End>| {
+            each.iter()
+                .map(|end| [ends.as_slice(), &[*end]].concat())
+                .collect::<Vec<_>>()
+        });
+        ends = longer.collect();
+    }
+    ends
+}
 
-    let mut faults = Vec::new();
-    for (case, windows) in cases.iter().enumerate() {
-        for order in orders(windows.len()) {
-            let asks_at = |window| order.iter().position(|other| *other == window);
-            // The first and the third are alike, so it is enough that one of them asks first.
-            if windows.len() == 3 && asks_at(2) < asks_at(0) {
-                continue;
-            }
-            let savers = (0..windows.len()).map(Some);
-            for saver in std::iter::once(None).chain(savers) {
-                // Who saves has asked when nobody else had: all asked before that.
-                let saves_at = saver.and_then(|saver| order.iter().rposition(|w| *w == saver));
-                if saves_at.is_some_and(|saves_at| {
-                    (0..windows.len()).any(|window| asks_at(window) > Some(saves_at))
-                }) {
-                    continue;
-                }
-                let mut file = theirs();
-                let fs = disk(cx, &file).await;
-                let store = Store::new(STORE.into());
-                let mut attempts = windows.iter().map(|_| None).collect::<Vec<_>>();
-                for &window in &order {
-                    match attempts[window].take() {
-                        None => {
-                            let ours = windows[window].0.clone();
-                            let asking = attempt_with(&fs, &store, BASE, ours, theirs());
-                            attempts[window] = Some(asking.await);
-                        }
-                        Some(Attempt { text, .. }) if saver == Some(window) => {
-                            let executor = cx.executor();
-                            let saved = save_text(&fs, &executor, &store, &text, &file);
-                            saved.await.unwrap();
-                            file = text;
-                        }
-                        Some(Attempt { asked, .. }) => {
-                            let take_back = store.did_not_ask(fs.as_ref(), &asked, note);
-                            take_back.await.unwrap();
-                        }
-                    }
-                    // Any page does this, on reloading and on opening.
-                    let read = store.questions_in(fs.as_ref(), note, &file);
-                    read.await.unwrap();
-                }
-                let expected = saver.map(|saver| windows[saver].1.clone());
-                let expected = expected.into_iter().collect::<Vec<_>>();
-                let found = open_at(&fs, NOTE).await;
-                if found != expected {
-                    faults.push(format!("case {case}, {order:?}, {saver:?}: {found:?}"));
+const WARM: Writes = Writes {
+    paragraph: "Warm it slowly.",
+    here: HERE,
+};
+const LAST: Writes = Writes {
+    paragraph: "End.",
+    here: "End now.",
+};
+const OTHERWISE: Writes = Writes {
+    paragraph: "Warm it slowly.",
+    here: "Warm it for a day.",
+};
+
+fn assert_no_faults(gone: usize, mut faults: Vec<String>) {
+    faults.sort_by_key(String::len);
+    let shown = faults.iter().take(20).cloned().collect::<Vec<_>>();
+    let count = faults.len();
+    assert!(
+        faults.is_empty(),
+        "{count} of {gone} ways, the shortest are\n{}",
+        shown.join("\n")
+    );
+}
+
+/// Two windows write about another paragraph, the very same, and the same one in other words.
+const TWO_WINDOWS: [[Writes; 2]; 3] = [[WARM, LAST], [WARM, WARM], [WARM, OTHERWISE]];
+
+/// Two windows have the same note, and somebody else changes it. In whatever order they read the
+/// file, ask and end: what is asked then is about what stands in the file, and all of it is.
+#[gpui::test]
+async fn of_two_windows_the_file_says_what_is_asked(cx: &mut TestAppContext) {
+    use End::*;
+
+    let (mut gone, mut faults) = (0, Vec::new());
+    for windows in TWO_WINDOWS {
+        for order in orders(2) {
+            for ends in ends(2, &[Saves, SavesTypedOn, GivesUp, Vanishes]) {
+                for is_read_each_time in [true, false] {
+                    let way = Way {
+                        windows: &windows,
+                        order: &order,
+                        ends: &ends,
+                        is_read_each_time,
+                        answered_after: None,
+                    };
+                    gone += 1;
+                    faults.extend(go(&way, cx).await);
                 }
             }
         }
     }
-    assert!(faults.is_empty(), "{}: {}", faults.len(), faults.join("\n"));
+    assert_no_faults(gone, faults);
+}
+
+/// The same, and at any moment the student answers what is asked.
+#[gpui::test]
+async fn of_two_windows_what_was_answered_is_not_asked_again(cx: &mut TestAppContext) {
+    let (mut gone, mut faults) = (0, Vec::new());
+    for windows in TWO_WINDOWS {
+        for order in orders(2) {
+            for ends in ends(2, &[End::Saves, End::GivesUp]) {
+                for answered_after in 1..order.len() {
+                    let way = Way {
+                        windows: &windows,
+                        order: &order,
+                        ends: &ends,
+                        is_read_each_time: true,
+                        answered_after: Some(answered_after),
+                    };
+                    gone += 1;
+                    faults.extend(go(&way, cx).await);
+                }
+            }
+        }
+    }
+    assert_no_faults(gone, faults);
+}
+
+/// The same with three, of which the third writes about what the first does. There are too many
+/// orders for all of them, so each way to end has others.
+#[gpui::test]
+async fn of_three_windows_the_file_says_what_is_asked(cx: &mut TestAppContext) {
+    use End::*;
+
+    const ONE_IN: usize = 41;
+
+    let orders = orders(3);
+    let (mut gone, mut faults) = (0, Vec::new());
+    for windows in [[WARM, LAST, WARM], [WARM, LAST, OTHERWISE]] {
+        for ends in ends(3, &[Saves, GivesUp, Vanishes]) {
+            for order in orders.iter().skip(gone % ONE_IN).step_by(ONE_IN) {
+                let way = Way {
+                    windows: &windows,
+                    order,
+                    ends: &ends,
+                    is_read_each_time: gone % 2 == 0,
+                    answered_after: None,
+                };
+                gone += 1;
+                faults.extend(go(&way, cx).await);
+            }
+        }
+    }
+    assert_no_faults(gone, faults);
+}
+
+/// The program can end at any moment. The next start asks about what the file has, and about all of
+/// it. So does a page that reads the file when only the window was closed, or the list could not be
+/// written once more after the file was.
+#[gpui::test]
+async fn the_next_start_asks_about_the_file_as_it_is(cx: &mut TestAppContext) {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Work {
+        /// A paragraph that is asked about is written on, and another one is asked about.
+        AskingOnceMore,
+        /// The page is written on before it is saved.
+        SavingTypedOn,
+        /// One of two windows saves, and the other gives up.
+        TwoWindows,
+    }
+    /// The disk takes another time for each step in each of them.
+    const ROUNDS: usize = 4;
+
+    let note = Path::new(NOTE);
+    let question = |here: &str, there: &str| (here.to_string(), there.to_string());
+    let (longer, door) = ("Warm it for three hours.", "The door is thick.");
+    let (thin, is_open_there) = ("The door is thin.", "The door is open.");
+    let elsewhere = joined().replace(door, is_open_there);
+    let once_more = joined().replace(HERE, longer).replace(door, thin);
+    let both = vec![question(longer, THERE), question(thin, is_open_there)];
+    let typed_on = "Warm it for two hours. Or";
+    // What the file has before and after, and what is asked about it.
+    let works = [
+        (
+            Work::AskingOnceMore,
+            (elsewhere.clone(), is_open(HERE)),
+            (once_more.clone(), both),
+        ),
+        (
+            Work::SavingTypedOn,
+            (theirs(), vec![]),
+            (joined().replace(HERE, typed_on), is_open(typed_on)),
+        ),
+        (
+            Work::TwoWindows,
+            (theirs(), vec![]),
+            (joined(), is_open(HERE)),
+        ),
+    ];
+    let mut faults = Vec::new();
+    for (work, before, after) in works {
+        let mut stopped_before_noting_down = 0;
+        for round in 0..ROUNDS {
+            let mut is_over = false;
+            for steps in 0.. {
+                assert!(steps < 4 * STEPS, "{work:?} does not end");
+                let (fs, store) = match work {
+                    Work::AskingOnceMore => asked(cx).await,
+                    Work::SavingTypedOn | Work::TwoWindows => {
+                        (disk(cx, &before.0).await, Store::new(STORE.into()))
+                    }
+                };
+                fs.insert_file(note, before.0.clone().into_bytes()).await;
+                let executor = cx.executor();
+                let working = async {
+                    match work {
+                        Work::AskingOnceMore => {
+                            let (ours, theirs) = (once_more.clone(), elsewhere.clone());
+                            let _asked = attempt_with(&fs, &store, &joined(), ours, theirs).await;
+                            save_text(&fs, &executor, &store, &after.0, &joined())
+                                .await
+                                .unwrap();
+                        }
+                        Work::SavingTypedOn => {
+                            let _asked = ask(&fs, &store).await.unwrap();
+                            let saved = save_text(&fs, &executor, &store, &after.0, BASE);
+                            saved.await.unwrap();
+                        }
+                        Work::TwoWindows => {
+                            let _asked = attempt_with(&fs, &store, BASE, ours(), theirs()).await;
+                            let ours = BASE.replace(LAST.paragraph, LAST.here);
+                            let other = attempt_with(&fs, &store, BASE, ours, theirs()).await;
+                            let saved = save_text(&fs, &executor, &store, &after.0, BASE);
+                            saved.await.unwrap();
+                            let take_back = store.did_not_ask(fs.as_ref(), &other.asked, note);
+                            take_back.await.unwrap();
+                        }
+                    }
+                };
+                let mut working = working.boxed_local();
+                for _ in 0..steps {
+                    is_over = futures::poll!(working.as_mut()).is_ready();
+                    if is_over {
+                        break;
+                    }
+                }
+                drop(working);
+
+                let file = text_of(&fs, note);
+                let (_, expected) = if file == after.0 { &after } else { &before };
+                let mut found = Vec::new();
+                if file == after.0 {
+                    let list = fs.load(&store.seen_path(note, "questions")).await;
+                    let is_awaited = list.is_ok_and(|list| list.contains("\"is_settled\":false"));
+                    stopped_before_noting_down += usize::from(is_awaited);
+                }
+                if work == Work::AskingOnceMore && file == after.0 && round % 2 == 1 {
+                    let read = store.questions_in(fs.as_ref(), note, &file);
+                    read.await.unwrap();
+                    found.push(("for another page", open(&fs).await));
+                }
+                let store = Store::new(STORE.into());
+                clean(fs.as_ref(), &store, |_| false).await.unwrap();
+                assert_eq!(text_of(&fs, note), file);
+                store.opened(fs.as_ref(), note, &file, &file).await.unwrap();
+                found.push(("after the next start", open(&fs).await));
+                for (when, found) in found {
+                    if found != *expected {
+                        let fault = format!("{when} {found:?} and not {expected:?}");
+                        faults.push(format!("{work:?} ends after {steps} steps: {fault}"));
+                    }
+                }
+                if is_over {
+                    break;
+                }
+            }
+        }
+        assert!(stopped_before_noting_down > 0, "{work:?}: try more rounds");
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The program before this one wrote down the text and what is open, and reads no more than that.
+#[gpui::test]
+async fn a_list_goes_from_one_version_of_the_program_to_another(cx: &mut TestAppContext) {
+    let note = Path::new(NOTE);
+    let place = joined().find(HERE).unwrap();
+    let list = json!({
+        "text": joined(),
+        "open": [{
+            "place": { "start": place, "end": place + HERE.len() },
+            "theirs": THERE,
+            "before": "Warm it slowly.",
+            "written": null,
+            "kept": "note, 2026-12-25 10.20.30.456, the other version.md",
+        }],
+    });
+    for (file, expected) in [(joined(), is_open(HERE)), (theirs(), vec![])] {
+        let fs = disk(cx, &file).await;
+        let store = Store::new(STORE.into());
+        let path = store.seen_path(note, "questions");
+        fs.create_dir(path.parent().unwrap()).await.unwrap();
+        let written = fs.atomic_write(path, list.to_string());
+        written.await.unwrap();
+        assert_eq!(open(&fs).await, is_open(HERE), "as it was noted down");
+        store.opened(fs.as_ref(), note, &file, &file).await.unwrap();
+        assert_eq!(open(&fs).await, expected, "{file}");
+    }
+
+    let fs = disk(cx, &theirs()).await;
+    let store = Store::new(STORE.into());
+    ask(&fs, &store).await.unwrap();
+    for _ in ["about to be written", "written"] {
+        let list = fs.load(&store.seen_path(note, "questions")).await.unwrap();
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+        assert_eq!(list["text"], joined());
+        assert_eq!(list["open"][0]["theirs"], THERE);
+        assert_eq!(list["open"][0]["place"]["start"], place);
+        save_text(&fs, &cx.executor(), &store, &joined(), BASE)
+            .await
+            .unwrap();
+    }
 }
 
 /// While a question is being written down, neither a page that reads the file nor a new name of
