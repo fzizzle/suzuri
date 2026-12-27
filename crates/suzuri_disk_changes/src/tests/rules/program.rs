@@ -8,15 +8,18 @@
 //!
 //! A test holds no part of the program, so what it holds means the same after a new start.
 //!
-//! Not as in the program: closing the last window does not quit, a window does not get its old
-//! size back, which window was in front is noted on quitting only and not every half second, no
-//! folder is taken for a git repository, and of the fork's other crates only the live preview is
-//! there.
+//! Closing the last window quits, as on Linux and Windows. On a Mac the program stays then, but
+//! the rules keep to the stricter way. Not as in the program: a window does not get its old size
+//! back, which window was in front is noted on quitting only and not every half second, no folder
+//! is taken for a git repository, and of the fork's other crates only the live preview is there.
 
 use super::super::*;
 use db::{kvp::KeyValueStore, sqlez::thread_safe_connection::ThreadSafeConnection};
 use futures::FutureExt as _;
-use gpui::TestDispatcher;
+use gpui::{
+    InputEvent as _, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+    TestDispatcher,
+};
 use language::{Language, LanguageRegistry};
 use session::{AppSession, Session};
 use std::rc::Rc;
@@ -126,7 +129,7 @@ impl App {
         // As `RequestedProject::new` has it, before anything is opened: only a note that no window
         // had by itself goes into a window that comes back. Else it gets a window of its own.
         let joins = start == Start::File && !db.has_workspace_for_roots(&asked);
-        restore(&state, &asked, last.as_deref(), cx).await;
+        restore(&state, &asked, joins, last.as_deref(), cx).await;
         if !asked.is_empty() {
             let mut options = OpenOptions::default();
             if !joins {
@@ -199,14 +202,23 @@ impl App {
     }
 
     pub(super) fn type_text(&mut self, words: &str) {
-        self.for_input().simulate_input(words);
-        self.settle();
+        for letter in words.chars() {
+            self.key(&letter.to_string());
+        }
     }
 
     /// Keys as in the keymap, such as `ctrl-s` or `ctrl-end`.
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn press(&mut self, keys: &str) {
-        self.for_input().simulate_keystrokes(keys);
+        for key in keys.split(' ') {
+            self.key(key);
+        }
+    }
+
+    fn key(&mut self, key: &str) {
+        self.front().update(|window, cx| {
+            let key = Keystroke::parse_with_os(key, cx.platform_info().os).expect("a key");
+            window.dispatch_keystroke(key, cx);
+        });
         self.settle();
     }
 
@@ -214,10 +226,27 @@ impl App {
     pub(super) fn press_answer(&mut self, label: &str) {
         // A selector is looked up by a text that lasts as long as the test.
         let selector = format!("suzuri-answer-{label}").leak();
-        let mut cx = self.for_input();
-        let button = cx.debug_bounds(selector);
+        let button = self.front().debug_bounds(selector);
         let button = button.unwrap_or_else(|| panic!("no answer \"{label}\" is offered"));
-        cx.simulate_click(button.center(), Default::default());
+        let down = MouseDownEvent {
+            position: button.center(),
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position: button.center(),
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        };
+        self.mouse(down.to_platform_input());
+        self.mouse(up.to_platform_input());
+    }
+
+    fn mouse(&mut self, event: PlatformInput) {
+        self.front()
+            .update(|window, cx| window.dispatch_event(event, cx));
         self.settle();
     }
 
@@ -315,14 +344,6 @@ impl App {
         VisualTestContext::from_window(window.into(), cx)
     }
 
-    /// `front`, for keys and clicks. GPUI's test calls run all that there is to run after them, so
-    /// a program that is quitting would get further than it does.
-    fn for_input(&mut self) -> VisualTestContext {
-        let running = self.running.as_ref().expect("the program is running");
-        assert!(running.quitting.is_none(), "answer what quitting asks");
-        self.front()
-    }
-
     /// Lets the program and the disk do all they can without time passing, and gives the windows
     /// their next frame.
     fn settle(&mut self) {
@@ -340,11 +361,20 @@ impl App {
         self.run();
     }
 
-    /// Runs tasks until none is left that can run. A program that gets ready to quit on the way
-    /// quits after that very step, so that what nothing waited for stays undone.
+    /// Runs tasks until none is left that can run. A program that gets ready to quit on the way,
+    /// or whose last window closes, is gone after that very step, so that what nothing waited for
+    /// stays undone. Only this runs its tasks once it has started: GPUI's test calls for keys and
+    /// clicks would run all there is to run without looking.
     fn run(&mut self) {
         let disk = self.disk.executor();
         loop {
+            let last_window_closed = self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.cx.read(|cx| cx.windows().is_empty()));
+            if last_window_closed {
+                self.shut_down();
+            }
             if let Some(running) = &mut self.running
                 && let Some(quitting) = &mut running.quitting
                 && let Some(is_ready) = quitting.now_or_never()
@@ -440,6 +470,7 @@ fn add_markdown(languages: &LanguageRegistry) {
 async fn restore(
     state: &Arc<AppState>,
     asked: &[PathBuf],
+    joins: bool,
     last_session: Option<&str>,
     cx: &TestAppContext,
 ) {
@@ -458,7 +489,16 @@ async fn restore(
             locations.reverse();
         }
     }
-    let saved = cx.update(|cx| workspace::read_serialized_multi_workspaces(locations, cx));
+    let mut saved = cx.update(|cx| workspace::read_serialized_multi_workspaces(locations, cx));
+    if joins {
+        // The window that the note goes into is opened last.
+        saved.sort_by_key(|window| {
+            let roots = window.active_workspace.paths.paths();
+            asked
+                .iter()
+                .any(|path| roots.iter().any(|root| path.starts_with(root)))
+        });
+    }
     for window in saved {
         let roots = window.active_workspace.paths.paths();
         if !roots.is_empty() && roots.iter().all(|root| asked.contains(root)) {
@@ -546,9 +586,31 @@ fn the_program_of_the_rules_does_as_the_program_does(cx: &mut TestAppContext) {
     let running = app.running.as_ref().expect("it runs");
     assert_eq!(running.cx.read(|cx| cx.active_window()), Some(first));
 
-    // What is under way and nothing waits for is not done once the program has quit.
+    // What is under way and nothing waits for is not done once the program is gone: after it has
+    // quit, and after its last window has closed, which quits it too.
+    write_late(&app);
+    app.quit();
+    app.wait(SETTLED);
+    assert!(app.running.is_none());
+    assert_eq!(app.file("note.md"), "Kept.\n");
+
+    let mut app = App::new(json!({ "note.md": "Kept.\n" }), AutosaveSetting::Off, cx);
+    app.start(Start::Both);
+    write_late(&app);
+    app.press(if cfg!(target_os = "macos") {
+        "cmd-shift-w"
+    } else {
+        "ctrl-shift-w"
+    });
+    app.wait(SETTLED);
+    assert!(app.running.is_none());
+    assert_eq!(app.file("note.md"), "Kept.\n");
+}
+
+/// Work of the program that nothing waits for, and that would write over the note after a while.
+fn write_late(app: &App) {
     let fs = app.fs.clone();
-    let executor = running.cx.executor();
+    let executor = app.running.as_ref().expect("it runs").cx.executor();
     let tasks = executor.clone();
     let under_way = async move {
         for _ in 0..10_000 {
@@ -558,10 +620,6 @@ fn the_program_of_the_rules_does_as_the_program_does(cx: &mut TestAppContext) {
         fs.write(&note, b"Too late.\n").await.expect("written");
     };
     executor.spawn(under_way).detach();
-    app.quit();
-    app.wait(SETTLED);
-    assert!(app.running.is_none());
-    assert_eq!(app.file("note.md"), "Kept.\n");
 }
 
 #[gpui::test]
