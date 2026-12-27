@@ -10,6 +10,8 @@ struct Known {
     /// What a person at the keyboard would meet.
     name: &'static str,
     kind: Kind,
+    /// In which order the tasks of the app run; it can matter.
+    seed: u64,
     note: &'static str,
     steps: &'static [Step],
     /// Whether what a random run found is this one.
@@ -20,15 +22,37 @@ const KNOWN: &[Known] = &[
     Known {
         name: "a click on a callout with a table in a quote ends the app",
         kind: Kind::Crash,
+        seed: 0,
         note: "# Callouts and quotes\n\n> A quote.\n> Its second line.\n\n> [!note] A callout\n\
                > With text and $a + b$.\n>\n> > A quote in the callout.\n> A quote that holds a \
                callout:\n>\n> > [!tip]+ Open\n> > | a | b |\n> > | --- | --- |\n> > | 1 | 2 |\n",
         steps: &[Step::Click(747, 478)],
-        is_it: |_, find| find.message.contains("while it is already being updated"),
+        is_it: |run, find| {
+            let is_mouse = matches!(
+                run.steps.get(find.step),
+                Some(Step::Click(..) | Step::WindowClick(..) | Step::Drag(..))
+            );
+            is_mouse && find.message.contains("while it is already being updated")
+        },
+    },
+    Known {
+        name: "turning reading on or off draws the page at one place and then at another",
+        kind: Kind::Jump,
+        seed: 65,
+        note: "---\na: 1\na: 2\n---\na &= b \\\\\n&= c\n\\end{aligned}\n$$x$$ behind $y\nFoot[^1] and[^none].\n\n\
+               [^1]: The foot with $x$.\n[[nowhere]] [[a|b]] [text]( ![[ ]] [[\n| --- | --- |\n| \\| | $$ |\n",
+        steps: &[Step::Scroll(-11), Step::Reading],
+        is_it: |run, find| {
+            matches!(
+                run.steps.get(find.step),
+                Some(Step::Reading | Step::Leave | Step::Exam | Step::Stand)
+            )
+        },
     },
     Known {
         name: "a drawing with a style rule that asks for more groups than there are is never drawn",
         kind: Kind::Hang,
+        seed: 0,
         note: concat!(
             "<svg viewBox=\"0 0 9 9\"><style>",
             "g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g rect{fill:red}</style>",
@@ -54,10 +78,11 @@ pub(super) fn check() {
     let mut gone = Vec::new();
     for known in KNOWN {
         let run = Run {
-            seed: 0,
+            seed: known.seed,
             note: known.note.to_string(),
             steps: known.steps.to_vec(),
             only_types: false,
+            goes_past_known: false,
         };
         // Nothing else here takes long, so what hangs is not waited for as long.
         let stuck = match known.kind {

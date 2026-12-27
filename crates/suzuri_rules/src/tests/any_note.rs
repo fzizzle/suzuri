@@ -4,7 +4,8 @@
 //!
 //! `ANY_NOTE_RUNS` is the number of runs and `ANY_NOTE_SEED` the first seed; each night has others.
 //! A run is told by its seed alone: the seed chooses the note and the steps. A run that finds
-//! something is shortened to the fewest steps and lines that still show it, ready for `known.rs`.
+//! something is shortened to the fewest steps and lines that still show it, ready for `known.rs`;
+//! `ANY_NOTE_SHORTEN` is the number of seconds that may take, and 0 leaves it.
 
 mod known;
 mod notes;
@@ -23,8 +24,8 @@ use super::every_key::{KEYS, LINE_KEYS};
 const STEPS: usize = 40;
 /// A step that takes longer than this is a hang.
 const STUCK: Duration = Duration::from_secs(45);
-/// What shortening one find may take.
-const SHORTENING: Duration = Duration::from_secs(150);
+/// What shortening one find may take, in seconds.
+const SHORTENING: u64 = 150;
 
 /// What a person or another program does. Places are in thousandths, so that a step means the same
 /// on every note.
@@ -114,6 +115,8 @@ pub(super) struct Run {
     pub steps: Vec<Step>,
     /// It only types and moves, so undo must give the note back at the end.
     pub only_types: bool,
+    /// A move of the page that is known does not end the run.
+    pub goes_past_known: bool,
 }
 
 enum Said {
@@ -194,6 +197,7 @@ fn run_of(seed: u64) -> Run {
         note,
         steps,
         only_types,
+        goes_past_known: true,
     }
 }
 
@@ -339,7 +343,11 @@ fn shortest<T: Clone>(
 }
 
 fn shorten(run: &Run, find: &Find) -> Run {
-    let until = Instant::now() + SHORTENING;
+    let time = number("ANY_NOTE_SHORTEN").unwrap_or(SHORTENING);
+    if time == 0 {
+        return run.clone();
+    }
+    let until = Instant::now() + Duration::from_secs(time);
     // A hang is waited for each time, so less long than the first time.
     let stuck = Duration::from_secs(if find.kind == Kind::Hang { 15 } else { 45 });
     let still = |run: &Run| {

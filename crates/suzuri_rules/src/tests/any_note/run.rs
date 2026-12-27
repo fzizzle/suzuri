@@ -19,7 +19,7 @@ use serde_json::json;
 use settings::{RootUserSettings as _, SettingsStore};
 use util::test::TempTree;
 
-use super::{Find, Kind, Run, Said, Step, Tally, notes};
+use super::{Find, Kind, Run, Said, Step, Tally, known, notes};
 use crate::tests::{desk::Desk, every_key};
 
 pub(super) fn play(run: &Run, said: Sender<Said>) {
@@ -48,6 +48,8 @@ pub(super) fn play(run: &Run, said: Sender<Said>) {
 #[derive(Debug)]
 struct Drawn {
     bounds: Bounds<Pixels>,
+    /// How far down the page is, in rows.
+    scroll: f64,
     rows: Vec<(usize, Point<Pixels>)>,
 }
 
@@ -68,7 +70,9 @@ impl Drawn {
             shared += 1;
             if (at.x - then.x).abs() > px(0.5) || (at.y - then.y).abs() > px(0.5) {
                 return Some(format!(
-                    "the row at {offset} was drawn at {at:?}, then at {then:?}"
+                    "the row at {offset} was drawn at {at:?}, then at {then:?}; the page was {} rows \
+                     down, then {}",
+                    self.scroll, next.scroll
                 ));
             }
         }
@@ -172,9 +176,11 @@ impl World {
             };
             self.back_to_the_note().await;
             self.act(*step).await.map_err(|(kind, why)| at(kind, why))?;
-            self.stands_still().map_err(|(kind, why)| at(kind, why))?;
+            let moved = self.stands_still().map_err(|(kind, why)| at(kind, why));
+            self.go_on(run, moved)?;
             self.wait();
-            self.stands_still().map_err(|(kind, why)| at(kind, why))?;
+            let moved = self.stands_still().map_err(|(kind, why)| at(kind, why));
+            self.go_on(run, moved)?;
             self.is_written()
                 .await
                 .map_err(|why| at(Kind::NotInFile, why))?;
@@ -190,6 +196,23 @@ impl World {
             })?;
         }
         Ok(())
+    }
+
+    /// A page that moved is as sound as before, so a run goes on past a move that is known.
+    fn go_on(&mut self, run: &Run, asked: Result<(), Find>) -> Result<(), Find> {
+        match asked {
+            Err(find) if find.kind == Kind::Jump && run.goes_past_known => {
+                match known::of(run, &find) {
+                    Some(name) => {
+                        eprintln!("seed {} step {}: known, {name}", run.seed, find.step);
+                        self.count("a known move");
+                        Ok(())
+                    }
+                    None => Err(find),
+                }
+            }
+            other => other,
+        }
     }
 
     fn text(&self) -> String {
@@ -500,6 +523,7 @@ impl World {
             }
             Some(Drawn {
                 bounds: drawn.bounds(),
+                scroll: drawn.snapshot().scroll_position().y,
                 rows,
             })
         }))
