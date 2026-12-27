@@ -9851,7 +9851,6 @@ async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
         cell.update(cx, |editor, cx| {
             editor.set_text("0.7 $|x|$ (a|b)", window, cx)
         });
-        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx);
     });
     assert_eq!(
         cx.buffer_text(),
