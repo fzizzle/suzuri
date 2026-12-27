@@ -3,7 +3,17 @@
 name: Suzuri saving tests on a Mac
 on:
   push:
-    branches: [study-tools]
+    branches: [study-tools, "try/*-mac"]
+    paths:
+      - crates/editor/**
+      - crates/fs/**
+      - crates/project/**
+      - crates/suzuri_disk_changes/**
+      - crates/suzuri_kept/**
+      - crates/suzuri_sync/**
+      - crates/workspace/**
+      - script/suzuri-check
+      - .github/workflows/suzuri-save-tests-mac.yml
   workflow_call:
     inputs:
       ref:

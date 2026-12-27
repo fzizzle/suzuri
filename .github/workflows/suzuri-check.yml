@@ -72,7 +72,8 @@ jobs:
           base=lane/next
           [ -z "$REF" ] || base="$(sed -nE 's/^FORK_BEGAN = "([0-9a-f]+)"$/\1/p' script/suzuri-check)"
           git fetch --quiet --depth=1 origin "$base"
-      # The versions that the app fetches for itself. Without them the tests of the export pass without a look.
+      # The versions that the app fetches for itself. Without them the tests of the export pass without a
+      # look; SUZURI_NEEDS_TOOLS lets a test fail instead.
       - name: Pandoc, Typst and pdftotext
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,6 +87,7 @@ jobs:
           sudo install ./*/bin/pandoc ./typst-*/typst /usr/local/bin/
           sudo apt-get install -y poppler-utils
           pandoc --version && typst --version && pdftotext -v
+          echo "SUZURI_NEEDS_TOOLS=1" >> "$GITHUB_ENV"
       - name: Longer random runs, others each night
         if: inputs.ref
         run: |
