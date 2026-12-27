@@ -490,6 +490,10 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     let Some(formula) = open(editor) else {
         return false;
     };
+    // There is no row to carry on from here, and Enter only starts a line.
+    if formula.cursor_splits_row_break {
+        return false;
+    }
     let is_unwritten = formula.unwritten_row(&snapshot) == Some(formula.open);
     let is_behind_break = is_behind_row_break(editor, formula, &snapshot);
     let from = formula.open - usize::from(is_behind_break);

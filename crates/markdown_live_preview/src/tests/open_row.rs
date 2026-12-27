@@ -1693,8 +1693,9 @@ fn halves(formulas: &'static [&'static str]) -> (&'static [&'static str], &'stat
 }
 
 /// Types `lead` and then each formula of the table letter by letter where `ˇ` stands in `place`,
-/// and takes it back with Undo. `empties` first takes the one letter of the row away, so that it is
-/// empty. In a derivation each letter is followed by a pause, and the row stays open.
+/// with Enter for a new line, and takes it back with Undo. `empties` first takes the one letter of
+/// the row away, so that it is empty. In a derivation each letter is followed by a pause, and the
+/// row stays open.
 async fn type_in_full(
     formulas: &[&str],
     place: &str,
@@ -1716,7 +1717,11 @@ async fn type_in_full(
         if place.contains(r"\begin{aligned}") {
             let mut lost_after = None;
             for (index, character) in typed.char_indices() {
-                write(&character.to_string(), &mut cx);
+                if character == '\n' {
+                    act(Newline, &mut cx);
+                } else {
+                    write(&character.to_string(), &mut cx);
+                }
                 // Long enough for a formula that closed to be forgotten. `settle` draws more than
                 // this needs, and the tables would come near the time a test may take.
                 cx.executor().advance_clock(Duration::from_millis(700));
@@ -1887,7 +1892,7 @@ async fn what_is_typed_in_full_stands_as_typed_brackets_in_an_aligned_row(cx: &m
 async fn what_is_typed_in_full_stands_as_typed_in_front_of_a_command(cx: &mut TestAppContext) {
     let place =
         "top\n\n$$\n\\begin{aligned}\na &= ˇ\\beta \\\\\nc &= d\n\\end{aligned}\n$$\n\nbelow\n";
-    type_in_full(&[r"\alpha + ", r"\sin "], place, false, "", cx).await;
+    type_in_full(&[r"\alpha + ", r"\sin ", "\\\n"], place, false, "", cx).await;
 }
 
 /// A whole derivation put into a formula of one row is no row of it: Enter behind it only starts a

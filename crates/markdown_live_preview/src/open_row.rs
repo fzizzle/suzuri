@@ -122,6 +122,8 @@ struct OpenFormula {
     /// The selection in the text of that row.
     tail: usize,
     head: usize,
+    /// A `\` typed in front of a command reads as a row break, and the cursor stands inside it.
+    cursor_splits_row_break: bool,
     carried: Option<Carried>,
     /// What the row closed without being asked, since it was opened.
     written: Vec<WrittenPair>,
@@ -364,6 +366,7 @@ impl OpenFormula {
             open,
             tail: 0,
             head: 0,
+            cursor_splits_row_break: false,
             carried: None,
             written: Vec::new(),
             closed_at: None,
@@ -392,13 +395,17 @@ impl OpenFormula {
 
         let previously_open = self.rows.get(self.open).map(|row| row.text_start);
         let has_selection = |range: &Range<usize>| range.start <= first && last <= range.end;
+        self.cursor_splits_row_break = false;
         let read = match rows_to_open(&source) {
             Some(OpenRows { kind, rows }) => {
                 match rows.iter().position(|row| has_selection(&row.cell)) {
                     Some(open) => Some((kind, rows, open)),
                     // A `\` typed in front of a command makes a row break of the two, with the
                     // cursor inside.
-                    None if rows.iter().any(|row| has_selection(&row.line_break)) => None,
+                    None if rows.iter().any(|row| has_selection(&row.line_break)) => {
+                        self.cursor_splits_row_break = true;
+                        None
+                    }
                     // Before the rows or behind them, as after a whole derivation was put into a
                     // formula of one row: what was the open row is no row of this.
                     None => return false,
