@@ -325,6 +325,12 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         Task::ready(())
     }
 
+    // SUZURI: Resolves when the saves of its files that run now have ended. None if none runs.
+    // Until then `look_at_files` cannot say whose a change to them is.
+    fn running_save(&mut self, _cx: &mut Context<Self>) -> Option<Task<()>> {
+        None
+    }
+
     // SUZURI: The student closes this and does not want what is unsaved in it. It is not to be
     // brought back, nor kept. `is_thrown_away` says that a reload follows which takes it off the
     // page, in no other tab to stay.
@@ -578,6 +584,7 @@ pub trait ItemHandle: 'static + Send {
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
     fn look_at_files(&self, cx: &mut App) -> Task<()>; // SUZURI
+    fn running_save(&self, cx: &mut App) -> Option<Task<()>>; // SUZURI
     fn give_up_unsaved(&self, is_thrown_away: bool, cx: &mut App); // SUZURI
     fn save(
         &self,
@@ -1178,6 +1185,11 @@ impl<T: Item> ItemHandle for Entity<T> {
     // SUZURI
     fn look_at_files(&self, cx: &mut App) -> Task<()> {
         self.update(cx, |item, cx| item.look_at_files(cx))
+    }
+
+    // SUZURI
+    fn running_save(&self, cx: &mut App) -> Option<Task<()>> {
+        self.update(cx, |item, cx| item.running_save(cx))
     }
 
     // SUZURI

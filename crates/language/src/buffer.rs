@@ -116,6 +116,8 @@ pub struct Buffer {
     preview_version: clock::Global,
     /// SUZURI: The versions that are being written into the file.
     saving: Vec<clock::Global>,
+    /// SUZURI: Who waits until none is.
+    awaiting_saves: Vec<oneshot::Sender<()>>,
     /// SUZURI: A save stopped after it had written into the file, so the page is not what is in it.
     is_half_saved: bool,
     transaction_depth: usize,
@@ -1152,8 +1154,9 @@ impl Buffer {
             tree_sitter_data: Arc::new(tree_sitter_data),
             saved_version: buffer.version(),
             preview_version: buffer.version(),
-            saving: Vec::new(),   // SUZURI
-            is_half_saved: false, // SUZURI
+            saving: Vec::new(),         // SUZURI
+            awaiting_saves: Vec::new(), // SUZURI
+            is_half_saved: false,       // SUZURI
             reload_task: None,
             given_up: None,
             transaction_depth: 0,
@@ -1599,6 +1602,35 @@ impl Buffer {
         !self.saving.is_empty()
     }
 
+    /// Resolves when no save runs any more. None if none runs now.
+    pub fn save_ended(&mut self) -> Option<oneshot::Receiver<()>> {
+        self.is_being_saved().then(|| {
+            let (sender, receiver) = oneshot::channel();
+            self.awaiting_saves.push(sender);
+            receiver
+        })
+    }
+
+    /// The file is not the one that was last loaded or saved here. One that came from another
+    /// computer keeps the time at which it was written there, which can be earlier.
+    pub fn has_newer_file(&self) -> bool {
+        self.file.as_ref().is_some_and(|file| {
+            file.is_local()
+                && file
+                    .disk_state()
+                    .mtime()
+                    .is_some_and(|mtime| self.saved_mtime != Some(mtime))
+        })
+    }
+
+    /// Puts on a page with nothing unsaved what another program has written into its file. For
+    /// the end of a save, during which that was not done.
+    pub fn follow_other_file(&mut self, cx: &mut Context<Self>) {
+        if !self.is_dirty() && self.has_newer_file() {
+            self.follow_file(cx);
+        }
+    }
+
     /// The save of this version did not get to its end. `half_written` is given if it had written
     /// into the file by then, with the time at which it did, if the file could still say it: the
     /// page stays unsaved until it is saved or loaded again, and that time is not another program's.
@@ -1622,14 +1654,7 @@ impl Buffer {
         if had_conflict != self.has_conflict() {
             cx.emit(BufferEvent::FileHandleChanged);
         }
-        // What came into the file meanwhile was not followed, as the page had something unsaved.
-        if !self.is_dirty()
-            && let Some(file) = self.file.as_ref()
-            && matches!(file.disk_state(), DiskState::Present { .. })
-            && file.disk_state().mtime() != self.saved_mtime
-        {
-            self.follow_file(cx);
-        }
+        self.follow_other_file(cx);
         self.was_changed();
         cx.notify();
     }
@@ -1639,6 +1664,12 @@ impl Buffer {
             self.saving.remove(index);
         }
         self.count_unsaved_edits();
+        if !self.is_being_saved() {
+            for waiting in self.awaiting_saves.drain(..) {
+                // Nobody may be waiting any more.
+                waiting.send(()).ok();
+            }
+        }
     }
 
     /// The page follows its file, but not while that is being written here: it would load what is

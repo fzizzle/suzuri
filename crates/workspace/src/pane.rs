@@ -2409,6 +2409,13 @@ impl Pane {
             _ => item.is_dirty(cx),
         })?;
         if looks_at_files {
+            // A save by hand waits for one that runs, so that what it finds then is asked about.
+            // A close does not wait before it has asked.
+            if save_intent != SaveIntent::Close
+                && let Some(ended) = cx.update(|_window, cx| item.running_save(cx))?
+            {
+                ended.await;
+            }
             cx.update(|_window, cx| item.look_at_files(cx))?.await;
         }
         // SUZURI: end
@@ -2631,6 +2638,17 @@ impl Pane {
                     }
                 }
             }
+
+            // SUZURI: begin. A close whose answer is "Save", or that saves by itself, waits for a
+            // save that runs and looks again, as a save by hand does.
+            if can_save
+                && save_intent == SaveIntent::Close
+                && cx.update(|_window, cx| item.running_save(cx))?.is_some()
+            {
+                let as_by_hand = Self::save_item(project, pane, item, SaveIntent::Save, cx);
+                return Box::pin(as_by_hand).await;
+            }
+            // SUZURI: end
 
             if can_save {
                 pane.update_in(cx, |pane, window, cx| {

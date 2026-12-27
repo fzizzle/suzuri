@@ -387,6 +387,57 @@ impl RemoteBufferStore {
     }
 }
 
+// SUZURI: begin
+/// The save that waited for the one before it. It looks at the file again, and writes only over
+/// what the page knows. `saved_as` is given if the page's own name was picked in "Save as".
+fn save_after(
+    ended: oneshot::Receiver<()>,
+    buffer_handle: Entity<Buffer>,
+    saved_as: Option<ProjectPath>,
+    cx: &mut Context<BufferStore>,
+) -> Task<Result<()>> {
+    let saved = cx.spawn(async move |this, cx| {
+        // Nothing is sent for a buffer that is gone, and nothing runs for it.
+        ended.await.ok();
+        let refresh = buffer_handle.update(cx, |buffer, cx| {
+            let file = File::from_dyn(buffer.file())?;
+            let (worktree, path) = (file.worktree.clone(), file.path.clone());
+            worktree.update(cx, |worktree, cx| {
+                Some(worktree.as_local()?.refresh_entry(path, None, cx))
+            })
+        });
+        if let Some(refresh) = refresh {
+            // Fails for a file that was deleted, which its buffer knows then.
+            refresh.await.ok();
+        }
+        let (is_changed, is_dirty) = buffer_handle.read_with(cx, |buffer, _| {
+            let is_deleted = buffer
+                .file()
+                .is_some_and(|file| file.disk_state().is_deleted());
+            // One that waited too can have begun. Then this one waits again, below.
+            let is_changed = !buffer.is_being_saved()
+                && (is_deleted || buffer.has_conflict() || buffer.has_newer_file());
+            (is_changed, buffer.is_dirty())
+        });
+        if is_changed {
+            // A page with nothing unsaved has nothing to write; it follows the file.
+            anyhow::ensure!(
+                !is_dirty,
+                "Another program changed or deleted the file while it was being saved, so it \
+                 was not written again"
+            );
+            return Ok(());
+        }
+        let save = this.update(cx, |this, cx| match saved_as {
+            Some(path) => this.save_buffer_as(buffer_handle, path, cx),
+            None => this.save_buffer(buffer_handle, cx),
+        })?;
+        save.await
+    });
+    suzuri_note::to_the_end(saved, cx)
+}
+// SUZURI: end
+
 impl LocalBufferStore {
     /// `old_file` is given when saving the buffer to a new path, holding the file the buffer had
     /// before, if any.
@@ -398,8 +449,25 @@ impl LocalBufferStore {
         old_file: Option<Option<Arc<dyn language::File>>>,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<()>> {
-        // SUZURI: The page is told that a save runs, until it has ended one way or the other.
+        // SUZURI: begin. One save at a time writes into a page's file, else neither knows whose
+        // the file's time is. A save to another name leaves that file as it was, and does not wait.
+        let is_saved_as = old_file.is_some();
+        let is_own_file = !is_saved_as
+            || buffer_handle.read(cx).file().is_some_and(|file| {
+                file.path() == &path && file.worktree_id(cx) == worktree.read(cx).id()
+            });
+        if is_own_file
+            && let Some(ended) = buffer_handle.update(cx, |buffer, _| buffer.save_ended())
+        {
+            let saved_as = is_saved_as.then(|| ProjectPath {
+                worktree_id: worktree.read(cx).id(),
+                path,
+            });
+            return save_after(ended, buffer_handle, saved_as, cx);
+        }
+        // The page is told that a save runs, until it has ended one way or the other.
         let version = buffer_handle.update(cx, |buffer, _| buffer.will_save());
+        // SUZURI: end
         let buffer = buffer_handle.read(cx);
 
         let text = buffer.as_rope().clone();
@@ -414,13 +482,7 @@ impl LocalBufferStore {
                 .is_some_and(|file| file.disk_state() == DiskState::New);
 
         // SUZURI: begin
-        let is_saved_as = old_file.is_some();
         let note = suzuri_note::save(&buffer_handle, is_saved_as, &worktree, path.clone(), cx);
-        // What goes wrong with a save to another name leaves the page's own file as it was.
-        let is_own_file = !is_saved_as
-            || buffer_handle.read(cx).file().is_some_and(|file| {
-                file.path() == &path && file.worktree_id(cx) == worktree.read(cx).id()
-            });
         let save = match note {
             Some(save) => save,
             None => {
@@ -484,18 +546,17 @@ impl LocalBufferStore {
                 buffer.did_save(version.clone(), mtime, cx);
             });
             // SUZURI: begin
-            if let Some(newer_file) = newer_file {
-                buffer_handle.update(cx, |buffer, cx| {
-                    let is_known = buffer
+            buffer_handle.update(cx, |buffer, cx| {
+                if let Some(newer_file) = newer_file
+                    && buffer
                         .file()
-                        .is_some_and(|file| file.disk_state() == newer_file.disk_state());
-                    if !is_known {
-                        buffer.file_updated(newer_file, cx);
-                    } else if !buffer.is_dirty() {
-                        cx.emit(BufferEvent::ReloadNeeded);
-                    }
-                });
-            }
+                        .is_none_or(|file| file.disk_state() != newer_file.disk_state())
+                {
+                    buffer.file_updated(newer_file, cx);
+                }
+                // The page can have heard of another program's file while the save ran.
+                buffer.follow_other_file(cx);
+            });
             Ok(())
         });
         suzuri_note::to_the_end(saved, cx)

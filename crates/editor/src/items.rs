@@ -991,6 +991,24 @@ impl Item for Editor {
     }
 
     // SUZURI
+    fn running_save(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
+        let buffers = self.buffer().read(cx).all_buffers();
+        let mut running = Vec::new();
+        for buffer in buffers {
+            let buffer = buffer.read(cx).base_buffer().unwrap_or(buffer);
+            running.extend(buffer.update(cx, |buffer, _| buffer.save_ended()));
+        }
+        (!running.is_empty()).then(|| {
+            cx.background_spawn(async move {
+                for ended in running {
+                    // Nothing is sent for a buffer that is gone.
+                    ended.await.ok();
+                }
+            })
+        })
+    }
+
+    // SUZURI
     fn look_at_files(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let buffers = self
             .buffer()
@@ -1012,7 +1030,7 @@ impl Item for Editor {
                 // What Suzuri itself has just written looks like a change until it is done. A save
                 // that runs is waited for, and a moment more for what it wrote to be known.
                 let mut checks_after = 0;
-                while buffer.read_with(cx, |buffer, _| has_newer_file(buffer)) {
+                while buffer.read_with(cx, |buffer, _| buffer.has_newer_file()) {
                     let (checks, most) = match buffer.read_with(cx, |it, _| it.is_being_saved()) {
                         true => (&mut checks_during, RUNNING_SAVE_CHECKS),
                         false => (&mut checks_after, OWN_SAVE_CHECKS),
@@ -1024,9 +1042,10 @@ impl Item for Editor {
                     cx.background_executor().timer(OWN_SAVE_CHECK).await;
                 }
                 let reload = buffer.update(cx, |buffer, cx| {
-                    // With a save that does not end, the newer time is still its own. What is
-                    // asked then is the ordinary question about what is unsaved.
-                    if !has_newer_file(buffer) || buffer.is_being_saved() {
+                    // While a save still runs it is not known whose the newer time is. A close
+                    // asks only about what is unsaved, and whoever then saves waits for the save
+                    // and looks again (`running_save`).
+                    if !buffer.has_newer_file() || buffer.is_being_saved() {
                         return None;
                     }
                     if buffer.is_dirty() {
@@ -1123,7 +1142,7 @@ impl Item for Editor {
                         let is_deleted = buffer
                             .file()
                             .is_some_and(|file| file.disk_state().is_deleted());
-                        !buffer.has_conflict() && !is_deleted && !has_newer_file(buffer)
+                        !buffer.has_conflict() && !is_deleted && !buffer.has_newer_file()
                     })
                 });
             }
@@ -2592,18 +2611,6 @@ fn refresh_files(
             })
         })
         .collect()
-}
-
-/// SUZURI: Whether the file is not the one that was last loaded or saved here. One that came from
-/// another computer keeps the time at which it was written there, which can be earlier.
-fn has_newer_file(buffer: &Buffer) -> bool {
-    buffer.file().is_some_and(|file| {
-        file.is_local()
-            && file
-                .disk_state()
-                .mtime()
-                .is_some_and(|mtime| buffer.saved_mtime() != Some(mtime))
-    })
 }
 
 /// Distinguish a clean copy of a missing note from a draft. Like the base
