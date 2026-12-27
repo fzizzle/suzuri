@@ -196,8 +196,8 @@ pub(crate) async fn settle(
                 written,
             };
             match store.ask(fs, asking).await {
-                Ok(before) => {
-                    asked = Some(before);
+                Ok(attempt) => {
+                    asked = Some(attempt);
                     apart.text
                 }
                 Err(error) => {
@@ -228,8 +228,8 @@ pub(crate) async fn settle(
             kept: saved.kept,
         }),
         Err(error) => {
-            if let Some(before) = &asked {
-                store.did_not_ask(fs, note, before).await?;
+            if let Some(asked) = &asked {
+                store.did_not_ask(fs, asked, note).await?;
             }
             Err(error)
         }

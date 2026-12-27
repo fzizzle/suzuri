@@ -14,7 +14,11 @@ use anyhow::{Context as _, Result, ensure};
 use collections::HashSet;
 use fs::Fs;
 use serde::{Deserialize, Serialize};
-use std::{ops::Range, path::Path, time::SystemTime};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use text::LineEnding;
 
 const QUESTIONS: &str = "questions";
@@ -93,6 +97,24 @@ impl Questions {
     }
 }
 
+/// One time that was asked, as [`Store::did_not_ask`] needs it to take back that and no more.
+#[derive(Clone)]
+pub struct Asked {
+    note: PathBuf,
+    /// What was noted down before, and what this made of it.
+    before: Questions,
+    after: Questions,
+    /// The hash of the other version, which the file has until it is written over.
+    theirs: String,
+}
+
+impl Asked {
+    /// The name the note had then.
+    pub fn note(&self) -> &Path {
+        &self.note
+    }
+}
+
 /// A note of which the other version is in the file now, and the joined text is about to be put
 /// there.
 pub struct Asking<'a> {
@@ -124,9 +146,9 @@ impl Store {
     }
 
     /// Writes down what is asked, and all that is needed to have the other version back. The file
-    /// may be written only when this has succeeded. Resolves to what was noted down before, for
-    /// [`Self::did_not_ask`].
-    pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Questions> {
+    /// may be written only when this has succeeded. Resolves to what [`Self::did_not_ask`] takes
+    /// back.
+    pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Asked> {
         let Asking { note, .. } = asking;
         let theirs = asking.theirs.as_bytes();
         let kept = self.keep_other_version(fs, note, theirs, None).await?;
@@ -163,16 +185,64 @@ impl Store {
         );
         self.write_questions(fs, note, &questions, true).await?;
         drop(tidying);
+        let theirs = hash(theirs);
         let mut giving_way = self.giving_way.lock().await;
-        giving_way.insert(note.to_path_buf(), hash(theirs));
-        Ok(before)
+        giving_way.insert(note.to_path_buf(), theirs.clone());
+        Ok(Asked {
+            note: note.to_path_buf(),
+            before,
+            after: questions,
+            theirs,
+        })
     }
 
-    /// The joined text did not come into the file after all.
-    pub async fn did_not_ask(&self, fs: &dyn Fs, note: &Path, before: &Questions) -> Result<()> {
+    /// The joined text did not come into the file after all. What has been asked or answered since
+    /// stays. `now_at` is the name the note has now, as far as the caller knows.
+    pub async fn did_not_ask(&self, fs: &dyn Fs, asked: &Asked, now_at: &Path) -> Result<()> {
         let _change = self.asking.lock().await;
-        self.giving_way.lock().await.remove(note);
-        self.write_questions(fs, note, before, false).await
+        // The note does not get another name in the middle of this.
+        let _moving = self.changes.lock().await;
+        let mut giving_way = self.giving_way.lock().await;
+        if giving_way.get(&asked.note) == Some(&asked.theirs) {
+            giving_way.remove(&asked.note);
+        }
+        drop(giving_way);
+        // Both are looked at: the store may not have heard of the new name yet.
+        self.take_back_at(fs, &asked.note, asked).await?;
+        if now_at != asked.note {
+            self.take_back_at(fs, now_at, asked).await?;
+        }
+        Ok(())
+    }
+
+    /// Takes out of the list at `note` what `asked` has put into it.
+    async fn take_back_at(&self, fs: &dyn Fs, note: &Path, asked: &Asked) -> Result<()> {
+        let Asked { before, after, .. } = asked;
+        let mut now = self.questions(fs, note).await?;
+        // With nothing left, somebody has answered, or the list went to another name.
+        if now.open.is_empty() {
+            return Ok(());
+        }
+        if now == *after {
+            return self.write_questions(fs, note, before, false).await;
+        }
+        let is_in = |list: &[Question], question: &Question| list.iter().any(|q| q.is(question));
+        now.open
+            .retain(|open| !is_in(&after.open, open) || is_in(&before.open, open));
+        for dropped in &before.open {
+            if is_in(&after.open, dropped) || is_in(&now.open, dropped) {
+                continue;
+            }
+            if let Some(place) = join::follow(&before.text, &now.text, &dropped.place)
+                && !now.open.iter().any(|open| open.place.start == place.start)
+            {
+                let mut question = dropped.clone();
+                question.place = place;
+                now.open.push(question);
+            }
+        }
+        now.open.sort_by_key(|question| question.place.start);
+        self.write_questions(fs, note, &now, false).await
     }
 
     /// What is still asked now that somebody else has put `file` into the note.

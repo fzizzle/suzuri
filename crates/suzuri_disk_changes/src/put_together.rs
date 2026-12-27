@@ -15,7 +15,7 @@ use language::{Buffer, File as _, text_diff};
 use project::{File, MTime, Project};
 use std::{ops::Range, path::PathBuf, sync::Arc, time::Duration};
 use suzuri_kept::{
-    Asking, Kept, KeptVersions, Questions, Why,
+    Asked, Asking, Kept, KeptVersions, Why,
     join::{self, Apart, Base, Joined},
 };
 use util::ResultExt as _;
@@ -163,9 +163,9 @@ pub(crate) struct Versions {
     joined: Joined,
     /// If only a few paragraphs are the matter.
     apart: Option<Apart>,
-    /// What was asked about the note before this asked. None if it asked nothing. If it did,
-    /// those paragraphs stay as they are here.
-    asked: Option<Questions>,
+    /// What this has noted down to ask. None if it asked nothing. If it did, those paragraphs
+    /// stay as they are here.
+    asked: Option<Asked>,
     /// What makes the joined text of the page.
     pub(crate) edits: Vec<(Range<usize>, Arc<str>)>,
     /// The blocks that the page did not have.
@@ -272,14 +272,14 @@ impl Versions {
                 theirs: &theirs,
                 written,
             };
-            let before = store.ask(fs.as_ref(), asking).await?;
+            let asked = store.ask(fs.as_ref(), asking).await?;
             let edits = text_diff(&ours, &apart.text);
-            anyhow::Ok((before, apart.text, edits))
+            anyhow::Ok((asked, apart.text, edits))
         });
         match ask.await {
-            Ok((before, text, edits)) => {
+            Ok((asked, text, edits)) => {
                 self.joined.text = text;
-                self.asked = Some(before);
+                self.asked = Some(asked);
                 self.edits = edits;
             }
             Err(error) => log::error!("two versions of a paragraph stay apart: {error:#}"),
@@ -289,13 +289,15 @@ impl Versions {
 
     /// The page, or its file, is not what it was when this was asked.
     async fn take_back(&self, cx: &mut AsyncWindowContext) {
-        let Some(before) = self.asked.clone() else {
+        let Some(asked) = self.asked.clone() else {
             return;
         };
-        let known = cx.update(|_, cx| self.note_path(cx).zip(KeptVersions::store(cx)));
-        if let Some((note, (store, fs))) = known.ok().flatten() {
+        let known = cx.update(|_, cx| Some((self.note_path(cx), KeptVersions::store(cx)?)));
+        if let Some((path, (store, fs))) = known.ok().flatten() {
             let take_back = cx.background_spawn(async move {
-                let take_back = store.did_not_ask(fs.as_ref(), &note, &before);
+                // A page without a file has the name it had.
+                let now_at = path.as_deref().unwrap_or(asked.note());
+                let take_back = store.did_not_ask(fs.as_ref(), &asked, now_at);
                 take_back.await
             });
             take_back.await.log_err();

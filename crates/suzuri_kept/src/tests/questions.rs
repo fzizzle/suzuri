@@ -21,7 +21,7 @@ fn joined() -> String {
 }
 
 /// As a page does it that has something unsaved when the other version comes.
-async fn ask(fs: &FakeFs, store: &Store) -> anyhow::Result<Questions> {
+async fn ask(fs: &FakeFs, store: &Store) -> anyhow::Result<Asked> {
     let (ours, theirs) = (ours(), theirs());
     let read = blocks(BASE);
     let base = Base {
@@ -160,7 +160,7 @@ async fn a_question_that_came_to_nothing_leaves_the_one_before(cx: &mut TestAppC
     // Another window reads what the file has until it is written over.
     store.questions_in(fs.as_ref(), note, &there).await.unwrap();
     assert_eq!(open(&fs).await, new);
-    store.did_not_ask(fs.as_ref(), note, &last).await.unwrap();
+    store.did_not_ask(fs.as_ref(), &last, note).await.unwrap();
     assert_eq!(open(&fs).await, before);
 }
 
@@ -325,4 +325,151 @@ async fn a_question_goes_along_with_the_note(cx: &mut TestAppContext) {
     let names = store.asked_about(fs.as_ref()).await.unwrap();
     let versions = store.versions(fs.as_ref(), new).await.unwrap();
     assert!(names.contains(versions[0].path.file_name().unwrap().to_str().unwrap()));
+}
+
+/// One attempt to ask: a paragraph of `text` was written on here and elsewhere.
+struct Attempt {
+    asked: Asked,
+    /// What it is about to write into the note.
+    text: String,
+    /// What is in the file until then.
+    theirs: String,
+}
+
+async fn attempt(
+    fs: &FakeFs,
+    store: &Store,
+    text: &str,
+    paragraph: &str,
+    [here, there]: [&str; 2],
+) -> Attempt {
+    let (ours, theirs) = (
+        text.replace(paragraph, here),
+        text.replace(paragraph, there),
+    );
+    let read = blocks(text);
+    let base = Base { text, read: &read };
+    let apart = join_apart(base, &ours, &theirs).unwrap();
+    let asking = Asking {
+        note: Path::new(NOTE),
+        apart: &apart,
+        ours: &ours,
+        is_typed: true,
+        theirs: &theirs,
+        written: None,
+    };
+    let asked = store.ask(fs, asking).await.unwrap();
+    Attempt {
+        asked,
+        text: apart.text,
+        theirs,
+    }
+}
+
+async fn open_at(fs: &FakeFs, note: &str) -> Vec<(String, String)> {
+    let store = Store::new(STORE.into());
+    let questions = store.questions(fs, Path::new(note)).await.unwrap();
+    let open = questions.open.iter();
+    open.map(|question| {
+        let here = questions.text[question.place.clone()].to_string();
+        (here, question.theirs.clone())
+    })
+    .collect()
+}
+
+#[gpui::test]
+async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
+    #[derive(Clone, Copy, Debug)]
+    enum Between {
+        Nothing,
+        AnotherParagraphAsked,
+        SameParagraphAsked,
+        OlderAnswered,
+        Renamed,
+        /// The store hears of it only after the question was taken back.
+        RenamedHeardLater,
+    }
+    use Between::*;
+
+    const NEW: &str = "/notes/other name.md";
+    let question = |here: &str, there: &str| (here.to_string(), there.to_string());
+    let older = question("It holds well.", "It broke.");
+    let first = question(HERE, THERE);
+    let other_paragraph = question("The door is thin.", "The door is open.");
+    let same_paragraph = question("Warm it for three hours.", "Do not warm it.");
+    let (note, new) = (Path::new(NOTE), Path::new(NEW));
+    // What comes in between, the name that the one who takes it back knows the note by, and what is
+    // then asked under the old name and under the new one. A page knows the new name, the sync the
+    // one it began with.
+    let rows = [
+        (Nothing, note, vec![older.clone()], vec![]),
+        (
+            AnotherParagraphAsked,
+            note,
+            vec![older.clone(), other_paragraph],
+            vec![],
+        ),
+        (
+            SameParagraphAsked,
+            note,
+            vec![older.clone(), same_paragraph],
+            vec![],
+        ),
+        (OlderAnswered, note, vec![], vec![]),
+        (Renamed, new, vec![], vec![older.clone()]),
+        // Nobody has told the sync where the note went: one question too many stays.
+        (Renamed, note, vec![], vec![older.clone(), first.clone()]),
+        (RenamedHeardLater, new, vec![], vec![older.clone()]),
+        (RenamedHeardLater, note, vec![], vec![older.clone()]),
+    ];
+
+    let mut faults = Vec::new();
+    for (between, now_at, under_old_name, under_new_name) in rows {
+        let fs = disk(cx, BASE).await;
+        let store = Store::new(STORE.into());
+        let about_older = [older.0.as_str(), older.1.as_str()];
+        let before = attempt(&fs, &store, BASE, "It holds.", about_older).await;
+        let about_first = [HERE, THERE];
+        let taken = attempt(&fs, &store, &before.text, "Warm it slowly.", about_first).await;
+        assert_eq!(open_at(&fs, NOTE).await, [older.clone(), first.clone()]);
+
+        let mut newer = None;
+        match between {
+            Nothing | RenamedHeardLater => {}
+            AnotherParagraphAsked => {
+                let about = ["The door is thin.", "The door is open."];
+                let door = "The door is thick.";
+                newer = Some(attempt(&fs, &store, &taken.text, door, about).await);
+            }
+            SameParagraphAsked => {
+                let about = ["Warm it for three hours.", "Do not warm it."];
+                newer = Some(attempt(&fs, &store, &taken.text, HERE, about).await);
+            }
+            OlderAnswered => {
+                let questions = store.questions(fs.as_ref(), note).await.unwrap();
+                let answered = &questions.open[0];
+                store.answer(fs.as_ref(), note, answered).await.unwrap();
+            }
+            Renamed => {
+                store.note_moved(fs.as_ref(), note, new).await.unwrap();
+            }
+        }
+        let take_back = store.did_not_ask(fs.as_ref(), &taken.asked, now_at);
+        take_back.await.unwrap();
+        if let RenamedHeardLater = between {
+            store.note_moved(fs.as_ref(), note, new).await.unwrap();
+        }
+        // The newer attempt has not written the file yet. What is in it is no answer to it.
+        if let Some(newer) = newer {
+            let read = store.questions_in(fs.as_ref(), note, &newer.theirs);
+            read.await.unwrap();
+        }
+
+        let found = (open_at(&fs, NOTE).await, open_at(&fs, NEW).await);
+        if found != (under_old_name, under_new_name) {
+            let name = now_at.display();
+            faults.push(format!("{between:?}, taken back at {name}: {found:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
