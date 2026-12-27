@@ -90,6 +90,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
 | `reading.rs` | Reading mode. The page goes to its place through `reading/arrival.rs`, also while writing; `reading/stays.rs` holds a page that begins inside a widget |
 | `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
+| `awaited.rs` | What a page still waits for, asked by tests only |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
 | `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share, and the pictures a second view takes over |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |

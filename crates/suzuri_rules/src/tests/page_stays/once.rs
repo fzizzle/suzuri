@@ -14,6 +14,7 @@ pub(super) struct Once {
 const CALLOUTS: &str = include_str!("../../../notes/everyday/callouts.md");
 const LONG_NOTE: &str = include_str!("../../../notes/everyday/long.md");
 const ONE_LINE: &str = include_str!("../../../notes/everyday/one-line.md");
+const PROPERTIES: &str = include_str!("../../../notes/everyday/properties.md");
 const TABLES: &str = include_str!("../../../notes/everyday/tables.md");
 
 pub(super) const SHORT: &[Once] = &[
@@ -300,13 +301,15 @@ pub(super) const AFTER_MUCH_ELSE: &[Once] = &[
 ];
 
 /// What is known only after the first frame, or draws the note again until it is.
-pub(super) const LATE: &[Once] = &[
-    Once {
-        what: "the foot of an exam, which is drawn again until its height stays",
-        seed: 0,
-        note: LONG_NOTE,
-        steps: &[Step::Exam, Step::Key("pagedown"), Step::Key("escape")],
-    },
+pub(super) const LATE: &[Once] = &[Once {
+    what: "the foot of an exam, which is drawn again until its height stays",
+    seed: 0,
+    note: LONG_NOTE,
+    steps: &[Step::Exam, Step::Key("pagedown"), Step::Key("escape")],
+}];
+
+/// The text of the note or of a box is parsed only after the first frame.
+const PARSED_LATE: &[Once] = &[
     Once {
         what: LATE_PARSE,
         seed: 0,
@@ -316,13 +319,64 @@ pub(super) const LATE: &[Once] = &[
             Step::Paste("\n$$\nE = m c^2\n$$\n"),
         ],
     },
+    Once {
+        what: "the parse of a callout on a busy computer",
+        seed: 0,
+        note: "> [!note] Box\n> # One\n>\n> # Two\n>\n> # Three\n>\n> Its end.\n\nBelow.\n",
+        steps: &[Step::Key("ctrl-end"), Step::Column(0)],
+    },
+    Once {
+        what: "the parse of a quote on a busy computer",
+        seed: 0,
+        note: "> # One\n>\n> # Two\n>\n> # Three\n>\n> Its end.\n\nBelow.\n",
+        steps: &[Step::Key("ctrl-end"), Step::Column(0)],
+    },
+    Once {
+        what: "the parse of an embedded note on a busy computer",
+        seed: 0,
+        note: "![[tables#Tables]]\n\nBelow.\n",
+        steps: &[Step::Key("ctrl-end"), Step::Column(0)],
+    },
 ];
 
+/// Found by random runs and not mended yet.
+pub(super) const FOUND: &[Once] = &[
+    Once {
+        what: SEED_9017,
+        seed: 9017,
+        note: "---\ntitle: never ended\n\n| a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 | 5 | 6 |\n\n![[force.svg|9999]] ![](rod.png){width=0}\n",
+        steps: &[Step::Scroll(-8), Step::Column(1)],
+    },
+    Once {
+        what: SEED_9058,
+        seed: 9058,
+        note: PROPERTIES,
+        steps: &[Step::Exam, Step::Key("down"), Step::Outside(1, false)],
+    },
+    Once {
+        what: SEED_9072,
+        seed: 9072,
+        note: "a\\\nb  \nc\n%% never closed\n$\nΩ é ü 語中文 😀👨\u{200d}👩\u{200d}👧\u{200d}👦 é\u{302} \u{202e}backwards\u{202c} a\u{a0}b \u{200b}\n![[deep.svg]]\n- [ ] \n- [x]\n1. \n2)\n    indented\n\ttab\nA price of 5 $ and of 7 $.\n- [ ] \n- [x]\n1. \n2)\n~~~\ntildes\n~~~\n>>>>>>>>>>>> very deep\n# A title\nA price of 5 $ and of 7 $.",
+        steps: &[Step::Cover, Step::Reopen(false), Step::Exam, Step::Leave],
+    },
+    Once {
+        what: SEED_9096,
+        seed: 9096,
+        note: "$$\n\\end{aligned}\n$$ {#eq-a}\n![[deep.svg]]\n",
+        steps: &[Step::Letter('u')],
+    },
+];
+
+pub(super) const SEED_9017: &str = "a table in a column that has become narrower";
+pub(super) const SEED_9058: &str = "the rules above what another program wrote";
+pub(super) const SEED_9072: &str = "a drawing that was seen before, in a note opened again";
+pub(super) const SEED_9096: &str = "a drawing that is new under a letter";
 pub(super) const LATE_PARSE: &str = "the parse of a note on a busy computer";
 
 fn watched(steps: impl Iterator<Item = Step>) -> Vec<(Step, Stays)> {
+    // The arrow is pressed in these runs only while the note is read, where it scrolls.
     let watched = steps.map(|step| match step {
-        Step::Line => (step, Stays::Glides),
+        Step::Line | Step::Key("down") => (step, Stays::Glides),
         _ => (step, Stays::Nothing),
     });
     watched.collect()
@@ -334,10 +388,16 @@ pub(super) fn rows(list: &[Once]) -> Vec<Row> {
         seed: once.seed,
         note: once.note.into(),
         steps: watched(once.steps.iter().copied()),
-        parses_late: once.what == LATE_PARSE,
+        parses_late: false,
         writes: "",
     };
     list.iter().map(row).collect()
+}
+
+pub(super) fn rows_parsed_late() -> Vec<Row> {
+    let mut rows = rows(PARSED_LATE);
+    rows.iter_mut().for_each(|row| row.parses_late = true);
+    rows
 }
 
 /// Its note is one long line, thousands of letters.

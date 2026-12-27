@@ -153,7 +153,8 @@ pub(super) struct Run {
     /// For a row of `page_stays.rs`: what each step leaves where it was. Such a run is watched more
     /// closely and goes on past any move.
     pub watched: Option<Vec<Stays>>,
-    /// The note is parsed only after the frame that follows a change, as on a busy computer.
+    /// The note and what is in a box are parsed only after the frame that follows a change, as on a
+    /// busy computer.
     pub parses_late: bool,
 }
 
@@ -186,6 +187,11 @@ pub(super) struct Seen {
     pub counts: PageCounts,
     /// Of the widgets in the note and in all the boxes in it.
     pub new_heights: usize,
+    /// Widgets that were not as high in the first frame after an input as in the last, in pixels.
+    /// Most of them round to as many rows as before.
+    pub changed_widgets: usize,
+    /// What the first frame after an input still waited for.
+    pub awaited: Vec<&'static str>,
     /// How many frames were asked for after the first one, until none was.
     pub asked_frames: usize,
     /// For one more frame, with nothing left to do.

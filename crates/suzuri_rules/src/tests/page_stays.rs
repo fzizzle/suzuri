@@ -34,6 +34,7 @@ struct StillMoves {
 const NEW_PICTURE: &str = "a picture nobody has seen has no height before it is read";
 const BEHIND_A_WIDGET: &str =
     "the cursor goes behind what is left, and the page scrolls to show it";
+const LATE_BOX: &str = "P4: the height of a box is known only once its text is parsed";
 const COVERED: &str = "F7 closes what is open at the cursor";
 
 const STILL_MOVES: &[StillMoves] = &[
@@ -108,9 +109,45 @@ const STILL_MOVES: &[StillMoves] = &[
         why: "the widgets of a text are made only once it is parsed",
     },
     StillMoves {
+        row: "the parse of a callout on a busy computer",
+        steps: &[0, 1],
+        why: LATE_BOX,
+    },
+    StillMoves {
+        row: "the parse of a quote on a busy computer",
+        steps: &[0, 1],
+        why: LATE_BOX,
+    },
+    StillMoves {
+        row: "the parse of an embedded note on a busy computer",
+        steps: &[0],
+        why: LATE_BOX,
+    },
+    StillMoves {
+        row: once::SEED_9017,
+        steps: &[1],
+        why: "P2: the table has another height in the narrower column",
+    },
+    StillMoves {
+        row: once::SEED_9058,
+        steps: &[2],
+        why: "P2: a horizontal rule is 24 pixels high and then 1",
+    },
+    StillMoves {
+        row: once::SEED_9072,
+        steps: &[3],
+        why: "P4: the size of a drawing is forgotten when the note is opened again",
+    },
+    StillMoves {
+        row: once::SEED_9096,
+        steps: &[0],
+        why: "P4: the size of a drawing is not known before it is read",
+    },
+    StillMoves {
         row: "the scroll to what another program wrote, while the note is read",
         steps: &[2],
-        why: "the line of Ctrl+P is still open and brings its row back to its own place",
+        why: "the property above it loses 44 pixels four frames later, while the line of Ctrl+P is \
+              open, not known why",
     },
     StillMoves {
         row: "the scroll to what undo gave back",
@@ -286,18 +323,23 @@ fn say_counts(row: &Row, index: usize, step: Step, seen: &Seen) {
     let counts = seen.counts;
     eprintln!(
         "counts ~ {} ~ {index} ~ {step:?} ~ frames {} ~ layouts {} ~ most {} ~ new heights {} ~ \
-         late moves {} ~ asked {} ~ at rest {} ~ first {:?} ~ still {:?}",
+         changed widgets {} ~ late moves {} ~ asked {} ~ at rest {} ~ first {:?} ~ still {:?} ~ awaited {:?}",
         row.what,
         counts.frames,
         counts.layouts,
         counts.most_layouts_in_a_frame,
         seen.new_heights,
+        seen.changed_widgets,
         counts.late_moves,
         seen.asked_frames,
         seen.layouts_at_rest,
         seen.first_frame,
         seen.at_rest,
+        seen.awaited.join(", "),
     );
+    for moved in &seen.moved {
+        eprintln!("moves ~ {} ~ {index} ~ {step:?} ~ {moved}", row.what);
+    }
 }
 
 fn check_all(rows: Vec<Row>) {
@@ -464,13 +506,20 @@ mod the_page_stays_where_i_was {
     }
 
     #[test]
+    fn where_a_random_run_moved_it() {
+        check_all(once::rows(once::FOUND));
+    }
+
+    #[test]
     fn where_it_once_moved_in_a_random_run() {
         check_all(vec![once::in_a_random_run()]);
     }
 
     #[test]
     fn what_comes_late() {
-        check_all(once::rows(once::LATE));
+        let mut rows = once::rows(once::LATE);
+        rows.extend(once::rows_parsed_late());
+        check_all(rows);
     }
 }
 

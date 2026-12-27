@@ -8,7 +8,7 @@ use editor::{Bias, DisplayPoint, display_map::ToDisplayPoint as _, page_counts};
 use gpui::{Bounds, Pixels, px, size};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 
-use super::{Drawn, Find, Run, VSYNC, World};
+use super::{Drawn, Find, Run, VSYNC, Widget, World};
 use crate::tests::any_note::{Seen, Stays};
 
 /// A page that still asks for frames after so many does not come to rest.
@@ -151,7 +151,34 @@ fn moves_until_rest(frames: &[Drawn]) -> Option<String> {
         .collect::<Vec<_>>();
     let end = last.row_top(held);
     let is_still = tops.iter().all(|top| (*top - end).abs() < SAME);
-    (!is_still).then(|| format!("{} stood at {tops:?}", first.words(held)))
+    (!is_still).then(|| {
+        let changes = frames.windows(2).zip(tops.windows(2)).enumerate();
+        let changes = changes.filter(|(_, (_, tops))| (tops[0] - tops[1]).abs() >= SAME);
+        let changes = changes.map(|(index, (frames, _))| {
+            let changed = frames[0].changed_widgets(frames[1]);
+            let heights = frames[0].heights(frames[1], &changed);
+            format!("after frame {}: [{heights}]", index + 1)
+        });
+        let changes = changes.collect::<Vec<_>>().join(", ");
+        let words = first.words(held);
+        format!("{words} stood at {tops:?}; widgets that changed {changes}")
+    })
+}
+
+/// How many widgets were not yet as high in the first frame as in the last, of the same text.
+fn changed_widgets(frames: &[Drawn]) -> usize {
+    let Some((first, last)) = frames.first().zip(frames.last()) else {
+        return 0;
+    };
+    if first.editor != last.editor || first.edits != last.edits {
+        return 0;
+    }
+    let is_in_both = |widget: &&&Widget| {
+        let is_in = |drawn: &Drawn| drawn.widgets.iter().any(|it| it.start == widget.start);
+        is_in(first) && is_in(last)
+    };
+    let changed = first.changed_widgets(last);
+    changed.iter().filter(is_in_both).count()
 }
 
 impl World {
@@ -255,8 +282,19 @@ impl World {
         let at_rest = page_counts::take();
         let of_note = editor.and_then(|editor| counts.get(&editor).copied());
         let rest_of_note = editor.and_then(|editor| at_rest.get(&editor).copied());
+        let inputs = &self.watched.inputs;
+        let mut awaited = inputs
+            .iter()
+            .filter_map(|frames| frames.first())
+            .flat_map(|first| first.awaits.iter().copied())
+            .collect::<Vec<_>>();
+        awaited.sort();
+        awaited.dedup();
+        let changed_widgets = inputs.iter().map(|frames| changed_widgets(frames)).sum();
         self.watched.seen.push(Seen {
             moved,
+            changed_widgets,
+            awaited,
             counts: of_note.unwrap_or_default(),
             new_heights: counts.values().map(|counts| counts.new_heights).sum(),
             asked_frames: frames,

@@ -20,7 +20,7 @@ use gpui::{
     TestDispatcher, UpdateGlobal as _, point, px,
 };
 use markdown_live_preview::{
-    LayerOwner, covered_from, has_page_layer,
+    LayerOwner, awaited, covered_from, has_page_layer, have_boxes_come_late,
     reading::{ToggleReadingMode, is_reading},
 };
 use multi_buffer::{
@@ -88,6 +88,8 @@ struct Drawn {
     last_row: u32,
     rows: Vec<(usize, Point<Pixels>)>,
     widgets: Vec<Widget>,
+    /// What was still on its way.
+    awaits: Vec<&'static str>,
 }
 
 /// A widget of the note: where it starts, how many rows high it is and the lines it stands for.
@@ -95,14 +97,16 @@ struct Drawn {
 struct Widget {
     start: usize,
     height: u32,
+    /// The rows it takes, as high as they are drawn. A height in rows is rounded.
+    pixels: Pixels,
     lines: String,
 }
 
-fn widgets_of(map: &DisplaySnapshot) -> Vec<Widget> {
+fn widgets_of(drawn: &DrawnText, map: &DisplaySnapshot) -> Vec<Widget> {
     let text = map.buffer_snapshot();
     let end = DisplayRow(map.max_point().row().0 + 1);
     map.blocks_in_range(DisplayRow(0)..end)
-        .filter_map(|(_, block)| {
+        .filter_map(|(row, block)| {
             let Block::Custom(custom) = block else {
                 return None;
             };
@@ -114,13 +118,59 @@ fn widgets_of(map: &DisplaySnapshot) -> Vec<Widget> {
             Some(Widget {
                 start,
                 height: block.height(),
+                pixels: height_of(drawn, row, block.height()),
                 lines: lines.collect(),
             })
         })
         .collect()
 }
 
+/// Of so many rows from this one on.
+fn height_of(drawn: &DrawnText, row: DisplayRow, rows: u32) -> Pixels {
+    let last = DisplayRow(row.0 + rows.saturating_sub(1));
+    drawn.height_of_row(last).end - drawn.height_of_row(row).start
+}
+
+impl Widget {
+    /// Whether the other one is it, as high as it is.
+    fn is_as_high_as(&self, other: &Widget) -> bool {
+        self.start == other.start
+            && self.height == other.height
+            && (self.pixels - other.pixels).abs() < px(0.5)
+    }
+}
+
 impl Drawn {
+    /// Those that are in one frame only, or in both at another height.
+    fn changed_widgets<'a>(&'a self, next: &'a Drawn) -> Vec<&'a Widget> {
+        let is_in = |widget: &Widget, others: &[Widget]| {
+            others.iter().any(|other| other.is_as_high_as(widget))
+        };
+        let gone = self.widgets.iter().filter(|it| !is_in(it, &next.widgets));
+        let new = next.widgets.iter().filter(|it| !is_in(it, &self.widgets));
+        let mut changed = gone.chain(new).collect::<Vec<_>>();
+        changed.sort_by_key(|widget| widget.start);
+        changed.dedup_by_key(|widget| widget.start);
+        changed
+    }
+
+    /// How high these widgets are in this frame and in the next, in words.
+    fn heights(&self, next: &Drawn, widgets: &[&Widget]) -> String {
+        let height = |drawn: &Drawn, start| {
+            let widget = drawn.widgets.iter().find(|widget| widget.start == start);
+            widget.map_or("not there".into(), |widget| {
+                format!("{} rows, {:?}", widget.height, widget.pixels)
+            })
+        };
+        let heights = widgets.iter().map(|widget| {
+            let line = widget.lines.lines().next().unwrap_or_default();
+            let line = line.chars().take(60).collect::<String>();
+            let (was, is) = (height(self, widget.start), height(next, widget.start));
+            format!("{line:?} at {} ({was}, then {is})", widget.start)
+        });
+        heights.collect::<Vec<_>>().join("; ")
+    }
+
     /// What moved from this frame to the next, in words and as it can be asked about. A text area
     /// that moved as a whole is told in words only, so that nothing holds it for known.
     fn moved(&self, next: &Drawn, was_reading: bool) -> Option<(String, Option<Moved>)> {
@@ -146,17 +196,7 @@ impl Drawn {
         if first.is_none() && (shared > 0 || self.rows.is_empty() || next.rows.is_empty()) {
             return None;
         }
-        // Those that are in one frame only, or in both at another height.
-        let is_in = |widget: &Widget, others: &[Widget]| {
-            others
-                .iter()
-                .any(|other| other.start == widget.start && other.height == widget.height)
-        };
-        let gone = self.widgets.iter().filter(|it| !is_in(it, &next.widgets));
-        let new = next.widgets.iter().filter(|it| !is_in(it, &self.widgets));
-        let mut changed = gone.chain(new).collect::<Vec<_>>();
-        changed.sort_by_key(|widget| widget.start);
-        changed.dedup_by_key(|widget| widget.start);
+        let changed = self.changed_widgets(next);
         let moved = Moved {
             is_reading: self.is_reading,
             turned_reading: self.is_reading != was_reading,
@@ -172,14 +212,6 @@ impl Drawn {
             }
             None => "no row of one frame is in the next".into(),
         };
-        let heights = changed
-            .iter()
-            .map(|widget| {
-                let line = widget.lines.lines().next().unwrap_or_default();
-                let line = line.chars().take(60).collect::<String>();
-                format!("{line:?} at {} ({} rows)", widget.start, widget.height)
-            })
-            .collect::<Vec<_>>();
         let message = format!(
             "{}{what}; the page was {} rows of {} down, then {} of {}; widgets that changed: [{}]",
             if moved.is_reading {
@@ -191,7 +223,7 @@ impl Drawn {
             self.last_row,
             next.scroll,
             next.last_row,
-            heights.join(", ")
+            self.heights(next, &changed)
         );
         Some((message, Some(moved)))
     }
@@ -244,6 +276,9 @@ impl World {
         let folder = on_disk.path().canonicalize().expect("the folder");
         for (name, bytes) in notes::pictures() {
             std::fs::write(folder.join(name), bytes).expect("a picture");
+        }
+        if run.parses_late {
+            cx.update(have_boxes_come_late);
         }
         if run.watched.is_some() {
             // No note shows it, so it is always new. It is not there for a random run, where it
@@ -884,7 +919,8 @@ fn on_screen(editor: &Entity<Editor>, cx: &App) -> Option<Drawn> {
                 let newest = editor.selections.newest_anchor();
                 newest.start.to_offset(snapshot.buffer_snapshot()).0
             }),
-        widgets: widgets_of(&snapshot.display_snapshot),
+        widgets: widgets_of(&drawn, &snapshot.display_snapshot),
+        awaits: awaited(editor, cx),
         bounds: drawn.bounds(),
         scroll: snapshot.scroll_position().y,
         last_row: snapshot.max_point().row().0,

@@ -25,8 +25,8 @@ seconds without a question, and that a letter typed in plain text stands where t
 that only types and moves must undo to the beginning. A find is shortened to the fewest steps and
 lines that show it. `any_note/known.rs` holds what is found and not mended, each with the piece of the
 note, the kind of step and the widgets or the move that its find shows: a mend takes its entry out, or
-the test fails. A move of the page that is mended becomes a row of `page_stays/once.rs`. A push takes one seed for each note and one more, and lets no move of the page
-through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
+the test fails. A move of the page becomes a row of `page_stays/once.rs`, mended or not. A push takes
+one seed for each note and one more, and lets no move of the page through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
 there, so that what comes after it is tried too.
 It is not compiled on a Mac, whose keys are others.
 
@@ -36,7 +36,12 @@ place in every frame until the page came to rest, five seconds later at the late
 it is where it was before the step; and that a page at rest is laid out once for a frame. `STILL_MOVES`
 holds what still moves and why, and a row that stays leaves it, or the test fails. Each step prints a
 line of what its frames took (`editor::page_counts`, built only for tests): layouts, widgets that got
-another height during one, late moves, frames asked for. `PAGE_TIMES=1` has `what_a_frame_takes` print
+another height during one, widgets that were not yet as high in the first frame as in the last, late
+moves, frames asked for, and what the first frame still waited for (`markdown_live_preview::awaited`;
+a picture that is no drawing is not told, as GPUI does not say it). A widget is measured in pixels, as
+drawn: one that grows within a row pushes the text below it too. Each move is printed as well, with
+the widgets that changed when it happened. The rows with `parses_late` have the note and the boxes
+parsed only after the first frame. `PAGE_TIMES=1` has `what_a_frame_takes` print
 how long a frame of the long note takes. A window that becomes narrower is seen only from the frame
 after GPUI's own drawing on.
 
