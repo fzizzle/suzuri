@@ -397,6 +397,9 @@ fn check(kind: u64) {
     let mut tally = Tally::new();
     for seed in (first..first + runs).filter(|seed| seed % notes::KINDS == kind) {
         let run = run_of(seed);
+        // Shown when the test fails, and to whoever wants to read what was made.
+        let beginning = run.note.chars().take(1500).collect::<String>();
+        eprintln!("seed {seed} note: {beginning:?}");
         let started = Instant::now();
         let (find, done) = play(&run, STUCK);
         for (name, count) in done {

@@ -19,8 +19,9 @@ another, Windows line ends, one very long line, an empty one.
 one place, that the file says what the page says after five seconds without a question, and that a
 letter typed in plain text stands where the cursor is; a run that only types and moves must undo to the
 beginning. A find is shortened to the fewest steps and lines that show it. `any_note/known.rs` holds
-what is found and not mended: a mend takes its entry out, or the test fails. A push takes one seed for
-each note, a night 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`).
+what is found and not mended: a mend takes its entry out, or the test fails, and a run goes on past a
+move of the page that is held there. A push takes one seed for each note, a night 300 (`ANY_NOTE_RUNS`,
+`ANY_NOTE_SEED`). It is not compiled on a Mac, whose keys are others.
 
 In the four tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
 `crates/suzuri_rules/src/tests/` and `sdc/` is `crates/suzuri_disk_changes/src/`. "None yet" under
