@@ -213,6 +213,7 @@ members = [
     "crates/settings_ui",
     "crates/shell_command_parser",
     "crates/sidebar",
+    "crates/simplecss",
     "crates/snippet",
     "crates/snippet_provider",
     "crates/snippets_ui",
@@ -1145,6 +1146,8 @@ webrtc-sys = { git = "https://github.com/zed-industries/livekit-rust-sdks", rev 
 khronos-egl = { git = "https://github.com/zed-industries/khronos-egl", rev = "42214b36347b108fd9630ca6254b96dde59e04fe" }
 # Includes https://github.com/rust-minidump/minidump-writer/pull/249 to fix crashes on `cmd-q` (https://github.com/zed-industries/zed/issues/57664)
 crash-context = { git = "https://github.com/rust-minidump/minidump-writer", rev = "911b04e09b79b736cc15cbe712e83e2d3f348bb9" }
+# SUZURI: a deep drawing with a deep style rule never ended. See crates/simplecss/FORK.md
+simplecss = { path = "crates/simplecss" }
 
 [profile.dev]
 split-debuginfo = "unpacked"
