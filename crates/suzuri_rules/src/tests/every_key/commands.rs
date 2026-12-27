@@ -149,7 +149,7 @@ async fn every_command_acts_in_sight_or_not_at_all_citation(cx: &mut TestAppCont
         path!("/notes"),
         json!({
             "pond.md": NOTE,
-            "refs": {"refs.bib": "@book{rod, title = {Rods}, author = {Hill, Jay}, date = {2024}}\n"},
+            "refs": {"refs.bib": "@book{rod, title = {Rods}, date = {2024}}\n"},
         }),
     )
     .await;
@@ -170,7 +170,10 @@ async fn every_command_acts_in_sight_or_not_at_all_citation(cx: &mut TestAppCont
                 faults.push(format!("cells: {seen:?}"));
             }
             desk.one_key("enter");
-            assert!(desk.see().text.contains("End."));
+            let text = desk.see().text;
+            if text != NOTE.replace("| 3 | 4 |", "| [@rod] |  |") {
+                faults.push(format!("citation outside the selected cells: {text:?}"));
+            }
         } else if seen.text != NOTE {
             faults.push(format!("row: {seen:?}"));
         }
@@ -324,8 +327,10 @@ async fn every_command_acts_in_sight_or_not_at_all_search(cx: &mut TestAppContex
         assert_eq!(desk.seen().field.unwrap().0, "Pike", "{name}");
 
         leave_a_selection_behind(&mut desk, &note, 0..0);
+        lay_over_end(&desk.editor.clone(), note.find("| x |").unwrap(), &mut desk);
         let before = desk.see();
         assert_eq!(before.text, note.replace("| 3 |", "| 9 |"));
+        assert!(before.covered.is_some(), "{name}");
         send(&mut desk, name);
         let after = desk.see();
         if after.text != expected.replace("| 3 |", "| 9 |") {
@@ -334,6 +339,563 @@ async fn every_command_acts_in_sight_or_not_at_all_search(cx: &mut TestAppContex
         desk.cx.update(|window, _| window.remove_window());
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_completion(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = NOTE
+        .replace("Before.", "Alpha.")
+        .replace("Alpha Fish", "Alp Fish");
+    let at = note.find("Alp Fish").unwrap() + "Alp".len();
+    let mut desk = open_in(&note, "completion.md", cx, Desk::settle).await;
+    let mut faults = Vec::new();
+    for name in [
+        "editor::ConfirmCompletion",
+        "editor::ConfirmCompletionInsert",
+        "editor::ConfirmCompletionReplace",
+        "editor::ComposeCompletion",
+    ] {
+        desk.reset_field_note(&note);
+        leave_a_selection_behind(&mut desk, &note, at..at);
+        lay_over_end(&desk.editor.clone(), note.find("| x |").unwrap(), &mut desk);
+        let before = desk.see();
+        assert!(before.covered.is_some(), "{name}");
+        offer_words(&mut desk, name);
+        send(&mut desk, name);
+        let after = desk.see();
+        if after.text != before.text || after.covered != before.covered {
+            faults.push(format!("{name} reached the hidden cursor: {after:?}"));
+        }
+
+        desk.reset_field_note(&note);
+        desk.select(&[at..at]);
+        offer_words(&mut desk, name);
+        send(&mut desk, name);
+        let after = desk.see();
+        if after.text != note.replace("Alp Fish", "Alpha Fish") {
+            faults.push(format!("{name} did not complete the word: {after:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+fn offer_words(desk: &mut Desk, name: &str) {
+    send(desk, "editor::ShowWordCompletions");
+    desk.settle(400);
+    assert!(
+        desk.editor
+            .read_with(&desk.cx, |editor, _| editor.has_visible_completions_menu()),
+        "{name}: completion menu"
+    );
+}
+
+fn lay_over_end(editor: &Entity<Editor>, offset: usize, desk: &mut Desk) {
+    editor.update_in(&mut desk.cx, |editor, window, cx| {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let at = snapshot.anchor_before(MultiBufferOffset(offset));
+        markdown_live_preview::lay_sheet(editor, at, window, cx);
+    });
+    desk.settle(300);
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_language_server(cx: &mut TestAppContext) {
+    init(false, cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store
+                .set_user_settings(
+                    r#"{
+                "autosave": "off",
+                "formatter": "language_server",
+                "inlay_hints": {"enabled": true, "edit_debounce_ms": 0, "scroll_debounce_ms": 0}
+            }"#,
+                    cx,
+                )
+                .result()
+                .unwrap();
+        });
+    });
+    let mut desk = open_in(NOTE, "hints.md", cx, Desk::settle).await;
+    let project = desk
+        .workspace
+        .read_with(&desk.cx, |workspace, _| workspace.project().clone());
+    let registry = project.read_with(&desk.cx, |project, _| project.languages().clone());
+    let _servers = registry.register_fake_lsp(
+        "Markdown",
+        language::FakeLspAdapter {
+            capabilities: lsp::ServerCapabilities {
+                inlay_hint_provider: Some(lsp::OneOf::Left(true)),
+                document_range_formatting_provider: Some(lsp::OneOf::Left(true)),
+                document_formatting_provider: Some(lsp::OneOf::Left(true)),
+                code_action_provider: Some(lsp::CodeActionProviderCapability::Simple(true)),
+                rename_provider: Some(lsp::OneOf::Right(lsp::RenameOptions {
+                    prepare_provider: Some(true),
+                    work_done_progress_options: Default::default(),
+                })),
+                ..Default::default()
+            },
+            initializer: Some(Box::new(|server| {
+                server.set_request_handler::<lsp::request::InlayHintRequest, _, _>(|_, _| async {
+                    let position = lsp::Position::new(1, 7);
+                    Ok(Some(vec![lsp::InlayHint {
+                        position,
+                        label: lsp::InlayHintLabel::String("hint: long".into()),
+                        kind: None,
+                        text_edits: Some(vec![lsp::TextEdit::new(
+                            lsp::Range::new(position, position),
+                            " long".into(),
+                        )]),
+                        tooltip: None,
+                        padding_left: Some(true),
+                        padding_right: Some(true),
+                        data: None,
+                    }]))
+                });
+                server.set_request_handler::<lsp::request::RangeFormatting, _, _>(|_, _| async {
+                    Ok(Some(vec![edit_alpha("Gamma")]))
+                });
+                server.set_request_handler::<lsp::request::Formatting, _, _>(|_, _| async {
+                    Ok(Some(vec![edit_alpha("Gamma")]))
+                });
+                server.set_request_handler::<lsp::request::PrepareRenameRequest, _, _>(
+                    |_, _| async {
+                        Ok(Some(lsp::PrepareRenameResponse::Range(
+                            edit_alpha("").range,
+                        )))
+                    },
+                );
+                server.set_request_handler::<lsp::request::Rename, _, _>(|params, _| async move {
+                    Ok(Some(lsp::WorkspaceEdit::new(
+                        [(
+                            params.text_document_position.text_document.uri,
+                            vec![edit_alpha(&params.new_name)],
+                        )]
+                        .into_iter()
+                        .collect(),
+                    )))
+                });
+                server.set_request_handler::<lsp::request::CodeActionRequest, _, _>(
+                    |params, _| async move {
+                        let organize = lsp::CodeActionKind::SOURCE_ORGANIZE_IMPORTS;
+                        let kind = if params
+                            .context
+                            .only
+                            .as_ref()
+                            .is_some_and(|only| only.contains(&organize))
+                        {
+                            organize
+                        } else {
+                            lsp::CodeActionKind::QUICKFIX
+                        };
+                        Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(
+                            lsp::CodeAction {
+                                title: "Use a different name".into(),
+                                kind: Some(kind),
+                                edit: Some(lsp::WorkspaceEdit::new(
+                                    [(params.text_document.uri, vec![edit_alpha("Alder")])]
+                                        .into_iter()
+                                        .collect(),
+                                )),
+                                ..Default::default()
+                            },
+                        )]))
+                    },
+                );
+            })),
+            ..Default::default()
+        },
+    );
+    desk.editor.update(&mut desk.cx, |editor, cx| {
+        editor
+            .buffer()
+            .read(cx)
+            .as_singleton()
+            .unwrap()
+            .update(cx, |buffer, cx| {
+                let language = buffer.language().cloned();
+                buffer.set_language(None, cx);
+                buffer.set_language(language, cx);
+            });
+    });
+    desk.settle(1000);
+
+    let word = NOTE.find("Alpha").unwrap();
+    let mut faults = Vec::new();
+    for (name, selection, replacement, exempt) in [
+        (
+            "editor::AcceptInlayHint",
+            word + 5..word + 5,
+            "Alpha long",
+            false,
+        ),
+        ("editor::FormatSelections", word..word + 5, "Gamma", false),
+        ("editor::Format", word..word + 5, "Gamma", true),
+        ("editor::OrganizeImports", word..word + 5, "Alder", true),
+        ("editor::ConfirmCodeAction", word..word + 5, "Alder", true),
+    ] {
+        for visible in [false, true] {
+            desk.reset_field_note(NOTE);
+            if visible {
+                desk.select(std::slice::from_ref(&selection));
+            } else {
+                leave_a_selection_behind(&mut desk, NOTE, selection.clone());
+                lay_over_end(&desk.editor.clone(), NOTE.find("| x |").unwrap(), &mut desk);
+            }
+            desk.settle(400);
+            if name == "editor::ConfirmCodeAction" {
+                send(&mut desk, "editor::ToggleCodeActions");
+                desk.settle(400);
+                assert!(
+                    desk.editor
+                        .read_with(&desk.cx, |editor, _| editor.context_menu_visible()),
+                    "{name}"
+                );
+            }
+            let before = desk.see();
+            let available = desk.cx.update(|window, cx| {
+                window.is_action_available(build(name, cx).unwrap().as_ref(), cx)
+            });
+            assert!(available, "{name}: language server action");
+            if name == "editor::AcceptInlayHint" {
+                assert!(
+                    desk.editor
+                        .update(&mut desk.cx, |editor, cx| editor.display_text(cx))
+                        .contains("hint: long"),
+                    "{name}: offer an actual hint"
+                );
+            }
+            send(&mut desk, name);
+            desk.settle(400);
+            let after = desk.see();
+            let expected = if visible || exempt {
+                before.text.replace("Alpha", replacement)
+            } else {
+                before.text.clone()
+            };
+            if after.text != expected || !visible && !exempt && after.covered != before.covered {
+                faults.push(format!("{name}, visible={visible}: {after:?}"));
+            }
+        }
+    }
+    desk.reset_field_note(NOTE);
+    leave_a_selection_behind(&mut desk, NOTE, word..word + 5);
+    lay_over_end(&desk.editor.clone(), NOTE.find("| x |").unwrap(), &mut desk);
+    let before = desk.see();
+    send(&mut desk, "editor::Rename");
+    let after = desk.see();
+    if after.field.is_some() || after.text != before.text || after.covered != before.covered {
+        faults.push(format!("Rename reached the hidden cursor: {after:?}"));
+    }
+
+    desk.reset_field_note(NOTE);
+    desk.select(&[word..word + 5]);
+    send(&mut desk, "editor::Rename");
+    desk.settle(400);
+    assert_eq!(desk.see().field.unwrap().0, "Alpha");
+    desk.one_key("ctrl-a");
+    desk.cx.simulate_input("Alder");
+    send(&mut desk, "editor::ConfirmRename");
+    assert_eq!(desk.see().text, NOTE.replace("Alpha", "Alder"));
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+fn edit_alpha(text: &str) -> lsp::TextEdit {
+    lsp::TextEdit::new(
+        lsp::Range::new(lsp::Position::new(1, 2), lsp::Position::new(1, 7)),
+        text.into(),
+    )
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_history(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut desk = open_in(NOTE, "history.md", cx, Desk::settle).await;
+    for (name, initial, expected) in [
+        ("editor::Undo", "zFish", "Fish"),
+        ("editor::Redo", "Fish", "zFish"),
+    ] {
+        desk.reset_field_note(NOTE);
+        let at = NOTE.find("Fish").unwrap();
+        desk.select(&[at..at]);
+        desk.one_key("z");
+        desk.settle(300);
+        if name == "editor::Redo" {
+            send(&mut desk, "editor::Undo");
+            desk.settle(300);
+        }
+        let note = NOTE.replace("Fish", initial);
+        assert_eq!(desk.see().text, note);
+        select_table(&mut desk, false);
+        send(&mut desk, name);
+        assert_eq!(desk.see().text, NOTE.replace("Fish", expected), "{name}");
+    }
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_git(cx: &mut TestAppContext) {
+    use fs::Fs as _;
+    init(false, cx);
+    let base = NOTE.replace("Alpha", "Omega");
+    let disk = NOTE.replace("Fish", "Perch");
+    let mut faults = Vec::new();
+    for (name, exempt) in [
+        ("git::Restore", false),
+        ("editor::RevertSelectedHunks", false),
+        ("git::RestoreAndNext", false),
+        ("git::RestoreFile", true),
+    ] {
+        for visible in [false, true] {
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/notes"), json!({".git": {}, "diff.md": disk}))
+                .await;
+            let git = std::path::Path::new(path!("/notes/.git"));
+            fs.set_head_for_repo(git, &[("diff.md", base.clone())], "deadbeef");
+            fs.set_index_for_repo(git, &[("diff.md", base.clone())]);
+            let mut desk = Desk::undrawn(fs, path!("/notes"), "diff.md", cx).await;
+            desk.cx.update(|window, _| window.activate_window());
+            desk.reset_field_note(NOTE);
+            let project = desk
+                .workspace
+                .read_with(&desk.cx, |workspace, _| workspace.project().clone());
+            let buffer = desk.editor.read_with(&desk.cx, |editor, cx| {
+                editor.buffer().read(cx).as_singleton().unwrap()
+            });
+            let diff = project
+                .update(&mut desk.cx, |project, cx| {
+                    project.open_unstaged_diff(buffer.clone(), cx)
+                })
+                .await
+                .unwrap();
+            desk.editor.update(&mut desk.cx, |editor, cx| {
+                editor
+                    .buffer()
+                    .update(cx, |buffer, cx| buffer.add_diff(diff, cx))
+            });
+            let selection = command_selection(NOTE);
+            if visible {
+                desk.select(std::slice::from_ref(&selection));
+            } else {
+                leave_a_selection_behind(&mut desk, NOTE, selection);
+                lay_over_end(&desk.editor.clone(), NOTE.find("| x |").unwrap(), &mut desk);
+            }
+            desk.settle(400);
+            let before = desk.see();
+            send(&mut desk, name);
+            desk.settle(600);
+            let after = desk.see();
+            let saved = desk
+                .fs
+                .load(path!("/notes/diff.md").as_ref())
+                .await
+                .unwrap();
+            let expected = if !(visible || exempt) {
+                before.text.clone()
+            } else if exempt {
+                base.clone()
+            } else {
+                before.text.replace("Alpha", "Omega")
+            };
+            if after.text != expected
+                || (!visible && !exempt && after.covered != before.covered)
+                || (!visible && !exempt && saved != disk)
+            {
+                faults.push(format!(
+                    "{name}, visible={visible}: {after:?}; saved {saved:?}"
+                ));
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_apply_diff(cx: &mut TestAppContext) {
+    init(false, cx);
+    let base_text = NOTE.replace("Alpha", "Omega");
+    let mut faults = Vec::new();
+    for (name, visible) in [
+        ("editor::ApplyDiffHunk", false),
+        ("editor::ApplyDiffHunk", true),
+        ("editor::ApplyAllDiffHunks", false),
+    ] {
+        let mut desk = open_in(&base_text, "diff.md", cx, Desk::settle).await;
+        let base = desk.editor.read_with(&desk.cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().unwrap()
+        });
+        let branch = base.update(&mut desk.cx, |buffer, cx| buffer.branch(cx));
+        desk.editor = desk
+            .workspace
+            .update_in(&mut desk.cx, |workspace, window, cx| {
+                let project = workspace.project().clone();
+                let editor =
+                    cx.new(|cx| Editor::for_buffer(branch.clone(), Some(project), window, cx));
+                workspace.active_pane().clone().update(cx, |pane, cx| {
+                    pane.take_active_item(window, cx);
+                });
+                workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+                editor
+            });
+        desk.reset_field_note(NOTE);
+        let selection = command_selection(NOTE);
+        if visible {
+            desk.select(std::slice::from_ref(&selection));
+        } else {
+            leave_a_selection_behind(&mut desk, NOTE, selection);
+            lay_over_end(&desk.editor.clone(), NOTE.find("| x |").unwrap(), &mut desk);
+        }
+        desk.editor.update(&mut desk.cx, |editor, cx| {
+            let diff = cx.new(|cx| {
+                buffer_diff::BufferDiff::new_with_base_text(
+                    &base_text,
+                    &branch.read(cx).text_snapshot(),
+                    cx,
+                )
+            });
+            editor
+                .buffer()
+                .update(cx, |buffer, cx| buffer.add_diff(diff, cx));
+        });
+        let branch_text = desk.see().text;
+        send(&mut desk, name);
+        desk.settle(400);
+        let actual = base.read_with(&desk.cx, |buffer, _| buffer.text());
+        let expected = if visible || name == "editor::ApplyAllDiffHunks" {
+            &branch_text
+        } else {
+            &base_text
+        };
+        if &actual != expected {
+            faults.push(format!("{name}, visible={visible}: {actual:?}"));
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+struct Prediction(Option<edit_prediction_types::EditPrediction>);
+
+impl edit_prediction_types::EditPredictionDelegate for Prediction {
+    fn name() -> &'static str {
+        "test-note-prediction"
+    }
+    fn display_name() -> &'static str {
+        "Test note prediction"
+    }
+    fn show_predictions_in_menu() -> bool {
+        false
+    }
+
+    fn icons(&self, _: &gpui::App) -> edit_prediction_types::EditPredictionIconSet {
+        edit_prediction_types::EditPredictionIconSet::new(icons::IconName::ZedPredict)
+    }
+
+    fn is_enabled(&self, _: &Entity<language::Buffer>, _: language::Anchor, _: &gpui::App) -> bool {
+        true
+    }
+    fn is_refreshing(&self, _: &gpui::App) -> bool {
+        false
+    }
+
+    fn refresh(
+        &mut self,
+        _: Entity<language::Buffer>,
+        _: language::Anchor,
+        _: Duration,
+        _: editor::EditPredictionRequestTrigger,
+        _: &mut gpui::Context<Self>,
+    ) {
+    }
+    fn accept(&mut self, _: &mut gpui::Context<Self>) {
+        self.0 = None;
+    }
+    fn discard(
+        &mut self,
+        _: edit_prediction_types::EditPredictionDiscardReason,
+        _: &mut gpui::Context<Self>,
+    ) {
+    }
+    fn suggest(
+        &mut self,
+        _: &Entity<language::Buffer>,
+        _: language::Anchor,
+        _: &mut gpui::Context<Self>,
+    ) -> Option<edit_prediction_types::EditPrediction> {
+        self.0.clone()
+    }
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_predictions(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut desk = open_in(NOTE, "predictions.md", cx, Desk::settle).await;
+    let at = NOTE.find("Fish").unwrap();
+    let mut faults = Vec::new();
+    for (name, written) in [
+        ("editor::AcceptEditPrediction", "small rod "),
+        ("editor::AcceptNextLineEditPrediction", "small rod "),
+        ("editor::AcceptNextWordEditPrediction", "small"),
+        ("editor::AcceptPartialCopilotSuggestion", "small"),
+    ] {
+        for visible in [false, true] {
+            desk.reset_field_note(NOTE);
+            if visible {
+                desk.select(&[at..at]);
+            } else {
+                leave_a_selection_behind(&mut desk, NOTE, at..at);
+                lay_over_end(&desk.editor.clone(), NOTE.find("| x |").unwrap(), &mut desk);
+            }
+            desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+                let anchor = buffer.read(cx).anchor_after(at);
+                let predictor = cx.new(|_| {
+                    Prediction(Some(edit_prediction_types::EditPrediction::Local {
+                        id: None,
+                        edits: vec![(anchor..anchor, "small rod ".into())],
+                        cursor_position: None,
+                        edit_preview: None,
+                    }))
+                });
+                editor.set_edit_prediction_provider(
+                    Some(predictor),
+                    editor::EditPredictionRequestTrigger::Explicit,
+                    window,
+                    cx,
+                );
+            });
+            send(&mut desk, "editor::ShowEditPrediction");
+            let before = desk.see();
+            assert!(
+                desk.editor
+                    .read_with(&desk.cx, |editor, _| editor.has_active_edit_prediction()),
+                "{name}"
+            );
+            send(&mut desk, name);
+            let after = desk.see();
+            let mut expected = before.text;
+            if visible {
+                expected.insert_str(at, written);
+            }
+            if after.text != expected || (!visible && after.covered != before.covered) {
+                faults.push(format!("{name}, visible={visible}: {after:?}"));
+            }
+            desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                editor.set_edit_prediction_provider::<Prediction>(
+                    None,
+                    editor::EditPredictionRequestTrigger::Explicit,
+                    window,
+                    cx,
+                );
+            });
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+fn command_selection(note: &str) -> Range<usize> {
+    note.find("Alpha").unwrap()..note.find(" Pond").unwrap()
 }
 
 fn hide_cursor(desk: &mut Desk) {
