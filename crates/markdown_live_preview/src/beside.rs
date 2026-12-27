@@ -367,19 +367,15 @@ pub(crate) struct Room {
     at: TextPoint,
     /// The lines that go in at that place.
     lines: String,
-    /// Whether the text goes before those lines, not after them.
-    is_before: bool,
+    /// Where between those lines the text goes.
+    text_at: usize,
 }
 
 impl Room {
     pub(crate) fn make(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         editor.transact(window, cx, |editor, window, cx| {
             let at = self.at.to_offset(&editor.buffer().read(cx).snapshot(cx));
-            let cursor = if self.is_before {
-                at
-            } else {
-                at + self.lines.len()
-            };
+            let cursor = at + self.text_at;
             editor.edit([(at..at, self.lines)], cx);
             editor.change_selections(Default::default(), window, cx, |selections| {
                 selections.select_ranges([cursor..cursor]);
@@ -396,13 +392,24 @@ pub(crate) fn type_beside_widget(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    let goes_on = text.is_some_and(|text| {
-        text.is_empty() || text.starts_with(|sign: char| sign.is_whitespace() || sign == '|')
-    });
-    if !goes_on && let Some(room) = room_at_cursor(editor, cx) {
+    let goes_on =
+        text.is_some_and(|text| text.starts_with(|sign: char| sign.is_whitespace() || sign == '|'));
+    if text != Some("")
+        && (!goes_on || after_field(editor))
+        && let Some(room) = room_at_cursor(editor, cx)
+    {
         room.make(editor, window, cx);
     }
     false
+}
+
+// Even a space after leaving a field belongs to the paragraph, including when
+// the last row still has room for a cell.
+fn after_field(editor: &Editor) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.after_field)
+        .is_some_and(|[end, _]| editor.selections.newest_anchor().head() == end)
 }
 
 /// `None` where the cursor is not at an end of a drawn table or of the properties.
@@ -417,16 +424,18 @@ pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
     if selection.tail().to_point(&snapshot) != cursor {
         return None;
     }
+    let from_field = after_field(editor);
     addon
         .applied_blocks
         .iter()
         .filter(|applied| !applied.below)
-        .find_map(|applied| room_at(applied, cursor, &snapshot))
+        .find_map(|applied| room_at(applied, cursor, from_field, &snapshot))
 }
 
 fn room_at(
     applied: &AppliedBlock,
     cursor: TextPoint,
+    from_field: bool,
     snapshot: &MultiBufferSnapshot,
 ) -> Option<Room> {
     let start = applied.range.start.to_point(snapshot);
@@ -439,28 +448,31 @@ fn room_at(
     let before = text_of(TextPoint::new(cursor.row, 0)..cursor);
     let is_at_start = cursor.row == start.row && before.trim().is_empty();
     let is_at_end = cursor.row == end.row && text_of(cursor..line_end).trim().is_empty();
+    let after = |at, text_at| {
+        let occupied = from_field
+            && end.row < snapshot.max_point().row
+            && snapshot.line_len(MultiBufferRow(end.row + 1)) > 0;
+        Room {
+            at,
+            lines: "\n".repeat(text_at + usize::from(occupied)),
+            text_at,
+        }
+    };
     match &applied.kind {
         BlockRenderKind::Table(_) if is_at_start => Some(Room {
             at: cursor,
             lines: format!("\n\n{before}"),
-            is_before: true,
+            text_at: 0,
         }),
-        BlockRenderKind::Table(table) if is_at_end => is_full_row(&before, table.alignments.len())
-            .then(|| Room {
-                at: cursor,
-                lines: "\n\n".into(),
-                is_before: false,
-            }),
+        BlockRenderKind::Table(table) if is_at_end => {
+            (from_field || is_full_row(&before, table.alignments.len())).then(|| after(cursor, 2))
+        }
         // Nothing can be written above the properties. Until they are read again, the line that was
         // just begun below them counts as theirs.
         BlockRenderKind::Frontmatter
             if is_at_start || is_at_end && matches!(before.trim(), "---" | "+++") =>
         {
-            Some(Room {
-                at: end,
-                lines: "\n".into(),
-                is_before: false,
-            })
+            Some(after(end, 1))
         }
         _ => None,
     }

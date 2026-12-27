@@ -167,8 +167,22 @@ pub(super) fn retire(
     Some(left)
 }
 
-/// Enter, Escape, an arrow leaving the table and a command all return
-/// the keys to a line in sight. The end of the note may have no next line.
+/// At an edge a motion can return to the cursor without changing the selection.
+pub(super) fn return_keys_to_cursor(editor: &mut Editor) {
+    let head = editor.selections.newest_anchor().head();
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = false;
+        if addon
+            .after_field
+            .is_some_and(|places| !places.contains(&head))
+        {
+            addon.after_field = None;
+        }
+    }
+}
+
+/// Leave a line already in use alone. At the end of the drawing, beside::Room
+/// will make a paragraph when the writer types, without an edit on leaving.
 pub(super) fn put_cursor(
     editor: &mut Editor,
     row: u32,
@@ -178,8 +192,13 @@ pub(super) fn put_cursor(
     cx: &mut Context<Editor>,
 ) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
     let place = if onward {
-        Point::new(row + 1, 0).min(snapshot.max_point())
+        if row < snapshot.max_point().row && snapshot.line_len(MultiBufferRow(row + 1)) == 0 {
+            Point::new(row + 1, 0)
+        } else {
+            end
+        }
     } else if row == 0 {
         Point::zero()
     } else {
@@ -195,7 +214,12 @@ pub(super) fn put_cursor(
     editor.change_selections(effects, window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
-    crate::return_keys_to_cursor(editor);
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = false;
+        // A sheet may bring the cursor back from the empty line to the end of the table.
+        addon.after_field =
+            onward.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
+    }
 }
 
 /// Both kinds of field have the same lifetime. A blur of the previous field

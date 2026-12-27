@@ -533,6 +533,13 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
         "|   | 3 |",
         &format!("|   | 3 |{}", "\n| 4 | 5 |".repeat(22)),
     );
+    let heading = note
+        .replace("---\n\nTop.", "---\n# Law\n\nTop.")
+        .replacen("\n\n##", "\n##", 1);
+    let text = note
+        .replace("---\n\nTop.", "---\nTop.")
+        .replacen("\n\n##", "\nBelow.\n\n##", 1);
+    let short = note.replace("|   | 3 |", "|   | 3 |\n| short |");
     let mut faults = vec![];
     for (field, old, with_letter) in [
         ("mdlp-add-property", "Rods\n", "Rods\nj: \n"),
@@ -544,6 +551,9 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
         let name = field == "mdlp-add-property";
         let last = note.split_once("\n\n##").unwrap().0;
         for way in [
+            "heading below",
+            "text below",
+            "short row",
             "f7 below",
             "last",
             "read twice",
@@ -599,7 +609,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                             | "dash"
                             | "unclosed"
                     )))
-                || (!cell && matches!(way, "last" | "question" | "focus away"))
+                || (!cell && matches!(way, "last" | "question" | "focus away" | "short row"))
             {
                 continue;
             }
@@ -608,6 +618,12 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 cell && matches!(way, "question" | "focus away" | "line" | "enter" | "escape");
             let note = if off_screen {
                 tall.as_str()
+            } else if way == "heading below" {
+                heading.as_str()
+            } else if way == "text below" {
+                text.as_str()
+            } else if way == "short row" {
+                short.as_str()
             } else if way.starts_with("list") {
                 list.as_str()
             } else if way == "last" {
@@ -651,7 +667,8 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             }
             let scroll = off_screen.then(|| desk.look().scroll);
             match way {
-                "f7 below" | "last" => desk.one_key("f7"),
+                "heading below" => desk.one_key(if name { "shift-tab" } else { "enter" }),
+                "f7 below" | "last" | "short row" => desk.one_key("f7"),
                 "focus away" => {
                     let other = other.expect("second pane");
                     other.update_in(&mut desk.cx, |editor, window, cx| {
@@ -664,10 +681,10 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                         window.focus(&editor.focus_handle(cx), cx);
                     });
                 }
-                "question" | "line" | "read twice" => {
+                "question" | "line" | "read twice" | "text below" => {
                     desk.one_key(match way {
                         "question" => "shift-f7",
-                        "line" => "ctrl-p",
+                        "line" | "text below" => "ctrl-p",
                         _ => "ctrl-e",
                     });
                     desk.pause(400);
@@ -842,6 +859,12 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 expected = note.into();
             }
             let before = desk.look();
+            if matches!(way, "heading below" | "text below" | "short row") {
+                assert_eq!(
+                    before.text, expected,
+                    "{field} {way}: leaving alone changed the note"
+                );
+            }
             if let Some(scroll) = scroll {
                 let moves = matches!(way, "enter" | "escape");
                 if (before.scroll != scroll) != moves {
@@ -856,6 +879,9 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 // A last key arrives before the lock notification reaches the field.
                 desk.editor
                     .update(&mut desk.cx, |editor, _| editor.set_read_only(true));
+            }
+            if way == "short row" {
+                desk.one_key("space");
             }
             desk.one_key("z");
             if off_screen && Some(desk.look().scroll) == scroll {
@@ -907,6 +933,11 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 expected.replacen("---\n\nTop.", "---\nzx\nTop.", 1)
             };
             let wanted = match way {
+                "heading below" if cell => expected.replacen("\n##", "\n\nzx\n\n##", 1),
+                "heading below" => expected.replace("\n# Law", "\nzx\n\n# Law"),
+                "text below" if cell => expected.replace("\nBelow.", "\n\nzx\n\nBelow."),
+                "text below" => expected.replace("\nTop.", "\nzx\n\nTop."),
+                "short row" => expected.replacen("\n\n##", "\n\n zx\n\n##", 1),
                 "ctrl-w" => {
                     assert!(desk.workspace.read_with(&desk.cx, |workspace, cx| {
                         workspace.active_item(cx).is_none()
