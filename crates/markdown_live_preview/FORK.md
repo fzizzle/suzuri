@@ -6,7 +6,9 @@ Read the entry you need, not the whole file. It describes; the code decides.
 
 The live preview is an **`Editor` addon** that drives existing editor primitives. Its state, what
 is registered and the order of the steps are in `src/markdown_live_preview.rs`; each subject has a
-file of its own beside it (see "Which file holds what").
+file of its own beside it (see "Which file holds what"). Each file says at its head which file it
+takes a name from. The root's block of `pub use` is what other crates use and hands nothing on inside
+the crate; what only the tests take is at the head of `src/tests.rs`.
 
 **Registration.** `init(cx)` calls `cx.observe_new(register_editor)`, so every `Editor`
 gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected image,
