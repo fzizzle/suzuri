@@ -198,7 +198,12 @@ impl LastSaved {
     }
 
     pub(crate) fn is(&self, page: u64, text: &str) -> bool {
-        self.page == page && self.text == hash(text.as_bytes())
+        self.page == page && self.has(text)
+    }
+
+    /// Whether a page put this there last, whichever it was.
+    pub(crate) fn has(&self, text: &str) -> bool {
+        self.text == hash(text.as_bytes())
     }
 }
 

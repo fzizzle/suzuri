@@ -23,6 +23,9 @@ use text::LineEnding;
 
 const QUESTIONS: &str = "questions";
 
+/// Stands behind a question in [`Attempts`] as an attempt does, but no attempt has this number.
+const BEFORE: u64 = 0;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     /// Where the paragraph is in the text of [`Questions`].
@@ -63,7 +66,10 @@ pub struct Questions {
 pub(crate) struct Attempts {
     last: u64,
     /// Who stands behind a question that was asked in this run, without those that came to
-    /// nothing. A question that is not here was there before, and stays.
+    /// nothing; [`BEFORE`] for one that was there when an attempt began, and never comes to
+    /// nothing. A question that is not here stays. Only [`Attempts::forget`] takes one out: a
+    /// question that is missing from a list need not be answered, another attempt can have put
+    /// it aside. So one that came to nothing stays here, with its texts, until the program ends.
     askers: Vec<(Question, Vec<u64>)>,
     /// The notes whose file is about to be written with a question open: for each attempt a hash
     /// of what is there until then.
@@ -76,15 +82,22 @@ impl Attempts {
     fn begin(&mut self, note: &Path, file: String, asked: &[Question], before: &[Question]) -> u64 {
         self.last += 1;
         let attempt = self.last;
+        let is_known = |askers: &[(Question, Vec<u64>)], question: &Question| {
+            askers.iter().any(|(known, _)| known.is(question))
+        };
+        for question in before {
+            if !is_known(&self.askers, question) {
+                self.askers.push((question.clone(), vec![BEFORE]));
+            }
+        }
         for question in asked {
-            let known = self.askers.iter().position(|(known, _)| known.is(question));
-            if !before.iter().any(|known| known.is(question)) {
-                if let Some(known) = known {
-                    self.askers.swap_remove(known);
+            if !is_known(&self.askers, question) {
+                self.askers.push((question.clone(), Vec::new()));
+            }
+            for (known, askers) in &mut self.askers {
+                if known.is(question) {
+                    askers.push(attempt);
                 }
-                self.askers.push((question.clone(), vec![attempt]));
-            } else if let Some((_, askers)) = known.and_then(|known| self.askers.get_mut(known)) {
-                askers.push(attempt);
             }
         }
         let giving_way = self.giving_way.entry(note.to_path_buf()).or_default();
@@ -99,6 +112,12 @@ impl Attempts {
         for giving_way in self.giving_way.values_mut() {
             giving_way.retain(|(asker, _)| *asker != attempt);
         }
+    }
+
+    /// The student or the file has decided about the question: it was answered, its paragraph
+    /// was exchanged, or it was asked back. Who asked it until now says nothing any more.
+    fn forget(&mut self, question: &Question) {
+        self.askers.retain(|(known, _)| !known.is(question));
     }
 
     /// False once every attempt that asked it has come to nothing.
@@ -290,9 +309,10 @@ impl Store {
             "the other version of {note:?} is not kept any more"
         );
         self.write_questions(fs, note, &questions, true).await?;
-        drop(tidying);
+        // Before the note can get another name, which takes this along.
         let mut attempts = self.attempts.lock().await;
         let attempt = attempts.begin(note, hash(theirs), &new, &before.open);
+        drop(tidying);
         Ok(Asked {
             attempt,
             note: note.to_path_buf(),
@@ -304,6 +324,11 @@ impl Store {
     /// The joined text did not come into the file after all. What has been asked or answered since
     /// stays. `now_at` is the name the note has now, as far as the caller knows.
     pub async fn did_not_ask(&self, fs: &dyn Fs, asked: &Asked, now_at: &Path) -> Result<()> {
+        // The note is not saved in the middle of this.
+        let file = where_it_leads(fs, now_at).await;
+        let file = file.unwrap_or_else(|_| now_at.to_path_buf());
+        let last_saved = self.last_saved(&file).await;
+        let last_saved = last_saved.lock().await;
         let _change = self.asking.lock().await;
         // The note does not get another name in the middle of this.
         let _moving = self.changes.lock().await;
@@ -321,12 +346,21 @@ impl Store {
                 lists.push((name, list));
             }
         }
-        // With a list under neither name, what was put aside still has to come back.
+        // With a list under neither name, what was put aside still has to come back. The text of
+        // a list went with its last question: what a page has saved since is followed below.
+        let mut saved_since = None;
         if lists.is_empty() {
             lists.push((now_at, Questions::default()));
+            if let Ok(mut text) = fs.load(&file).await {
+                LineEnding::normalize(&mut text);
+                saved_since = Some(text).filter(|text| last_saved.has(text));
+            }
         }
         for (name, list) in lists {
-            let left = list.without(asked, &attempts);
+            let mut left = list.without(asked, &attempts);
+            if let Some(text) = &saved_since {
+                left.follow(text, By::Student);
+            }
             self.write_questions(fs, name, &left, false).await?;
         }
         Ok(())
@@ -336,9 +370,8 @@ impl Store {
     pub async fn questions_in(&self, fs: &dyn Fs, note: &Path, file: &str) -> Result<Questions> {
         // A page writes the note first and then says what became of the questions.
         self.wait_until_saved(fs, note).await;
-        let is_giving_way = self.attempts.lock().await.is_giving_way(note, file);
         // Both versions stand in the file for the moment in which they are taken apart.
-        if is_giving_way || join::has_marks(file) {
+        if join::has_marks(file) {
             return self.questions(fs, note).await;
         }
         self.follow_questions(fs, note, file, By::SomebodyElse)
@@ -364,9 +397,20 @@ impl Store {
         if before.open.is_empty() || before.text == text {
             return Ok(before);
         }
+        // Until the joined text is written, what was there is no answer to it. Looked at only
+        // now, as the question can have been written down while this waited for its turn.
+        if by == By::SomebodyElse && self.attempts.lock().await.is_giving_way(note, text) {
+            return Ok(before);
+        }
         let mut after = before.clone();
         after.follow(text, by);
         self.write_questions(fs, note, &after, false).await?;
+        let mut attempts = self.attempts.lock().await;
+        for question in &before.open {
+            if !after.open.iter().any(|open| open.is(question)) {
+                attempts.forget(question);
+            }
+        }
         Ok(after)
     }
 
@@ -375,7 +419,9 @@ impl Store {
         let _change = self.asking.lock().await;
         let mut questions = self.questions(fs, note).await?;
         questions.open.retain(|open| !open.is(question));
-        self.write_questions(fs, note, &questions, false).await
+        self.write_questions(fs, note, &questions, false).await?;
+        self.attempts.lock().await.forget(question);
+        Ok(())
     }
 
     /// An answer was taken back. `page` is what is on the page now, and has the paragraph at the
@@ -408,6 +454,7 @@ impl Store {
         let mut questions = self.questions(fs, note).await?;
         questions.follow(&text, By::Student);
         questions.text = text;
+        self.attempts.lock().await.forget(&question);
         questions.add(vec![question]);
         self.write_questions(fs, note, &questions, true).await
     }
