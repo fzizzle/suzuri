@@ -40,11 +40,8 @@ pub(super) struct Left {
 
 fn current(editor: &Editor) -> Option<&Entity<Editor>> {
     let addon = editor.addon::<LivePreviewAddon>()?;
-    if let Some(cell) = &addon.active_cell {
-        Some(&cell.editor)
-    } else {
-        Some(&addon.active_property.as_ref()?.editor)
-    }
+    let cell = addon.active_cell.as_ref().map(|cell| &cell.editor);
+    cell.or_else(|| Some(&addon.active_property.as_ref()?.editor))
 }
 
 /// A field mirrors each letter into the note. On the way out check the last
@@ -193,14 +190,20 @@ impl FieldSource {
         buffer: &Entity<MultiBuffer>,
         span: Range<MultiBufferOffset>,
         replacement: String,
+        writable: bool,
         cx: &mut Context<Editor>,
     ) -> Option<()> {
         if replacement == self.text {
             return Some(());
         }
+        // A lock may have arrived after the last letter reached the note.
+        // Only a difference still needs permission to write.
+        if !writable {
+            return None;
+        }
         if replacement == self.original {
             self.restore(buffer, cx);
-            return Some(());
+            return (self.text == replacement).then_some(());
         }
         buffer.update(cx, |buffer, cx| {
             // Keep one undo step per visit. Never group across another view's edit.
@@ -226,7 +229,7 @@ impl FieldSource {
         })
     }
 
-    pub(super) fn restore(&mut self, buffer: &Entity<MultiBuffer>, cx: &mut Context<Editor>) {
+    fn restore(&mut self, buffer: &Entity<MultiBuffer>, cx: &mut Context<Editor>) {
         if self.transactions.is_empty() || self.place(&buffer.read(cx).snapshot(cx)).is_none() {
             return;
         }

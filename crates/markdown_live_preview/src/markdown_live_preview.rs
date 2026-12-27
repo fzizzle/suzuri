@@ -7654,39 +7654,30 @@ fn write_active_cell(
     let current = active.source.text.get(start.0 - span.start.0..)?;
     let field = active.editor.read(cx);
     let text = field.text(cx).replace('\n', " ");
-    if text.trim() == active.source.original.trim().replace(r"\|", "|") {
-        // Undo all the way back restores the original bars and padding too.
-        if current.trim() == active.source.original.trim() {
-            return Some(());
-        }
-        if !writable {
-            return None;
-        }
-        active.source.restore(buffer, cx);
-        let snapshot = buffer.read(cx).snapshot(cx);
-        active.cell_range = snapshot.anchor_before(span.start)
-            ..snapshot.anchor_after(span.start + active.source.text.len());
-        return Some(());
-    }
     let encoded = active.bars.write(field, &text, cx);
     let value = encoded.trim();
     if current.trim() == value {
         return Some(());
     }
-    if !writable {
-        return None;
-    }
-    let mut replacement = if current.trim().is_empty() {
-        format!(" {value} ")
+    // Undo all the way back restores the original bars and padding too.
+    let (replacement, bars) = if text.trim() == active.source.original.trim().replace(r"\|", "|") {
+        (active.source.original.clone(), 0)
     } else {
-        let leading = &current[..current.len() - current.trim_start().len()];
-        let trailing = &current[current.trim_end().len()..];
-        format!("{leading}{value}{trailing}")
+        let mut replacement = if current.trim().is_empty() {
+            format!(" {value} ")
+        } else {
+            let leading = &current[..current.len() - current.trim_start().len()];
+            let trailing = &current[current.trim_end().len()..];
+            format!("{leading}{value}{trailing}")
+        };
+        let bar = bar_before_empty_cell(&snapshot, span.start, &replacement);
+        replacement.insert_str(0, bar);
+        (replacement, bar.len())
     };
-    let bar = bar_before_empty_cell(&snapshot, span.start, &replacement);
-    replacement.insert_str(0, bar);
-    let written = span.start + bar.len()..span.start + replacement.len();
-    active.source.write(buffer, span, replacement, cx)?;
+    let written = span.start + bars..span.start + replacement.len();
+    active
+        .source
+        .write(buffer, span, replacement, writable, cx)?;
     let snapshot = buffer.read(cx).snapshot(cx);
     active.cell_range = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
     cx.notify();
@@ -12861,22 +12852,16 @@ fn start_property_edit(
         return;
     };
     let snapshot = main_editor.read(cx).buffer().read(cx).snapshot(cx);
-    let target = key.map_or(PropertyEditTarget::NewKey, |key| {
-        PropertyEditTarget::Value { key }
-    });
-    let span = match &target {
-        PropertyEditTarget::Value { key } => {
-            let Some((span, _)) = resolve_property_value_span(&snapshot, &frontmatter_range, key)
-            else {
-                return;
-            };
-            MultiBufferOffset(span.start)..MultiBufferOffset(span.end)
-        }
-        PropertyEditTarget::NewKey => {
-            let at =
-                Point::new(frontmatter_range.end.to_point(&snapshot).row, 0).to_offset(&snapshot);
-            at..at
-        }
+    let (target, span) = if let Some(key) = key {
+        let Some((span, _)) = resolve_property_value_span(&snapshot, &frontmatter_range, &key)
+        else {
+            return;
+        };
+        let span = MultiBufferOffset(span.start)..MultiBufferOffset(span.end);
+        (PropertyEditTarget::Value { key }, span)
+    } else {
+        let at = Point::new(frontmatter_range.end.to_point(&snapshot).row, 0).to_offset(&snapshot);
+        (PropertyEditTarget::NewKey, at..at)
     };
     let source = field_source::FieldSource::new(&snapshot, span);
     let property_editor = cx.new(|cx| {
@@ -12894,13 +12879,12 @@ fn start_property_edit(
 
     property_editor.update(cx, |editor, _| {
         let weak = weak_editor.clone();
-        let chain_range = frontmatter_range.clone();
+        let range = frontmatter_range.clone();
         let finish = move |how, window: &mut Window, cx: &mut App| {
             weak.update(cx, |editor, cx| {
                 field_source::retire(editor, how, window, cx)
             })
-            .ok()
-            .flatten()
+            .ok()?
         };
         let enter = finish.clone();
         let back = finish.clone();
@@ -12910,13 +12894,7 @@ fn start_property_edit(
                 if let Some(key) =
                     enter(field_source::Exit::Command, window, cx).and_then(|left| left.key)
                 {
-                    start_property_edit(
-                        weak_editor.clone(),
-                        chain_range.clone(),
-                        Some(key),
-                        window,
-                        cx,
-                    );
+                    start_property_edit(weak_editor.clone(), range.clone(), Some(key), window, cx);
                 }
             }),
             editor.register_action(move |_: &editor::actions::Tab, window, cx| {
@@ -12972,14 +12950,12 @@ fn write_active_value(
                 return Some(());
             }
             // The value may now be a list. Check the key independently of its type.
-            if !writable || !field_source::has_key(&snapshot, span.start, key) {
+            if !field_source::has_key(&snapshot, span.start, key) {
                 return None;
             }
             if text == active.source.original.trim() {
-                active.source.restore(buffer, cx);
-                return Some(());
-            }
-            if text.is_empty() {
+                active.source.original.clone()
+            } else if text.is_empty() {
                 String::new()
             } else {
                 format!(" {text}")
@@ -13010,15 +12986,7 @@ fn write_active_value(
             }
         }
     };
-    if replacement == active.source.text {
-        return Some(());
-    }
-    if !writable {
-        return None;
-    }
-    active.source.write(buffer, span, replacement, cx)?;
-    cx.notify();
-    Some(())
+    active.source.write(buffer, span, replacement, writable, cx)
 }
 
 fn render_frontmatter_block(
