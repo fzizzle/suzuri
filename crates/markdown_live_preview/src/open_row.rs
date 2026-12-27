@@ -123,6 +123,8 @@ struct OpenFormula {
     tail: usize,
     head: usize,
     carried: Option<Carried>,
+    /// What the row closed without being asked, since it was opened.
+    written: Vec<WrittenPair>,
     closed_at: Option<Instant>,
     /// Where the button went down in it, for selecting by moving on.
     pressed_at: Option<gpui::Point<Pixels>>,
@@ -169,6 +171,14 @@ impl Row {
             .as_deref()
             .filter(|drawing| drawing.is_certain && drawing.text() == self.text)
     }
+}
+
+/// A pair of which the row wrote what closes. The editor keeps such a list of what it closes
+/// itself, but that one is private and takes none of these.
+struct WrittenPair {
+    /// Where it opens, and the sign that closes it.
+    opener: Anchor,
+    closer: Range<Anchor>,
 }
 
 /// A row that Enter made of the one above it.
@@ -355,6 +365,7 @@ impl OpenFormula {
             tail: 0,
             head: 0,
             carried: None,
+            written: Vec::new(),
             closed_at: None,
             pressed_at: None,
             motion: RefCell::new(picture::Motion::new(cx.background_executor().now())),
@@ -591,6 +602,7 @@ impl OpenFormula {
 
     fn close(&mut self, now: Instant) {
         self.closed_at = Some(now);
+        self.written.clear();
         self.pressed_at = None;
         self.motion.get_mut().cursor = None;
     }

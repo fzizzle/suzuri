@@ -1803,38 +1803,81 @@ async fn what_is_typed_in_full_stands_as_typed_brackets_in_the_middle_of_a_row(
     type_in_full(OTHER_BRACKETS, place, false, "", cx).await;
 }
 
-/// Each help that the row gives, with the keys of somebody who uses it.
+/// Each help that the row gives, with the keys of somebody who uses it, and each closing sign that
+/// is missing where another stands behind the cursor, which has to be written.
 #[gpui::test]
 async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut TestAppContext) {
+    cx.update(markdown_writing::init);
     let mut cx = open("ˇ", cx).await;
     let mut faults = Vec::new();
-    // `→` and `←` are the arrow keys.
-    for (keys, expected) in [
-        (r"\frac{1→2", r"\frac{1}{2}"),
-        (r"\dfrac{1→2", r"\dfrac{1}{2}"),
-        (r"\tfrac{1→2", r"\tfrac{1}{2}"),
-        (r"\frac{1}{2", r"\frac{1}{2}"),
-        (r"\frac{1→2→ x", r"\frac{1}{2} x"),
-        (r"\left(x→ y", r"\left(x\right) y"),
-        (r"\left(\frac{1→2→→ y", r"\left(\frac{1}{2}\right) y"),
+    // What the row says, and `ˇ` for the cursor in it; `""` is an empty row. In the keys, `→` and
+    // `←` are the arrow keys, `⌫` is Backspace and `ˆ` is the dead key for `^`.
+    for (start, keys, expected) in [
+        ("", r"\frac{1→2", r"\frac{1}{2}"),
+        ("", r"\dfrac{1→2", r"\dfrac{1}{2}"),
+        ("", r"\tfrac{1→2", r"\tfrac{1}{2}"),
+        ("", r"\frac{1}{2", r"\frac{1}{2}"),
+        ("", r"\frac{1→2→ x", r"\frac{1}{2} x"),
+        ("", r"\left(x→ y", r"\left(x\right) y"),
+        ("", r"\left(\frac{1→2→→ y", r"\left(\frac{1}{2}\right) y"),
         // A pair typed inside does not take what was written for the outer one.
-        (r"\left(\left[x\right]→ y", r"\left(\left[x\right]\right) y"),
+        (
+            "",
+            r"\left(\left[x\right]→ y",
+            r"\left(\left[x\right]\right) y",
+        ),
         // The arrows keep what the editor closed itself.
-        (r"f(x←→)", r"f(x)"),
+        ("", r"f(x←→)", r"f(x)"),
+        // After a dead key the editor no longer knows what it closed.
+        ("", r"\sqrt{xˆ{2}+1}", r"\sqrt{x^{2}+1}"),
+        // Nothing is missing, so the closing sign that stands there is the one that is typed.
+        (r"\sqrt{2ˇ}", "}", r"\sqrt{2}"),
+        // Braces are set around what is there, in front of the closing sign of an outer pair.
+        (r"\frac{x^ˇ10}{2}", "{→→}", r"\frac{x^{10}}{2}"),
+        (r"\sqrt{x_ˇ12}", "{→→}", r"\sqrt{x_{12}}"),
+        (r"\frac{a}{e^ˇ-x}", "{→→}", r"\frac{a}{e^{-x}}"),
+        ("", r"\frac{ab←←{→→}", r"\frac{{ab}}{}"),
+        // A closing sign is deleted and typed again.
+        (r"\frac{x^{2}ˇ}{3}", "⌫}", r"\frac{x^{2}}{3}"),
+        ("", r"\frac{x^{2}⌫}", r"\frac{x^{2}}{}"),
+        (
+            r"\left( \left( a \right)ˇ\right)",
+            r"⌫⌫⌫⌫⌫⌫⌫\right)",
+            r"\left( \left( a \right)\right)",
+        ),
+        (
+            "",
+            r"\left(\left(a\right)⌫⌫⌫⌫⌫⌫⌫\right)",
+            r"\left(\left(a\right)\right)",
+        ),
     ] {
-        open_at("top\n\n$$\nqˇ\n$$\n\nbelow\n", &mut cx);
-        act(Backspace, &mut cx);
+        let row = if start.is_empty() { "qˇ" } else { start };
+        open_at(&format!("top\n\n$$\n{row}\n$$\n\nbelow\n"), &mut cx);
+        if start.is_empty() {
+            act(Backspace, &mut cx);
+        }
         assert!(now(&mut cx).is_some(), "the row is open before {keys}");
         for character in keys.chars() {
             match character {
                 '→' => act(MoveRight, &mut cx),
                 '←' => act(MoveLeft, &mut cx),
+                '⌫' => act(Backspace, &mut cx),
+                'ˆ' => {
+                    cx.update_editor(|editor, window, cx| {
+                        editor.replace_and_mark_text_in_range(None, "^", None, window, cx)
+                    });
+                    draw(&mut cx);
+                    cx.update_editor(|editor, window, cx| {
+                        editor.replace_text_in_range(None, "^", window, cx)
+                    });
+                    draw(&mut cx);
+                }
                 _ => write(&character.to_string(), &mut cx),
             }
         }
         let written = text(&mut cx);
         if written != format!("top\n\n$$\n{expected}\n$$\n\nbelow\n") {
-            faults.push(format!("{keys}: {written:?}"));
+            faults.push(format!("{start} {keys}: {written:?}"));
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));

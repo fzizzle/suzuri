@@ -20,7 +20,7 @@ use multi_buffer::{
 use text::{Point, SelectionGoal};
 use zed_actions::editor::{MoveDown, MoveUp};
 
-use super::{Carried, OpenFormula, PlaceInNote, Selected, is_on, selected};
+use super::{Carried, OpenFormula, PlaceInNote, Selected, WrittenPair, is_on, selected};
 use crate::{LivePreviewAddon, markers::BlockRenderKind};
 
 /// The listeners that come before all others of the note.
@@ -847,7 +847,7 @@ pub(crate) fn type_in_row(
     let at = formula.offset_in_note(formula.open, start, &snapshot);
     let selected = end - start;
     if selected == 0
-        && let Some(standing) = standing_closer(before, typed, after)
+        && let Some(standing) = formula.standing_closer(typed, before, after, at, &snapshot)
     {
         // Nothing is written where the very same stands already, so Undo has no step of it.
         if after[..standing] == *typed {
@@ -879,66 +879,116 @@ pub(crate) fn type_in_row(
                 .any(|command| before.ends_with(command))
             && !after.trim_start().starts_with('{') =>
         {
-            replace_range(editor, at..at, "{}{}", 1, window, cx);
+            let pairs = [(at, at + 1..at + 2), (at + 2, at + 3..at + 4)];
+            write_pairs(editor, at, "{}{}", &pairs, window, cx);
         }
         // From the first argument, which is closed, into the second.
         "{" if selected == 0 && before.trim_end().ends_with('}') && after.starts_with("{}") => {
             replace_range(editor, at..at, "", 1, window, cx);
         }
         "(" if selected == 0 && before.ends_with(r"\left") => {
-            replace_range(editor, at..at, r"(\right)", 1, window, cx);
+            let opener = at - r"\left".len();
+            let pairs = [(opener, at + 1..at + 1 + WRITTEN_RIGHT.len())];
+            write_pairs(editor, at, &format!("({WRITTEN_RIGHT}"), &pairs, window, cx);
         }
         _ => return false,
     }
     true
 }
 
-/// How much of `after` is a closing sign that gives way to `typed`, the closing sign somebody
-/// types themselves. The row writes `}` and `\right)` without being asked, and whoever types them
-/// too must not get them twice. The editor steps over only what it closed itself, and takes no
-/// word of what others wrote.
-///
-/// It gives way only where it closes what is open before the cursor.
-fn standing_closer(before: &str, typed: &str, after: &str) -> Option<usize> {
-    if typed == "}" {
-        let closes = !is_escaped(before, before.len())
-            && after.starts_with('}')
-            && !unclosed(before, "{", "}").is_empty();
-        return closes.then_some(1);
-    }
-    // The sign of `\right`. A letter is the rest of a longer word, as in `\rightarrow`.
-    let sign = typed.chars().next()?;
-    let before = before.trim_end();
-    if sign.is_alphanumeric()
-        || sign.is_whitespace()
-        || tex_tokens(before).last() != Some(r"\right")
+/// What the row writes to close `\left(`.
+const WRITTEN_RIGHT: &str = r"\right)";
+
+/// Writes what closes a pair without being asked, with the cursor behind the first sign of `text`,
+/// and keeps where each of the `pairs` opens and what closes it.
+fn write_pairs(
+    editor: &mut Editor,
+    at: usize,
+    text: &str,
+    pairs: &[(usize, std::ops::Range<usize>)],
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    replace_range(editor, at..at, text, 1, window, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let written = pairs.iter().map(|(opener, closer)| WrittenPair {
+        opener: snapshot.anchor_after(MultiBufferOffset(*opener)),
+        closer: snapshot.anchor_after(MultiBufferOffset(closer.start))
+            ..snapshot.anchor_before(MultiBufferOffset(closer.end)),
+    });
+    if let Some(formula) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.open_row.open_mut())
     {
-        return None;
+        formula.written.extend(written);
     }
-    let standing = after.strip_prefix(r"\right")?;
-    let before = &before[..before.len() - r"\right".len()];
-    let opened_with = unclosed(before, r"\left", r"\right").pop()?;
-    let standing = if standing.starts_with(typed) {
-        typed
-    } else if opened_with == Some("(") && standing.starts_with(')') {
-        // The one the row wrote behind `\left(` gives way to another sign, as in `(0, 1]`.
-        ")"
-    } else {
-        return None;
-    };
-    Some(r"\right".len() + standing.len())
 }
 
-/// For each `open` of `text` that nothing closes, what stands behind it, the innermost last.
-fn unclosed<'a>(text: &'a str, open: &str, close: &str) -> Vec<Option<&'a str>> {
+impl OpenFormula {
+    /// How much at the cursor, which is at `at` in the note, is a closing sign that gives way to
+    /// `typed`, the closing sign somebody types themselves. It does if it closes what is open before
+    /// the cursor, and the typed one beside it would be one too many: the row wrote it for that very
+    /// pair, or the row has nothing left open without what is typed. Else it stays, and `typed` is
+    /// written, because it is missing.
+    ///
+    /// The editor steps over only what it closed itself, and it no longer knows that after a dead
+    /// key.
+    fn standing_closer(
+        &self,
+        typed: &str,
+        before: &str,
+        after: &str,
+        at: usize,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<usize> {
+        // Each closing sign with what it closes, what the row writes of it, and another of its kind
+        // that is like what is typed.
+        let (open, close, before, written, like_typed) = if typed == "}" {
+            if is_escaped(before, before.len()) {
+                return None;
+            }
+            ("{", "}", before, "}", "}".to_string())
+        } else {
+            // The sign of `\right`. A letter is the rest of a longer word, as in `\rightarrow`.
+            let sign = typed.chars().next()?;
+            let before = before.trim_end();
+            if sign.is_alphanumeric()
+                || sign.is_whitespace()
+                || tex_tokens(before).last() != Some(r"\right")
+            {
+                return None;
+            }
+            let before = &before[..before.len() - r"\right".len()];
+            let like_typed = format!(r"\right{typed}");
+            (r"\left", r"\right", before, WRITTEN_RIGHT, like_typed)
+        };
+        let opener = self.offset_in_note(self.open, unclosed(before, open, close).pop()?, snapshot);
+        // What the row wrote gives way to any sign, as in `(0, 1]`.
+        let is_written_for_it = after.starts_with(written)
+            && self.written.iter().any(|pair| {
+                pair.opener.to_offset(snapshot).0 == opener
+                    && pair.closer.start.to_offset(snapshot).0 == at
+                    && pair.closer.end.to_offset(snapshot).0 == at + written.len()
+            });
+        if is_written_for_it {
+            return Some(written.len());
+        }
+        let is_complete = || unclosed(&[before, after].concat(), open, close).is_empty();
+        (after.starts_with(&like_typed) && is_complete()).then_some(like_typed.len())
+    }
+}
+
+/// Where each `open` of `text` is that nothing closes, the innermost last.
+fn unclosed(text: &str, open: &str, close: &str) -> Vec<usize> {
     let mut found = Vec::new();
-    let mut tokens = tex_tokens(text).peekable();
-    while let Some(token) = tokens.next() {
+    let mut offset = 0;
+    for token in tex_tokens(text) {
         if token == open {
-            found.push(tokens.peek().copied());
+            found.push(offset);
         } else if token == close {
             found.pop();
         }
+        offset += token.len();
     }
     found
 }
