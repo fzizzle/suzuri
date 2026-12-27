@@ -1646,6 +1646,9 @@ const LEFT_AND_RIGHT: &[&str] = &[
     r"\left( 0, 1 \right]",
     r"\left( \left. x \right| + 1 \right)",
     r"\left( x \right.",
+    r"\left( x \right|",
+    r"\left( x \right\rangle",
+    r"\left( x \right\}",
     r"a \rightarrow \left( b \rightarrow c \right)",
 ];
 
@@ -1666,9 +1669,13 @@ fn open_at(place: &str, cx: &mut EditorTestContext) {
     go_to(at, cx);
 }
 
+/// The middle row of a derivation, where what is typed has a row break behind it.
+const ALIGNED_ROW: &str =
+    "top\n\n$$\n\\begin{aligned}\na &= b \\\\\nc &= dˇ \\\\\ne &= f\n\\end{aligned}\n$$\n\nbelow\n";
+
 /// Types `lead` and then each formula of the table letter by letter where `ˇ` stands in `place`,
 /// and takes it back with Undo. `empties` first takes the one letter of the row away, so that it is
-/// empty.
+/// empty. In a derivation each letter is followed by a pause, and the row stays open.
 async fn type_in_full(
     formulas: &[&str],
     place: &str,
@@ -1688,7 +1695,21 @@ async fn type_in_full(
         let start = text(&mut cx);
         let at = head(&mut cx);
         assert!(now(&mut cx).is_some(), "the row is open before {typed}");
-        write(typed, &mut cx);
+        if place.contains(r"\begin{aligned}") {
+            let mut lost_after = None;
+            for (index, character) in typed.char_indices() {
+                write(&character.to_string(), &mut cx);
+                settle(&mut cx);
+                if now(&mut cx).is_none() {
+                    lost_after.get_or_insert(&typed[..index + character.len_utf8()]);
+                }
+            }
+            if let Some(lost_after) = lost_after {
+                faults.push(format!("{typed}: the row closed after {lost_after}"));
+            }
+        } else {
+            write(typed, &mut cx);
+        }
         let written = text(&mut cx);
         let expected = format!("{}{typed}{}", &start[..at], &start[at..]);
         if written != expected {
@@ -1801,6 +1822,33 @@ async fn what_is_typed_in_full_stands_as_typed_brackets_in_the_middle_of_a_row(
 ) {
     let place = "top\n\n$$\na = ˇ + b\n$$\n\nbelow\n";
     type_in_full(OTHER_BRACKETS, place, false, "", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_fractions_in_an_aligned_row(
+    cx: &mut TestAppContext,
+) {
+    type_in_full(FRACTIONS_AND_ROOTS, ALIGNED_ROW, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_left_and_right_in_an_aligned_row(
+    cx: &mut TestAppContext,
+) {
+    type_in_full(LEFT_AND_RIGHT, ALIGNED_ROW, false, " + ", cx).await;
+}
+
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_brackets_in_an_aligned_row(cx: &mut TestAppContext) {
+    type_in_full(OTHER_BRACKETS, ALIGNED_ROW, false, " + ", cx).await;
+}
+
+/// A `\` typed in front of a command reads for one key as a row break.
+#[gpui::test]
+async fn what_is_typed_in_full_stands_as_typed_in_front_of_a_command(cx: &mut TestAppContext) {
+    let place =
+        "top\n\n$$\n\\begin{aligned}\na &= ˇ\\beta \\\\\nc &= d\n\\end{aligned}\n$$\n\nbelow\n";
+    type_in_full(&[r"\alpha + ", r"\sin "], place, false, "", cx).await;
 }
 
 /// Each help that the row gives, with the keys of somebody who uses it, and each closing sign that

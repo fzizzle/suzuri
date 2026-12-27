@@ -391,13 +391,13 @@ impl OpenFormula {
         let (first, last) = (selected.start() - start, selected.end() - start);
 
         let previously_open = self.rows.get(self.open).map(|row| row.text_start);
-        if let Some(OpenRows { kind, mut rows }) = rows_to_open(&source) {
-            let Some(open) = rows
+        let read = rows_to_open(&source).and_then(|OpenRows { kind, rows }| {
+            let open = rows
                 .iter()
-                .position(|row| row.cell.start <= first && last <= row.cell.end)
-            else {
-                return false;
-            };
+                .position(|row| row.cell.start <= first && last <= row.cell.end)?;
+            Some((kind, rows, open))
+        });
+        if let Some((kind, mut rows, open)) = read {
             if rows.len() > open + 1 && rows.last().is_some_and(|row| row.text.is_empty()) {
                 rows.pop();
                 if let Some(row) = rows.last_mut() {
@@ -411,8 +411,10 @@ impl OpenFormula {
             self.take_rows(&written, kind, start, snapshot);
             self.open = open;
         } else {
-            // Something in the row is not finished, such as a brace that is still open, and hides
-            // where the rows end. That one row is between the same places as before.
+            // What is being written does not read as a row for the moment: something is not
+            // finished, such as a brace that is still open, and hides where the rows end, or a `\`
+            // typed in front of a command makes a row break of the two, with the cursor inside.
+            // That one row is between the same places as before.
             let Some(row) = self.rows.get_mut(self.open) else {
                 return false;
             };
