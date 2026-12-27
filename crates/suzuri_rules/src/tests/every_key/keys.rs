@@ -679,4 +679,119 @@ async fn check(place: Place, cx: &mut TestAppContext) {
     assert!(faults.is_empty(), "{place:?}\n{}", faults.join("\n"));
 }
 
+#[gpui::test]
+async fn motion_after_a_tick_returns_the_keys_to_the_open_row(cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
+    let note = Tick.note();
+    for key in ["end", "right", "left"] {
+        let mut desk = open_in(&note, &format!("row-{key}.md"), cx, Desk::settle).await;
+        Formula.enter(&mut desk, &note);
+        desk.one_key("end");
+        desk.settle(300);
+        desk.press_field("mdlp-task-open");
+        desk.one_key(key);
+        desk.settle(300);
+        let after = desk.see();
+        let mut wanted = after.text;
+        assert!(wanted.contains("[x] check"));
+        wanted.insert(after.selections[0].start, 'z');
+        desk.one_key("z");
+        assert_eq!(desk.see().text, wanted, "{key}");
+        desk.cx.update(|window, _| window.remove_window());
+    }
+}
+
+// The label of a bookmark is a field of Zed's inside the note, with the keys of the note at Note.
+#[gpui::test]
+async fn a_field_in_the_note_keeps_commands_off_the_page(cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
+    let note = "Here is a line.\n\nSecond line.\n\nEnd.\n\nLast.\n";
+    let mut faults = vec![];
+    for sheet in [false, true] {
+        for command in [
+            "markdown::ToggleBold",
+            "markdown::ToggleHeading1",
+            "editor::MoveLineDown",
+            "editor::Undo",
+            "editor::Indent",
+            "editor::Backspace",
+        ] {
+            let mut desk = open_in(
+                note,
+                &format!("field-{sheet}-{}.md", command.rsplit("::").next().unwrap()),
+                cx,
+                Desk::settle,
+            )
+            .await;
+            desk.select(&[3..3]);
+            if sheet {
+                desk.one_key("f7");
+                desk.settle(300);
+            }
+            desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                let field = cx.new(|cx| Editor::single_line(window, cx));
+
+                let at = editor
+                    .buffer()
+                    .read(cx)
+                    .snapshot(cx)
+                    .anchor_after(MultiBufferOffset(5));
+                let focus = field.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+                editor.insert_blocks(
+                    [editor::display_map::BlockProperties {
+                        placement: editor::display_map::BlockPlacement::Below(at),
+                        height: Some(2),
+                        style: editor::display_map::BlockStyle::Sticky,
+                        render: std::sync::Arc::new(move |_| {
+                            gpui::IntoElement::into_any_element(field.clone())
+                        }),
+                        priority: 0,
+                    }],
+                    Some(Autoscroll::fit()),
+                    cx,
+                );
+                cx.notify();
+            });
+            desk.settle(300);
+            desk.cx.simulate_input("why");
+            desk.settle(300);
+            let before = desk.see();
+            let action = desk
+                .cx
+                .update(|_, cx| cx.build_action(command, None).unwrap());
+            desk.cx
+                .update(|window, cx| window.dispatch_action(action, cx));
+            let after = desk.see();
+            if !before.in_sight || !before.field.is_some_and(|(text, _)| text == "why") {
+                faults.push(format!("{sheet} {command} not reached"));
+            }
+            if after.text != before.text || after.covered != before.covered {
+                faults.push(format!("sheet {sheet} {command}"));
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn cut_in_a_locked_table_copies_without_changing_the_note(cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
+    for (place, copied) in [(Cells, "1\t2\n3\t4"), (Row, "3\t4")] {
+        let note = place.note();
+        let mut desk = open_in(&note, &format!("locked-{place:?}.md"), cx, Desk::settle).await;
+        place.enter(&mut desk, &note);
+        desk.editor.update(&mut desk.cx, |editor, cx| {
+            editor.set_read_only(true);
+            cx.notify();
+        });
+        desk.one_key("ctrl-x");
+        let after = desk.see();
+        assert_eq!(after.text, note, "{place:?}");
+        assert_eq!(after.clipboard.as_deref(), Some(copied), "{place:?}");
+        desk.cx.update(|window, _| window.remove_window());
+    }
+}
+
 mod next;

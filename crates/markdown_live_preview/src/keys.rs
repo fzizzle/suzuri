@@ -95,6 +95,12 @@ pub(super) fn own_command<A: Action>(
         };
         let editor = note.read(cx);
         if editor.read_only(cx) {
+            // Cut can still copy a selection that belongs to the table.
+            if std::any::TypeId::of::<A>() == std::any::TypeId::of::<editor::actions::Cut>()
+                && crate::cells::copy_selected_in_table(&weak, cx)
+            {
+                return;
+            }
             cx.propagate();
             return;
         }
