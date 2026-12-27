@@ -30,6 +30,7 @@ use math_render::MathStyle;
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use settings::Settings as _;
 use std::{ops::Range, rc::Rc};
 use util::ResultExt as _;

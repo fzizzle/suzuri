@@ -150,6 +150,9 @@ use embeds::{
 };
 use extraction::{Extraction, QUARTO_EXTENSION, extract_markers, is_quarto_editor, push_children};
 use folds::{footnote_name, hidden_placeholder, toggle_task_marker};
+// A doc comment of `list_hang` points to it.
+#[cfg(doc)]
+use folds::marker_content_key;
 #[cfg(test)]
 use formulas::{INACTIVE_MATH_BYTES, INACTIVE_MATH_COUNT, finish_math_batch};
 use formulas::{

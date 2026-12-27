@@ -12,6 +12,11 @@ use gpui::SharedString;
 use math_render::MathStyle;
 use multi_buffer::Anchor;
 use std::ops::Range;
+// Names that only the doc comments here point to.
+#[cfg(doc)]
+use crate::{
+    embeds::EmbedCache, formulas::MathCache, reveal_source_only_while_focused, still_page,
+};
 
 pub(super) struct MarkerSet {
     /// The note as it was read around its empty table rows, if there are any.
