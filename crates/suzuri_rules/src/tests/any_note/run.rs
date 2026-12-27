@@ -13,7 +13,10 @@ use gpui::{
     Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, UpdateGlobal as _,
     point, px,
 };
-use markdown_live_preview::{covered_from, reading::ToggleReadingMode};
+use markdown_live_preview::{
+    covered_from,
+    reading::{ToggleReadingMode, is_reading},
+};
 use multi_buffer::ToOffset as _;
 use project::{FakeFs, Fs as _};
 use serde_json::json;
@@ -506,10 +509,11 @@ impl World {
         Ok(())
     }
 
+    /// Also when something else than the note has the keys.
     fn is_reading(&mut self) -> bool {
-        keys_of(&mut self.desk)
-            .iter()
-            .any(|word| word.contains("Reading") || word.contains("reading"))
+        self.desk
+            .editor
+            .read_with(&self.desk.cx, |editor, _| is_reading(editor))
     }
 
     fn in_text(&mut self, x: u16, y: u16) -> Option<Point<Pixels>> {

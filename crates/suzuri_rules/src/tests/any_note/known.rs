@@ -54,6 +54,20 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
+        name: "while reading a note of one line, a key draws it 32 pixels higher for one frame",
+        kind: Kind::Jump,
+        seed: 5001,
+        note: "",
+        steps: &[
+            Step::Letter('='),
+            Step::Line,
+            Step::Letter('*'),
+            Step::Exam,
+            Step::Letter('j'),
+        ],
+        is_it: |_, find| find.message.contains(READING) && find.message.contains("of 0"),
+    },
+    Known {
         name: "while reading, a key that goes far moves the page and a frame later moves it again",
         kind: Kind::Jump,
         seed: 1143,
