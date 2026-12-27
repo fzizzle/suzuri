@@ -41,34 +41,12 @@ const KNOWN: &[(&str, &str, &str)] = &[
         "Cancel keeps the deleted note's tab, but the other tabs close all the same.",
     ),
     (
-        "an empty page, deleted elsewhere, Tab",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
-        "an empty page, deleted elsewhere, Others",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
-        "an empty page, deleted elsewhere, Several",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
-        "an empty page, deleted elsewhere, Everything",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
         "page without a file, Window, Don't Save",
         r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
         "The words are gone, but an empty untitled tab comes back.",
     ),
 ];
 const CLEAN_TAB_CLOSED: &str = r#"the tabs are ["note.md"], not ["other.md", "note.md"]"#;
-const ASKED_OF_A_DELETION: &str = r#"asked: Some("What you wrote is still on this page, but it was deleted somewhere else. Do you want to keep it?\n")"#;
-const EMPTY_PAGE: &str = "An empty page is asked about as if something were written on it.";
 
 /// Keys of the program's keymap. `secondary` is Ctrl, and Cmd on a Mac.
 mod keys {
@@ -849,6 +827,19 @@ fn deleted(table: &mut Table) {
             has_tabs(&mut app, &["other.md", "note.md"])
         });
     }
+
+    // What the owner took off the page is on it no more, and may be nowhere else.
+    table.row("emptied by hand, deleted elsewhere, Tab", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        app.press("secondary-a backspace");
+        ensure!(app.page().is_empty(), "the page has {:?}", app.page());
+        app.wait(SETTLED);
+        has_text(&app, "note.md", "")?;
+        app.other_program(Change::Delete("note.md"));
+        app.wait(SETTLED);
+        app.press(keys::TAB);
+        asked(&mut app, "deleted somewhere else")
+    });
 
     table.row("deleted elsewhere, Keep it, disk full", |cx| {
         let mut app = two_notes(after_a_delay(), cx);
