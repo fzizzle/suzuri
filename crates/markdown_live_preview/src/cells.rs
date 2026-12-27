@@ -538,14 +538,19 @@ pub(super) fn copy_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut 
 
 /// Like [`copy_selected_in_table`]. Cells are emptied, a row or a column is deleted, but nothing in
 /// an editor that takes no writing.
-pub(super) fn cut_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+pub(super) fn cut_selected_in_table(
+    weak_editor: &WeakEntity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     if takes_no_writing(weak_editor, cx) {
         return copy_selected_in_table(weak_editor, cx);
     }
     let cut_cells =
         copy_selected_table_cells(weak_editor, cx) && clear_selected_table_cells(weak_editor, cx);
     cut_cells
-        || copy_selected_table_unit(weak_editor, cx) && delete_selected_table_unit(weak_editor, cx)
+        || copy_selected_table_unit(weak_editor, cx)
+            && delete_selected_table_unit(weak_editor, window, cx)
 }
 
 /// The selected cell rectangle with its table re-parsed from live text.
@@ -772,7 +777,11 @@ fn table_unit_cells(
 
 /// Deletes the row/column currently selected via its handle, if any.
 /// Returns false when there is no selection so the caller can propagate.
-pub(super) fn delete_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+pub(super) fn delete_selected_table_unit(
+    weak_editor: &WeakEntity<Editor>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
@@ -787,12 +796,22 @@ pub(super) fn delete_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &
             TableUnit::Row(row) => TableStructuralChange::DeleteRow(row),
             TableUnit::Column(column) => TableStructuralChange::DeleteColumn(column),
         };
-        if !apply_table_structural_change(editor, &table_range, change, cx) {
-            return;
-        }
-        cx.notify();
+        delete_unit(editor, &table_range, change, window, cx);
     });
     true
+}
+
+pub(super) fn delete_unit(
+    editor: &mut Editor,
+    table: &Range<Anchor>,
+    change: TableStructuralChange,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if apply_table_structural_change(editor, table, change, cx) {
+        keys::beside_table(editor, table, window, cx);
+        cx.notify();
+    }
 }
 
 pub(super) fn write_active_cell(

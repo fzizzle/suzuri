@@ -1402,7 +1402,7 @@ pub(super) fn render_table_block(
                     });
                     // The first click of two has selected it.
                     if already && event.click_count == 1 {
-                        keys::set(editor, KeysAt::Note, cx);
+                        keys::clear_selection(editor, window, cx);
                     } else {
                         keys::set(editor, KeysAt::Unit(selection), cx);
                     }
@@ -1681,9 +1681,7 @@ pub(super) fn render_table_block(
         let reveal_source_range = table_range.clone();
 
         let unit_button =
-            |id: &'static str,
-             icon: IconName,
-             action: Option<(TableStructuralChange, Option<TableUnit>)>| {
+            |id: &'static str, icon: IconName, action: Option<TableStructuralChange>| {
                 let weak = editor.clone();
                 let action_range = table_range.clone();
                 let enabled = action.is_some();
@@ -1698,32 +1696,19 @@ pub(super) fn render_table_block(
                     } else {
                         Color::Disabled
                     }))
-                    .when_some(action, move |this, (change, new_unit)| {
+                    .when_some(action, move |this, change| {
                         this.cursor_pointer()
                             .hover(|this| this.bg(colors.element_hover))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();
                                 weak.update(cx, |editor, cx| {
-                                    if !apply_table_structural_change(
+                                    crate::cells::delete_unit(
                                         editor,
                                         &action_range,
                                         change,
+                                        window,
                                         cx,
-                                    ) {
-                                        return;
-                                    }
-                                    let selection = new_unit.map(|unit| {
-                                        TableUnitSelection::new(
-                                            editor,
-                                            action_range.clone(),
-                                            unit,
-                                            cx,
-                                        )
-                                    });
-                                    if let Some(selection) = selection {
-                                        keys::set(editor, KeysAt::Unit(selection), cx);
-                                    }
-                                    cx.notify();
+                                    );
                                 })
                                 .log_err();
                             })
@@ -1736,10 +1721,10 @@ pub(super) fn render_table_block(
             let columns_len = structure.header.len();
             let delete = match unit {
                 TableUnit::Row(row) => {
-                    (row < rows_len).then_some((TableStructuralChange::DeleteRow(row), None))
+                    (row < rows_len).then_some(TableStructuralChange::DeleteRow(row))
                 }
                 TableUnit::Column(column) => (columns_len > 1 && column < columns_len)
-                    .then_some((TableStructuralChange::DeleteColumn(column), None)),
+                    .then_some(TableStructuralChange::DeleteColumn(column)),
             };
             h_flex()
                 .h(gpui::px(22.))

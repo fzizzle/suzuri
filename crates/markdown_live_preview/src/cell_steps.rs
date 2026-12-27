@@ -18,6 +18,7 @@ use crate::{
     callout_block::refocus_main_editor,
     cells::table_cell_source,
     field_source::{self, Asks, Refusal, refusal},
+    keys,
     markers::BlockRenderKind,
     page::page_in_sight,
     reading, table_arrows,
@@ -422,19 +423,49 @@ fn bring_into_sight(editor: &mut Editor, place: Anchor, window: &Window, cx: &mu
 /// can be far from the cursor, where the editor scrolls to.
 pub(crate) fn register_note(editor: &mut Editor, cx: &mut Context<Editor>) -> [Subscription; 2] {
     [
-        show_step_on::<Undo>(editor, cx),
-        show_step_on::<Redo>(editor, cx),
+        show_step_on(editor, Editor::undo, cx),
+        show_step_on(editor, Editor::redo, cx),
     ]
 }
 
-fn show_step_on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
+fn show_step_on<A: Action>(
+    editor: &mut Editor,
+    step: fn(&mut Editor, &A, &mut Window, &mut Context<Editor>),
+    cx: &mut Context<Editor>,
+) -> Subscription {
     let weak = cx.weak_entity();
-    editor.register_action::<A>(move |_, window, cx| {
-        cx.propagate();
-        let Ok(before) = weak.read_with(cx, |editor, cx| editor.buffer().read(cx).snapshot(cx))
-        else {
+    editor.register_action::<A>(move |action, window, cx| {
+        let Ok((before, selected)) = weak.read_with(cx, |editor, cx| {
+            (
+                editor.buffer().read(cx).snapshot(cx),
+                keys::table(editor).map(|(range, _)| range.clone()),
+            )
+        }) else {
+            cx.propagate();
             return;
         };
+        if let Some(range) = selected {
+            // The next letter can arrive before Edited. Finish the step here so
+            // that it already has a cursor, even when Undo restored none.
+            weak.update(cx, |editor, cx| {
+                if refusal(editor, Asks::Control, cx).is_some() {
+                    return;
+                }
+                let cursor = editor.selections.newest_anchor().head();
+                step(editor, action, window, cx);
+                if editor.buffer().read(cx).read(cx).edit_count() == before.edit_count() {
+                    return;
+                }
+                if editor.selections.newest_anchor().head() == cursor {
+                    keys::beside_table(editor, &range, window, cx);
+                } else {
+                    keys::set(editor, keys::KeysAt::Note, cx);
+                }
+            })
+            .ok();
+        } else {
+            cx.propagate();
+        }
         let weak = weak.clone();
         window.defer(cx, move |window, cx| {
             let place = weak.update(cx, |editor, cx| place_to_show(editor, &before, cx));

@@ -23,8 +23,8 @@ use crate::{
     ask_again::{self, AskMeLater},
     callout_block::{callout_parent, note_editor, range_in_note, refocus_main_editor},
     cells::{
-        TableStructuralChange, TableUnitSelection, add_and_edit, apply_table_structural_change,
-        copy_selected_in_table, cut_selected_in_table, table_cell_source,
+        TableStructuralChange, TableUnitSelection, add_and_edit, copy_selected_in_table,
+        cut_selected_in_table, delete_unit, table_cell_source,
     },
     copied_cells,
     field_source::{self, Asks, refusal},
@@ -431,6 +431,9 @@ pub(crate) fn open_for_cell(
                 (None, false)
             };
             let snapshot = editor.buffer().read(cx).snapshot(cx);
+            if !is_read && !moved_cursor && keys::table(editor).is_none() {
+                keys::beside_table(editor, &place.table, window, cx);
+            }
             let is_of_this_table = |table: &Range<Anchor>| {
                 let start = cell.start.to_offset(&snapshot);
                 !is_body
@@ -515,9 +518,6 @@ pub(crate) fn open_for_cell(
                 };
                 ways_on.lines(menu)
             });
-            if !is_read && !moved_cursor && keys::table(editor).is_none() {
-                keys::set(editor, KeysAt::Nowhere, cx);
-            }
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
             cx.notify();
         })
@@ -707,10 +707,7 @@ fn change_table(
     }
     editor
         .update(cx, |editor, cx| {
-            if !apply_table_structural_change(editor, table, change, cx) {
-                return;
-            }
-            cx.notify();
+            delete_unit(editor, table, change, window, cx);
         })
         .log_err();
 }
@@ -724,7 +721,7 @@ fn lines_for_selected(
 ) -> ContextMenu {
     let cut_editor = editor.clone();
     menu.when(can_cut, |menu| {
-        menu.entry("Cut", Some(Box::new(Cut)), move |_, cx| {
+        menu.entry("Cut", Some(Box::new(Cut)), move |window, cx| {
             // Cut copies first. A late lock must leave the clipboard alone too.
             if table_is_current(&cut_editor, edits, cx)
                 && cut_editor
@@ -733,7 +730,7 @@ fn lines_for_selected(
                     })
                     .unwrap_or(false)
             {
-                cut_selected_in_table(&cut_editor, cx);
+                cut_selected_in_table(&cut_editor, window, cx);
             }
         })
     })

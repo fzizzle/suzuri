@@ -2,13 +2,15 @@
 //! refused it can still be waiting while the reader types in the note.
 
 use editor::Editor;
-use gpui::{App, Context};
-use multi_buffer::Anchor;
+use gpui::{App, Context, Window};
+use multi_buffer::{Anchor, ToPoint as _};
 use std::ops::Range;
 
 use crate::{
     LivePreviewAddon,
     cells::{TableCellSelection, TableUnitSelection},
+    field_source::{self, Asks, Exit},
+    tables::table_in,
 };
 use KeysAt::*;
 
@@ -120,11 +122,40 @@ pub(super) fn table(editor: &Editor) -> Option<(&Range<Anchor>, usize)> {
     }
 }
 
-pub(super) fn clear_selection(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
-    if table(editor).is_none() {
-        return false;
+/// Choose a place without scrolling. The first letter will bring it into view.
+pub(super) fn beside_table(
+    editor: &mut Editor,
+    range: &Range<Anchor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    if field_source::refusal(editor, Asks::Control, cx).is_none() {
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        if let Some((table, _)) = table_in(&snapshot, range) {
+            field_source::put_beside(
+                editor,
+                table.end.to_point(&snapshot).row,
+                true,
+                Exit::Command,
+                window,
+                cx,
+            );
+            return;
+        }
     }
-    set(editor, Note, cx);
+    set(editor, Nowhere, cx);
+}
+
+pub(super) fn clear_selection(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> bool {
+    let Some((range, _)) = table(editor) else {
+        return false;
+    };
+    let range = range.clone();
+    beside_table(editor, &range, window, cx);
     cx.notify();
     true
 }

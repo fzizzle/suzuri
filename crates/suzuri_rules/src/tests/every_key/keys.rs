@@ -285,8 +285,6 @@ mod each_key_acts_in_sight_or_not_at_all {
 // A fixed key must also be taken off this list. Tab can move an open formula's
 // cursor without changing any text, so check the selection as well.
 const KNOWN: &[(&str, &[Place], &[&str])] = &[
-    ("2.3", &[Cells, Row, CellMenu, FormulaGrip], &["next"]),
-    ("2.3", &[Deleted], &["q", "space", "next"]),
     (
         "2.6",
         &[Cells, Row],
@@ -302,7 +300,7 @@ const KNOWN: &[(&str, &[Place], &[&str])] = &[
     ),
     (
         "2.6",
-        &[Tick, Fold, Deleted, CellMenu, FormulaGrip],
+        &[Tick, Fold, FormulaGrip],
         &[
             "tab",
             "shift-tab",
@@ -445,10 +443,10 @@ impl Place {
             CoveredReading => matches!(key, "down" | "escape" | "ctrl-a" | "ctrl-f" | "q"),
             Exam => matches!(key, "ctrl-a" | "ctrl-f"),
             Cells | Row | FormulaGrip => key == "ctrl-c",
-            BelowTable | BelowProperties | Tall => {
+            BelowTable | BelowProperties | Tall | Deleted | CellMenu => {
                 matches!(key, "enter" | "q" | "space" | "ctrl-v")
             }
-            Menu | Deleted | CellMenu | Tick | Fold => false,
+            Menu | Tick | Fold => false,
         }
     }
 
@@ -523,18 +521,22 @@ impl Place {
                 note.replace("| 3 | 4 |\n", "")
             }
             Tick | Deleted if key == "ctrl-z" => original.into(),
-            Tall if key == "space" => note.replace("\n\nEnd.", "\n \nEnd."),
-            BelowProperties | BelowTable | Tall if !typed.is_empty() => self.beside(note, typed),
-            BelowProperties | BelowTable | Tall if key == "enter" => {
+            Tall | Deleted | CellMenu if key == "space" => note.replace("\n\nEnd.", "\n \nEnd."),
+            BelowProperties | BelowTable | Tall | Deleted | CellMenu if !typed.is_empty() => {
+                self.beside(note, typed)
+            }
+            BelowProperties | BelowTable | Tall | Deleted | CellMenu if key == "enter" => {
                 let mut text = same();
                 text.insert(before.selections[0].start, '\n');
                 text
             }
-            Tall => match key {
+            // The blank line below these short tables is in sight.
+            Deleted | CellMenu if key == "backspace" => note.replace("\n\nEnd.", "\nEnd."),
+            Tall | Deleted | CellMenu => match key {
                 "tab" | "ctrl-]" => note.replace("\n\nEnd.", "\n  \nEnd."),
                 "delete" | "ctrl-x" | "ctrl-shift-k" => note.replace("\n\nEnd.", "\nEnd."),
                 "alt-up" => note
-                    .replace("Top.\n\n", "Top.\n\n\n")
+                    .replace("\n| a | b |", "\n\n| a | b |")
                     .replace("\n\nEnd.", "\nEnd."),
                 "alt-down" => note.replace("\n\nEnd.", "\nEnd.\n"),
                 "alt-b" => note.replace("\n\nEnd.", "\n****\nEnd."),
@@ -542,7 +544,6 @@ impl Place {
                 "ctrl-alt-1" => note.replace("\n\nEnd.", "\n# \nEnd."),
                 _ => same(),
             },
-            Deleted if key == "q" || key == "space" => self.beside(note, typed),
             Formula => {
                 let row = "q &= k T \\\\\n";
                 match key {
@@ -612,6 +613,15 @@ async fn check(place: Place, cx: &mut TestAppContext) {
             desk
         };
         let before = desk.see();
+        if matches!(place, Deleted | CellMenu) {
+            assert_eq!(
+                before.selections[0].start,
+                before.text.find("\nEnd.").unwrap()
+            );
+            assert!(desk.editor.read_with(&desk.cx, |editor, cx| {
+                workspace::Item::pixel_position_of_cursor(editor, cx).is_some()
+            }));
+        }
         place.check_start(&note, &before);
         assert_eq!(
             &before,
@@ -629,7 +639,7 @@ async fn check(place: Place, cx: &mut TestAppContext) {
         }
         let after = desk.see();
         let expected = place.expected(key, &note, &before);
-        let moved = matches!(place, Tick | Fold | Deleted | CellMenu | FormulaGrip)
+        let moved = matches!(place, Tick | Fold | FormulaGrip)
             && matches!(key, "tab" | "shift-tab")
             && after.selections != before.selections;
         let known = KNOWN

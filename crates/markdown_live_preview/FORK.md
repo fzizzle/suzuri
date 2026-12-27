@@ -106,8 +106,8 @@ reader writes elsewhere.
 | Cells are selected or pasted, or a grip is chosen | The rectangle, row or column |
 | A row or column is added | Its first cell |
 | A grip is dragged | The previous choice until a drop succeeds, then the moved row or column |
-| A cell menu with no field or selection, or a row or column deleted | Nobody |
-| Escape or a second click on a selected grip | The note at its previous cursor |
+| A cell menu with no field or selection, a deleted row or column, Escape on a selection, or a second click on a selected grip | Beside the table, or nobody when writing is refused |
+| Undo or Redo ends a table selection | The restored cursor if it moved, otherwise beside the table |
 | A tick or fold from a formula, a removed field, or reading begins | Nobody |
 
 **Edits and drawings.**

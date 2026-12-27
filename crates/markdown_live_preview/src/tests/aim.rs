@@ -767,8 +767,13 @@ async fn deleting_a_table_row_does_not_send_keys_to_the_formula(cx: &mut TestApp
         vault.cx.simulate_input("QQ");
         column::draw(&mut vault);
         let note = super::beside::finished_note(&mut vault);
-        assert!(!note.contains("| 1 |"), "{action}: {note}");
-        assert!(!note.contains("QQ"), "{action}: {note}");
+        assert_eq!(
+            note,
+            ABOVE_TABLE
+                .replace("| 1 | $2$ |\n", "")
+                .replace("## End", "QQ\n\n## End"),
+            "{action}"
+        );
     }
 }
 
@@ -963,7 +968,10 @@ async fn a_cell_menu_does_not_send_keys_to_an_open_formula(cx: &mut TestAppConte
     vault.cx.simulate_click(copy, Modifiers::none());
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
-    assert_eq!(super::beside::finished_note(&mut vault), ABOVE_TABLE);
+    assert_eq!(
+        super::beside::finished_note(&mut vault),
+        ABOVE_TABLE.replace("## End", "QQ\n\n## End")
+    );
 }
 
 #[gpui::test]
@@ -1010,7 +1018,7 @@ async fn undo_in_a_new_cell_takes_its_own_text_back_first(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn deleting_a_column_waits_for_a_new_cursor(cx: &mut TestAppContext) {
+async fn deleting_a_column_leaves_the_cursor_below_the_table(cx: &mut TestAppContext) {
     let mut vault = column::open(cx, ABOVE_TABLE).await;
     open_six(&mut vault);
     click_control(&mut vault, "mdlp-column-handle-1");
@@ -1028,7 +1036,10 @@ async fn deleting_a_column_waits_for_a_new_cursor(cx: &mut TestAppContext) {
     column::draw(&mut vault);
     vault.cx.simulate_input("Z");
     let note = super::beside::finished_note(&mut vault);
-    assert!(note.contains("Force $F = 6Z$"), "{note}");
+    assert!(
+        note.contains("Force $F = 6$") && note.contains("QQ\nZ\n## End"),
+        "{note}"
+    );
 }
 
 #[gpui::test]
@@ -1124,12 +1135,14 @@ async fn returning_to_the_same_cursor_after_a_table_command(cx: &mut TestAppCont
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
         let note = super::beside::finished_note(&mut vault);
-        let expected = if action == "end" {
-            "ReadingsQQ"
-        } else {
-            "QQReadings"
+        let deleted = ABOVE_TABLE.replace("| 1 | $2$ |\n", "");
+        let expected = match action {
+            "click" => format!("QQ{ABOVE_TABLE}"),
+            "left" => deleted.replace("| 3 | 4 |", "| 3 | 4QQ |"),
+            "undo" => ABOVE_TABLE.replace("## End", "QQ\n\n## End"),
+            _ => deleted.replace("## End", "QQ\n\n## End"),
         };
-        if !note.starts_with(expected) {
+        if note != expected {
             errors.push((action, note));
         }
     }

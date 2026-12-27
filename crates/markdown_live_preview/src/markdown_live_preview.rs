@@ -389,8 +389,8 @@ fn attach_live_preview(
     );
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<editor::actions::Cut>(move |_, _window, cx| {
-            if !cut_selected_in_table(&weak_editor, cx)
+        editor.register_action::<editor::actions::Cut>(move |_, window, cx| {
+            if !cut_selected_in_table(&weak_editor, window, cx)
                 && !weak_editor
                     .read_with(cx, |editor, _| !keys::in_note(editor))
                     .unwrap_or(false)
@@ -402,9 +402,9 @@ fn attach_live_preview(
 
     let weak_editor = cx.weak_entity();
     subscriptions.push(
-        editor.register_action::<editor::actions::Cancel>(move |_, _window, cx| {
+        editor.register_action::<editor::actions::Cancel>(move |_, window, cx| {
             let cleared = weak_editor
-                .update(cx, keys::clear_selection)
+                .update(cx, |editor, cx| keys::clear_selection(editor, window, cx))
                 .unwrap_or(false);
             if !cleared {
                 cx.propagate();
@@ -420,7 +420,7 @@ fn attach_live_preview(
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
-                    && !delete_selected_table_unit(&weak_editor, cx)
+                    && !delete_selected_table_unit(&weak_editor, window, cx)
                     && !deleting::handle_deletion(
                         &weak_editor,
                         false,
@@ -442,7 +442,7 @@ fn attach_live_preview(
             // These write to the text itself, past what a read-only editor refuses.
             if takes_no_writing(&weak_editor, cx)
                 || !clear_selected_table_cells(&weak_editor, cx)
-                    && !delete_selected_table_unit(&weak_editor, cx)
+                    && !delete_selected_table_unit(&weak_editor, window, cx)
                     && !deleting::handle_deletion(
                         &weak_editor,
                         true,

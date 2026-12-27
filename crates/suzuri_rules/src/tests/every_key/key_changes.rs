@@ -21,9 +21,6 @@ enum Change {
     Move,
 }
 
-// In the first half of the change a selection still ends at the old cursor.
-const KNOWN: &[Change] = &[Escape, SecondClick, Undo, Delete];
-
 fn center(desk: &mut Desk, name: &'static str) -> Point<Pixels> {
     desk.cx
         .debug_bounds(name)
@@ -223,9 +220,17 @@ async fn check(cx: &mut TestAppContext, changes: &[Change]) {
             };
             finish(&mut desk, event, next, wait);
             let seen = desk.see();
+            if matches!(change, Escape | SecondClick | Undo | Delete) {
+                assert!(
+                    desk.editor.read_with(&desk.cx, |editor, cx| {
+                        workspace::Item::pixel_position_of_cursor(editor, cx).is_some()
+                    }),
+                    "{change:?} wait={wait}"
+                );
+            }
             let broken = seen.text != expected
                 || clipboard.is_some_and(|text| seen.clipboard.as_deref() != Some(text));
-            if broken != KNOWN.contains(&change) {
+            if broken {
                 faults.push(format!(
                     "{change:?} wait={wait} clipboard {:?}, expected {:?}, saw {:?}",
                     seen.clipboard,
