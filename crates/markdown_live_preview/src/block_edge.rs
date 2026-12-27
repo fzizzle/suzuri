@@ -2,7 +2,7 @@
 
 use crate::{
     BlockRenderKind, LivePreviewAddon, cell_steps, field_source::return_keys_to_cursor,
-    parse_table_at, selection_offset_ranges, table_arrows,
+    selection_offset_ranges, table_arrows, tables::parse_table_at,
 };
 use collections::HashSet;
 use editor::{Editor, RowMotion, display_map::BlockId, display_map::CustomBlockId};
