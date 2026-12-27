@@ -778,27 +778,12 @@ async fn test_a_comment_hidden_with_the_line_above_can_be_reached(cx: &mut TestA
     }
 }
 
-pub(super) async fn saved_note(vault: &mut super::note_files::Vault<'_>) -> String {
-    use workspace::Item as _;
-    let project = vault
-        .workspace
-        .read_with(vault.cx, |workspace, _| workspace.project().clone());
-    let fs = project.read_with(vault.cx, |project, _| project.fs().clone());
-    vault
-        .editor
-        .update_in(vault.cx, |editor, window, cx| {
-            editor.save(Default::default(), project, window, cx)
-        })
-        .await
-        .unwrap();
-    fs.load(&vault.folder.join("Note.md")).await.unwrap()
-}
-
 #[gpui::test]
 async fn writing_inside_a_picture_link_keeps_the_cursor_in_view(cx: &mut TestAppContext) {
     use super::{
         beside::{set_note, type_text},
         column::{draw, open},
+        deleting::save_and_read,
     };
     let mut vault = open(cx, "").await;
     for (typed, end) in [
@@ -841,7 +826,7 @@ async fn writing_inside_a_picture_link_keeps_the_cursor_in_view(cx: &mut TestApp
             }
             type_text(&mut vault, "Next.");
             assert_eq!(
-                saved_note(&mut vault).await,
+                save_and_read(&mut vault).await,
                 format!("{expected}\n"),
                 "{step}"
             );
@@ -854,6 +839,7 @@ async fn writing_inside_dollar_signs_keeps_the_formula_in_view(cx: &mut TestAppC
     use super::{
         beside::{set_note, type_text},
         column::{draw, open},
+        deleting::save_and_read,
     };
     let mut vault = open(cx, "").await;
     // Markdown does not pair dollars itself. Start with the closing signs in place.
@@ -891,7 +877,7 @@ async fn writing_inside_dollar_signs_keeps_the_formula_in_view(cx: &mut TestAppC
             };
             type_text(&mut vault, "y");
             assert_eq!(
-                saved_note(&mut vault).await,
+                save_and_read(&mut vault).await,
                 format!("{expected}\n"),
                 "{step}"
             );
