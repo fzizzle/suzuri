@@ -847,14 +847,23 @@ async fn settle_notes(
     written: Option<SystemTime>,
     cx: &mut AsyncApp,
 ) {
-    let store = cx.update(|cx| KeptVersions::store(cx));
-    let store = store.as_ref().map(|(store, _)| store.as_ref());
+    let Some((store, _)) = cx.update(|cx| KeptVersions::store(cx)) else {
+        // The app always has one. Without, nothing could be kept, so nothing is written.
+        log::error!("two versions of a note stay in its file: nothing can be kept");
+        return;
+    };
     let executor = cx.background_executor().clone();
     for note in notes {
         let note = note.as_ref();
-        match notes::settle(fs.as_ref(), &executor, store, note, written).await {
-            Ok(true) => cx.update(|cx| KeptVersions::tell_asked(note.to_path_buf(), cx)),
-            Ok(false) => {}
+        match notes::settle(fs.as_ref(), &executor, &store, note, written).await {
+            Ok(settled) => cx.update(|cx| {
+                if let Some(kept) = settled.kept {
+                    KeptVersions::tell(kept, cx);
+                }
+                if settled.is_asking {
+                    KeptVersions::tell_asked(note.to_path_buf(), cx);
+                }
+            }),
             Err(error) => log::error!("two versions of a note stay in its file: {error:#}"),
         }
     }
@@ -1613,6 +1622,13 @@ mod tests {
 
         let temp = tempfile::tempdir().expect("temp dir");
         let root = temp.path().canonicalize().expect("canonical temp dir");
+        cx.update(|cx| {
+            KeptVersions::init(
+                root.join("kept"),
+                fs::RealFs::new(None, cx.background_executor().clone()),
+                cx,
+            );
+        });
         // The test plays the other computer with blocking git calls between
         // steps, so it waits on them like a user at a terminal would.
         #[allow(clippy::disallowed_methods)]
@@ -1783,9 +1799,12 @@ mod tests {
         });
         assert_eq!(paused(cx), None);
 
-        // Two rows of one derivation are not, though git would do it.
+        // Two rows of one derivation are not, though git would do it. With formulas of both in
+        // another paragraph too, nothing can be asked beside it.
         let ours = both.replace("L^2 / 2", "L^2 / 8");
-        let theirs = both.replace("50 / W", "q L^2 / 2 / W");
+        let theirs = both
+            .replace("50 / W", "q L^2 / 2 / W")
+            .replace("Second.", "Second, $x = 1$.");
         change_there(&theirs);
         std::fs::write(here.join("my beam.md"), &ours).expect("write");
         wait(cx, "the derivation pauses syncing", &|cx| {

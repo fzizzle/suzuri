@@ -272,11 +272,31 @@ impl World {
         true
     }
 
+    /// Resolves to whether something is asked now.
     async fn settle(&self, computer: usize) -> bool {
-        let computer = &self.computers[computer];
-        let store = computer.has_questions.then_some(&computer.store);
-        let (fs, note) = (computer.fs.as_ref(), Path::new(NOTE));
-        settle(fs, &self.executor, store, note, None).await.unwrap()
+        let Computer {
+            fs,
+            store,
+            has_questions,
+            ..
+        } = &self.computers[computer];
+        let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+        if *has_questions {
+            let settled = settle(fs, &self.executor, store, note, None).await;
+            return settled.unwrap().is_asking;
+        }
+        // An older version of the app, which had no questions.
+        let file = fs.load(note).await.unwrap();
+        if let Some(versions) = Versions::in_file(&file) {
+            let text = match versions.joined() {
+                Joined::Clean(text) => text,
+                Joined::Apart(_) | Joined::NotAtAll => {
+                    join::with_marks(versions.ours, versions.theirs)
+                }
+            };
+            fs.write(note, text.as_bytes()).await.unwrap();
+        }
+        false
     }
 
     async fn come_to_rest(&mut self) {
