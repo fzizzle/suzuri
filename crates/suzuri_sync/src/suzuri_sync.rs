@@ -779,6 +779,9 @@ async fn run_cycle(
 
     let mut pulled = false;
     if plan.pull {
+        // Pages wait until this goes, and do not take in what git puts into a note.
+        let kept_versions = cx.update(|cx| KeptVersions::store(cx));
+        let _taking_apart = kept_versions.map(|(store, _)| store.taking_apart());
         let askpass = background_askpass(github_token.clone(), cx);
         let remote = plan.remote.clone();
         let apart = notes::NotesApart::new(fs.as_ref(), attributes.as_deref())

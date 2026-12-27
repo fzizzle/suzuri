@@ -199,7 +199,8 @@ async fn write(
         // They are found again by comparing the texts.
         log::error!("what is asked about {note:?} is noted down for an older text: {error:#}");
     }
-    drop(last_saved);
+    // Before anybody else can have `last_saved`: a page that follows the file now says what goes from
+    // it by what is noted down here.
     note_down(fs, store, note, &new.text, kept).await;
     Ok(mtime)
 }

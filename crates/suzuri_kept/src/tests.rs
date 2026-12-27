@@ -9,6 +9,7 @@ use std::{path::Path, time::SystemTime};
 use text::LineEnding;
 
 mod questions;
+mod taking_apart;
 
 const NOTE: &str = "/notes/note.md";
 const STORE: &str = "/kept";

@@ -176,6 +176,52 @@ async fn a_note_opened_alone_does_not_stay_unwritten_either(cx: &mut TestAppCont
     assert_ne!(file(&desk.fs).await, START);
 }
 
+/// Git has put both versions into the note, and goes on with the other files. A page that has
+/// something unsaved takes nothing of that, nor does it say anything too early.
+#[gpui::test]
+async fn nothing_comes_in_before_the_sync_is_done(cx: &mut TestAppContext) {
+    during_a_sync(false, cx).await;
+}
+
+#[gpui::test]
+async fn saving_by_hand_waits_until_the_sync_is_done(cx: &mut TestAppContext) {
+    during_a_sync(true, cx).await;
+}
+
+async fn during_a_sync(is_saved_by_hand: bool, cx: &mut TestAppContext) {
+    let mut desk = Desk::new(START, cx).await;
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    let (store, _) = desk.cx.read(KeptVersions::store).unwrap();
+    let sync = store.taking_apart();
+    let there = with(THERE);
+    let both = format!(
+        "{}\n{START}\n{}\n{START}\n{}\n{there}\n{}\n",
+        join::START,
+        join::BEFORE,
+        join::NEXT,
+        join::THERE
+    );
+    desk.comes_in(&both).await;
+    if is_saved_by_hand {
+        answer(&desk.editor, keep_both_in_place, &mut desk.cx);
+    }
+    for _ in 0..20 {
+        desk.settle();
+        assert!(!is_told(&desk.workspace, &desk.editor, &desk.cx));
+        assert_eq!(desk.text(), with(HERE));
+        assert_eq!(file(&desk.fs).await, both);
+    }
+
+    desk.comes_in(&there).await;
+    drop(sync);
+    desk.settle();
+    assert!(!is_told(&desk.workspace, &desk.editor, &desk.cx));
+    assert_eq!(desk.text(), with(HERE));
+    assert_eq!(file(&desk.fs).await, with(HERE));
+    desk.assert_asks(HERE).await;
+    assert_eq!(kept_lines(&desk.cx), []);
+}
+
 #[gpui::test]
 async fn what_only_the_other_has_changed_comes_in(cx: &mut TestAppContext) {
     let mut desk = Desk::new(START, cx).await;

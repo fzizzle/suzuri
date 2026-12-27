@@ -1,7 +1,7 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
-use crate::{join, questions::is_of_questions, save::where_it_leads};
+use crate::{join, questions::is_of_questions, save::where_it_leads, taking_apart::Syncs};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
@@ -167,6 +167,7 @@ pub struct Store {
     /// The notes whose file is about to be written with a question open, and a hash of what is
     /// there until then.
     pub(crate) giving_way: Mutex<HashMap<PathBuf, String>>,
+    pub(crate) syncs: Syncs,
 }
 
 /// What was put into the file of a note last, and by which page.
@@ -226,6 +227,7 @@ impl Store {
             notes: Default::default(),
             asking: Default::default(),
             giving_way: Default::default(),
+            syncs: Default::default(),
         }
     }
 
