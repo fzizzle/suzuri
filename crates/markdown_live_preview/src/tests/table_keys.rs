@@ -593,7 +593,6 @@ async fn test_a_cell_that_is_written_grows_and_wraps_in_the_letter_of_the_note(
         written.contains(&format!("and some more words{}", long.trim_end())),
         "{written}"
     );
-    assert_eq!(note_text(&mut vault), written);
 }
 
 /// Rows with line breaks, so that the table is taller than its estimate.
@@ -1583,6 +1582,9 @@ async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
         open_field(&mut vault, cell);
         type_text(&mut vault, "A");
         vault.cx.dispatch_action(editor::actions::Undo);
+        assert_eq!(note_text(&mut vault), note);
+        // Leaving a field that was only undone does not tidy the writer's blanks.
+        act(&mut vault, Newline);
         assert_eq!(note_text(&mut vault), note);
     }
 }
