@@ -425,21 +425,19 @@ fn number(name: &str) -> Option<u64> {
     Some(value.parse().unwrap_or_else(|_| panic!("{name}={value}")))
 }
 
-/// Also taken at a push: the first note that is made with a table row of too many bars.
-const ALSO_AT_A_PUSH: u64 = 21;
-
 /// The runs of one note: the seeds that choose it, among those of this time.
 fn check(kind: u64) {
     let first = number("ANY_NOTE_SEED").unwrap_or(0);
     let runs = number("ANY_NOTE_RUNS").unwrap_or(notes::KINDS);
-    let is_push = number("ANY_NOTE_SEED").is_none() && number("ANY_NOTE_RUNS").is_none();
-    let also = is_push.then_some(ALSO_AT_A_PUSH);
+    check_seeds((first..first + runs).filter(|seed| seed % notes::KINDS == kind));
+}
+
+fn check_seeds(seeds: impl Iterator<Item = u64>) {
     let mut unknown = Vec::new();
     // Each sort of find is shortened once; a later one of the same sort is only named.
     let mut shortened: Vec<Find> = Vec::new();
     let mut tally = Tally::new();
-    let seeds = (first..first + runs).chain(also);
-    for seed in seeds.filter(|seed| seed % notes::KINDS == kind) {
+    for seed in seeds {
         let run = run_of(seed);
         // Shown when the test fails, and to whoever wants to read what was made.
         let beginning = run.note.chars().take(1500).collect::<String>();
@@ -495,6 +493,15 @@ mod any_note_and_any_key {
     notes! {
         callouts: 0, empty: 1, long: 2, one_line: 3, pictures: 4, properties: 5, tables: 6,
         windows: 7, made_1: 8, made_2: 9, made_3: 10
+    }
+
+    /// The first note that is made with a table row of too many bars, which no push seed above
+    /// has. A test of its own, as it takes long; a long run has its seed anyway.
+    #[test]
+    fn made_with_too_many_bars() {
+        if super::number("ANY_NOTE_RUNS").is_none() {
+            super::check_seeds([21].into_iter());
+        }
     }
 
     #[test]
