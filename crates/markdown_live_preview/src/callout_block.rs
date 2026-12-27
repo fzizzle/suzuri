@@ -1,11 +1,13 @@
 //! A callout or quote as it is drawn, with a body that is an editor of its own.
 
 use crate::{
-    LivePreviewAddon, aim, attach_live_preview, awaits_formulas,
+    LivePreviewAddon, aim, attach_live_preview,
     callout_text::{CalloutKind, quote_line_prefix_len},
     callout_title,
     callout_title::CalloutTitle,
-    clicked_in_sight, column, frames_page, heights, leave_formula_cursor,
+    clicked_in_sight, column,
+    formulas::awaits_formulas,
+    frames_page, heights, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page, reading,
     reading::page::Look,

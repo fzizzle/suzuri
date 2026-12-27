@@ -1,12 +1,13 @@
 //! Writing in a table: its cells, its rows and columns, and which of them are selected.
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon, MathKey,
+    BlockRenderKind, LivePreviewAddon,
     aim::PressedSign,
     beside,
     block_edge::takes_no_writing,
     callout_block::{callout_parent, refocus_main_editor},
     cell_bars, cell_steps, copied_cells, field_source,
+    formulas::MathKey,
     found_piece::PieceFormulas,
     reading,
     reading::page::Look,

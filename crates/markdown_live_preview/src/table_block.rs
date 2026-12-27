@@ -1,9 +1,8 @@
 //! A table as it is drawn, and what is dragged in it.
 
 use crate::{
-    EmptyDragPreview, InlineMathLayout, LivePreviewAddon, MathCache, MathEntry, MathKey,
+    EmptyDragPreview, LivePreviewAddon,
     aim::{DrawnFormula, OnFormulaPress},
-    at_editor_font_size,
     callout_block::refocus_main_editor,
     callout_title, cell_text,
     cells::{
@@ -13,9 +12,13 @@ use crate::{
     },
     column,
     column::TextRoom,
-    field_source, level_text,
+    field_source,
+    formulas::{
+        InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
+    },
+    level_text,
     links::open_rendered_link,
-    math_source_fallback, note_menu,
+    note_menu,
     note_style::block_markdown_style,
     number_check, page,
     property_card::is_locked,

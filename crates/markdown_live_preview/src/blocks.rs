@@ -2,8 +2,7 @@
 
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LivePreviewAddon, LivePreviewFoldTag,
-    MathKey, QUARTO_EXTENSION, SOFT_BREAK_CONTENT_KEY, apply_math_line_styles,
-    atx_heading_marker_offsets, before_edit,
+    QUARTO_EXTENSION, SOFT_BREAK_CONTENT_KEY, atx_heading_marker_offsets, before_edit,
     beside::Beside,
     callout_block::{
         BodyMapping, CalloutBody, CalloutBodyEditor, CalloutBodyState, CalloutParent,
@@ -19,7 +18,9 @@ use crate::{
     cell_text::{CellSegment, split_cell_math},
     comments, dedent_block_source, diagram_tab,
     embeds::{EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_state, render_embed_block},
-    fold_placeholder, frames_page, heights, hidden_placeholder,
+    fold_placeholder,
+    formulas::{MathKey, apply_math_line_styles, render_math_block, update_math_requests},
+    frames_page, heights, hidden_placeholder,
     highlights::QUOTE_PARAGRAPH_GAP,
     image_destination, is_quarto_editor, line_break, line_pictures,
     links::{buffer_base_directory, wikilink_link_text},
@@ -31,12 +32,11 @@ use crate::{
     property_card::render_frontmatter_block,
     reading,
     reading::page::Look,
-    remove_stale_restored_folds, render_image_block, render_markdown_block, render_math_block,
+    remove_stale_restored_folds, render_image_block, render_markdown_block,
     render_references_block, render_rule_block, sections, soft_break_placeholder, still_page,
     still_page::reveal_signature,
     svg_block,
     table_block::{CellPiece, RemovedTable, TableCells, render_table_block},
-    update_math_requests,
 };
 use collections::{HashMap, HashSet};
 use editor::{
