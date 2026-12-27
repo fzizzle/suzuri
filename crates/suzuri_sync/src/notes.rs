@@ -267,7 +267,8 @@ mod tests {
         assert_eq!(apart.contested.len(), 1);
         assert!(theirs.contains(&apart.contested[0].theirs));
 
-        // With formulas of both in other paragraphs too, the student has to see both notes.
+        // With a formula from there in another paragraph too, no answer would leave this one as it
+        // is here without mixing the two. The student has to see both notes.
         let theirs = theirs.replace("Second.", "Second, $x = 1$.");
         let file = in_file(&ours, BASE, &theirs);
         let joined = Versions::in_file(&file).unwrap().joined();
@@ -326,11 +327,16 @@ mod tests {
         let joined = ours.replace("M / W", "50 / W");
         let row = BASE.replace("L^2 / 2", "L^2 / 8");
         let theirs = BASE.replace("M / W", "50 / W");
-        for (ours, written) in [(&ours, &joined), (&row, &row)] {
+        let rows = [(&ours, &joined), (&row, &row)];
+        let disks = [false, true].into_iter();
+        for (cannot_change_places, (ours, written)) in
+            disks.flat_map(|disk| rows.map(|row| (disk, row)))
+        {
             let mut found = 0;
             for steps in 0.. {
                 assert!(steps < 150, "more steps are needed");
                 let fs = fs::FakeFs::new(cx.executor());
+                fs.set_cannot_change_places(cannot_change_places);
                 let both = in_file(ours, BASE, &theirs);
                 fs.insert_tree("/notes", serde_json::json!({ "note.md": both }))
                     .await;

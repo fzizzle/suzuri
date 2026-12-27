@@ -1802,8 +1802,8 @@ mod tests {
         });
         assert_eq!(paused(cx), None);
 
-        // Two rows of one derivation are not, though git would do it. With formulas of both in
-        // another paragraph too, nothing can be asked beside it.
+        // Two rows of one derivation are not, though git would do it. With a formula from there in
+        // another paragraph too, nothing can be asked beside it either.
         let ours = both.replace("L^2 / 2", "L^2 / 8");
         let theirs = both
             .replace("50 / W", "q L^2 / 2 / W")
