@@ -11,6 +11,9 @@ workspace = true
 [lib]
 path = "src/markdown_export.rs"
 
+[features]
+test-support = []
+
 [dependencies]
 anyhow.workspace = true
 citations.workspace = true

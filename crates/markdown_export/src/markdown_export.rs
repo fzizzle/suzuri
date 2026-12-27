@@ -668,9 +668,31 @@ impl Vault for ProjectVault {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use std::path::PathBuf;
+
+    /// Finds a test prerequisite without provisioning it. CI requires every tool.
+    pub fn tool(name: &str) -> Option<PathBuf> {
+        let found = which::which(name).ok().or_else(|| match name {
+            "pandoc" => crate::pandoc::provisioned_pandoc(),
+            "typst" => typeset_preview::provisioned_typst_path().filter(|path| path.is_file()),
+            _ => None,
+        });
+        if found.is_none() {
+            assert!(
+                std::env::var_os("SUZURI_NEEDS_TOOLS").is_none(),
+                "not tried: no {name}"
+            );
+            eprintln!("not tried: no {name}");
+        }
+        found
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{test_support::tool, *};
 
     #[test]
     fn markdown_files_are_the_ones_exported() {
@@ -783,13 +805,13 @@ mod tests {
     }
 
     /// What a reader of the exported document finds in it, and the drawings it holds.
-    fn read_back(document: &Path) -> (String, String) {
+    fn read_back(document: &Path, pandoc: &Path) -> (String, String) {
         if document.extension() != Some("docx".as_ref()) {
             let text = std::fs::read_to_string(document).unwrap_or_default();
             return (text, String::new());
         }
         let media = tempfile::tempdir().expect("a folder");
-        let mut pandoc = util::command::new_command("pandoc");
+        let mut pandoc = util::command::new_command(pandoc);
         pandoc
             .arg(document)
             .args(["--to", "markdown", "--extract-media"])
@@ -805,23 +827,6 @@ mod tests {
             String::from_utf8_lossy(&output.stdout).into_owned(),
             drawings,
         )
-    }
-
-    /// A program that a test needs. Where it is missing the test says so, and with
-    /// `SUZURI_NEEDS_TOOLS`, as on the machine that checks, it fails.
-    pub(crate) fn tool(name: &str) -> Option<PathBuf> {
-        let found = which::which(name).ok().or_else(|| {
-            typeset_preview::provisioned_typst_path()
-                .filter(|path| name == "typst" && path.exists())
-        });
-        if found.is_none() {
-            assert!(
-                std::env::var_os("SUZURI_NEEDS_TOOLS").is_none(),
-                "not tried: no {name}"
-            );
-            eprintln!("not tried: no {name}");
-        }
-        found
     }
 
     const DARK_PAGE_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='160' height='80'>\
@@ -1056,13 +1061,38 @@ mod tests {
                 .expect("its rights");
             let link = week.join("L05.pdf");
             std::os::unix::fs::symlink(&shared, &link).expect("a link");
-            let finished = [(made, link.clone())];
+            let finished = [(made.clone(), link.clone())];
             let written = output::put(&finished, &week, |_| true).expect("it is put");
             assert_eq!(written, [link.clone()]);
             assert!(link.is_symlink(), "the link stays");
             assert_eq!(held(&shared), "the new one");
             let rights = std::fs::metadata(&shared).expect("there").permissions();
             assert_eq!(rights.mode() & 0o777, 0o640);
+
+            // What is no file, and a link that leads to none, stays, and the export says why.
+            let of_somebody = week.join("a folder.pdf");
+            std::fs::create_dir(&of_somebody).expect("a folder");
+            let no_file = "it is a link that leads to no file";
+            for (name, leads_to, why) in [
+                ("a folder.pdf", None, "a folder is there"),
+                ("to a folder.pdf", Some("a folder.pdf"), "a folder is there"),
+                ("to nothing.pdf", Some("gone.pdf"), no_file),
+                ("in a circle.pdf", Some("in a circle.pdf"), no_file),
+            ] {
+                let place = week.join(name);
+                if let Some(leads_to) = leads_to {
+                    std::os::unix::fs::symlink(leads_to, &place).expect("a link");
+                }
+                let before = names();
+                let finished = [(made.clone(), place.clone())];
+                let error = output::put(&finished, &week, |_| true).expect_err(name);
+                let expected = format!("“{name}” cannot be written over: {why}");
+                assert_eq!(format!("{error:#}"), expected);
+                let link = std::fs::read_link(&place).ok();
+                assert_eq!(link.as_deref(), leads_to.map(Path::new), "{name}");
+                assert!(of_somebody.is_dir(), "{name}");
+                assert_eq!(names(), before, "{name}: nothing is made or left");
+            }
         }
     }
 
@@ -1075,9 +1105,9 @@ mod tests {
     ) {
         formulas_and_code_are_handed_over_as_written();
         the_last_good_export_is_kept();
-        if tool("pandoc").is_none() {
+        let Some(pandoc) = tool("pandoc") else {
             return;
-        }
+        };
         cx.executor().allow_parking();
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
@@ -1134,8 +1164,10 @@ mod tests {
             write_note(note, cx);
             start(*format, cx);
             let said = ended(cx);
-            let (document, drawings) =
-                read_back(&week.join("L05").with_extension(format.extension()));
+            let (document, drawings) = read_back(
+                &week.join("L05").with_extension(format.extension()),
+                &pandoc,
+            );
             for expected in *expected {
                 if !document.contains(expected) {
                     wrong.push(format!("{note:?} lost {expected:?} ({said}):\n{document}"));

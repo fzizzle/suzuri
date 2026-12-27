@@ -1773,4 +1773,86 @@ svg{--ink:#e4e3ec;--page:#1c1d28;fill:none;stroke:var(--ink);stroke-width:2}
         assert_eq!(painted_rgb(&fitted, "inner"), painted_rgb(&fitted, "outer"));
         assert!(contrast(painted(&fitted, "label"), p.ground) >= 4.5);
     }
+
+    /// A drawing is drawn, however deep its style rules and however large it is. Matching a deep
+    /// rule once took so long that the picture never came.
+    #[test]
+    fn a_deep_or_a_large_drawing_is_drawn() {
+        let svg = |inside: &str| {
+            format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'>{inside}</svg>")
+        };
+        let square = "<rect width='10' height='10' fill='#123456'/>\n";
+        // The rule asks for one group more than there are, so every way to match it fails.
+        let deep_rule = format!("<style>{}{{fill:#f00}}</style>", ["g"; 36].join(" "));
+        let deep_groups = format!("{}{square}{}", "<g>".repeat(35), "</g>".repeat(35));
+        let deep = svg(&format!("{deep_rule}{deep_groups}"));
+        let as_address = deep
+            .replace('<', "%3C")
+            .replace('#', "%23")
+            .replace('\'', "%27");
+        let classes = (0..300).map(|class| format!(".c{class}{{fill:#123456}}"));
+        let of_classes = (0..10_000)
+            .map(|shape| format!("<rect class='c{}' width='10' height='10'/>", shape % 300));
+
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        std::io::Write::write_all(&mut packed, deep.as_bytes()).expect("gzip");
+        let drawings = [
+            ("deep", deep.into_bytes()),
+            ("deep and gzipped", packed.finish().expect("gzip")),
+            (
+                "deep in an image",
+                svg(&format!(
+                    "<image width='10' height='10' href='data:image/svg+xml,{as_address}'/>"
+                ))
+                .into_bytes(),
+            ),
+            (
+                "deep and copied",
+                svg(&format!(
+                    "{deep_rule}<defs><g id='it'>{deep_groups}</g></defs>{}",
+                    "<use href='#it'/>".repeat(100)
+                ))
+                .into_bytes(),
+            ),
+            (
+                "over 100,000 nodes",
+                svg(&square.repeat(50_001)).into_bytes(),
+            ),
+            (
+                "300 classes on 10,000 shapes",
+                svg(&format!(
+                    "<style>{}</style>{}",
+                    classes.collect::<String>(),
+                    of_classes.collect::<String>()
+                ))
+                .into_bytes(),
+            ),
+        ];
+
+        let mut missing: Vec<&str> = drawings.iter().map(|(name, _)| *name).collect();
+        let (send, drawn) = std::sync::mpsc::channel();
+        for (name, svg) in drawings {
+            let send = send.clone();
+            std::thread::spawn(move || {
+                let renderer = renderer();
+                let fitted = fit(&svg, &light_pages()[0], &renderer);
+                let image = renderer
+                    .render_single_frame(&fitted.svg, 1.0)
+                    .expect("a picture");
+                let pixels = image.as_bytes(0).expect("pixels").to_vec();
+                send.send((name, pixels)).ok();
+            });
+        }
+        // It takes two seconds. Generous, as it only has to tell a long time from no end.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(50);
+        while !missing.is_empty() {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let Ok((name, pixels)) = drawn.recv_timeout(left) else {
+                panic!("never drawn: {missing:?}");
+            };
+            let ink = [0x56, 0x34, 0x12, 0xff];
+            assert!(pixels.chunks_exact(4).all(|pixel| pixel == ink), "{name}");
+            missing.retain(|it| *it != name);
+        }
+    }
 }
