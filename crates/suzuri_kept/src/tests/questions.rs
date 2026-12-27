@@ -206,24 +206,19 @@ async fn what_is_asked_about_is_never_tidied_away(cx: &mut TestAppContext) {
 
 /// One that cannot be read may be about any of them.
 #[gpui::test]
-async fn with_a_list_that_cannot_be_read_nothing_is_old(cx: &mut TestAppContext) {
-    for list in ["questions", "names"] {
-        let (fs, store) = asked(cx).await;
-        let note = Path::new(NOTE);
-        let newest = store.keep_other_version(fs.as_ref(), note, b"newest", None);
-        newest.await.unwrap();
-        let path = match list {
-            "names" => store.folder().join(".names"),
-            _ => store.seen_path(&store.home(fs.as_ref(), note).await.unwrap(), list),
-        };
-        fs.atomic_write(path, "{".into()).await.unwrap();
-        let later = Local::now() + chrono::TimeDelta::days(1000);
-        assert!(store.tidy(fs.as_ref(), later).await.is_err(), "{list}");
-        assert_eq!(kept_texts(&fs).len(), 2, "{list}");
-        let saved = save_text(&fs, &cx.executor(), &store, BASE, &joined()).await;
-        saved.unwrap();
-        assert_eq!(text_of(&fs, NOTE.as_ref()), BASE, "{list}");
-    }
+async fn with_a_question_that_cannot_be_read_nothing_is_old(cx: &mut TestAppContext) {
+    let (fs, store) = asked(cx).await;
+    let note = Path::new(NOTE);
+    let newest = store.keep_other_version(fs.as_ref(), note, b"newest", None);
+    newest.await.unwrap();
+    let path = store.seen_path(&store.home(fs.as_ref(), note).await.unwrap(), "questions");
+    fs.atomic_write(path, "{".into()).await.unwrap();
+    let later = Local::now() + chrono::TimeDelta::days(1000);
+    assert!(store.tidy(fs.as_ref(), later).await.is_err());
+    assert_eq!(kept_texts(&fs).len(), 2);
+    let saved = save_text(&fs, &cx.executor(), &store, BASE, &joined()).await;
+    saved.unwrap();
+    assert_eq!(text_of(&fs, NOTE.as_ref()), BASE);
 }
 
 #[gpui::test]

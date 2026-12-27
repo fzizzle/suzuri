@@ -252,12 +252,11 @@ impl KeptVersions {
     }
 
     /// A new file has come to `path`. If a note had this name until a moment ago, that is still the
-    /// note, as a sync program can put a file aside and lay another in its place. Gives the
-    /// name in between, which its page has.
-    pub fn comes_back(path: &Path, cx: &mut App) -> Option<PathBuf> {
-        let (name, turn) = Self::store(cx)?.0.comes_back(path)?;
+    /// note, as a sync program can put a file aside and lay another in its place. Gives its pages.
+    pub fn comes_back(path: &Path, cx: &mut App) -> Option<Vec<u64>> {
+        let (pages, turn) = Self::store(cx)?.0.comes_back(path)?;
         Self::settle(turn, cx);
-        Some(name)
+        Some(pages)
     }
 
     fn settle(turn: Uuid, cx: &mut App) {

@@ -638,9 +638,8 @@ impl LocalBufferStore {
                 .as_local_mut()
                 .is_some_and(|local| local.local_buffer_ids_by_entry_id.contains_key(&entry_id));
         let had_name = taken_again
-            .then(|| suzuri_note::comes_back(path, snapshot, cx))
-            .flatten()
-            .and_then(|name| this.path_to_buffer_id.get(&name).copied());
+            .then(|| suzuri_note::comes_back(path, snapshot, this.buffers(), cx))
+            .flatten();
 
         let buffer_id = had_name
             .or_else(|| {

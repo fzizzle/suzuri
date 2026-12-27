@@ -1,7 +1,6 @@
 //! Saves the page of a note with [`suzuri_kept`], so that nothing is written over that no page has
 //! seen.
 
-use crate::ProjectPath;
 use anyhow::Result;
 use fs::MTime;
 use futures::channel::oneshot;
@@ -12,10 +11,8 @@ use std::{
     sync::Arc,
 };
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
-use util::{
-    paths::{PathStyle, SanitizedPath},
-    rel_path::RelPath,
-};
+use text::BufferId;
+use util::{paths::SanitizedPath, rel_path::RelPath};
 use worktree::{Entry, File, ProjectEntryId, Snapshot, Worktree};
 
 /// The study list beside a Markdown note, whether or not it exists yet.
@@ -139,15 +136,16 @@ pub(crate) fn saved_as(page: &Entity<Buffer>, old: &dyn language::File, cx: &mut
     }
 }
 
-/// A new file has come to `path`. If a note had this name until a moment ago, this is the name of its
-/// page.
-pub(crate) fn comes_back(path: &RelPath, snapshot: &Snapshot, cx: &mut App) -> Option<ProjectPath> {
-    let name = KeptVersions::comes_back(&snapshot.absolutize(path), cx)?;
-    let path = name.strip_prefix(snapshot.abs_path()).ok()?;
-    Some(ProjectPath {
-        worktree_id: snapshot.id(),
-        path: RelPath::new(path, PathStyle::local()).ok()?.into_arc(),
-    })
+/// A new file has come to `path`. If a note had this name until a moment ago, this is its page.
+pub(crate) fn comes_back(
+    path: &RelPath,
+    snapshot: &Snapshot,
+    mut pages: impl Iterator<Item = Entity<Buffer>>,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let of_note = KeptVersions::comes_back(&snapshot.absolutize(path), cx)?;
+    let page = pages.find(|page| of_note.contains(&page.entity_id().as_u64()))?;
+    Some(page.read(cx).remote_id())
 }
 
 /// The file that has the name of a note whose own file is somewhere else now. One that another page

@@ -26,7 +26,7 @@ use std::{
 };
 use uuid::Uuid;
 
-/// Has the path that the note had when the folder was made.
+/// Has the path of the note, by which the list of names can be made again.
 pub(crate) const OF_NOTE: &str = ".note";
 /// Stands before the name of a version that nobody was told of yet.
 const UNTOLD: &str = ".untold ";
@@ -164,7 +164,7 @@ impl Kept {
 }
 
 /// The last one, as the name of the note stands before it and can have a time too.
-pub(crate) fn time_in(name: &str) -> Option<NaiveDateTime> {
+fn time_in(name: &str) -> Option<NaiveDateTime> {
     const LENGTH: usize = "2026-12-25 10.20.30.456".len();
     let mut starts = name.char_indices().rev();
     starts.find_map(|(start, _)| {
@@ -344,7 +344,7 @@ impl Store {
         kept.await.map(Some)
     }
 
-    pub(crate) async fn keep_alone(
+    async fn keep_alone(
         &self,
         fs: &dyn Fs,
         note: &Path,
@@ -404,7 +404,7 @@ impl Store {
         Ok(kept)
     }
 
-    pub(crate) async fn make_folder(&self, fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
+    async fn make_folder(&self, fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
         let folder = self.folder_of(&self.home(fs, note).await?);
         let of_note = folder.join(OF_NOTE);
         if !fs.is_file(&of_note).await {
@@ -442,7 +442,7 @@ impl Store {
         kept.path.with_file_name(format!("{UNTOLD}{name}"))
     }
 
-    pub(crate) async fn mark_untold(&self, fs: &dyn Fs, kept: &Kept) -> Result<()> {
+    async fn mark_untold(&self, fs: &dyn Fs, kept: &Kept) -> Result<()> {
         let mark = Self::untold_mark(kept);
         if !fs.is_file(&mark).await {
             write_new(fs, &mark, b"").await?;

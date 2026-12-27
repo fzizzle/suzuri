@@ -105,7 +105,7 @@ struct NotedFile {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum By {
+enum By {
     Student,
     SomebodyElse,
 }
@@ -340,7 +340,7 @@ impl Store {
         };
         let _asking = self.asking.lock().await;
         let mut noted = self.noted(fs, &asked.home).await?;
-        if noted.attempts.len() >= ATTEMPTS_AT_MOST {
+        if noted.attempts.len() == ATTEMPTS_AT_MOST {
             noted.attempts.remove(0);
         }
         noted.attempts.push(attempt);
@@ -467,7 +467,7 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn write_noted(
+    async fn write_noted(
         &self,
         fs: &dyn Fs,
         home: &Home,

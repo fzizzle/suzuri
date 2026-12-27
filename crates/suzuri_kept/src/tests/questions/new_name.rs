@@ -442,3 +442,70 @@ async fn a_renaming_may_be_cut_off_anywhere(cx: &mut TestAppContext) {
         faults.join("\n")
     );
 }
+
+/// The list is cut off, or of another version of the program. The folders still say whose they are,
+/// also when another note has the old name by now. Nothing stops, and nobody is told of a version that
+/// is not of the note.
+#[gpui::test]
+async fn a_list_that_cannot_be_read_is_put_aside(cx: &mut TestAppContext) {
+    let (old, new, aside) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
+    let list = Path::new(STORE).join(".names");
+    let mut faults = Vec::new();
+    for damaged in [
+        &b"{\"homes\":{\"/notes/no"[..],
+        b"",
+        b"\xff\xfe",
+        b"{\"version\":2}",
+    ] {
+        let (fs, executor) = (disk(cx, "").await, cx.executor());
+        let before = Thing::new("barn", new, &fs, &executor).await;
+        fs.remove_file(new, Default::default()).await.unwrap();
+        let mut mine = Thing::new("kiln", old, &fs, &executor).await;
+        mine.texts.extend(before.texts);
+        fs.rename(old, new, Default::default()).await.unwrap();
+        rename_all(&[(old, new)], &fs, &Store::new(STORE.into())).await;
+        let other = Thing::new("road", old, &fs, &executor).await;
+        fs.insert_file(&list, damaged.to_vec()).await;
+
+        let damage = String::from_utf8_lossy(damaged).into_owned();
+        let mut fault = |fault: String| faults.push(format!("{damage:?}: {fault}"));
+        let store = Store::new(STORE.into());
+        let later = "Kept while the list is damaged.\n";
+        let keep = store.keep(fs.as_ref(), new, later.as_bytes(), None, Why::GaveWay);
+        match keep.await {
+            Ok(kept) => store.mark_told(fs.as_ref(), &kept).await.unwrap(),
+            Err(error) => {
+                fault(format!("nothing is kept any more: {error:#}"));
+                continue;
+            }
+        }
+        mine.texts.push(later.to_string());
+        clean(fs.as_ref(), &store, |_| false).await.unwrap();
+        let files = fs.files().into_iter();
+        let mut files = files.map(|path| (fs.read_file_sync(&path).unwrap(), path));
+        if !files.any(|(bytes, path)| bytes == damaged && path != list) {
+            fault("the damaged list is gone".into());
+        }
+        rename_all(&[(new, aside)], &fs, &store).await;
+        for (thing, name) in [(&mine, aside), (&other, old)] {
+            for found in thing.faults(name, &fs).await {
+                fault(format!("{}: {found}", name.display()));
+            }
+            for kept in store.versions(fs.as_ref(), name).await.unwrap() {
+                let text = text_of(&fs, &kept.path);
+                if !thing.texts.contains(&text) {
+                    fault(format!(
+                        "{} has one of another note: {text:?}",
+                        name.display()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "{}:\n{}",
+        faults.len(),
+        faults.join("\n")
+    );
+}
