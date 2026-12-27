@@ -239,11 +239,120 @@ fn commands_only_when_alone() {
 }
 
 #[test]
+fn what_ends_the_talk_and_what_does_not() {
+    let end = Some(Command::End);
+    let stop = Some(Command::Stop);
+    for (text, command) in [
+        ("Stop listening.", end),
+        ("stop the talk", end),
+        ("End the talk.", end),
+        ("end talk", end),
+        ("Stop talking to me!", end),
+        ("Goodbye.", end),
+        ("Bye.", end),
+        ("That is all.", end),
+        ("That’s all.", end),
+        ("We are done.", end),
+        ("We're done.", end),
+        ("Arrête d’écouter.", end),
+        ("Au revoir !", end),
+        ("C'est tout.", end),
+        ("Ok stop listening please", end),
+        ("Okay, Claude, that's all. Thanks!", end),
+        ("Thank you, goodbye.", end),
+        ("Bye, thank you.", end),
+        ("Stop.", stop),
+        ("Stop talking.", stop),
+        ("Why does it stop listening to the load?", None),
+        ("why does it stop listening to the load", None),
+        ("Stop listening?", None),
+        ("Goodbye?", None),
+        ("stop listening to me and explain", None),
+        ("that is all it takes", None),
+        ("we are done with the first part", None),
+        ("say goodbye", None),
+        ("thank you", None),
+        ("Ok, Claude, please.", None),
+    ] {
+        assert_eq!(Command::read(text), command, "{text:?}");
+    }
+}
+
+#[test]
+fn saying_goodbye_ends_it_as_shift_twice_does() {
+    let listening = || {
+        let mut script = asked_why();
+        script.done();
+        script.sound_all();
+        script
+    };
+    let thinking = || {
+        let mut script = asked_why();
+        script.done();
+        script.sound_all();
+        script.hear("and now?");
+        script
+    };
+    let speaking = || {
+        let mut script = asked_why();
+        script.sound(5);
+        script
+    };
+    let moments: [(fn() -> Script, &[&str]); 3] = [
+        (listening, &["end: Asked, 1"]),
+        (thinking, &["end: Asked, 1"]),
+        (
+            speaking,
+            &[
+                "stop sound",
+                "cut: It is",
+                "keep (cut): why is this -> It is",
+                "end: Asked, 1",
+            ],
+        ),
+    ];
+    for (moment, ending) in moments {
+        assert_eq!(moment().on(Input::End), ending);
+        let mut script = moment();
+        let mut lines = script.hear("Ok, stop listening please.");
+        // The speech program hears of this when somebody begins to speak.
+        lines.retain(|line| line != "goes on");
+        assert_eq!(lines, ending);
+        assert_eq!(script.talk.state(), State::Ended);
+    }
+}
+
+#[test]
+fn its_own_goodbye_does_not_end_the_talk() {
+    for farewell in ["Goodbye.", "That's all.", "Au revoir."] {
+        for (is_sounding, ends) in [(true, false), (false, true)] {
+            let mut script = Script::new();
+            script.hear("why?");
+            script.reply(&format!("{farewell}\nThe slope is zero.\n"));
+            if is_sounding {
+                script.sound(3);
+            } else {
+                script.sound_all();
+            }
+            script.hear(farewell);
+            let has_ended = script.talk.state() == State::Ended;
+            assert_eq!(has_ended, ends, "{farewell:?}, sounding: {is_sounding}");
+        }
+    }
+}
+
+#[test]
 fn a_command_that_goes_on_from_a_question() {
     for (text, last) in [
         ("Why is this? Stop.", "show nothing"),
         ("Why is that? Quiet!", "notice: Quiet"),
         ("Why is this? In French.", "notice: Listening(French)"),
+        ("Why is this? Stop listening.", "end: Asked, 0"),
+        ("Why is the? Okay, bye.", "end: Asked, 0"),
+        (
+            "Why is this? Does it stop listening?",
+            "ask 2: Why is this? Does it stop listening? (replaces)",
+        ),
         // Understood a little otherwise.
         ("Why is the? Stop.", "show nothing"),
         // More than a command was new.

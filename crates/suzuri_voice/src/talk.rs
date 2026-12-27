@@ -310,6 +310,8 @@ enum Command {
     Quiet(bool),
     Stop,
     Language(Language),
+    /// Ends the talk, as Shift pressed twice does.
+    End,
 }
 
 impl Command {
@@ -328,7 +330,11 @@ impl Command {
         if text.contains('?') {
             return None;
         }
-        match words(text).join(" ").as_str() {
+        let words = words(text);
+        if says_goodbye(&words) {
+            return Some(Self::End);
+        }
+        match words.join(" ").as_str() {
             "quiet" | "be quiet" | "quiet mode" | "silence" | "tais toi" | "mode silencieux" => {
                 Some(Self::Quiet(true))
             }
@@ -1008,6 +1014,7 @@ impl Talk {
                 self.go_on(now, outputs);
             }
             Command::Stop => self.stop(now, outputs),
+            Command::End => self.end(EndReason::Asked, now, outputs),
             Command::Language(language) => {
                 if language != self.language {
                     self.language = language;
@@ -1580,10 +1587,41 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether these words end the talk. Polite words around them do not count.
+fn says_goodbye(words: &[String]) -> bool {
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut said = words.as_slice();
+    while let ["please" | "ok" | "okay" | "thanks" | "claude", rest @ ..]
+    | ["thank", "you", rest @ ..]
+    | [rest @ .., "please" | "ok" | "okay" | "thanks" | "claude"]
+    | [rest @ .., "thank", "you"] = said
+    {
+        said = rest;
+    }
+    matches!(
+        said.join(" ").as_str(),
+        "stop listening"
+            | "stop the talk"
+            | "end the talk"
+            | "end talk"
+            | "stop talking to me"
+            | "goodbye"
+            | "bye"
+            | "that is all"
+            | "that's all"
+            | "we are done"
+            | "we're done"
+            | "arrête d'écouter"
+            | "au revoir"
+            | "c'est tout"
+    )
+}
+
 /// Whether the microphone only heard our own voice. One or two words are more
-/// likely to be the student's, who may well repeat what was just said.
+/// likely to be the student's, who may well repeat what was just said. Words that
+/// end the talk are not taken for theirs, as our own voice must never end it.
 fn is_echo(words: &[String], over: &[String]) -> bool {
-    words.len() >= 3 && over.windows(words.len()).any(|said| said == words)
+    (words.len() >= 3 || says_goodbye(words)) && over.windows(words.len()).any(|said| said == words)
 }
 
 /// To compare two texts of the same sound, whose punctuation can differ.

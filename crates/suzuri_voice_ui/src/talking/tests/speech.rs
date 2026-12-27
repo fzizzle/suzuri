@@ -1632,6 +1632,45 @@ async fn test_ending_closes_everything(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_saying_goodbye_closes_the_microphone_and_keeps_the_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    let understanding = desk.outside.borrow().speech.understanding.clone();
+    let sentence = "The heat goes through the plate and leaves on both of its faces at once.";
+    for (moment, kept) in [
+        (State::Listening, 1),
+        // Nothing of an answer was heard, so there is nothing more to keep.
+        (State::Thinking, 1),
+        (State::Speaking, 2),
+    ] {
+        lock(&understanding).text = None;
+        desk.start_aloud();
+        desk.ask_aloud();
+        match moment {
+            State::Listening => {
+                desk.answer("It leaves there.\n");
+                desk.listen_until_shown("It leaves there.");
+                desk.be_quiet_until("it listens again", |desk| {
+                    desk.talk_state() == Some(State::Listening)
+                });
+            }
+            State::Speaking => {
+                desk.answer(&format!("{sentence}\n"));
+                desk.listen_until_shown(sentence);
+            }
+            _ => {}
+        }
+        assert_eq!(desk.talk_state(), Some(moment));
+
+        lock(&understanding).text = Some("Ok, stop listening please.");
+        desk.speak_a_sentence();
+        desk.be_quiet_until("the talk ends", |desk| !desk.is_talking());
+        desk.everything_ends();
+        let stored = desk.stored("Cooling.md").expect("the talk is kept");
+        assert_eq!(stored.turns.len(), kept, "{moment:?}");
+    }
+}
+
+#[gpui::test]
 async fn test_the_page_is_drawn_only_while_something_on_it_moves(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     desk.start_aloud();
