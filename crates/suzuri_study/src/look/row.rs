@@ -167,30 +167,34 @@ impl NoteStudy {
         pointed.or_else(|| find(bounds.center().y, bounds.size.height / 2.))
     }
 
-    /// The row, if there is nothing to show for it, and why.
-    pub(super) fn why_silent(&self, row: Option<RowMeant>, cx: &App) -> Option<(Thing, Silence)> {
-        let row = row?.row;
-        let editor = self.editor.upgrade()?;
-        let bytes = bytes_of(&row, &editor, cx);
+    /// Why there is nothing to show for a row. Every such row has a reason, and with it an answer:
+    /// that something is noted, or that nothing is, never keeps the key from saying something.
+    pub(super) fn why_silent(&self, row: &Thing, editor: &Entity<Editor>, cx: &App) -> Silence {
+        let bytes = bytes_of(row, editor, cx);
         let study = self.study.as_ref();
-        let Some(study) = study.filter(|study| is_noted(study, &row, &bytes)) else {
-            if self.edge.is_some()
+        let Some(study) = study.filter(|study| is_noted(study, row, &bytes)) else {
+            let is_covered = self.edge.is_some()
                 && self
                     .whole
                     .as_ref()
-                    .is_some_and(|whole| is_noted(whole, &row, &bytes))
-            {
-                return Some((row, Silence::Covered));
-            }
-            return Some((row, Silence::Unknown));
+                    .is_some_and(|whole| is_noted(whole, row, &bytes));
+            return if is_covered {
+                Silence::Covered
+            } else {
+                Silence::Unknown
+            };
         };
-        let page = Page::new(study, &editor, cx);
+        let page = Page::new(study, editor, cx);
         let is_above_off = study.steps.iter().any(|step| {
             let line = range_of(Line::Row(step.to), study);
             line.is_some_and(|line| overlap(&line, &bytes))
-                && page.is_off(step.from, study, &editor, cx)
+                && page.is_off(step.from, study, editor, cx)
         });
-        is_above_off.then_some((row, Silence::AboveIsOff))
+        if is_above_off {
+            Silence::AboveIsOff
+        } else {
+            Silence::Unshown
+        }
     }
 
     /// The look goes. When Tab has taken it to another line, the choice goes there too. That waits

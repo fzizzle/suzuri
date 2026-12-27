@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
@@ -46,27 +47,42 @@ EXPORT_TOOLS = ["pandoc", "typst", "pdftotext"]
 # A change in one of these can change what is asked before something closes.
 CLOSING = {"editor", "project", "project_panel", "settings", "workspace", "zed"}
 
-# These fail whatever is changed. One that passes again must leave the list.
-# Those above the last one fail in the original too.
+# These fail whatever is changed, also with Zed's defaults. One that passes must leave the list.
 FAIL_ANYWAY = {
-    "agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer",
-    "git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel",
-    "git_ui git_panel::tests::test_toggle_without_repository",
-    "language buffer_tests::test_bracket_colorization_indices_remain_stable_across_row_chunks",
+    # Expects LaTeX colors between dollars in Markdown, which the fork took out to leave prices plain.
     "language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends",
     # The fork asks once more before a window closes over a save that failed, and the test gives no
     # answer. The fork's own tests hold that question.
     "workspace tests::test_failed_close_window_resets_removing",
 }
-# Tests of Zed that expect Zed's own defaults: no saving by itself, and the files at the right.
-# They run with those, so that the question before something is lost stays tested.
+# Tests of Zed that expect Zed's own defaults: no saving by itself, the panels on Zed's sides, and
+# use that is counted. They run with those, so that the question before something is lost stays tested.
 ZED_DEFAULTS = [
     (r'\n  "autosave": \{ "after_delay": \{ "milliseconds": 1000 \} \},\n', '\n  "autosave": "off",\n'),
-    (r'(\n  "project_panel": \{.*?\n    "dock": )"left"', r'\1"right"'),
+] + [
+    (rf'(\n  "{section}": \{{.*?\n    "{key}": ){ours}', rf"\g<1>{zeds}")
+    for section, key, ours, zeds in [
+        ("project_panel", "dock", '"left"', '"right"'),
+        ("outline_panel", "dock", '"left"', '"right"'),
+        ("collaboration_panel", "dock", '"left"', '"right"'),
+        ("git_panel", "dock", '"left"', '"right"'),
+        ("agent", "dock", '"right"', '"left"'),
+        ("telemetry", "metrics", "false", "true"),
+    ]
 ]
 WITH_ZED_DEFAULTS = {
+    "agent_settings tests::test_get_layout",
+    "agent_settings tests::test_set_layout_minimal_diff",
+    "agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer",
+    "client telemetry::tests::test_report_remote_event_tags_origin",
+    "client telemetry::tests::test_telemetry_flush_on_flush_interval",
+    "client telemetry::tests::test_telemetry_flush_on_max_queue_size",
+    "git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel",
+    "git_ui git_panel::tests::test_toggle_without_repository",
     "project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area",
     "project_panel tests::undo::undo_create_dirty_file",
+    "remote_server remote_editing_tests::test_remote_telemetry_event_forwarding",
+    "sidebar sidebar_tests::test_focused_thread_tracks_user_intent",
     "workspace pane::tests::test_close_all_items",
     "workspace pane::tests::test_dont_save_single_file_reloads_from_disk",
     "workspace tests::test_no_save_prompt_when_multi_buffer_dirty_items_closed",
@@ -84,6 +100,35 @@ TIMED = {
     "suzuri_study read::tests::a_long_note_is_read_quickly",
     "suzuri_study read::tests::many_rows_that_read_the_same_are_read_quickly",
 }
+
+
+def has_graphics():
+    return sys.platform != "linux" or any(Path("/dev/dri").glob("renderD*"))
+
+
+def has_database():
+    try:
+        socket.create_connection(("localhost", 5432), timeout=1).close()
+    except OSError:
+        return False
+    return True
+
+
+# Tests that need what not every computer has: the crate, which of its tests, whether it is here, and
+# what it is. Where it is missing they are left out, and the script says so.
+NEEDS = [
+    (
+        "gpui_wgpu", "(test(/^wgpu_atlas::|::headless_renderer_/) - test(/::swizzle_/))",
+        has_graphics, "a graphics card",
+    ),
+    ("collab", "test(/_postgres$/)", has_database, "a Postgres database on localhost"),
+    # On Linux Bubblewrap starts the running program again inside the sandbox, and a test program
+    # cannot serve as that. A Mac needs no such start.
+    (
+        "sandbox", "test(=tests::network_events_report_denied_hosts)",
+        lambda: sys.platform != "linux", "a sandbox that a test program can start",
+    ),
+]
 
 
 class BrokeOff(Exception):
@@ -205,8 +250,10 @@ def run_tests(report_name, crates, *args):
 
 
 def with_zed_defaults(crates, words):
+    """Runs the tests that expect Zed's defaults, and with them those of FAIL_ANYWAY: one of these
+    that passes here fails only because of a setting."""
     names = {
-        test for test in of(WITH_ZED_DEFAULTS, crates)
+        test for test in of(WITH_ZED_DEFAULTS | FAIL_ANYWAY, crates)
         if not words or any(word in test.split(" ")[1] for word in words)
     }
     if not names:
@@ -226,6 +273,16 @@ def with_zed_defaults(crates, words):
     return passed, failed | {f"{name} (did not run)" for name in names - passed - failed}
 
 
+def lacking(crates):
+    """The filters for the tests that this computer cannot run."""
+    filters = []
+    for crate, tests, is_here, what in NEEDS:
+        if crate in crates and not is_here():
+            print(f"Left out, this computer lacks {what}: {crate}, {tests}", flush=True)
+            filters.append(f"(package({crate}) & {tests})")
+    return filters
+
+
 def test(crates, args, problems):
     """Adds what is wrong to the problems, so that it is kept if a later run breaks off."""
     ran = set()
@@ -237,12 +294,20 @@ def test(crates, args, problems):
             ran = passed | failed
             problems += [f"Slow: {name}" for name in sorted(failed)]
     elif crates:
+        # The test of the extension store gives its extension one minute to compile, which a computer
+        # of GitHub does not manage from nothing beside other tests. So it is compiled before.
+        if IS_GITHUB and "extension_host" in crates:
+            cargo(
+                "build", "--locked", "-p", "zed_test_extension", "--target", "wasm32-wasip2",
+                "--target-dir", "extensions/test-extension/target",
+            )
         # A test that is asked for by name runs even if it measures time.
         elsewhere = of(WITH_ZED_DEFAULTS if args.names else WITH_ZED_DEFAULTS | TIMED, crates)
         options = ["--partition", f"count:{args.part}"] if args.part else []
         if args.names:
             options += ["--", *args.names]
-        passed, failed = run_tests("tests", crates, "-E", f"not ({only(elsewhere)})", *options)
+        not_these = " + ".join([only(elsewhere), *lacking(crates)])
+        passed, failed = run_tests("tests", crates, "-E", f"not ({not_these})", *options)
         ran = passed | failed
         problems += [f"Failed: {name}" for name in sorted(failed - FAIL_ANYWAY)]
         problems += [
@@ -252,7 +317,11 @@ def test(crates, args, problems):
         if not args.part or args.part.startswith("1/"):
             passed, failed = with_zed_defaults(crates, args.names)
             ran |= passed | failed
-            problems += [f"Failed with Zed's defaults: {name}" for name in sorted(failed)]
+            problems += [f"Failed with Zed's defaults: {name}" for name in sorted(failed - FAIL_ANYWAY)]
+            problems += [
+                f"Passes with Zed's defaults, move it to WITH_ZED_DEFAULTS in script/suzuri-check: {name}"
+                for name in sorted(passed & FAIL_ANYWAY)
+            ]
     # One part of several may hold none of the tests that were asked for.
     if not ran and (args.timed or args.names and not args.part):
         problems.append("No test has such a name in these crates. --crate NAME chooses others.")

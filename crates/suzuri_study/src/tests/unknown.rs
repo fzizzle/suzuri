@@ -13,13 +13,13 @@ impl Desk<'_> {
     }
 
     /// Whether it is said that nothing is noted, and whether the agent is offered.
-    fn nothing(&mut self) -> (bool, bool) {
+    pub(super) fn nothing(&mut self) -> (bool, bool) {
         self.draw();
         (self.is_shown("study-nothing"), self.is_shown("study-ask"))
     }
 
     /// Takes down the rows that the agent is to be asked about.
-    fn hear(&mut self) -> Rc<RefCell<Vec<Thing>>> {
+    pub(super) fn hear(&mut self) -> Rc<RefCell<Vec<Thing>>> {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let heard = asked.clone();
         self.cx.update(|_, cx| {

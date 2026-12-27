@@ -221,9 +221,9 @@ Files: `crates/editor/src/items.rs`
 
 ### Unsaved text is never taken out of the database while it is nowhere else
 
-Unsaved text is never taken out of the database while it is nowhere else. A trigger on the `editors` table puts the text of every row that goes (also with its whole window) into `suzuri_unsaved`, and after each writing of a window it is kept (`Why::NotOpened`), comes back in a tab (a page without a file) or stays. What is closed without saving is given up (`Item::give_up_unsaved`). An editor with nothing unsaved (after a save that succeeded) forgets the text in its row at once (`unsaved::init`, `Writing`), or a row that lags behind would be taken for unsaved text and told of. Files named beside their folder at a start bring that window's tabs back. `suzuri_disk_changes/src/tests/starts.rs` fails if a merge drops it. A migration of `EditorDb` that makes the `editors` table anew has to make the trigger again
+Unsaved text is never taken out of the database while it is nowhere else. A trigger on the `editors` table puts the text of every row that goes (also with its whole window) into `suzuri_unsaved`, and after each writing of a window it is kept (`Why::NotOpened`), comes back in a tab (a page without a file) or stays. What is closed without saving is given up (`Item::give_up_unsaved`). An editor with nothing unsaved (after a save that succeeded) forgets the text in its row at once (`unsaved::watch`, `Writing`), or a row that lags behind would be taken for unsaved text and told of. Files named beside their folder at a start bring that window's tabs back. `suzuri_disk_changes/src/tests/starts.rs` fails if a merge drops it. A migration of `EditorDb` that makes the `editors` table anew has to make the trigger again
 
-Files: `crates/editor/src/unsaved.rs`, `crates/editor/src/items.rs`, `crates/workspace/src/workspace.rs` (`AfterWorkspaceWritten`, `new_local`), `pane.rs`
+Files: `crates/editor/src/unsaved.rs`, `crates/editor/src/editor.rs`, `crates/editor/src/items.rs`, `crates/workspace/src/workspace.rs` (`AfterWorkspaceWritten`, `new_local`), `pane.rs`
 
 ### The line that is written, or the one in the middle of a page that is read
 
@@ -270,6 +270,22 @@ Files: `crates/gpui/src/window.rs` (`Window::saw_text_input`), `crates/gpui/src/
 A window can hold a painted page and paint it again up to a level edge, so that two themes meet on one page, which can only be laid out in one within a frame. What the held page shows has to stay in the atlas: `test_dropped_svg_stays_while_a_page_that_shows_it_is_held` fails if a merge drops that from `reap_dropped_svgs`, after which formulas on the held side would turn into other pictures. `test_held_page_is_painted_on_its_side_of_the_edge_only` holds the rest. A new kind of `Primitive` needs a line in `content_mask` there
 
 Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module and exports), `crates/gpui/src/window.rs` (`last_held_page`, `reap_dropped_svgs`)
+
+## grammars
+
+### No LaTeX colors between the dollars of a note
+
+The inline grammar of Markdown takes far more for a formula than the live preview draws, so that "$120 and $85" was colored as LaTeX. The fork does not inject LaTeX there. Zed's test of that injection stays on `FAIL_ANYWAY` in `script/suzuri-check`
+
+Files: `crates/grammars/src/markdown-inline/injections.scm`
+
+## language
+
+### The test of bracket colors waits for its parser
+
+It reads the colors at once, and a buffer of a test waits only 10 ms for its parser, which a busy computer does not keep
+
+Files: `crates/language/src/buffer_tests.rs`
 
 ## languages
 
