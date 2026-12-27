@@ -29,7 +29,7 @@ use workspace::{AppState, OpenOptions, WorkspaceDb, WorkspaceMatching};
 const NOTES: &str = path!("/notes");
 
 /// What the program is asked to open when it is started. The note is `note.md`.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Start {
     Nothing,
     Folder,
@@ -77,6 +77,7 @@ struct Running {
     quitting: Option<Task<bool>>,
 }
 
+#[allow(dead_code, reason = "each table uses a part of it")]
 impl App {
     /// `notes` is what the folder of notes holds. Each test says how notes are saved.
     pub(super) fn new(
@@ -810,4 +811,139 @@ fn quitting_that_waits_for_the_main_thread_fails_the_test(cx: &mut TestAppContex
         cx.on_app_quit(|cx| cx.spawn(async |_| {})).detach();
     });
     app.quit();
+}
+
+/// What the rows about two windows and restarts do and look at besides.
+impl App {
+    /// Neither saves nor shows anything: how many windows there are, none when it is not running.
+    pub(super) fn window_count(&self) -> usize {
+        let running = self.running.as_ref();
+        running.map_or(0, |running| running.cx.read(windows).len())
+    }
+
+    /// Whether a key that would lock the note comes in the same moment as a letter. The lock is
+    /// set on the page itself, as no key can be that quick in a test.
+    pub(super) fn lock_as_a_letter_comes(&mut self, letter: &str) {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            let editor = workspace.read(cx).active_item_as::<Editor>(cx);
+            let editor = editor.expect("a page is in front");
+            editor.update(cx, |editor, cx| {
+                editor.set_read_only(true);
+                cx.notify();
+            });
+            let key = Keystroke::parse_with_os(letter, cx.platform_info().os).expect("a key");
+            window.dispatch_keystroke(key, cx);
+        });
+        self.settle();
+    }
+
+    /// Clicks what is drawn with this selector in the window in front.
+    pub(super) fn click(&mut self, selector: &'static str) {
+        let place = self.front().debug_bounds(selector);
+        let place = place.unwrap_or_else(|| panic!("nothing with \"{selector}\" is drawn"));
+        self.front()
+            .simulate_click(place.center(), Default::default());
+        self.settle();
+    }
+
+    /// The file and the text of every page of every window.
+    pub(super) fn all_pages(&mut self) -> Vec<(String, String)> {
+        let Some(running) = &mut self.running else {
+            return Vec::new();
+        };
+        let mut pages = Vec::new();
+        for window in running.cx.read(windows) {
+            window
+                .update(&mut running.cx, |window, _, cx| {
+                    for workspace in window.workspaces() {
+                        for editor in workspace.read(cx).items_of_type::<Editor>(cx) {
+                            let name = file_name(&editor, cx);
+                            pages.push((name, editor.read(cx).text(cx)));
+                        }
+                    }
+                })
+                .expect("an open window");
+        }
+        pages
+    }
+
+    /// Whether a window draws something with this selector.
+    pub(super) fn any_window_shows(&mut self, selector: &'static str) -> bool {
+        let Some(running) = &self.running else {
+            return false;
+        };
+        let cx = &running.cx;
+        cx.read(windows).into_iter().any(|window| {
+            let mut window = VisualTestContext::from_window(window.into(), cx);
+            window.debug_bounds(selector).is_some()
+        })
+    }
+
+    /// Every file in the folder of notes, running or not.
+    pub(super) fn files(&self) -> Vec<(String, String)> {
+        let folder = Path::new(NOTES);
+        let mut files = Vec::new();
+        for path in self.fs.files() {
+            let Ok(name) = path.strip_prefix(folder) else {
+                continue;
+            };
+            let name = name.to_string_lossy().replace('\\', "/");
+            let loaded = self
+                .disk
+                .foreground_executor
+                .block_test(self.fs.load(&path));
+            files.push((name, loaded.expect("a file that can be read")));
+        }
+        files
+    }
+
+    /// Why and what was put aside of this file, running or not.
+    pub(super) fn put_aside(&self, name: &str) -> Vec<(Option<suzuri_kept::Why>, String)> {
+        let store = suzuri_kept::Store::new(path!("/kept").into());
+        let note = Path::new(NOTES).join(name);
+        self.disk.foreground_executor.block_test(async {
+            let versions = store.versions(self.fs.as_ref(), &note).await;
+            let mut put_aside = Vec::new();
+            for kept in versions.expect("the kept versions can be read") {
+                let text = self.fs.load(&kept.path).await.expect("a kept version");
+                put_aside.push((kept.why(), text));
+            }
+            put_aside
+        })
+    }
+
+    /// What another program writes next has the very time that this file has now.
+    pub(super) fn same_time_as(&self, name: &str) {
+        let path = Path::new(NOTES).join(name);
+        let metadata = self
+            .disk
+            .foreground_executor
+            .block_test(self.fs.metadata(&path));
+        let metadata = metadata.expect("can be asked").expect("the file is there");
+        let time = metadata.mtime.timestamp_for_user();
+        self.fs.set_next_mtime(time - Duration::from_nanos(100));
+    }
+
+    /// From now on this file or folder can be read and not written; `""` is the whole folder of
+    /// the notes. `None`: all can be written again.
+    pub(super) fn read_only(&self, name: Option<&str>) {
+        let folder = Path::new(path!("/notes"));
+        let path = name.map_or_else(|| folder.join("no such file"), |name| folder.join(name));
+        self.fs.set_read_only_path(&path);
+    }
+
+    /// While held, the program does not hear of what happens to the files.
+    pub(super) fn hold_news(&self, is_held: bool) {
+        if is_held {
+            self.fs.pause_events();
+        } else {
+            self.fs.unpause_events_and_flush();
+        }
+    }
+
+    /// No file is taken any more, though the database, which is elsewhere, still takes drafts.
+    pub(super) fn files_full(&self, is_full: bool) {
+        self.fs.set_full(is_full);
+    }
 }
