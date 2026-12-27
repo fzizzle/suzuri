@@ -1188,6 +1188,24 @@ async fn test_how_often_the_thread_is_drawn(cx: &mut TestAppContext) {
     assert_eq!(in_a_minute(cx), 0);
 }
 
+#[gpui::test]
+async fn a_drag_over_the_exam_does_not_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(&[("note.md", LIST)], cx).await;
+    let note = desk.read("note.md", cx).await;
+    begin(cx);
+    let before = view(&note, cx);
+    let at = point(px(300.), px(130.));
+    let none = gpui::Modifiers::none();
+    for (slip, goes_on) in [(px(60.), false), (px(3.), true)] {
+        let to = at + point(slip, px(0.));
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        assert_eq!(view(&note, cx) != before, goes_on, "{slip:?}");
+    }
+}
+
 /// The callout has an editor of its own for its text, with the keys of reading.
 #[gpui::test]
 async fn test_a_click_in_a_callout_leaves_the_keys_to_the_exam(cx: &mut TestAppContext) {

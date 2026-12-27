@@ -12,6 +12,7 @@ use crate::{
     folds::hidden_placeholder,
     formula_ink::LitPart,
     highlights::apply_heading_line_styles,
+    let_go::ended_where_it_began,
     markers::MarkerSet,
     math_rows::InlineMath,
     question_strip::DrawnStrip,
@@ -905,9 +906,11 @@ fn draw_sheet(
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .on_click(move |_, window, cx| {
+                .on_click(move |event, window, cx| {
                     cx.stop_propagation();
-                    click(window, cx);
+                    if ended_where_it_began(event) {
+                        click(window, cx);
+                    }
                 }),
         );
     let Some(hint) = addon.sheet_hint.as_ref() else {

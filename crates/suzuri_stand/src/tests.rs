@@ -1882,6 +1882,24 @@ async fn a_new_question_waits_for_the_old_step_to_go(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_drag_over_the_stand_does_not_go_on(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    desk.read("Rod.md", cx).await;
+    open_stand(cx);
+    let at = cx.debug_bounds("stand").expect("page").center();
+    let before = shown(cx);
+    let none = gpui::Modifiers::none();
+    for (slip, goes_on) in [(px(60.), false), (px(3.), true)] {
+        let to = at + gpui::point(slip, px(0.));
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
+        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
+        draw(cx);
+        assert_eq!(shown(cx) != before, goes_on, "{slip:?}");
+    }
+}
+
+#[gpui::test]
 async fn the_mouse_menu_on_the_stand(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     let note = desk.read("Rod.md", cx).await;

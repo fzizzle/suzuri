@@ -70,6 +70,7 @@ pub use formula_text::{
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
+pub use let_go::ended_where_it_began;
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
@@ -1398,6 +1399,7 @@ mod heights;
 mod held_space;
 mod highlights;
 mod keys;
+mod let_go;
 mod level_text;
 mod line_break;
 mod line_pictures;

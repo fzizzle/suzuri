@@ -25,8 +25,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
-    covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
-    is_same_note, lay_sheet_again, line_cut_at, note_editors,
+    covered_from, drawn_end, ended_where_it_began, foot_below_line, hide_on_page, hint_words,
+    is_live_preview_enabled, is_same_note, lay_sheet_again, line_cut_at, note_editors,
     reading::{ToggleReadingMode, arrive, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -1824,7 +1824,7 @@ impl ExamLayer {
             .on_click(move |event, window, cx| {
                 cx.stop_propagation();
                 // A double click would turn past a question, or bring the answers after the last.
-                if event.click_count() == 1 {
+                if event.click_count() == 1 && ended_where_it_began(event) {
                     turn(window, cx);
                 }
             });
