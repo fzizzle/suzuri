@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -39,6 +40,9 @@ OWN = re.compile(
     r"|pdf_viewer|typeset_preview"
 )
 SETTINGS = ROOT / "assets/settings/default.json"
+# Some tests of these pass without a look where one of the programs is missing.
+EXPORT_CRATES = {"markdown_export", "suzuri_paper"}
+EXPORT_TOOLS = ["pandoc", "typst", "pdftotext"]
 # A change in one of these can change what is asked before something closes.
 CLOSING = {"editor", "project", "project_panel", "settings", "workspace", "zed"}
 
@@ -82,6 +86,10 @@ TIMED = {
 }
 
 
+class BrokeOff(Exception):
+    """A test run that did not get to its end. What it reports is not the whole, so it is not judged."""
+
+
 def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
 
@@ -114,7 +122,8 @@ def workspace_packages():
 
 
 def crates_to_test(files, everyone):
-    """The changed crates, and all to test: these and the fork's own that use them, or everyone who does."""
+    """The changed crates; all to test: these and the fork's own that use them, or everyone who does;
+    and those left to GitHub."""
     packages = workspace_packages()
     # A crate's FORK.md describes it and is no part of it.
     code = [ROOT / file for file in files if Path(file).name != "FORK.md"]
@@ -140,15 +149,19 @@ def crates_to_test(files, everyone):
     reached |= {name for name, package in packages.items() if uses(package, reached, True)}
     own = {name for name in packages if OWN.fullmatch(name)}
     # What every crate of the fork reads.
-    if any(re.match(r"assets/(settings|keymaps)/|Cargo\.(toml|lock)$|\.config/", file) for file in files):
+    everywhere = r"assets/(settings|keymaps)/|Cargo\.(toml|lock)$|rust-toolchain|\.cargo/|\.config/"
+    if any(re.match(everywhere, file) for file in files):
         reached |= own
     wanted = changed | (reached if everyone else reached & own)
     # What a tab, a window and the app ask before they close is tested in three of Zed's crates.
     if changed & CLOSING or any(file.startswith("assets/settings/") for file in files):
         wanted |= {"project_panel", "workspace", "zed"}
-    # The computer at home links the whole app only on GitHub.
+    # Zed's crates with tests on the key bindings.
+    if any(file.startswith("assets/keymaps/") for file in files):
+        wanted |= {"agent_ui", "zed"}
+    # The computer at home does not build the app.
     left_out = set() if IS_GITHUB else {"zed"}
-    return sorted(changed - left_out), sorted(wanted - left_out)
+    return sorted(changed), sorted(wanted - left_out), sorted(left_out & (reached | wanted))
 
 
 def packages(names):
@@ -167,22 +180,25 @@ def only(tests):
 
 
 def run_tests(report_name, crates, *args):
-    """The tests that passed and that failed. The report is not there if the run broke off."""
+    """The tests that passed and that failed, of a run that got to its end."""
     profile = "github" if IS_GITHUB else "home"
     folder = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "nextest" / profile
     report = folder / "junit.xml"
     report.unlink(missing_ok=True)
-    cargo(
+    status = cargo(
         "nextest", "run", "--locked", *packages(crates), "--profile", profile,
         "--no-fail-fast", "--no-tests=warn", *args,
     )
     if not report.exists():
-        sys.exit("The tests did not get to their end.")
+        raise BrokeOff
     passed, failed = set(), set()
     for case in ElementTree.parse(report).iter("testcase"):
         name = f"{case.get('classname')} {case.get('name')}"
         is_bad = case.find("failure") is not None or case.find("error") is not None
         (failed if is_bad else passed).add(name)
+    # A run that is stopped leaves a report too. nextest says 100 when a test failed.
+    if not (status == 0 or status == 100 and failed):
+        raise BrokeOff
     # Each run keeps its own report; the next one would write over it.
     report.replace(folder / f"{report_name}.xml")
     return passed, failed
@@ -194,7 +210,7 @@ def with_zed_defaults(crates, words):
         if not words or any(word in test.split(" ")[1] for word in words)
     }
     if not names:
-        return set()
+        return set(), set()
     before, times = SETTINGS.read_text(), SETTINGS.stat()
     text = before
     for old, new in ZED_DEFAULTS:
@@ -207,30 +223,39 @@ def with_zed_defaults(crates, words):
     finally:
         SETTINGS.write_text(before)
         os.utime(SETTINGS, ns=(times.st_atime_ns, times.st_mtime_ns))
-    return failed | {f"{name} (did not run)" for name in names - passed - failed}
+    return passed, failed | {f"{name} (did not run)" for name in names - passed - failed}
 
 
-def test(crates, args):
-    if not crates:
-        return []
+def test(crates, args, problems):
+    """Adds what is wrong to the problems, so that it is kept if a later run breaks off."""
+    ran = set()
     if args.timed:
-        _, failed = run_tests("timed", crates, "--retries", "2", "-E", only(of(TIMED, crates)))
-        return [f"Slow: {name}" for name in sorted(failed)]
-    # A test that is asked for by name runs even if it measures time.
-    elsewhere = of(WITH_ZED_DEFAULTS if args.names else WITH_ZED_DEFAULTS | TIMED, crates)
-    options = ["--partition", f"count:{args.part}"] if args.part else []
-    if args.names:
-        options += ["--", *args.names]
-    passed, failed = run_tests("tests", crates, "-E", f"not ({only(elsewhere)})", *options)
-    problems = [f"Failed: {name}" for name in sorted(failed - FAIL_ANYWAY)]
-    problems += [
-        f"Passes again, take it off the list in script/suzuri-check: {name}"
-        for name in sorted(passed & FAIL_ANYWAY)
-    ]
-    if not args.part or args.part.startswith("1/"):
-        failed = with_zed_defaults(crates, args.names)
-        problems += [f"Failed with Zed's defaults: {name}" for name in sorted(failed)]
-    return problems
+        # Only these are built: the tests of every crate would fill the machine's disk.
+        crates = [crate for crate in crates if of(TIMED, [crate])]
+        if crates:
+            passed, failed = run_tests("timed", crates, "--retries", "2", "-E", only(of(TIMED, crates)))
+            ran = passed | failed
+            problems += [f"Slow: {name}" for name in sorted(failed)]
+    elif crates:
+        # A test that is asked for by name runs even if it measures time.
+        elsewhere = of(WITH_ZED_DEFAULTS if args.names else WITH_ZED_DEFAULTS | TIMED, crates)
+        options = ["--partition", f"count:{args.part}"] if args.part else []
+        if args.names:
+            options += ["--", *args.names]
+        passed, failed = run_tests("tests", crates, "-E", f"not ({only(elsewhere)})", *options)
+        ran = passed | failed
+        problems += [f"Failed: {name}" for name in sorted(failed - FAIL_ANYWAY)]
+        problems += [
+            f"Passes again, take it off the list in script/suzuri-check: {name}"
+            for name in sorted(passed & FAIL_ANYWAY)
+        ]
+        if not args.part or args.part.startswith("1/"):
+            passed, failed = with_zed_defaults(crates, args.names)
+            ran |= passed | failed
+            problems += [f"Failed with Zed's defaults: {name}" for name in sorted(failed)]
+    # One part of several may hold none of the tests that were asked for.
+    if not ran and (args.timed or args.names and not args.part):
+        problems.append("No test has such a name in these crates. --crate NAME chooses others.")
 
 
 def lint(changed):
@@ -284,6 +309,7 @@ def main():
     if args.what == "sizes":
         return sizes()
     since = FORK_BEGAN if args.all else args.since
+    left = []
     if args.crate:
         changed = crates = args.crate
     else:
@@ -292,20 +318,29 @@ def main():
             since = next((branch for branch in JOINED_LINE if branch in known), None)
             if not since:
                 sys.exit("lane/next is not known here. Say --since.")
-        changed, crates = crates_to_test(changed_since(since), args.all)
+        changed, crates, left = crates_to_test(changed_since(since), args.all)
     print("Changed:", *changed or ["nothing"])
     print("To test:", *crates or ["nothing"])
+    if left:
+        print("Left to GitHub:", *left)
     if args.what == "crates":
         return
+    changed = [crate for crate in changed if crate not in left]
     problems = [] if args.what == "tests" else lint(changed)
     if args.what != "lint":
-        problems += test(crates, args)
+        try:
+            test(crates, args, problems)
+        except BrokeOff:
+            problems.append("The tests did not get to their end.")
+        missing = [tool for tool in EXPORT_TOOLS if not shutil.which(tool)]
+        if missing and EXPORT_CRATES & set(crates):
+            print("\nNot installed here:", *missing, "- some tests of the export may pass without a look.")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a") as file:
             file.write("\n".join(problems or ["Nothing is wrong."]) + "\n")
     if problems:
         sys.exit("\n" + "\n".join(problems))
-    print("\nNothing is wrong.")
+    print("\nNothing is wrong" + (f" here. Left to GitHub: {', '.join(left)}" if left else "") + ".")
 
 
 main()
