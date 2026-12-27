@@ -55,6 +55,8 @@ pub enum Why {
     WhileClosed,
     /// It was not saved, and its page could not be opened again.
     NotOpened,
+    /// A cell or property still had words that could not reach its note.
+    NotWritten,
     /// A sync program put it into a second file beside the note.
     SecondFile,
     /// A paragraph was changed on both sides, and this is the whole text of the side that is not in
@@ -73,6 +75,7 @@ impl Why {
             Self::Replaced => "not answered",
             Self::WhileClosed => "changed while closed",
             Self::NotOpened => "unsaved",
+            Self::NotWritten => "not written",
             Self::SecondFile => "from a second file",
             Self::OtherVersion => "the other version",
         }
@@ -83,7 +86,7 @@ impl Why {
         matches!(self, Self::GaveWay | Self::WhileClosed)
     }
 
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::CameWhileSaving,
         Self::LeftBehind,
         Self::GaveWay,
@@ -92,6 +95,7 @@ impl Why {
         Self::Replaced,
         Self::WhileClosed,
         Self::NotOpened,
+        Self::NotWritten,
         Self::SecondFile,
         Self::OtherVersion,
     ];

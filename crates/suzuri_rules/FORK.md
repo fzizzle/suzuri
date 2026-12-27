@@ -7,7 +7,7 @@ is red, then mend its home. A second mend of the same rule means that it needs o
 
 The crate has tests only, each with the whole app put together: `script/suzuri-check tests --crate suzuri_rules`.
 `src/tests/desk.rs` opens a note in a window, each window with a new database and a new store of
-kept versions, never those of the app; `src/tests/every_key.rs` and `every_key/fields.rs` press the keys. Its tests may
+kept versions, never those of the app; `src/tests/every_key.rs` and `every_key/` press the keys. Its tests may
 name any crate, so `suzuri_disk_changes` needs no study tool for its own.
 
 `notes/everyday/` has eight made-up notes to try each version with: a long one with many formulas,
@@ -23,11 +23,11 @@ the rule; "in part" names tests that try some of it.
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note`; `what_is_taken_back_during_a_save_stays_taken_back` and `a_save_that_stops_halfway_leaves_the_page_whole` in `rules/every_key/taken_back.rs` |
+| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/field_table.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, the `refused_words_` cases in `rules/every_key/field_table/refused.rs`, `saving_an_open_field_before_leaving_the_note` in `rules/every_key/fields.rs`; `what_is_taken_back_during_a_save_stays_taken_back` and `a_save_that_stops_halfway_leaves_the_page_whole` in `rules/every_key/taken_back.rs` |
 | 2 | A key acts where I see the cursor, or it changes nothing | none yet | none yet; in part: `keys_stay_in_a_cell`, `keys_stay_in_a_property`, `the_note_has_its_keys_again` |
 | 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
-| 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | none yet | none yet; in part: the tests of boxes and embeds in `mlp/tests` |
+| 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | for controls, `change_note` in `mlp/cell_steps.rs` | `every_control_changes_the_note_or_says_why` in `rules/every_key/controls.rs` and the tests of boxes and embeds in `mlp/tests` |
 | 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
 | 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | none yet; in part: `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
 

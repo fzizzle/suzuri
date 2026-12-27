@@ -22,7 +22,8 @@ use workspace::{DismissDecision, Item as _, ModalView};
 
 use crate::{
     LivePreviewAddon, ToggleSheet,
-    cells::fill_field,
+    cells::{active_cell_editor, fill_field},
+    field_source::OpenField,
     question_strip::{self, Strip, show_asked_again},
     reading,
     sheet::{self, Sheet},
@@ -591,11 +592,9 @@ pub(crate) fn line_to_ask_about(editor: &Editor, cx: &App) -> Option<Anchor> {
     let addon = editor.addon::<LivePreviewAddon>()?;
     // The note's own cursor stays where it was while the reader types in one
     // of the note's properties, or in a cell of a table.
-    if addon.active_property.is_some() {
-        return None;
-    }
-    let position = match &addon.active_cell {
-        Some(cell) => cell.cell_range.start,
+    let position = match &addon.open {
+        Some(OpenField::Property(_)) => return None,
+        Some(OpenField::Cell(cell)) => cell.cell_range.start,
         None => reading::chosen_row(editor)
             .map(|row| row.range.start)
             .unwrap_or_else(|| editor.selections.newest_anchor().head()),
@@ -813,10 +812,7 @@ impl QuestionBox {
         let Some(line) = line_to_ask_about(editor.read(cx), cx) else {
             return;
         };
-        let cell = editor
-            .read(cx)
-            .addon::<LivePreviewAddon>()
-            .and_then(|addon| Some(addon.active_cell.as_ref()?.editor.clone()));
+        let cell = active_cell_editor(editor.read(cx));
         if cell.is_none()
             && let Some(chosen) = reading::chosen_row(editor.read(cx))
         {

@@ -1550,8 +1550,7 @@ async fn test_a_note_that_cannot_be_written_is_drawn_and_read(cx: &mut TestAppCo
     }
     vault.editor.read_with(vault.cx, |editor, _| {
         let addon = editor.addon::<LivePreviewAddon>().expect("a note");
-        assert!(addon.active_cell.is_none(), "no cell is edited");
-        assert!(addon.active_property.is_none(), "no property is edited");
+        assert!(addon.open.is_none(), "no field is edited");
     });
     assert_eq!(text(&mut vault), note);
 
