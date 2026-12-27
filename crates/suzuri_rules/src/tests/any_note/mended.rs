@@ -80,6 +80,12 @@ const MENDED: &[Mended] = &[
         steps: &[Step::Column(0)],
     },
     Mended {
+        what: "the scroll of a page that begins to be read under the line of Ctrl+P",
+        seed: 5022,
+        note: || "| here |\n".into(),
+        steps: &[Step::Line, Step::Reading],
+    },
+    Mended {
         what: "the end of the drawing, as a formula with an open row had two heights in turn",
         seed: 5062,
         note: || include_str!("../../../notes/everyday/long.md").into(),
