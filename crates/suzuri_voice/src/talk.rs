@@ -247,6 +247,9 @@ pub struct Talk {
     /// Those that have begun and whose words are not known yet. Nothing is decided
     /// while there are any.
     clips: VecDeque<Clip>,
+    /// Words the microphone could have picked up when this utterance began.
+    /// None in silence, some but empty between two sentences.
+    over: Option<Vec<String>>,
     /// What was heard since the last question went out.
     unsent: Vec<Said>,
     /// What was understood last. A text that goes on holds it once more.
@@ -291,15 +294,11 @@ pub struct Talk {
 #[derive(Debug)]
 struct Clip {
     began: Instant,
-    /// The words of the last two sentences, when it began while one sounded.
-    over: Vec<String>,
     /// `Output::GoesOn` was given for it.
     goes_on: bool,
     /// Its words are waited for. Not after the microphone was lost, when they can
     /// come late or never.
     holds: bool,
-    /// It began while an answer was being said, or between two of its sentences.
-    while_speaking: bool,
 }
 
 /// A part of a question. The texts of clips that went on from each other are one.
@@ -491,6 +490,7 @@ impl Talk {
             quiet: options.quiet,
             language: options.language,
             clips: VecDeque::new(),
+            over: None,
             unsent: Vec::new(),
             last_text: String::new(),
             last_text_counts: false,
@@ -899,14 +899,17 @@ impl Talk {
         if !self.microphone {
             return;
         }
-        let over = self.answer.as_ref().map(Answer::words_in_the_air);
-        let while_speaking = self.answer.as_ref().is_some_and(Answer::is_being_heard);
+        if !self.is_hearing() {
+            self.over = self
+                .answer
+                .as_ref()
+                .filter(|answer| answer.is_being_heard())
+                .map(Answer::words_in_the_air);
+        }
         self.clips.push_back(Clip {
             began: now,
-            over: over.unwrap_or_default(),
             goes_on: false,
             holds: true,
-            while_speaking,
         });
         let is_unanswered = self
             .unanswered()
@@ -937,24 +940,10 @@ impl Talk {
             return;
         };
         let text = text.trim();
-        // Before anything is asked about an echo, a question or a command.
-        let may_be_goodbye = !clip.while_speaking && self.unsent.is_empty();
-        if let Some(said_before) = ending(text, may_be_goodbye) {
-            self.end_on_words(said_before, goes_on, now, outputs);
-            return;
-        }
-        let before = if goes_on { self.last_text.as_str() } else { "" };
-        let words = words(text);
-        let new_words = words
-            .strip_prefix(self::words(before).as_slice())
-            .unwrap_or(&words);
         let part = last_spoken(&self.unsent).or_else(|| self.unanswered()?.last_spoken());
         let is_same =
             |before: &str| goes_on && letters_and_digits(text) == letters_and_digits(before);
-        let is_new = !new_words.is_empty()
-            && !is_same(before)
-            && !part.is_some_and(is_same)
-            && !is_echo(new_words, &clip.over);
+        let is_new = holds_words(text) && !is_same(&self.last_text) && !part.is_some_and(is_same);
         let replaces = goes_on && self.last_text_counts && part.is_some();
         if !text.is_empty() {
             self.last_text = text.to_string();
@@ -977,28 +966,6 @@ impl Talk {
         self.decide(now, outputs);
     }
 
-    /// Ends the talk as the student's words asked. What was said before them in
-    /// the same breath is not sent, and goes with the end.
-    fn end_on_words(
-        &mut self,
-        said_before: &str,
-        goes_on: bool,
-        now: Instant,
-        outputs: &mut Vec<Output>,
-    ) {
-        let mut said = mem::take(&mut self.unsent);
-        if holds_words(said_before) {
-            let text = said_before.to_string();
-            match said.iter_mut().rfind(|said| !said.typed) {
-                // It holds that of the clip which this one went on from.
-                Some(last) if goes_on && self.last_text_counts => last.text = text,
-                _ => said.push(Said { text, typed: false }),
-            }
-        }
-        let not_sent = (!said.is_empty()).then(|| joined(&said));
-        self.end(EndReason::Asked, not_sent, now, outputs);
-    }
-
     fn add_text(&mut self, text: String, replaces: bool) {
         let last = self.unsent.iter_mut().rfind(|said| !said.typed);
         match (last, &mut self.answer) {
@@ -1013,17 +980,47 @@ impl Talk {
         if self.is_hearing() {
             return;
         }
+        let over = self.over.take();
         let unanswered = self.unanswered();
         let restated = unanswered.and_then(|answer| answer.restated.as_deref());
+        let spoken = restated
+            .into_iter()
+            .chain(self.unsent.iter().map(|part| part.text.as_str()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(before) = ending(&spoken, over.is_none()) {
+            let left = match unanswered {
+                Some(answer) if !answer.is_known => {
+                    let mut waiting = answer.said.clone();
+                    if restated.is_some() {
+                        waiting.pop();
+                    }
+                    format!("{} {before}", joined(&waiting)).trim().to_string()
+                }
+                Some(answer) if restated.is_some() => {
+                    let sent = last_spoken(&answer.said).unwrap_or_default();
+                    after_sent(before, sent).to_string()
+                }
+                _ => before.to_string(),
+            };
+            self.end(
+                EndReason::Asked,
+                holds_words(&left).then_some(left),
+                now,
+                outputs,
+            );
+            return;
+        }
         let command = match restated {
-            None => Command::read(&joined(&self.unsent)),
+            None => Command::read(&spoken),
             Some(text) if self.unsent.is_empty() => {
                 let question = unanswered.and_then(|answer| last_spoken(&answer.said));
                 Command::read_after(question.unwrap_or_default(), text)
             }
             Some(_) => None,
         };
-        if let Some(command) = command {
+        let echo = over.is_some_and(|over| is_echo(&words(&spoken), &over));
+        if command.is_some() || echo {
             if !mem::take(&mut self.unsent).is_empty() {
                 self.last_text_counts = false;
             }
@@ -1034,7 +1031,11 @@ impl Talk {
             if matches!(self.page, Some(Show::Question(_))) && self.page != self.what_stays() {
                 self.clear_page(outputs);
             }
-            self.obey(command, now, outputs);
+            if let Some(command) = command.filter(|_| !echo) {
+                self.obey(command, now, outputs);
+            } else {
+                self.go_on(now, outputs);
+            }
         } else if restated.is_some() || !self.unsent.is_empty() {
             self.ask(now, outputs);
         } else {
@@ -1112,6 +1113,15 @@ impl Talk {
         self.answer = Some(Answer::new(question, said));
     }
 
+    /// The note may still be loading when the talk gives out an Ask.
+    pub fn sent(&mut self, turn: TurnId) {
+        if let Some(answer) = &mut self.answer
+            && answer.turn == turn
+        {
+            answer.is_known = true;
+        }
+    }
+
     /// Opens a session if there is none, and asks the question if one waits.
     fn send(&mut self, now: Instant, outputs: &mut Vec<Output>) {
         self.retry_at = None;
@@ -1121,7 +1131,6 @@ impl Talk {
         {
             self.last_turn += 1;
             answer.turn = TurnId(self.last_turn);
-            answer.is_known = true;
             answer.progress = Progress::Running { since: now };
             answer.reply = Reply::new();
             outputs.push(Output::Ask {
@@ -1612,87 +1621,44 @@ fn holds_words(text: &str) -> bool {
     text.contains(char::is_alphanumeric)
 }
 
-/// In small letters and without punctuation, because the recogniser is free with both.
+/// Keep the byte positions in the original speech for the words left on screen.
+fn spoken_words(text: &str) -> impl Iterator<Item = (usize, String)> + '_ {
+    let separator = |c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’');
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let start = text.len() - rest.len();
+        let (word, more) = rest.split_at(rest.find(separator).unwrap_or(rest.len()));
+        rest = more;
+        let word = word.trim_end_matches(['\'', '’']);
+        (!word.is_empty()).then(|| (start, word.to_lowercase().replace('’', "'")))
+    })
+}
+
 fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .replace('’', "'")
-        .split(|character: char| !character.is_alphanumeric() && character != '\'')
-        .filter(|word| holds_words(word))
-        .map(str::to_string)
-        .collect()
+    spoken_words(text).map(|(_, word)| word).collect()
 }
 
-/// The one rule for ending a talk by voice. Gives what was said before the words
-/// that end it, if they do.
-///
-/// Words that name the listening or the talk end it as the last sentence of what
-/// was heard, at every moment, and also when Claude may have said them: an open
-/// microphone against the student's word is worse than a talk that ended once too
-/// often. A goodbye ends it only when nothing else was said and Claude is silent.
-/// A question ends nothing.
+fn after_sent<'a>(text: &'a str, sent: &str) -> &'a str {
+    let mut previous = spoken_words(sent);
+    for (start, word) in spoken_words(text) {
+        if previous.next().is_none_or(|(_, sent)| sent != word) {
+            return &text[start..];
+        }
+    }
+    ""
+}
+
+/// A recogniser can turn a pause into a comma, a question mark or nothing.
+/// In doubt, close the microphone and leave the earlier words on screen.
 fn ending(text: &str, may_be_goodbye: bool) -> Option<&str> {
-    // Please and thanks can be a sentence of their own after the words that count.
-    let mut said = text;
-    let mut last = last_sentence(said);
-    while without_politeness(&words(last)).is_empty()
-        && let Some(rest) = said.strip_suffix(last)
-        && holds_words(rest)
-    {
-        said = rest;
-        last = last_sentence(said);
-    }
-    if !last.contains('?') && names_the_talk(&without_politeness(&words(last))) {
-        let before = said.strip_suffix(last)?.trim();
-        // Nothing but please and thanks is not worth leaving there.
-        let is_polite_only = without_politeness(&words(before)).is_empty();
-        return Some(if is_polite_only { "" } else { before });
-    }
-    (may_be_goodbye && !text.contains('?') && is_goodbye(&words(text))).then_some("")
-}
-
-fn names_the_talk(said: &str) -> bool {
-    matches!(
-        said,
-        "stop listening"
-            | "stop listening to me"
-            | "stop talking to me"
-            | "stop the talk"
-            | "stop the conversation"
-            | "end talk"
-            | "end the talk"
-            | "end the conversation"
-            | "exit speak mode"
-            | "exit voice mode"
-            | "leave speak mode"
-            | "leave voice mode"
-            | "microphone off"
-            | "turn off the microphone"
-            | "turn the microphone off"
-            | "arrête d'écouter"
-            | "arrête de m'écouter"
-    )
-}
-
-fn is_goodbye(words: &[String]) -> bool {
-    match without_politeness(words).as_str() {
-        "goodbye" | "good bye" | "bye" | "bye bye" | "that is all" | "that's all"
-        | "we are done" | "we're done" | "au revoir" | "c'est tout" => true,
-        // Without thanks it says that something was right.
-        "that's it" => words.iter().any(|word| word == "thanks" || word == "thank"),
-        _ => false,
-    }
-}
-
-/// The words without what is only polite before and after them.
-fn without_politeness(words: &[String]) -> String {
-    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    let tokens = spoken_words(text).collect::<Vec<_>>();
+    let words = tokens
+        .iter()
+        .map(|(_, word)| word.as_str())
+        .collect::<Vec<_>>();
     let mut said = words.as_slice();
     while let [
-        "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
-        rest @ ..,
-    ]
-    | ["thank", "you", rest @ ..]
-    | [
         rest @ ..,
         "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
     ]
@@ -1701,7 +1667,71 @@ fn without_politeness(words: &[String]) -> String {
     {
         said = rest;
     }
-    said.join(" ")
+    let mut before = match said {
+        [rest @ .., "stop", "listening"]
+        | [rest @ .., "stop", "listening" | "talking", "to", "me"]
+        | [rest @ .., "stop" | "end", "the", "talk" | "conversation"]
+        | [rest @ .., "end", "talk"]
+        | [rest @ .., "exit" | "leave", "speak" | "voice", "mode"]
+        | [rest @ .., "turn", "off", "the", "microphone"]
+        | [rest @ .., "turn", "the", "microphone", "off"]
+        | [rest @ .., "microphone", "off"]
+        | [rest @ .., "arrête", "d'écouter"]
+        | [rest @ .., "arrête", "de", "m'écouter"] => rest,
+        _ if may_be_goodbye => {
+            while let [
+                "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
+                rest @ ..,
+            ]
+            | ["thank", "you", rest @ ..] = said
+            {
+                said = rest;
+            }
+            return match said {
+                ["goodbye"]
+                | ["good", "bye"]
+                | ["bye"]
+                | ["bye", "bye"]
+                | ["that", "is", "all"]
+                | ["that's", "all"]
+                | ["we", "are", "done"]
+                | ["we're", "done"]
+                | ["au", "revoir"]
+                | ["c'est", "tout"] => Some(""),
+                ["that's", "it"] if words.contains(&"thanks") || words.contains(&"thank") => {
+                    Some("")
+                }
+                _ => None,
+            };
+        }
+        _ => return None,
+    };
+    let auxiliary = |word: &str| {
+        matches!(
+            word,
+            "do" | "does" | "did" | "can" | "could" | "would" | "will" | "should"
+        )
+    };
+    loop {
+        before = match before {
+            [.., "why" | "how"] | [.., "how", "to"] | [.., "is" | "was", "the" | "my" | "your"] => {
+                return None;
+            }
+            [.., "why" | "how", verb, _] if auxiliary(verb) => return None,
+            [.., verb, "the" | "a" | "my" | "your", _]
+            | [.., verb, "i" | "we" | "he" | "she" | "they" | "it"]
+                if auxiliary(verb) =>
+            {
+                return None;
+            }
+            [.., "does", _] => return None,
+            [rest @ .., "please" | "claude" | "now" | "maintenant"]
+            | [rest @ .., "can" | "could" | "would" | "will", "you"] => rest,
+            _ => break,
+        };
+    }
+    let (start, _) = tokens.get(before.len())?;
+    Some(text.get(..*start)?.trim())
 }
 
 /// Whether the microphone only heard our own voice. One or two words are more

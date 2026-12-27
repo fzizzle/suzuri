@@ -502,7 +502,12 @@ impl TalkView {
         }
         self.are_words_put_away = false;
         self.keep_keyboard_within(notice.actions.len(), cx);
-        self.notice = Some(NoticeStrip { notice, fade });
+        let scroll = notice.unsent().map(|_| ScrollHandle::new());
+        self.notice = Some(NoticeStrip {
+            notice,
+            fade,
+            scroll,
+        });
         self.redraw(cx);
     }
 
@@ -567,6 +572,12 @@ impl TalkView {
             return;
         }
         let request = match action {
+            NoticeAction::Copy => {
+                if let Some(text) = self.notice.as_ref().and_then(|strip| strip.notice.unsent()) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_string()));
+                }
+                return;
+            }
             NoticeAction::InstallClaudeCode => {
                 cx.open_url(INSTALL_PAGE);
                 return;
@@ -675,10 +686,22 @@ impl TalkView {
         }
     }
 
-    /// Goes up or down in a written answer by keyboard. Returns whether the key is
-    /// for that.
-    pub(crate) fn scroll_answer(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let is_scrolled = self.words.as_ref().is_some_and(|words| words.scroll(key));
+    pub(crate) fn scroll_strip(
+        &mut self,
+        key: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_scrolled = self.words.as_ref().is_some_and(|words| words.scroll(key))
+            || self
+                .notice
+                .as_ref()
+                .and_then(|strip| strip.scroll.as_ref())
+                .is_some_and(|scroll| {
+                    let line = window.text_style().font_size.to_pixels(window.rem_size())
+                        * crate::words::SAID_LINE;
+                    crate::words::scroll_by_key(scroll, key, line)
+                });
         if is_scrolled {
             self.redraw(cx);
         }

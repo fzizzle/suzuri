@@ -103,11 +103,17 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
     }
     cx.stop_propagation();
     let modifiers = &keystroke.modifiers;
+    if keystroke.key == "c" && *modifiers == gpui::Modifiers::secondary_key(cx) {
+        view.update(cx, |view, cx| {
+            view.press(crate::sentences::NoticeAction::Copy, window, cx)
+        });
+        return;
+    }
     if modifiers.number_of_modifiers() > u8::from(modifiers.shift) {
         return;
     }
     view.update(cx, |view, cx| {
-        if !modifiers.shift && view.scroll_answer(&keystroke.key, cx) {
+        if !modifiers.shift && view.scroll_strip(&keystroke.key, window, cx) {
             return;
         }
         match (keystroke.key.as_str(), modifiers.shift) {

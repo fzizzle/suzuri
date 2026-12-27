@@ -1632,6 +1632,52 @@ async fn test_ending_closes_everything(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn only_the_words_that_never_reached_the_partner_are_left(cx: &mut TestAppContext) {
+    use suzuri_voice::talk::Input;
+    let mut desk = Desk::aloud(cx).await;
+    for (sent, more, left) in [
+        (true, "Why is this? Stop listening.", None),
+        (
+            true,
+            "Why is this? Okay. Stop listening.",
+            Some("Not sent: Okay."),
+        ),
+        (
+            false,
+            "Why is this? Stop listening.",
+            Some("Not sent: Why is this?"),
+        ),
+        (
+            false,
+            "Why is this? And this? Stop listening.",
+            Some("Not sent: Why is this? And this?"),
+        ),
+    ] {
+        let previous = desk.questions();
+        desk.start_aloud();
+        for (text, goes_on) in [("Why is this?", false), (more, true)] {
+            desk.driver().update(desk.cx, |talk, cx| {
+                talk.handle(Input::SpeechStarted, cx);
+                talk.handle(
+                    Input::Heard {
+                        text: text.into(),
+                        language: Language::English,
+                        goes_on,
+                    },
+                    cx,
+                );
+            });
+            if sent || goes_on {
+                desk.wait(1);
+            }
+        }
+        assert_eq!(desk.questions(), previous + usize::from(sent));
+        assert!(!desk.is_talking());
+        assert_eq!(desk.detail().as_deref(), left, "{more}");
+    }
+}
+
+#[gpui::test]
 async fn test_saying_goodbye_closes_the_microphone_and_keeps_the_talk(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     let understanding = desk.outside.borrow().speech.understanding.clone();
@@ -1666,7 +1712,7 @@ async fn test_saying_goodbye_closes_the_microphone_and_keeps_the_talk(cx: &mut T
         desk.be_quiet_until("the talk ends", |desk| !desk.is_talking());
         assert_eq!(
             desk.detail().as_deref(),
-            Some("Not sent: The load is ten."),
+            Some("Not sent: The load is ten. Ok,"),
             "{moment:?}"
         );
         desk.everything_ends();

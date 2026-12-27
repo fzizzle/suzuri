@@ -44,6 +44,7 @@ pub struct StripNotice {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoticeAction {
+    Copy,
     InstallClaudeCode,
     SignIn,
     Agree,
@@ -56,6 +57,7 @@ pub enum NoticeAction {
 impl NoticeAction {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Copy => "Copy",
             Self::InstallClaudeCode => "How to install it",
             Self::SignIn => "Sign in",
             Self::Agree => "Go on",
@@ -96,7 +98,13 @@ pub enum Condition {
     NoHelp(NoHelp),
 }
 
+const NOT_SENT: &str = "Not sent: ";
+
 impl StripNotice {
+    pub(crate) fn unsent(&self) -> Option<&str> {
+        self.detail.as_deref()?.strip_prefix(NOT_SENT)
+    }
+
     fn new(sentence: impl Into<SharedString>) -> Self {
         Self {
             sentence: sentence.into(),
@@ -121,6 +129,9 @@ impl StripNotice {
 
     /// For somebody who has Shift twice switched off.
     pub(crate) fn without_shift_twice(mut self) -> Self {
+        if self.unsent().is_some() {
+            return self;
+        }
         const ENTRY: &str = "hoose Talk About This Note in the Document menu";
         for text in std::iter::once(&mut self.sentence).chain(&mut self.detail) {
             let with_entry = text.replace("Press Shift twice", &format!("C{ENTRY}"));
@@ -146,7 +157,9 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
             };
             match &ending.not_sent {
                 // It stays until it is put away, to be read and said again.
-                Some(said) => StripNotice::new(sentence).detail(format!("Not sent: {said}")),
+                Some(said) => StripNotice::new(sentence)
+                    .detail(format!("{NOT_SENT}{said}"))
+                    .offer([NoticeAction::Copy]),
                 None => StripNotice::new(sentence).leave_after(ENDING_STAYS),
             }
         }
