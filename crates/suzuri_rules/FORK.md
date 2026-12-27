@@ -5,9 +5,9 @@ is red, then mend its home. A second mend of the same rule means that it needs o
 
 ## The rule tests and the everyday notes
 
-The crate has tests only, each with the whole app put together: `cargo nextest run -p suzuri_rules`.
-`src/tests/desk.rs` opens a note in a window, each window with a new store of kept versions, never
-the one of the app; `src/tests/every_key.rs` and `every_key/fields.rs` press the keys. Its tests may
+The crate has tests only, each with the whole app put together: `script/suzuri-check tests --crate suzuri_rules`.
+`src/tests/desk.rs` opens a note in a window, each window with a new database and a new store of
+kept versions, never those of the app; `src/tests/every_key.rs` and `every_key/fields.rs` press the keys. Its tests may
 name any crate, so `suzuri_disk_changes` needs no study tool for its own.
 
 `notes/everyday/` has eight made-up notes to try each version with: a long one with many formulas,

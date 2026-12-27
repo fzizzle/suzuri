@@ -711,8 +711,6 @@ async fn check(enter: fn(&mut Desk), nothing: &[&str], cx: &mut TestAppContext) 
     let place = note.find("rod is").unwrap();
     let mut found = Vec::new();
     for key in KEYS {
-        // Else a sheet of the last window is there again.
-        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         let mut desk = open(&note, cx).await;
         desk.select(&[place..place]);
         let before = desk.look();

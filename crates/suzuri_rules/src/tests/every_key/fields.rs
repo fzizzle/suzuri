@@ -665,7 +665,6 @@ async fn check_field(
         {
             continue;
         }
-        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         let off_screen =
             cell && matches!(way, "question" | "focus away" | "line" | "enter" | "escape");
         let note = if off_screen {

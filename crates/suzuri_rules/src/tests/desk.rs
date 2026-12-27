@@ -1,8 +1,11 @@
 //! A note on a page in a window, and what a person or another program does with it.
 
 use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -30,14 +33,19 @@ async fn open_window(
     file: &str,
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
-    // Each window has a new store of kept versions, on the disk of its note. On a real disk it is
-    // beside the folder of the note, in the temporary folder.
-    let store = if fs.is_fake() {
-        PathBuf::from(path!("/kept"))
-    } else {
-        folder.with_file_name(".kept")
-    };
-    cx.update(|cx| KeptVersions::init(store, fs.clone(), cx));
+    // Nothing comes over from an earlier window of the same test: each has a new database, and a new
+    // store of kept versions on the disk of its note, beside the folder of the note.
+    static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+    let number = WINDOWS.fetch_add(1, Ordering::Relaxed);
+    let store = folder.with_file_name(format!(".kept-{number}"));
+    assert!(
+        !fs.is_dir(&store).await,
+        "an earlier window has kept in {store:?}"
+    );
+    cx.update(|cx| {
+        cx.set_global(db::AppDatabase::test_new());
+        KeptVersions::init(store, fs.clone(), cx);
+    });
     let project = Project::test(fs, [folder], cx).await;
     let worktree_id = project.read_with(cx, |project, cx| {
         project.worktrees(cx).next().unwrap().read(cx).id()
