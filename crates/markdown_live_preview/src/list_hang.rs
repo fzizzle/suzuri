@@ -26,7 +26,7 @@ use crate::{
     still_page::RevealSignature,
 };
 
-/// Distinct from what [`marker_content_key`](crate::marker_content_key) gives.
+/// Distinct from what [`marker_content_key`](crate::folds::marker_content_key) gives.
 const CONTENT_KEY: u64 = u64::MAX - 1;
 /// Distinct from `CONTENT_KEY` and from the line-break and soft-break keys.
 const CONTINUATION_KEY_BASE: u64 = u64::MAX - 16;
