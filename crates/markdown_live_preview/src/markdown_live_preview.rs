@@ -566,12 +566,11 @@ fn attach_live_preview(
         .is_none()
         .then(|| other_views::Drawn::elsewhere(editor, cx))
         .flatten();
-    let (image_cache, drawing_cache, diagrams_elsewhere) = match drawn {
-        Some(drawn) => (drawn.images, drawn.drawings, drawn.blocks),
+    let (image_cache, drawing_cache) = match drawn {
+        Some(drawn) => (drawn.images, drawn.drawings),
         None => (
             RetainAllImageCache::new(cx),
             suzuri_ink::DrawingCache::new(cx),
-            HashMap::default(),
         ),
     };
     if let Some(project) = editor.project().cloned() {
@@ -844,7 +843,6 @@ fn attach_live_preview(
         #[cfg(test)]
         math_blocks_rendered: Rc::new(Cell::new(0)),
         markdown_blocks: HashMap::default(),
-        diagrams_elsewhere,
         callout_bodies: Vec::new(),
         heights: Default::default(),
         table_cells: Vec::new(),
@@ -912,8 +910,6 @@ struct LivePreviewAddon {
     /// Cache backing every local SVG drawing this editor renders, adapting
     /// colours for the current page theme and lamp state.
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
-    /// Until the note is drawn for the first time. See [`other_views::Drawn`].
-    diagrams_elsewhere: HashMap<String, Entity<Markdown>>,
     image_files: note_files::ImageFiles,
     missing_links: MissingLinks,
     pdf_pages: Entity<pdf_page::PageStore>,

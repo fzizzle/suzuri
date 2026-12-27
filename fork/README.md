@@ -77,7 +77,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - language: What is taken back while a note is being saved stays taken back
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
-- markdown: The first frame of a text has its words, and the diagrams that another view has
+- markdown: The first frame of a text has its words, and the diagrams that were drawn before
 - markdown: A Mermaid diagram keeps its picture until the one for the new theme is ready
 - mermaid_render: Mermaid's `layered` layout, the stand-in for ELK
 - other: The speech program with its real engines

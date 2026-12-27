@@ -15,6 +15,7 @@ use crate::parser::{CodeBlockKind, MarkdownEvent, MarkdownTag};
 use settings::Settings as _;
 use theme_settings::ThemeSettings;
 
+use super::drawn_diagrams::{self, Drawing}; // SUZURI
 use super::{CopyButtonVisibility, Markdown, MarkdownStyle, MermaidZoomCallback, ParsedMarkdown};
 
 type MermaidDiagramCache = HashMap<ParsedMarkdownMermaidDiagramContents, Arc<CachedMermaidDiagram>>;
@@ -43,7 +44,7 @@ pub(crate) struct MermaidState {
     order: Vec<ParsedMarkdownMermaidDiagramContents>,
 }
 
-struct CachedMermaidDiagram {
+pub(crate) struct CachedMermaidDiagram {
     render_image: Arc<OnceLock<anyhow::Result<Arc<RenderImage>>>>,
     parsed_svg: Arc<OnceLock<Arc<ParsedSvg>>>,
     /// The previous raster shown while `render_image` is pending, along with
@@ -63,17 +64,6 @@ impl MermaidState {
         }
         self.cache.clear();
         self.order.clear();
-    }
-
-    /// SUZURI: Those that are on their way here are no longer waited for.
-    pub(crate) fn show_diagrams_of(&mut self, other: &Self) {
-        for (contents, drawn) in &other.cache {
-            if drawn.render_image.get().is_some()
-                && let Some(own) = self.cache.get_mut(contents)
-            {
-                *own = drawn.clone();
-            }
-        }
     }
 
     // SUZURI: The theme may change with every frame, when the light of the page glides.
@@ -152,6 +142,17 @@ impl MermaidState {
                     .get(idx)
                     .copied()
                     .map_or(1.0, &zoom_for_offset);
+                // SUZURI: begin. See `drawn_diagrams`.
+                let drawing = Drawing {
+                    contents: new_content.clone(),
+                    theme: build_mermaid_theme(cx),
+                    zoom,
+                };
+                if let Some(drawn) = drawn_diagrams::find(&drawing, cx) {
+                    self.cache.insert(new_content.clone(), drawn);
+                    continue;
+                }
+                // SUZURI: end
                 self.cache.insert(
                     new_content.clone(),
                     Arc::new(CachedMermaidDiagram::new(
@@ -257,6 +258,12 @@ impl CachedMermaidDiagram {
         let parsed_svg = Arc::new(OnceLock::<Arc<ParsedSvg>>::new());
         let svg_renderer = cx.svg_renderer();
         let mermaid_theme = build_mermaid_theme(cx);
+        // SUZURI
+        let drawing = Drawing {
+            contents: contents.clone(),
+            theme: mermaid_theme.clone(),
+            zoom,
+        };
 
         let task = cx.spawn({
             let render_image = render_image.clone();
@@ -289,6 +296,18 @@ impl CachedMermaidDiagram {
                     Err(error) => Err(error),
                 };
                 render_image.set(value).ok();
+                // SUZURI: begin
+                this.update(cx, |this, cx| {
+                    let cached = this.mermaid_state.cache.get(&drawing.contents);
+                    let own = cached
+                        .filter(|cached| Arc::ptr_eq(&cached.render_image, &render_image))
+                        .cloned();
+                    if let Some(own) = own {
+                        drawn_diagrams::add(drawing, own, cx);
+                    }
+                })
+                .ok();
+                // SUZURI: end
                 Self::on_render_complete(this, fallback_image, cx);
             }
         });
@@ -355,7 +374,11 @@ impl CachedMermaidDiagram {
         .ok();
     }
 
-    fn drop_images(&self, cx: &mut App) {
+    // SUZURI: Not while another text shows them, or they are kept for one.
+    pub(crate) fn drop_images(self: &Arc<Self>, cx: &mut App) {
+        if Arc::strong_count(self) > 1 {
+            return;
+        }
         if let Some(Ok(render_image)) = self.render_image.get() {
             cx.drop_image(render_image.clone(), None);
         }

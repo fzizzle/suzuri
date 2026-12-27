@@ -86,6 +86,12 @@ const MENDED: &[Mended] = &[
         steps: &[Step::Line, Step::Reading],
     },
     Mended {
+        what: "a diagram that was drawn before, in a widget made anew",
+        seed: 5075,
+        note: || "A diagram:\n\n```mermaid\nflowchart LR\n```\n\n".into(),
+        steps: &[Step::Cover, Step::Reading, Step::Column(0), Step::Leave],
+    },
+    Mended {
         what: "the end of the drawing, as a formula with an open row had two heights in turn",
         seed: 5062,
         note: || include_str!("../../../notes/everyday/long.md").into(),
