@@ -68,6 +68,8 @@ mod new_note; // SUZURI
 mod note_place; // SUZURI
 mod page; // SUZURI
 mod page_column; // SUZURI
+#[cfg(any(test, feature = "test-support"))]
+pub mod page_counts; // SUZURI
 #[cfg(test)]
 mod results_list_tests; // SUZURI
 mod settled_layout; // SUZURI

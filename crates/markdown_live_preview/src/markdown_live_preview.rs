@@ -58,6 +58,8 @@ use util::ResultExt as _;
 
 // What other crates use.
 pub use ask_again::{AskMeLater, LineMark};
+#[cfg(any(test, feature = "test-support"))]
+pub use awaited::awaited;
 pub use book_picture::only_picture;
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
@@ -69,6 +71,8 @@ pub use formula_text::{
     formula_in_text, formula_sizes, set_layer_formulas,
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
+#[cfg(any(test, feature = "test-support"))]
+pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
@@ -1364,6 +1368,8 @@ pub fn is_note_extension(extension: &str) -> bool {
 
 mod aim;
 mod ask_again;
+#[cfg(any(test, feature = "test-support"))]
+mod awaited;
 mod before_edit;
 mod beside;
 mod block_edge;

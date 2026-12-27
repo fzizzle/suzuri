@@ -48,15 +48,14 @@ pub(super) fn check() {
             seed: known.seed,
             note: (known.note)(),
             steps: known.steps.to_vec(),
-            only_types: false,
-            goes_past_known: false,
+            ..Run::default()
         };
         // Nothing else here takes long, so what hangs is not waited for as long.
         let stuck = match known.kind {
             Kind::Hang => Duration::from_secs(10),
             _ => STUCK,
         };
-        let (find, _) = play(&run, stuck);
+        let find = play(&run, stuck).find;
         eprintln!("{}: {find:?}", known.name);
         match find {
             None => wrong.push(format!(
