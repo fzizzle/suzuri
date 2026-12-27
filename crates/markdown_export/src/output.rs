@@ -109,17 +109,7 @@ pub fn put(
     let mut ready = Vec::new();
     for (made, place) in finished {
         let writing = || format!("writing {}", place.display());
-        let target = match place.canonicalize() {
-            Ok(target) => target,
-            Err(error)
-                if error.kind() == ErrorKind::NotFound
-                    && std::fs::symlink_metadata(place)
-                        .is_err_and(|error| error.kind() == ErrorKind::NotFound) =>
-            {
-                place.clone()
-            }
-            Err(error) => return Err(error).with_context(writing),
-        };
+        let target = what_is_written(place)?;
         let folder = target.parent().filter(|folder| folder.is_dir());
         let waiting = tempfile::Builder::new()
             .prefix(".suzuri-export-")
@@ -136,8 +126,8 @@ pub fn put(
     if let Some((.., place)) = ready.iter().find(|(.., place)| !may_write(place)) {
         let name = place.file_name().unwrap_or_default().to_string_lossy();
         match std::fs::read(place) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                bail!("“{name}” cannot be written over: {error}");
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                bail!(cannot_be_written_over(place, &error.to_string()));
             }
             _ => bail!(
                 "“{name}” came or changed while exporting. It was left as it is. Export again."
@@ -154,6 +144,26 @@ pub fn put(
         written.push(place.clone());
     }
     Ok(written)
+}
+
+/// The file at `place`, or the one that a link there leads to. What is no file cannot be written
+/// over, and a link that leads to none does not say where one should be made.
+fn what_is_written(place: &Path) -> Result<PathBuf> {
+    let why = match place.canonicalize() {
+        Ok(target) if target.is_dir() => "a folder is there".to_string(),
+        Ok(target) => return Ok(target),
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => error.to_string(),
+        // Its file is gone, or it leads in a circle.
+        Err(_) if place.is_symlink() => "it is a link that leads to no file".to_string(),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(place.to_path_buf()),
+        Err(error) => error.to_string(),
+    };
+    bail!(cannot_be_written_over(place, &why))
+}
+
+fn cannot_be_written_over(place: &Path, why: &str) -> String {
+    let name = place.file_name().unwrap_or_default().to_string_lossy();
+    format!("“{name}” cannot be written over: {why}")
 }
 
 /// Remembers that an export of `note` wrote `files`.
@@ -196,7 +206,7 @@ impl State {
             match std::fs::symlink_metadata(file) {
                 // What cannot even be looked at, as when its name is too long, cannot be written
                 // over either. A file where the folder of the drawings should be is in the way.
-                Err(error) if error.kind() != std::io::ErrorKind::NotADirectory => continue,
+                Err(error) if error.kind() != ErrorKind::NotADirectory => continue,
                 _ if is_own(file, note, records) => state = Self::Own,
                 _ => return Self::Foreign(file.clone()),
             }

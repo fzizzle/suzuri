@@ -932,9 +932,6 @@ mod tests {
     /// real citeproc accepts. If it is not, exports silently fall back to
     /// Pandoc's default style and every reference comes out in the wrong
     /// format, which is the kind of thing nobody notices until a submission.
-    ///
-    /// Skipped where Pandoc is not installed, so this does not turn CI red on
-    /// a machine that was never going to run an export.
     #[test]
     fn pandoc_accepts_the_style_the_preview_renders() {
         let Some(pandoc) = tool("pandoc") else {

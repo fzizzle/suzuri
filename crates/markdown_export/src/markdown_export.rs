@@ -1069,12 +1069,30 @@ mod tests {
             let rights = std::fs::metadata(&shared).expect("there").permissions();
             assert_eq!(rights.mode() & 0o777, 0o640);
 
-            let missing = folder.path().join("missing.pdf");
-            let link = week.join("missing.pdf");
-            std::os::unix::fs::symlink(&missing, &link).expect("a dangling link");
-            let finished = [(made, link.clone())];
-            assert!(output::put(&finished, &week, |_| true).is_err());
-            assert_eq!(std::fs::read_link(link).expect("the link stays"), missing);
+            // What is no file, and a link that leads to none, stays, and the export says why.
+            let of_somebody = week.join("a folder.pdf");
+            std::fs::create_dir(&of_somebody).expect("a folder");
+            let no_file = "it is a link that leads to no file";
+            for (name, leads_to, why) in [
+                ("a folder.pdf", None, "a folder is there"),
+                ("to a folder.pdf", Some("a folder.pdf"), "a folder is there"),
+                ("to nothing.pdf", Some("gone.pdf"), no_file),
+                ("in a circle.pdf", Some("in a circle.pdf"), no_file),
+            ] {
+                let place = week.join(name);
+                if let Some(leads_to) = leads_to {
+                    std::os::unix::fs::symlink(leads_to, &place).expect("a link");
+                }
+                let before = names();
+                let finished = [(made.clone(), place.clone())];
+                let error = output::put(&finished, &week, |_| true).expect_err(name);
+                let expected = format!("“{name}” cannot be written over: {why}");
+                assert_eq!(format!("{error:#}"), expected);
+                let link = std::fs::read_link(&place).ok();
+                assert_eq!(link.as_deref(), leads_to.map(Path::new), "{name}");
+                assert!(of_somebody.is_dir(), "{name}");
+                assert_eq!(names(), before, "{name}: nothing is made or left");
+            }
         }
     }
 
