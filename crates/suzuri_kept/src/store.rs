@@ -249,7 +249,7 @@ impl Store {
     }
 
     /// Keeps `text`, unless a version is there that has all of it, or at least the paragraphs
-    /// `missing` in the note. Nobody is told of it yet.
+    /// `missing` in the note, each as often as `text` has it. Nobody is told of it yet.
     pub async fn keep(
         &self,
         fs: &dyn Fs,
@@ -320,9 +320,10 @@ impl Store {
             let there = fs.load_bytes(&kept.path).await?;
             let has_it = there == text
                 || missing.is_some_and(|missing| {
-                    std::str::from_utf8(&there).is_ok_and(|there| {
-                        let blocks = join::blocks(there);
-                        missing.iter().all(|paragraph| blocks.contains(paragraph))
+                    let there = std::str::from_utf8(&there);
+                    there.is_ok_and(|there| {
+                        std::str::from_utf8(text)
+                            .is_ok_and(|text| join::has_as_often(there, text, missing))
                     })
                 });
             if has_it {

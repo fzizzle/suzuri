@@ -562,23 +562,47 @@ async fn the_last_text_of_a_note_is_never_removed(cx: &mut TestAppContext) {
     }
 }
 
-/// Of a number that is part of another one, nothing is kept yet.
+/// A version stands for what goes only if it has each paragraph whole, and as often: of two that
+/// are the same, one is not both. Of a number that is part of another one, nothing is kept yet.
 #[gpui::test]
 async fn a_version_counts_for_its_whole_paragraphs(cx: &mut TestAppContext) {
-    let fs = disk(cx, OLD).await;
-    let store = Store::new(STORE.into());
-    for (text, count) in [("Turns = 10", 1), ("Turns = 1", 2), ("Turns = 1", 2)] {
-        let missing = [text.to_string()];
-        let keep = store.keep(
-            fs.as_ref(),
-            NOTE.as_ref(),
-            text.as_bytes(),
-            Some(&missing),
-            Why::GaveWay,
-        );
-        keep.await.unwrap();
-        assert_eq!(kept_texts(&fs).len(), count);
+    // An older version, the text that goes, what of it the note lacks, and whether that text is
+    // kept beside the older one.
+    let rows: [(&str, &[u8], &[&str], bool); 8] = [
+        ("Turns = 10", b"Turns = 1", &["Turns = 1"], true),
+        ("A", b"A\n\nA", &["A"], true),
+        ("A\n\nA", b"A\n\nA\n\nB", &["A"], false),
+        ("A", b"A\n\nB", &["A"], false),
+        ("A\n\nB", b"A\n\nA\n\nB", &["A", "B"], true),
+        // Neither a mark at the start nor Windows line ends hide one of the two.
+        ("A", b"\xef\xbb\xbfA\n\nA", &["A"], true),
+        ("A\nB", b"A\r\nB\r\n\r\nA\r\nB", &["A\nB"], true),
+        // What is no text cannot be counted.
+        ("A", b"A\n\n\xe9", &["A"], true),
+    ];
+    let mut wrong = Vec::new();
+    for (older, goes, missing, is_kept) in rows {
+        let fs = disk(cx, OLD).await;
+        let store = Store::new(STORE.into());
+        let missing = missing
+            .iter()
+            .map(|text| text.to_string())
+            .collect::<Vec<_>>();
+        let keep = async |text: &[u8], missing: Option<&[String]>| {
+            let why = Why::GaveWay;
+            let keep = store.keep(fs.as_ref(), NOTE.as_ref(), text, missing, why);
+            keep.await.unwrap()
+        };
+        keep(older.as_bytes(), None).await;
+        let first = keep(goes, Some(&missing)).await;
+        // The same text is not kept a second time.
+        assert_eq!(keep(goes, Some(&missing)).await, first);
+        let versions = store.versions(fs.as_ref(), NOTE.as_ref()).await.unwrap();
+        if versions.len() != 1 + usize::from(is_kept) {
+            wrong.push((older, String::from_utf8_lossy(goes), is_kept));
+        }
     }
+    assert!(wrong.is_empty(), "older, goes, to be kept: {wrong:#?}");
 }
 
 /// Files of other programs, and one that is being used.
