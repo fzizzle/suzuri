@@ -9,8 +9,10 @@ Most of these fail without an error.
 - It writes other text into an open note: call `came_from_elsewhere`, or the reader's sheet lifts.
 - It moves a page without scrolling it: call `leave_opened_place`.
 - It hands the place of the mouse to `select`: use `current_point_for_position`.
-- It acts on a row of a page: ask `row_meant`. It gives a note the keys: use `take_keys`.
-- It waits until a folder is trusted: call `TrustedWorktrees::hold_back`, or the user is never asked.
+- It acts on a row of a page: ask `row_meant`. Within `markdown_live_preview::reading`, use
+  `behaviour::take_keys` to return focus to the note.
+- It waits for a folder to be trusted: report the blocked operation inside the `project` crate
+  with `TrustedWorktrees::hold_back` so the user is asked. Only that crate can call it.
 - It adds a highlight to the preview: add it to `HighlightColors::paint`.
 - It adds an action: users read and search its doc comment. A new group of actions goes into the
   list in `test_action_namespaces`.

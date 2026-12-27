@@ -53,9 +53,10 @@ closing it keeps the words. Only `field_source::leave` removes the field. If it 
 last change, the field stays open. Escape gives up the visit, and an outside edit that removes
 the source leaves the note's old cursor unable to take letters.
 
-Use `begin` to open another field and `retire` for a command that needs a visible cursor in the
-note. A motion that chooses the destination itself uses `leave` and `put_cursor`. Once a cell's
-own undo history runs out, `cell_steps` can undo a note step only if this view owns the whole step.
+Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
+beside the table or properties and keeps the page still for a command. Undo and a new paragraph
+use `put_cursor` to bring their destination into view. Once a cell's own undo history runs out,
+`cell_steps` can undo a note step only if this view owns the whole step.
 
 ## Tests
 

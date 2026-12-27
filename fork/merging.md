@@ -144,9 +144,9 @@ upstream worktree across fixes, resetting it to a fresh `upstream/main` each tim
 than spawning one per bug: the disk cost is per-worktree and it adds up fast.
 
 **Carrying a fix locally.** An upstream PR can sit in review for weeks, so you may also
-cherry-pick it onto Suzuri's `main` to get the fix now. That is not free: the local copy
-is a delta on a vendor file, and when upstream merges the same patch, the next
-merge collides with it. So carry only when waiting actually hurts — data loss, or an
+cherry-pick it onto a topic branch based on the fork's common branch.
+Merge the fix into the common branch after review. The local change to a vendor file
+can cause a conflict when the same patch arrives from upstream. So carry only when waiting actually hurts — data loss, or an
 error message so misleading it costs debugging time. Cosmetic fixes should just come back
 through the merge.
 
