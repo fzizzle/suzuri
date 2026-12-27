@@ -183,13 +183,20 @@ pub enum RowEdit<'a> {
 /// A row kept on screen while a command is being typed can span several
 /// actual rows. Only the current source can say which one to carry.
 pub fn next_open_row<'a>(source: &'a str, cursor: usize, prefix: &str) -> Option<RowEdit<'a>> {
-    let OpenRows {
+    let (before, after) = source.split_at_checked(cursor)?;
+    if before.ends_with('\\') && after.starts_with('\\') {
+        return None;
+    }
+    let Some(OpenRows {
         kind,
         rows,
         environment,
-    } = rows_to_open(source)?;
-    let before = source.get(..cursor)?;
-    let after = source.get(cursor..)?;
+    }) = rows_to_open(source)
+    else {
+        return Tokens::new(source)
+            .any(|(_, token)| matches!(token, Token::Begin(_) | Token::End | Token::Comment))
+            .then_some(RowEdit::Newline);
+    };
     // Just behind the break at the end of a line still means this row.
     let at_line_end = after
         .lines()
@@ -197,37 +204,32 @@ pub fn next_open_row<'a>(source: &'a str, cursor: usize, prefix: &str) -> Option
         .is_none_or(|line| line.trim().is_empty());
     let (index, row) = rows.iter().enumerate().find(|(_, row)| {
         (row.cell.start..=row.cell.end).contains(&cursor)
-            || row.line_break.contains(&cursor)
             || at_line_end
                 && !row.line_break.is_empty()
                 && before
                     .get(row.line_break.end..)
                     .is_some_and(|rest| rest.trim_matches([' ', '\t']).is_empty())
     })?;
-    if row.line_break.start < cursor && cursor < row.line_break.end {
-        // A backslash typed before a command. Keep both backslashes.
-        if cursor == row.line_break.start + 1 && after.starts_with('\\') {
-            let line = format!("{before}\n{after}");
-            if crate::literal_text::read(&line).ok()?.unknown.is_empty() {
-                return Some(RowEdit::Newline);
-            }
-        }
-        return None;
-    }
     let text = &source[row.text.clone()];
-    // A quote's marks on continuation lines are blanked out in the
-    // source. Rewriting such a row would erase them.
-    if text.is_empty() || text.contains('\n') && !prefix.trim().is_empty() {
+    if text.is_empty() {
         return None;
     }
-    let drawing = draw_row(text, kind, None, None, &MathTheme::default())?;
+    // Carrying a multiline quote would erase the marks blanked out in the source.
+    if text.contains('\n') && !prefix.trim().is_empty() {
+        return Some(RowEdit::Newline);
+    }
+    let mut drawing = draw_row(text, kind, None, None, &MathTheme::default())?;
     let at = cursor.saturating_sub(row.text.start).min(text.len());
-    if !drawing.is_certain || !drawing.can_part_at(at) {
+    if drawing.outside_of_words(at) != at {
         return None;
     }
-    let relation = drawing
-        .relation_where(|at| drawing.can_part_at(at))
-        .map(|(sign, _)| sign);
+    if !drawing.group_delimiters() {
+        return Some(RowEdit::Newline);
+    }
+    if !drawing.is_certain || drawing.group_at(at).is_some() {
+        return None;
+    }
+    let relation = drawing.relation().map(|(sign, _)| sign);
     let alignment = row.alignment.map(|offset| offset - row.text.start);
     let aligned = kind != RowKind::Gathered;
     let (signs, rest) = match relation.as_ref() {
@@ -735,42 +737,54 @@ impl DrawnRow {
     /// The left edge of the first equals sign or other relation that is in no
     /// group.
     pub fn relation(&self) -> Option<(Range<usize>, f32)> {
-        self.relation_where(|_| true)
-    }
-
-    fn relation_where(&self, allowed: impl Fn(usize) -> bool) -> Option<(Range<usize>, f32)> {
         self.signs
             .iter()
             .filter(|sign| {
                 sign.is_operator
                     && self.group_at(sign.source.start).is_none()
                     && is_relation(&self.text[sign.source.clone()])
-                    && allowed(sign.source.start)
             })
             .min_by_key(|sign| sign.source.start)
             .map(|sign| (sign.source.clone(), sign.left as f32))
     }
 
-    fn can_part_at(&self, at: usize) -> bool {
-        if self.group_at(at).is_some() || self.outside_of_words(at) != at {
-            return false;
-        }
-        let mut depth = 0usize;
-        let mut delimiter = false;
-        for word in words(&self.text).take_while(|word| word.end <= at) {
-            if delimiter {
-                delimiter = false;
+    /// TeX groups arguments but leaves ordinary brackets as individual signs.
+    /// For Enter the cursor and the relation must both be outside those pairs.
+    fn group_delimiters(&mut self) -> bool {
+        let mut open = Vec::new();
+        let mut words = words(&self.text);
+        while let Some(word) = words.next() {
+            if self.group_at(word.start).is_some() {
                 continue;
             }
-            let sign = &self.text[word];
+            let sign = &self.text[word.clone()];
+            let end = match sign {
+                r"\left" | r"\right" => words.next().map_or(word.end, |word| word.end),
+                _ => word.end,
+            };
             match sign {
-                r"\left" | "(" | "[" | r"\{" => depth += 1,
-                r"\right" | ")" | "]" | r"\}" => depth = depth.saturating_sub(1),
+                "(" => open.push((")", word.start)),
+                "[" => open.push(("]", word.start)),
+                r"\{" => open.push((r"\}", word.start)),
+                r"\left" => open.push((r"\right", word.start)),
+                ")" | "]" | r"\}" | r"\right" => {
+                    let Some((expected, start)) = open.pop() else {
+                        return false;
+                    };
+                    if sign != expected {
+                        return false;
+                    }
+                    self.groups.push(Group {
+                        inner: start + 1..end,
+                        outer: start..end,
+                        is_braced: false,
+                        is_argument: false,
+                    });
+                }
                 _ => {}
             }
-            delimiter = matches!(sign, r"\left" | r"\right");
         }
-        depth == 0 && !delimiter
+        open.is_empty()
     }
 
     /// In the middle of a command the cursor is drawn behind what is before it.

@@ -46,7 +46,7 @@ use crate::{
     question_strip, still_page,
 };
 
-pub(crate) use keys::{register, type_in_row};
+pub(crate) use keys::{after_closers, register, type_in_row};
 pub(crate) use picture::draw;
 
 /// How long after it was closed a formula is asked again whether it can be forgotten.
@@ -427,7 +427,7 @@ impl OpenFormula {
                 return false;
             };
             let cell = row.cell.start.to_offset(snapshot).0..row.cell.end.to_offset(snapshot).0;
-            if selected.start() < cell.start || cell.end < selected.end() {
+            if selected.start() < cell.start || cell.end + row.line_break.len() < selected.end() {
                 return false;
             }
             let text = &source[cell.start - start..cell.end - start];
@@ -932,6 +932,8 @@ fn find(
     let mut formula = OpenFormula::read(&place, &source, snapshot, cx, |rows, _, start| {
         rows.iter().position(|row| {
             start + row.text.start <= selected.start() && selected.end() <= start + row.text.end
+                || start + row.line_break.start < selected.start()
+                    && selected.end() < start + row.line_break.end
         })
     })?;
     formula.follow(selected, snapshot, now).then_some(formula)

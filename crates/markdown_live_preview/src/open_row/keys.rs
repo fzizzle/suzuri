@@ -503,13 +503,48 @@ fn enter_from_text(
     true
 }
 
+/// Only an unbroken run of signs supplied by the editor or the open row can
+/// move Enter to the end. The cursor itself stays put until the edit begins.
+pub(crate) fn after_closers(
+    editor: &Editor,
+    snapshot: &MultiBufferSnapshot,
+    id: usize,
+    cursor: MultiBufferOffset,
+    end: MultiBufferOffset,
+) -> MultiBufferOffset {
+    let mut at = cursor;
+    while at < end {
+        let sign = if snapshot.contains_str_at(at, WRITTEN_RIGHT) {
+            WRITTEN_RIGHT
+        } else {
+            "}"
+        };
+        if snapshot.contains_str_at(at, sign)
+            && open(editor).is_some_and(|formula| {
+                formula.written.iter().any(|pair| {
+                    pair.closer.start.to_offset(snapshot) == at
+                        && pair.closer.end.to_offset(snapshot) == at + sign.len()
+                })
+            })
+        {
+            at += sign.len();
+        } else if matches!(snapshot.chars_at(at).next(), Some('}' | ')' | ']'))
+            && editor.auto_close_start(id, at, snapshot).is_some()
+        {
+            at += 1;
+        } else {
+            return cursor;
+        }
+    }
+    if at == end { end } else { cursor }
+}
+
 /// Enter: a new row under this one that begins with what this one comes to, ready to be written
 /// over.
 fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(formula) = open(editor) else {
-        leave_auto_closed_formula(editor, &snapshot, window, cx);
-        return false;
+        return crate::before_edit::newline_after_pair(editor, &snapshot, window, cx);
     };
     let selection = editor.selections.newest_anchor();
     let cursor = selection.head().to_offset(&snapshot);
@@ -518,6 +553,9 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     {
         return true;
     }
+    let row = &formula.rows[formula.open];
+    let end = row.text_start.to_offset(&snapshot) + row.text.len();
+    let cursor = after_closers(editor, &snapshot, selection.id, cursor, end);
     let start = formula.source.start.to_offset(&snapshot).0;
     let Some(at) = cursor.0.checked_sub(start) else {
         return true;
@@ -535,6 +573,7 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     let Some(edit) = math_render::next_open_row(&source, at, prefix) else {
         return true;
     };
+    editor.finalize_last_transaction(cx);
     let RowEdit::Carry {
         replace,
         insert,
@@ -543,8 +582,11 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
         environment,
     } = edit
     else {
+        let newline = format!("\n{prefix}");
+        let place = cursor.0..cursor.0;
+        replace_range(editor, place, &newline, newline.len(), window, cx);
         editor.finalize_last_transaction(cx);
-        return false;
+        return true;
     };
     let scroll = editor.scroll_position(cx);
     let inserted_at = start + replace.start;
@@ -553,8 +595,6 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     let carried_signs = insert[signs.clone()].to_string();
     let carried_at = inserted_at + signs.start;
 
-    // Undo takes the row away in a step of its own, and not what was typed before it along.
-    editor.finalize_last_transaction(cx);
     let transaction = editor.transact(window, cx, |editor, window, cx| {
         editor.edit([(replaced, insert.as_str())], cx);
         let selected =
@@ -596,60 +636,6 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
         scroll,
     });
     true
-}
-
-/// Before the second `$$` there is no drawn row yet. Start the ordinary
-/// newline after the closing brackets supplied by the editor itself.
-fn leave_auto_closed_formula(
-    editor: &mut Editor,
-    snapshot: &MultiBufferSnapshot,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let selection = editor.selections.newest_anchor();
-    let cursor = selection.head().to_offset(snapshot);
-    if selection.tail().to_offset(snapshot) != cursor
-        || editor
-            .auto_close_start(selection.id, cursor, snapshot)
-            .is_none()
-        || selected(editor, snapshot, cx).is_none()
-    {
-        return;
-    }
-    let mut node = snapshot
-        .syntax_ancestor(cursor..cursor)
-        .map(|(node, _)| node);
-    while let Some(here) = node {
-        if matches!(
-            here.kind(),
-            "fenced_code_block" | "indented_code_block" | "html_block" | "code_span"
-        ) {
-            return;
-        }
-        node = here.parent();
-    }
-    let row = cursor.to_point(snapshot).row;
-    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(snapshot);
-    let closers: String = snapshot.text_for_range(cursor..end).collect();
-    if !closers.char_indices().all(|(index, sign)| {
-        matches!(sign, '}' | ')' | ']')
-            && editor
-                .auto_close_start(selection.id, cursor + index, snapshot)
-                .is_some()
-    }) {
-        return;
-    }
-    let mut first = row;
-    while first > 0 && snapshot.line_len(MultiBufferRow(first - 1)) > 0 {
-        first -= 1;
-    }
-    let lines: String = snapshot
-        .text_for_range(Point::new(first, 0)..end.to_point(snapshot))
-        .collect();
-    if !crate::unclosed_dollars(&lines).is_empty() {
-        editor.finalize_last_transaction(cx);
-        move_selection(editor, end, end, Default::default(), window, cx);
-    }
 }
 
 /// Lets what Enter wrote give way to `typed`, if that has to stand in its place.

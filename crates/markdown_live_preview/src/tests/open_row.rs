@@ -573,6 +573,9 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
     let before_command = rows(r"a &= ˇ\beta");
     let bracketed = r"\left( a = b \right)";
     let whole = format!("\\begin{{aligned}}\n{bracketed} \\\\\n&= {bracketed}\n\\end{{aligned}}");
+    let carried = |row: &str, rest: &str| {
+        format!("\\begin{{aligned}}\n{row} \\\\\n&= {rest}\n\\end{{aligned}}")
+    };
     let undo_step = |cx: &mut EditorTestContext| {
         cx.update_buffer(|buffer, _| buffer.peek_undo_stack().map(|step| step.transaction_id()))
     };
@@ -599,20 +602,57 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
             Some("\\begin{aligned}\na &= b \\\\\n&= b\n\\end{aligned}"),
         ),
         ("x = 1ˇ", r" \\", None),
-        ("ˇ+ 1¦", r"\begin{aligned} a &= b \end{aligned} ", None),
-        ("ˇ+ 1", r"\begin{cases} x =¦ 1 & y \end{cases} ", None),
+        (&rows("a &= bˇ").replacen(r"\\", r"\¦\", 1), "", None),
+        (&rows("a &= bˇ").replacen(r"\\", r"\\[4¦pt]", 1), "", None),
+        (
+            "ˇ+ 1¦",
+            r"\begin{aligned} a &= b \end{aligned} ",
+            Some("\\begin{aligned} a &= b \\end{aligned} + 1\n"),
+        ),
+        (
+            "ˇ+ 1",
+            r"\begin{cases} x =¦ 1 & y \end{cases} ",
+            Some("\\begin{cases} x =\n 1 & y \\end{cases} + 1"),
+        ),
         (
             "A =ˇ",
             r" \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}",
-            None,
+            Some("A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n"),
         ),
-        (&rows("a =ˇ"), r" \begin{pmatrix} 1 & 2 \end{pmatrix}", None),
+        (
+            &rows("a =ˇ"),
+            r" \begin{pmatrix} 1 & 2 \end{pmatrix}",
+            Some(&rows("a = \\begin{pmatrix} 1 & 2 \\end{pmatrix}\n")),
+        ),
         (
             &before_command,
             r"\begin{cases} x & y \\ z & w \end{cases}",
+            Some(&rows(
+                "a &= \\begin{cases} x & y \\\\ z & w \\end{cases}\n\\beta",
+            )),
+        ),
+        (
+            &before_command,
+            r"\begin{cases} x & y \¦\ z & w \end{cases}",
             None,
         ),
-        (&before_command, r"\", Some(&rows("a &= \\\n\\beta"))),
+        ("x = 1ˇ", " % note", Some("x = 1 % note\n")),
+        (&rows("a = b & cˇ"), "", Some(&rows("a = b & c \\\\\n&= c"))),
+        (
+            r"x = \text{step (1}ˇ",
+            "",
+            Some(&carried(r"x &= \text{step (1}", r"\text{step (1}")),
+        ),
+        (r"x \in ]0,1[ˇ", "", Some("x \\in ]0,1[\n")),
+        ("[0,1[ˇ", "", Some("[0,1[\n")),
+        ("[0,1)ˇ", "", Some("[0,1)\n")),
+        ("(ˇ", "", Some("(\n")),
+        ("f(x=1) = 2ˇ", "", Some(&carried("f(x=1) &= 2", "2"))),
+        ("x = (aˇ + b)", "", None),
+        (r"x = \{aˇ + b\}", "", None),
+        ("x = (yˇ", "", Some("x = (y\n")),
+        (&before_command, r"\", None),
+        (&rows(r"a &= ˇ\alpha"), r"\", None),
         (&format!("{bracketed}ˇ"), "", Some(&whole)),
         (
             r"\left( a = b \right) =ˇ c",
@@ -627,8 +667,28 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
         (r"\left( a =ˇ b \right)", "", None),
         (r"x = \frˇac{v}{i}", "", None),
         (r"x = \frac{v}{iˇ}", "", None),
-        ("a =ˇ", r" \frac{V}{I b", None),
-        ("a =ˇ", " (y", None),
+        (
+            "a =ˇ",
+            r" \frac{V}{I b",
+            Some(&carried(r"a &= \frac{V}{I b}", r"\frac{V}{I b}")),
+        ),
+        ("a =ˇ", " (y", Some(&carried("a &= (y)", "(y)"))),
+        (
+            "a =ˇ",
+            r" \left[ a + b \right",
+            Some(&carried(
+                r"a &= \left[ a + b \right]",
+                r"\left[ a + b \right]",
+            )),
+        ),
+        (
+            "a =ˇ",
+            r" \left( a + b",
+            Some(&carried(
+                r"a &= \left( a + b\right)",
+                r"\left( a + b\right)",
+            )),
+        ),
     ] {
         let mut cx = super::markdown_editor(cx).await;
         let note = format!("top\n\n$$\n{place}\n$$\n\nbelow\n");
@@ -666,8 +726,8 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
         }
         if expected.is_some() {
             act(Undo, &mut cx);
-            if text(&mut cx) != before {
-                faults.push(format!("{case}: one undo gave {:?}", text(&mut cx)));
+            if text(&mut cx) != before || head(&mut cx) != at {
+                faults.push(format!("{case}: one undo gave {:?}", cx.editor_state()));
             }
         } else if head(&mut cx) != at || undo_step(&mut cx) != step {
             faults.push(format!(
@@ -676,30 +736,75 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
         }
     }
 
-    for (keys, closed) in [
-        (r"a = \frac{V}{I b", r"a = \frac{V}{I b}"),
-        ("a = (b", "a = (b)"),
-        ("a = (", "a = ()"),
-    ] {
-        let mut cx = show("ˇ", super::markdown_editor(cx).await);
-        write_lines(&format!("$$\n{keys}"), &mut cx);
-        let before = text(&mut cx);
-        assert_eq!(before, format!("$$\n{closed}"));
-        assert_eq!(head(&mut cx), before.len() - 1);
-        act(Newline, &mut cx);
-        if text(&mut cx) != format!("{before}\n") {
-            faults.push(format!("{keys}: the closer left the formula"));
-        }
-        act(Undo, &mut cx);
-        if text(&mut cx) != before {
-            faults.push(format!("{keys}: one undo gave {:?}", text(&mut cx)));
-        }
-        act(Redo, &mut cx);
-        write_lines("$$\n\nBelow.", &mut cx);
-        if text(&mut cx) != format!("$$\n{closed}\n$$\n\nBelow.") {
-            faults.push(format!("{keys}: got {:?}", text(&mut cx)));
+    for drawn in [true, false] {
+        for (keys, closed) in [
+            (r"\begin{aligned", r"\begin{aligned}"),
+            (r"f(x) = \begin{cases", r"f(x) = \begin{cases}"),
+            (r"v = \frac{d}{t", r"v = \frac{d}{t}"),
+            (r"a = \frac{V}{I b", r"a = \frac{V}{I b}"),
+            ("a = (b", "a = (b)"),
+            ("a = (", "a = ()"),
+        ] {
+            let mut cx = show("ˇ", super::markdown_editor(cx).await);
+            turn(drawn, &mut cx);
+            write_lines(&format!("$$\n{keys}"), &mut cx);
+            let before = text(&mut cx);
+            assert_eq!(before, format!("$$\n{closed}"));
+            assert_eq!(head(&mut cx), before.len() - 1);
+            act(Newline, &mut cx);
+            if text(&mut cx) != format!("{before}\n") {
+                faults.push(format!("drawn={drawn} {keys}: the closer left the formula"));
+            }
+            act(Undo, &mut cx);
+            if text(&mut cx) != before || head(&mut cx) != before.len() - 1 {
+                faults.push(format!(
+                    "drawn={drawn} {keys}: one undo gave {:?}",
+                    cx.editor_state()
+                ));
+            }
+            act(Redo, &mut cx);
+            write_lines("$$\n\nBelow.", &mut cx);
+            if text(&mut cx) != format!("$$\n{closed}\n$$\n\nBelow.") {
+                faults.push(format!("drawn={drawn} {keys}: got {:?}", text(&mut cx)));
+            }
         }
     }
+    let mut sample = show("ˇ", super::markdown_editor(cx).await);
+    turn(true, &mut sample);
+    open_at("top\n\n> $$\n> F = m a\n> + k xˇ\n> $$\n", &mut sample);
+    let initial = (text(&mut sample), head(&mut sample));
+    act(Newline, &mut sample);
+    if text(&mut sample) != "top\n\n> $$\n> F = m a\n> + k x\n> \n> $$\n" {
+        faults.push(format!("continued quote: {:?}", sample.editor_state()));
+    }
+    act(Undo, &mut sample);
+    if (text(&mut sample), head(&mut sample)) != initial {
+        faults.push(format!("undo in quote: {:?}", sample.editor_state()));
+    }
+
+    // The drawing can finish a command with empty arguments. Enter must
+    // leave the real text alone until the arguments are there.
+    for keys in ["", r" + \fra", r" + \sqrt", r" + \frac"] {
+        open_at("top\n\n$$\nx = 1ˇ\n$$\n", &mut sample);
+        if keys.is_empty() {
+            act(SelectLeft, &mut sample);
+        } else {
+            write_lines(keys, &mut sample);
+        }
+        let state = |cx: &mut EditorTestContext| {
+            let selection = cx.update_editor(|editor, _, _| *editor.selections.newest_anchor());
+            (text(cx), selection, undo_step(cx))
+        };
+        let before = state(&mut sample);
+        act(Newline, &mut sample);
+        if state(&mut sample) != before {
+            faults.push(format!(
+                "selection or unfinished {keys:?}: {:?}",
+                sample.editor_state()
+            ));
+        }
+    }
+
     for (place, keys, expected) in [
         ("$$\na = {bˇ}", "", "$$\na = {b\n}"),
         ("words ˇ", "(b", "words (b\n)"),
@@ -2051,7 +2156,7 @@ async fn what_is_typed_in_full_stands_as_typed_brackets_in_an_aligned_row(cx: &m
 async fn what_is_typed_in_full_stands_as_typed_in_front_of_a_command(cx: &mut TestAppContext) {
     let place =
         "top\n\n$$\n\\begin{aligned}\na &= ˇ\\beta \\\\\nc &= d\n\\end{aligned}\n$$\n\nbelow\n";
-    type_in_full(&[r"\alpha + ", r"\sin ", "\\\n"], place, false, "", cx).await;
+    type_in_full(&[r"\alpha + ", r"\sin "], place, false, "", cx).await;
 }
 
 /// A whole derivation put into a formula of one row is no row of it: Enter behind it only starts a
