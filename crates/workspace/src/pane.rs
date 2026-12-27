@@ -2369,6 +2369,27 @@ impl Pane {
         cx.notify();
     }
 
+    // SUZURI: A reload waits for a running save. Discard must still close a tab on a hung disk.
+    async fn reload_on_discard(
+        project: Entity<Project>,
+        pane: &Entity<Pane>,
+        item: &dyn ItemHandle,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        let (reload, saving) = pane.update_in(cx, |_, window, cx| {
+            let saving = item
+                .read_only_toggle_buffer(cx)
+                .is_some_and(|buffer| buffer.read(cx).is_being_saved());
+            (item.reload(project, window, cx), saving)
+        })?;
+        if saving {
+            reload.detach();
+        } else {
+            reload.await.log_err();
+        }
+        Ok(())
+    }
+
     pub async fn save_item(
         project: Entity<Project>,
         pane: Entity<Pane>,
@@ -2396,28 +2417,28 @@ impl Pane {
             cx.update(|_window, cx| item.give_up_unsaved(is_thrown_away, cx))?;
             // SUZURI: end
             if is_saveable_singleton {
-                pane.update_in(cx, |_, window, cx| item.reload(project, window, cx))?
-                    .await
-                    .log_err();
+                Self::reload_on_discard(project, &pane, item, cx).await?; // SUZURI
             }
             return Ok(true);
         };
         // SUZURI: begin. Another version that nobody has heard of yet is not written over.
+        // A save by hand waits until a running save ends; a close waits at most five seconds
+        // before asking.
+        const CLOSE_SAVE_WAIT: Duration = Duration::from_secs(5);
+        // The first save can turn a new note into an existing file while the close waits.
+        let was_new_note = cx.update(|_, cx| item.is_new_note(cx))?;
         let looks_at_files = cx.update(|_window, cx| match save_intent {
             SaveIntent::Save | SaveIntent::FormatAndSave | SaveIntent::SaveWithoutFormat => true,
             SaveIntent::SaveAs | SaveIntent::Overwrite => false,
             _ => item.is_dirty(cx),
         })?;
-        if looks_at_files {
-            // A save by hand waits for one that runs, so that what it finds then is asked about.
-            // A close does not wait before it has asked.
-            if save_intent != SaveIntent::Close
-                && let Some(ended) = cx.update(|_window, cx| item.running_save(cx))?
-            {
-                ended.await;
-            }
-            cx.update(|_window, cx| item.look_at_files(cx))?.await;
-        }
+        let still_saving = if looks_at_files {
+            let wait_at_most = (save_intent == SaveIntent::Close).then_some(CLOSE_SAVE_WAIT);
+            cx.update(|_window, cx| item.look_at_files(wait_at_most, cx))?
+                .await
+        } else {
+            false
+        };
         // SUZURI: end
         let Some(item_ix) = pane.read_with(cx, |pane, _| pane.index_for_item(item)) else {
             return Ok(true);
@@ -2470,14 +2491,20 @@ impl Pane {
         let force_format = save_intent == SaveIntent::FormatAndSave;
         // SUZURI: The first save can come before the Markdown settings.
         // Plain text formatting would strip hard line breaks.
-        let should_format = save_intent != SaveIntent::SaveWithoutFormat
-            && (force_format || !cx.update(|_, cx| item.is_new_note(cx))?);
+        let should_format =
+            save_intent != SaveIntent::SaveWithoutFormat && (force_format || !was_new_note);
 
         // SUZURI: Ordinary deletion does not count as a conflict in a clean buffer.
         let missing_note = !is_dirty
             && save_intent == SaveIntent::Close
             && pane.read_with(cx, |pane, cx| pane.deleted_elsewhere(item, cx));
         if (has_conflict || missing_note) && can_save {
+            // SUZURI: Two saves or closes can have waited for the same one. Ask once.
+            if !pane.update(cx, |pane, _| {
+                pane.save_modals_spawned.insert(item.item_id())
+            }) {
+                return Ok(false);
+            }
             if (has_deleted_file || missing_note) && is_singleton {
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
@@ -2489,10 +2516,15 @@ impl Pane {
                         cx,
                     )
                 })?;
-                match answer.await {
+                // SUZURI: Release the question for this tab before acting on the answer.
+                let answer = answer.await;
+                pane.update(cx, |pane, _| {
+                    pane.save_modals_spawned.remove(&item.item_id())
+                });
+                match answer {
                     Ok(0) => {
                         if missing_note {
-                            cx.update(|_, cx| item.look_at_files(cx))?.await;
+                            cx.update(|_, cx| item.look_at_files(None, cx))?.await;
                             if !pane.read_with(cx, |pane, cx| {
                                 !item.is_dirty(cx) && pane.deleted_elsewhere(item, cx)
                             }) {
@@ -2534,12 +2566,6 @@ impl Pane {
                 let mut answers = vec!["Keep this one", "Take the other one", "Cancel"];
                 if keeps_both.is_some() {
                     answers.insert(0, "Keep both");
-                }
-                // Two saves can have waited for the same one, and one question is enough.
-                if !pane.update(cx, |pane, _| {
-                    pane.save_modals_spawned.insert(item.item_id())
-                }) {
-                    return Ok(false);
                 }
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
@@ -2586,7 +2612,10 @@ impl Pane {
             }
         } else if is_dirty && (can_save || can_save_as) {
             if save_intent == SaveIntent::Close {
-                let will_autosave = cx.update(|_window, cx| item.should_save_on_close(cx))?;
+                // SUZURI: Keep the new note's save-on-close rule through its first save.
+                let will_autosave = cx.update(|_, cx| {
+                    item.should_save_on_close(cx) || (was_new_note && item.can_autosave(cx))
+                })?;
                 if !will_autosave {
                     let item_id = item.item_id();
                     let answer_task = pane.update_in(cx, |pane, window, cx| {
@@ -2633,11 +2662,7 @@ impl Pane {
                                 })
                                 .log_err();
                                 if is_reloaded {
-                                    pane.update_in(cx, |_, window, cx| {
-                                        item.reload(project.clone(), window, cx)
-                                    })?
-                                    .await
-                                    .log_err();
+                                    Self::reload_on_discard(project, &pane, item, cx).await?; // SUZURI
                                 }
                                 return Ok(true);
                             }
@@ -2647,18 +2672,19 @@ impl Pane {
                         return Ok(false);
                     }
                 }
+                // SUZURI: After a timeout or a question, check again before writing. A save
+                // may have completed or a different version arrived in the meantime.
+                if can_save && (still_saving || !will_autosave) {
+                    return Box::pin(Self::save_item(
+                        project,
+                        pane,
+                        item,
+                        SaveIntent::SaveAll,
+                        cx,
+                    ))
+                    .await;
+                }
             }
-
-            // SUZURI: begin. A close whose answer is "Save", or that saves by itself, waits for a
-            // save that runs and looks again, as a save by hand does.
-            if can_save
-                && save_intent == SaveIntent::Close
-                && cx.update(|_window, cx| item.running_save(cx))?.is_some()
-            {
-                let as_by_hand = Self::save_item(project, pane, item, SaveIntent::Save, cx);
-                return Box::pin(as_by_hand).await;
-            }
-            // SUZURI: end
 
             if can_save {
                 pane.update_in(cx, |pane, window, cx| {

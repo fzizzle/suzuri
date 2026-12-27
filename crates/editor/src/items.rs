@@ -14,7 +14,7 @@ use fs::MTime;
 use futures::{channel::oneshot, future::try_join_all};
 use git::status::GitSummary;
 use gpui::{
-    AnyElement, App, AsyncWindowContext, Context, Entity, EntityId, EventEmitter, Font,
+    AnyElement, App, AsyncApp, AsyncWindowContext, Context, Entity, EntityId, EventEmitter, Font,
     IntoElement, ParentElement, Pixels, SharedString, Styled, Task, WeakEntity, Window, point,
 };
 use itertools::Itertools as _;
@@ -991,61 +991,43 @@ impl Item for Editor {
     }
 
     // SUZURI
-    fn running_save(&mut self, cx: &mut Context<Self>) -> Option<Task<()>> {
-        let buffers = self.buffer().read(cx).all_buffers();
-        let mut running = Vec::new();
-        for buffer in buffers {
-            let buffer = buffer.read(cx).base_buffer().unwrap_or(buffer);
-            running.extend(buffer.update(cx, |buffer, _| buffer.save_ended()));
-        }
-        (!running.is_empty()).then(|| {
-            cx.background_spawn(async move {
-                for ended in running {
-                    // Nothing is sent for a buffer that is gone.
-                    ended.await.ok();
-                }
-            })
-        })
-    }
-
-    // SUZURI
-    fn look_at_files(&mut self, cx: &mut Context<Self>) -> Task<()> {
+    fn look_at_files(
+        &mut self,
+        wait_at_most: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         let buffers = self
             .buffer()
             .read(cx)
             .all_buffers()
             .into_iter()
             .map(|buffer| buffer.read(cx).base_buffer().unwrap_or(buffer))
-            .filter(|buffer| !buffer.read(cx).has_conflict())
             .collect::<HashSet<_>>();
-        let refreshes = refresh_files(&buffers, cx);
         cx.spawn(async move |_, cx| {
+            let still_saving = wait_for_saves(&buffers, wait_at_most, cx).await;
+            let buffers = buffers
+                .into_iter()
+                .filter(|buffer| {
+                    buffer.read_with(cx, |buffer, _| {
+                        !buffer.is_being_saved() && !buffer.has_conflict()
+                    })
+                })
+                .collect::<HashSet<_>>();
+            let refreshes = cx.update(|cx| refresh_files(&buffers, cx));
             for refresh in refreshes {
                 // Fails for a file that was deleted, which its buffer knows then.
                 refresh.await.ok();
             }
-            // Of all the files together, so that many that hang are not waited for one by one.
-            let mut checks_during = 0;
             for buffer in buffers {
-                // What Suzuri itself has just written looks like a change until it is done. A save
-                // that runs is waited for, and a moment more for what it wrote to be known.
-                let mut checks_after = 0;
-                while buffer.read_with(cx, |buffer, _| buffer.has_newer_file()) {
-                    let (checks, most) = match buffer.read_with(cx, |it, _| it.is_being_saved()) {
-                        true => (&mut checks_during, RUNNING_SAVE_CHECKS),
-                        false => (&mut checks_after, OWN_SAVE_CHECKS),
-                    };
-                    if *checks == most {
+                // Another window of Suzuri, or a remote save, may still be finishing its write.
+                for _ in 0..OWN_SAVE_CHECKS {
+                    if !buffer.read_with(cx, |buffer, _| buffer.has_newer_file()) {
                         break;
                     }
-                    *checks += 1;
                     cx.background_executor().timer(OWN_SAVE_CHECK).await;
                 }
                 let reload = buffer.update(cx, |buffer, cx| {
-                    // While a save still runs it is not known whose the newer time is. A close
-                    // asks only about what is unsaved, and whoever then saves waits for the save
-                    // and looks again (`running_save`).
-                    if !buffer.has_newer_file() || buffer.is_being_saved() {
+                    if !buffer.has_newer_file() {
                         return None;
                     }
                     if buffer.is_dirty() {
@@ -1061,6 +1043,7 @@ impl Item for Editor {
                     reload.await.ok();
                 }
             }
+            still_saving
         })
     }
 
@@ -1128,10 +1111,11 @@ impl Item for Editor {
                 }
             }
 
-            // SUZURI: begin. A change on disk is reported with a delay, and an autosave
-            // due in between would overwrite it, so look at the files first.
+            // SUZURI: begin. Wait for any running save of these files, then look at them before
+            // autosaving so neither an in-flight save nor an outside change is misread.
             let mut buffers_to_save = buffers_to_save;
             if options.autosave {
+                wait_for_saves(&buffers_to_save, None, cx).await;
                 let refreshes = cx.update(|_, cx| refresh_files(&buffers_to_save, cx))?;
                 for refresh in refreshes {
                     // Fails for a file that was deleted, which is checked for below.
@@ -1142,7 +1126,10 @@ impl Item for Editor {
                         let is_deleted = buffer
                             .file()
                             .is_some_and(|file| file.disk_state().is_deleted());
-                        !buffer.has_conflict() && !is_deleted && !buffer.has_newer_file()
+                        buffer.is_dirty()
+                            && !buffer.has_conflict()
+                            && !is_deleted
+                            && !buffer.has_newer_file()
                     })
                 });
             }
@@ -2590,11 +2577,38 @@ fn path_for_file<'a>(
 }
 
 /// SUZURI: How often, and how long after each other, a file is looked at again that may be one
-/// that Suzuri is writing.
+/// that Suzuri is writing in another window or remotely.
 const OWN_SAVE_CHECKS: usize = 5;
 const OWN_SAVE_CHECK: Duration = Duration::from_millis(100);
-/// SUZURI: As many, five seconds, for a save that still runs. A close waits no longer.
-const RUNNING_SAVE_CHECKS: usize = 50;
+
+/// SUZURI: Waits for saves running on `buffers` to end, sharing one `limit` if given.
+/// Resolves to whether any buffer is still being saved afterwards.
+async fn wait_for_saves(
+    buffers: &HashSet<Entity<Buffer>>,
+    limit: Option<Duration>,
+    cx: &mut AsyncApp,
+) -> bool {
+    let timer = limit.map(|duration| cx.background_executor().timer(duration));
+    let wait = async {
+        // Recheck the whole set after waking. Another writer may have got there first.
+        while let Some(ended) = buffers
+            .iter()
+            .find_map(|buffer| buffer.update(cx, |buffer, _| buffer.save_ended()))
+        {
+            ended.await.ok();
+        }
+        false
+    };
+    if let Some(timer) = timer {
+        futures_lite::future::or(wait, async {
+            timer.await;
+            true
+        })
+        .await
+    } else {
+        wait.await
+    }
+}
 
 /// SUZURI: Has the worktrees read again when the files of `buffers` were changed.
 fn refresh_files(

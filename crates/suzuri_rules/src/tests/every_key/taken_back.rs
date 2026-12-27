@@ -278,13 +278,19 @@ async fn what_is_taken_back_during_a_save_stays_taken_back(cx: &mut TestAppConte
             assert_eq!(desk.look().text, FIELDS);
             if closes {
                 desk.one_key("ctrl-w");
-                // With autosave off the tab asks, as the file gets the note without the word.
-                desk.pause(200);
-                faults.check(&row, "a question", desk.cx.has_pending_prompt(), by_hand);
+                // The close waits for the save. With autosave off it then asks about the word.
+                wait(Duration::from_secs(2), &desk.cx);
+                faults.check(
+                    &row,
+                    "the question",
+                    desk.asks_of_outside(),
+                    by_hand.then_some(false),
+                );
                 if desk.cx.has_pending_prompt() {
                     desk.cx.simulate_prompt_answer("Save");
                 }
-                settle(&mut desk);
+                wait(Duration::from_secs(7), &desk.cx);
+                desk.pause(200);
                 faults.check(&row, "the file", on_disk(&desk, NOTE).as_str(), FIELDS);
                 faults.check(&row, "a question", desk.cx.has_pending_prompt(), false);
                 faults.check(&row, "tabs", desk.tabs(), 0);
@@ -353,6 +359,72 @@ async fn what_is_taken_back_during_a_save_stays_taken_back(cx: &mut TestAppConte
             faults.check_taken_back(&row, &mut desk, by_hand, (NEW_NOTE, "", &typed));
             desk.close_window();
         }
+    }
+
+    // Autosave on focus change during a running save waits for it instead of dropping the text.
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.autosave = Some(settings::AutosaveSetting::OnFocusChange);
+            });
+        });
+    });
+    {
+        let row = "autosave on focus change while a save runs";
+        let (mut desk, whole) = open_text(BEAM, cx).await;
+        desk.one_key("x");
+        let typed = desk.look().text;
+        begin_save_that_takes(&mut desk, true, Duration::from_secs(3));
+        until_in_the_file(&mut desk, BEAM, &typed);
+        desk.one_key("backspace");
+        assert_eq!(desk.look().text, whole);
+        let project = desk
+            .workspace
+            .read_with(&desk.cx, |workspace, _| workspace.project().clone());
+        let editor = desk.editor.clone();
+        desk.cx
+            .update(|window, cx| workspace::Pane::autosave_item(&editor, project, window, cx))
+            .detach();
+        desk.fs.set_flushing_takes(SLOW);
+        wait(Duration::from_secs(5), &desk.cx);
+        desk.pause(500);
+        faults.check(row, "the page", desk.look().text.as_str(), whole);
+        faults.check(row, "the file", on_disk(&desk, BEAM).as_str(), whole);
+        faults.check(row, "unsaved", is_unsaved(&desk), false);
+        desk.close_window();
+    }
+
+    set_saving(true, cx);
+    // A reload asked for on a clean page must not take away the next key.
+    {
+        let row = "typed after reload was requested";
+        let (mut desk, whole) = open_text(NOTE, cx).await;
+        desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+            editor.reload_file(&editor::actions::ReloadFile, window, cx);
+        });
+        desk.one_key("y");
+        let typed = page(&desk.editor, &desk.cx);
+        assert_ne!(typed, whole);
+        settle(&mut desk);
+        faults.check(row, "the page", desk.look().text.as_str(), typed.as_str());
+        faults.check(row, "unsaved", is_unsaved(&desk), true);
+        desk.close_window();
+    }
+
+    // Reloading while a save runs waits for the save, so page and file agree afterwards.
+    {
+        let row = "reloaded while a note save runs before swap";
+        let (mut desk, whole) = open_text(NOTE, cx).await;
+        desk.one_key("x");
+        let typed = desk.look().text;
+        begin_save(&mut desk, true);
+        assert_eq!(on_disk(&desk, NOTE), whole, "already swapped");
+        desk.cx.dispatch_action(editor::actions::ReloadFile);
+        settle(&mut desk);
+        faults.check(row, "the page", desk.look().text.as_str(), typed.as_str());
+        faults.check(row, "the file", on_disk(&desk, NOTE), typed);
+        faults.check(row, "unsaved", is_unsaved(&desk), false);
+        desk.close_window();
     }
     assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
 }
@@ -528,6 +600,28 @@ async fn closing_during_a_save_asks_only_what_is_true(cx: &mut TestAppContext) {
                 desk.close_window();
             }
         }
+    }
+
+    // Closed right after Ctrl+S on a note, before the new file has changed places with the old one:
+    // the tab waits for the save and closes with no question.
+    set_saving(true, cx);
+    {
+        let row = "closed before swap, by hand, note";
+        let (mut desk, whole) = open_text(NOTE, cx).await;
+        desk.one_key("x");
+        let typed = desk.look().text;
+        begin_save_that_takes(&mut desk, true, Duration::from_secs(2));
+        assert_eq!(on_disk(&desk, NOTE), whole, "already swapped");
+        desk.one_key("ctrl-w");
+        settle(&mut desk);
+        faults.check(row, "a question", desk.cx.has_pending_prompt(), false);
+        if desk.cx.has_pending_prompt() {
+            desk.cx.simulate_prompt_answer("Cancel");
+            desk.pause(200);
+        }
+        faults.check(row, "the file", on_disk(&desk, NOTE), typed);
+        faults.check(row, "tabs", desk.tabs(), 0);
+        desk.close_window();
     }
 
     // A new note, emptied and closed while it is saved for the first time.
@@ -772,6 +866,22 @@ async fn a_save_that_stops_halfway_leaves_the_page_whole(cx: &mut TestAppContext
         };
         settle(&mut desk);
         faults.check_kept_whole(&row, &mut desk, true, wanted);
+        desk.close_window();
+    }
+
+    // A reload requested before the failure is known must not load the half.
+    {
+        let row = "reloaded while a write stops halfway";
+        let (mut desk, whole) = open_text(BEAM, cx).await;
+        desk.one_key("x");
+        desk.fs.set_stops_halfway();
+        begin_save(&mut desk, true);
+        desk.one_key("backspace");
+        assert!(on_disk(&desk, BEAM).len() < whole.len(), "not halfway");
+        desk.cx.dispatch_action(editor::actions::ReloadFile);
+        settle(&mut desk);
+        hear_of_the_failure(&mut desk);
+        faults.check_kept_whole(row, &mut desk, true, whole);
         desk.close_window();
     }
 
@@ -1030,28 +1140,78 @@ async fn one_save_at_a_time_writes_into_a_file(cx: &mut TestAppContext) {
         desk.close_window();
     }
 
-    // "Save as" with another name writes beside the page's file, and does not wait.
+    // Taking back the letter also matters while the page is changing names.
     {
-        let row = "saved as another name during a long save";
-        let (mut desk, _) = open_text(BEAM, cx).await;
+        let row = "taken back while saving as another name";
+        let other = path!("/notes/other.txt");
+        let (mut desk, whole) = open_text(BEAM, cx).await;
         desk.one_key("x");
         let typed = desk.look().text;
-        begin_save_that_takes(&mut desk, true, LONG);
         desk.fs.set_flushing_takes(SLOW);
         desk.save_as("other.txt");
         desk.pause(200);
+        assert_eq!(on_disk(&desk, other), typed);
         assert!(is_being_saved(&desk), "not inside the save");
+        desk.one_key("backspace");
+        assert_eq!(desk.look().text, whole);
+        faults.check_taken_back(row, &mut desk, true, (other, whole, &typed));
+        desk.close_window();
+    }
+
+    // "Save as" with another name writes beside the page's file, and does not wait. When the older
+    // save finishes later, it leaves the new file alone.
+    {
+        let row = "saved as another name during a long save";
+        let (mut desk, whole) = open_text(BEAM, cx).await;
+        desk.one_key("x");
+        let typed = desk.look().text;
+        begin_save_that_takes(&mut desk, true, LONG);
+        until_in_the_file(&mut desk, BEAM, &typed);
+        let theirs = whole.replace("Rods", "Beams");
+        desk.fs.insert_file(BEAM, theirs.into_bytes()).await;
+        desk.fs.set_flushing_takes(SLOW);
+        desk.save_as("other.txt");
+        desk.pause(200);
         faults.check(
             row,
             "the other file",
             on_disk(&desk, path!("/notes/other.txt")),
             typed.clone(),
         );
+        desk.pause(1500);
+        desk.one_key("y");
+        let wanted = desk.look().text;
         wait(LONG, &desk.cx);
         desk.pause(2000);
-        faults.check(row, "the page", desk.look().text.as_str(), typed.as_str());
-        faults.check(row, "unsaved", is_unsaved(&desk), false);
+        let open_name = desk.editor.read_with(&desk.cx, |editor, cx| {
+            editor
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .and_then(|b| b.read(cx).file().map(|f| f.file_name(cx).to_string()))
+        });
+        faults.check(
+            row,
+            "the open file",
+            open_name.as_deref(),
+            Some("other.txt"),
+        );
+        faults.check(row, "the page", desk.look().text.as_str(), wanted.as_str());
         faults.check(row, "two versions", desk.has_conflict(), false);
+        desk.one_key("ctrl-s");
+        settle(&mut desk);
+        faults.check(row, "a question", desk.cx.has_pending_prompt(), false);
+        if desk.cx.has_pending_prompt() {
+            desk.cx.simulate_prompt_answer("Cancel");
+            desk.pause(200);
+        }
+        faults.check(
+            row,
+            "the other file after Ctrl+S",
+            on_disk(&desk, path!("/notes/other.txt")),
+            wanted,
+        );
+        faults.check(row, "unsaved", is_unsaved(&desk), false);
         desk.close_window();
     }
     assert!(faults.0.is_empty(), "\n{}", faults.0.join("\n"));
