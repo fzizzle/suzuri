@@ -53,6 +53,18 @@ pub(crate) fn handle_deletion(
         {
             return false;
         }
+        // A command can leave the cursor below a tall table. Show the place
+        // before letting a second press remove anything there.
+        let selection = editor.selections.newest_anchor();
+        if !word
+            && addon.after_field.is_some()
+            && editor.selections.count() == 1
+            && selection.start == selection.end
+            && !editor.newest_selection_on_screen(window, cx).is_eq()
+        {
+            editor.request_autoscroll(editor::scroll::Autoscroll::fit(), cx);
+            return true;
+        }
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let mut held = Vec::new();
         let mut ordinary = Vec::new();

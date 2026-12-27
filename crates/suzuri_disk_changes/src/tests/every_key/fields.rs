@@ -561,6 +561,8 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             "question",
             "focus away",
             "line",
+            "backspace",
+            "delete",
             "menu on cell",
             "menu on picture",
             "menu on words",
@@ -611,13 +613,26 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                             | "dash"
                             | "unclosed"
                     )))
-                || (!cell && matches!(way, "last" | "question" | "focus away" | "short row"))
+                || (!cell
+                    && matches!(
+                        way,
+                        "last" | "question" | "focus away" | "short row" | "backspace" | "delete"
+                    ))
             {
                 continue;
             }
             cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
-            let off_screen =
-                cell && matches!(way, "question" | "focus away" | "line" | "enter" | "escape");
+            let off_screen = cell
+                && matches!(
+                    way,
+                    "question"
+                        | "focus away"
+                        | "line"
+                        | "enter"
+                        | "escape"
+                        | "backspace"
+                        | "delete"
+                );
             let note = if off_screen {
                 tall.as_str()
             } else if way == "menu on picture" {
@@ -685,11 +700,11 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                         window.focus(&editor.focus_handle(cx), cx);
                     });
                 }
-                "question" | "line" | "read twice" | "text below" => {
+                "question" | "line" | "read twice" | "text below" | "backspace" | "delete" => {
                     desk.one_key(match way {
                         "question" => "shift-f7",
-                        "line" | "text below" => "ctrl-p",
-                        _ => "ctrl-e",
+                        "read twice" => "ctrl-e",
+                        _ => "ctrl-p",
                     });
                     desk.pause(400);
                     // Ctrl+P makes room in the page until Escape. The question floats above it.
@@ -882,6 +897,15 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 // A last key arrives before the lock notification reaches the field.
                 desk.editor
                     .update(&mut desk.cx, |editor, _| editor.set_read_only(true));
+            }
+            if matches!(way, "backspace" | "delete") {
+                desk.one_key(way);
+                let shown = desk.look();
+                if shown.text != before.text || shown.scroll == before.scroll {
+                    faults.push(format!(
+                        "{field} {way}: the first press must only show the cursor"
+                    ));
+                }
             }
             if way == "short row" {
                 desk.one_key("space");
