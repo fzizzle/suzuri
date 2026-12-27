@@ -1,8 +1,8 @@
 # suzuri_voice
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
-## Voice mode, how it is built
+## Voice mode: talking with Claude about the open note, aloud or in writing
 
 Shift pressed twice in a note starts a talk with Claude about it, and so does
 Document → Talk About This Note. With `disable_ai` on there are no commands, no listener
@@ -54,7 +54,9 @@ and talks are in writing there. On Linux its libraries belong in `lib/voice` and
 they are in `Contents/Frameworks` and the data in `Contents/Resources/suzuri-voice`; the
 app opens the microphone, so only the app needs the entitlement for it.
 
-**Tests that no ordinary run includes.**
+Files: `crates/suzuri_voice/` (the talk, what Claude is sent, the sound), `crates/suzuri_voice_ui/` (what is drawn and the keys), `crates/suzuri_voice_helper/` (the speech program), `Cargo.toml` (three members, three paths), `crates/zed/Cargo.toml` (one dependency), `crates/zed/src/main.rs` (`init`, after `markdown_live_preview::init`), `crates/zed/src/zed/app_menus/document_menu.rs` (two entries)
+
+## Tests of the voice mode that no ordinary run includes
 
 - The real Claude Code. Two of these cost about 0.10 dollars each:
   `SUZURI_REAL_CLAUDE=1 cargo test -p suzuri_voice --lib real_claude -- --ignored --nocapture --test-threads 1`.
@@ -65,14 +67,8 @@ app opens the microphone, so only the app needs the entitlement for it.
   `mac` check the program again in the finished tarball and disk image, `mac` on a newer
   system than the one it was built on and with the same tests. When `voice-helper` fails,
   `mac` still builds the app, without speech and with that in the name of the artifact.
-  On `voice-part-1` they run only for a push whose last commit message holds `[app]`.
+  These workflows run only for a push to `study-tools`.
 - The ordinary tests of the other two crates on a Mac:
   `.github/workflows/suzuri-voice-tests-mac.yml`, after a push that changes one of them.
   GitHub often has no Mac free for a quarter of an hour and then gives up ("not acquired
   by Runner"). That says nothing about the code: run the failed jobs again.
-
-## Voice mode: talking with Claude about the open note, aloud or in writing
-
-Voice mode: talking with Claude about the open note, aloud or in writing (see "Voice mode")
-
-Files: `crates/suzuri_voice/` (the talk, what Claude is sent, the sound), `crates/suzuri_voice_ui/` (what is drawn and the keys), `crates/suzuri_voice_helper/` (the speech program), `Cargo.toml` (three members, three paths), `crates/zed/Cargo.toml` (one dependency), `crates/zed/src/main.rs` (`init`, after `markdown_live_preview::init`), `crates/zed/src/zed/app_menus/document_menu.rs` (two entries)

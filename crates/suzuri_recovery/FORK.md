@@ -1,6 +1,6 @@
 # suzuri_recovery
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
 ## Crash recovery
 
@@ -18,9 +18,5 @@ of the workspace's own pane handler; that order is load-bearing, because the sta
 reads the newly active editor's display map inside that handler, which is exactly where
 a layout panic fires. To reproduce a Dock-style crash and see the log line, run a
 source build with `ZED_RELEASE_CHANNEL=nightly` beside the installed app.
-
-## Crash recovery
-
-Crash recovery: panic logging and quarantining the file blamed for a launch crash (see "Crash recovery")
 
 Files: `crates/suzuri_recovery/`, `crates/zed/src/main.rs` (panic hook, init), `crates/editor/src/items.rs` (skip on restore), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`register_editor`)

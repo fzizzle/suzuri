@@ -1,6 +1,6 @@
 # suzuri_disk_changes
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
 ## Notes changed or deleted somewhere else while open
 

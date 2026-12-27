@@ -1,8 +1,15 @@
 # What the fork changes in Zed's own files
 
-Read the part of a crate before you change a Zed file in it, and when a merge brings a conflict there.
-Each entry says what the change is for and which test notices when a merge drops it. The exact change is
-always `git diff $(git merge-base upstream/main main) main -- <path>`.
+Before you change a Zed file, or when a merge brings a conflict in it, search for its name in all
+descriptions: `grep -rn 'wrap_map.rs' fork crates/*/FORK.md`. Read only the entries that name it. A
+change that belongs to one of our crates is described in that crate's `FORK.md`, not here.
+
+Finding nothing does not mean that the fork left the file alone: some changes were never described.
+The exact change is `git diff $(git merge-base upstream/main HEAD) HEAD -- <path>` (first
+`git fetch upstream main`, see `fork/merging.md`). When you have understood one that is not
+described, add an entry.
+
+Each entry says what the change is for. Older ones also name tests; do not copy that.
 
 ## agent_servers
 
@@ -24,7 +31,7 @@ Files: `crates/agent_ui/src/suzuri_open_in_claude_code.rs`, `crates/agent_ui/src
 
 ### Remote server provisioning on the dev channel
 
-Remote server provisioning on the dev channel (SSH/Docker/WSL remotes; see "Cutting a release")
+Remote server provisioning on the dev channel (SSH/Docker/WSL remotes; see `fork/release.md`)
 
 Files: `crates/auto_update/src/auto_update.rs` (`get_release_asset`), `crates/remote/src/transport/ssh.rs`, `docker.rs`, `wsl.rs` (`ensure_server_binary`)
 
@@ -152,7 +159,7 @@ The mouse can be ahead of the painted page: a press shows and hides source, whic
 
 Files: `crates/editor/src/element.rs` (`PositionMap::current_point_for_position`), its calls in `crates/editor/src/element/mouse.rs` (all handlers but `mouse_moved`) and `crates/editor/src/editor.rs` (`update_selection_mode`), `crates/editor/src/page.rs` (`page_link_at`), `crates/editor/src/element/header.rs` (a click on a sticky header)
 
-### Selected text that is pressed and let go elsewhere before any drag counted selects from
+### Selected text that is pressed and let go elsewhere
 
 Selected text that is pressed and let go elsewhere before any drag counted selects from the press to there. Drags do not count while a scroll to the cursor is waiting, and Zed panics on that release in a debug build. `test_selected_text_let_go_elsewhere_before_a_drag_counts` crashes if a merge drops it
 
@@ -170,7 +177,7 @@ The right-click menu of a note: cut, copy, paste, and what fits the thing under 
 
 Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src/mouse_context_menu.rs` (one tagged branch); the menu itself is `crates/markdown_live_preview/src/note_menu.rs`
 
-### Widgets that get their real height on a page need more passes than one frame has when
+### Many widgets on a page that get their real height at once
 
 Widgets that get their real height on a page need more passes than one frame has when many are lower than was thought, each pass bringing up more of them. The rest goes to the next frame, with the exact heights of a page; Zed drops it, and panics in a debug build on opening such a note in a tall window. `test_a_page_of_widgets_lower_than_thought` crashes if a merge drops it
 
@@ -234,7 +241,7 @@ Files: `crates/editor/src/note_place.rs`, `crates/editor/src/note_place/` (the d
 
 ### Jupyter notebooks enabled by default
 
-Jupyter notebooks enabled by default (temporary; see below)
+Jupyter notebooks enabled by default (temporary; see "Jupyter notebooks" in `fork/merging.md`)
 
 Files: `crates/feature_flags/src/flags.rs`, `crates/repl/src/notebook/notebook_ui.rs`, `crates/repl/src/repl_editor.rs`
 
@@ -298,7 +305,7 @@ Files: `crates/mermaid_render/Cargo.toml` (one feature)
 
 ### The speech program with its real engines
 
-The speech program with its real engines, built on GitHub and put into the Linux tarball and the Mac app (see "Voice mode")
+The speech program with its real engines, built on GitHub and put into the Linux tarball and the Mac app (see `crates/suzuri_voice/FORK.md`)
 
 Files: `script/build-voice-helper`, `script/fetch-speech-files`, `.cargo/voice-helper-config.toml`, `script/bundle-linux` and `script/bundle-mac` (blocks that do nothing without `SUZURI_VOICE_PREFIX`), `.github/workflows/suzuri-study-linux.yml`, `.github/workflows/suzuri-study-mac.yml`, `.github/workflows/suzuri-voice-tests-mac.yml`
 
@@ -336,19 +343,19 @@ Files: `crates/project_panel/src/project_panel.rs`
 
 ### Notebook undo and redo for moving, inserting and deleting cells
 
-Notebook undo and redo for moving, inserting and deleting cells (see "Jupyter notebooks")
+Notebook undo and redo for moving, inserting and deleting cells (see "Jupyter notebooks" in `fork/merging.md`)
 
 Files: `crates/repl/src/notebook/notebook_ui/cell_history.rs`, `crates/repl/src/notebook/notebook_ui.rs` (one tagged line in each of the five cell operations, the capture listeners in `render`, the field), `disk_sync.rs` (history cleared on reload), `assets/keymaps/default-*.json` (command-mode bindings)
 
 ### Notebook markdown cells rendered by live preview
 
-Notebook markdown cells rendered by live preview, so they show math and the rest of what a note shows (see "Jupyter notebooks")
+Notebook markdown cells rendered by live preview, so they show math and the rest of what a note shows (see "Jupyter notebooks" in `fork/merging.md`)
 
 Files: `crates/repl/src/notebook/cell.rs`, `crates/repl/Cargo.toml`, `crates/markdown_live_preview/src/markdown_live_preview.rs` (`reveal_source_only_while_focused`)
 
 ### Notebook cell list scrollbar, following the editor's `scrollbar.show`
 
-Notebook cell list scrollbar, following the editor's `scrollbar.show` (see "Jupyter notebooks")
+Notebook cell list scrollbar, following the editor's `scrollbar.show` (see "Jupyter notebooks" in `fork/merging.md`)
 
 Files: `crates/repl/src/notebook/notebook_ui.rs` (`cell_list`, and `measure_all` in `new`)
 
@@ -418,11 +425,11 @@ Preview button for `.typ`/`.tex`
 
 Files: `crates/zed/src/zed/quick_action_bar/preview.rs`
 
-### Document menu (formatting, citations, export; see "Document menu") and File → Export
+### Document menu (formatting, citations, export) and File → Export
 
-Document menu (formatting, citations, export; see "Document menu") and File → Export; new Suzuri items go in the fork-owned file, not `app_menus.rs`
+Document menu (formatting, citations, export; see `fork/how-to.md`) and File → Export; new Suzuri items go in the fork-owned file, not `app_menus.rs`
 
-Files: `crates/zed/src/zed/app_menus/document_menu.rs`, `crates/zed/src/zed/app_menus.rs` (three tagged hunks)
+Files: `crates/zed/src/zed/app_menus/document_menu.rs`, `crates/zed/src/zed/app_menus.rs` (the tagged hunks)
 
 ### Branding, CLI name, release infrastructure
 

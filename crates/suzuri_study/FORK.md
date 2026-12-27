@@ -1,6 +1,6 @@
 # suzuri_study
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
 ## Study looks: over a note that has a `.study` file beside it
 

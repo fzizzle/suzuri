@@ -1,8 +1,8 @@
 # markdown_live_preview
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
-## How it works
+## How it works: marks, hidden source, tables and their cells, blocks
 
 The live preview is an **`Editor` addon** that drives existing editor primitives. Most of it is
 in `src/markdown_live_preview.rs`, about 17,000 lines, so search it instead of reading it whole;
@@ -24,8 +24,8 @@ a `MarkerSet` of `InlineMarker`s and `BlockMarker`s → `recompute` →
    by this fork in `fold_map.rs`, deliberately separate from real folds: user folds and other
    fold consumers must not see them. `test_concealments_invisible_to_fold_machinery` pins that.
 2. **Text highlights** — all under `HighlightKey::MarkdownLivePreview(index)`, where the
-   index is one of the module-level constants `STRIKE`/`ITALIC`/`BOLD`/`LINK`/`DEFINITION`/
-   `ORDERED_MARKER`. Each index is an independent namespace so one can be cleared without
+   index is one of the module-level constants from `PLAIN` to `CODE` (12, 13, 100 and up, and 199
+   are taken as well). Each index is an independent namespace so one can be cleared without
    disturbing the others; that is a contract, not an implementation detail. A change of theme
    does not go through the cycle: `recolor_highlights` gives each index its colours, so a new
    one needs a line in `HighlightColors::paint`.
@@ -36,10 +36,11 @@ a `MarkerSet` of `InlineMarker`s and `BlockMarker`s → `recompute` →
    images, rules, frontmatter, mermaid, and other non-text widgets.
 
 **Reveal semantics.** Inline constructs and heading prefixes reveal their source when the
-selection *touches* them; search-origin selections keep heading prefixes concealed. Blocks
-reveal when the selection reaches their lines. Tables and images are the exception — they
-are edited through their widgets and only reveal source via the `</>` button
-(`source_revealed`).
+selection *touches* them; search-origin selections keep heading prefixes concealed. Most
+blocks give way to their source when the selection reaches their lines. Formulas, PDF pages and
+slider diagrams stay drawn, with the source beside them or in the open row. Tables, images, SVG
+drawings and the properties stay drawn too (`stays_drawn_when_selected`): they are edited through
+their widgets and only reveal source via the `</>` button (`source_revealed`).
 
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
@@ -52,10 +53,11 @@ markers (`ˇ` for the cursor) and `cx.executor().run_until_parked()`. `markdown_
 registers both the `Markdown` and hidden `Markdown-Inline` languages — live preview needs
 both trees, so a test that registers only one silently sees no inline markers.
 
-The `--- Contract tests ---` section at the bottom of that file is load-bearing: those tests
+The `--- Contract tests ---` section in that file is load-bearing: those tests
 pin behavior this crate *borrows* from `editor` and `gpui`, so an upstream merge that changes
-those semantics fails loudly instead of silently degrading live preview. Add to that section
-whenever you start depending on a new upstream behavior.
+those semantics fails loudly instead of silently degrading live preview. Put a new one
+directly under that heading, and only when Zed could change the behaviour without an error of the
+compiler and the test of one of our own rules would not notice.
 
 ## Live preview
 
@@ -93,7 +95,7 @@ Reading mode (Ctrl+E, Cmd+E on the Mac): the notes of a window as finished pages
 
 Files: `crates/markdown_live_preview/src/reading.rs` and `reading/` (state; `behaviour.rs`, `place.rs`, `links.rs`, `search.rs`: what it does; `measures.rs`; `page.rs`: `Look`, which everything drawn asks for its font, sizes and colours, and `Plan`, the room and the indentation; `marks.rs`, `callout.rs`, `table.rs`, `kept.rs`: which windows read, over a restart), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`look`, `is_read`), `crates/editor/src/page.rs` (what an editor that is a page leaves out; `is_page` in the crates below asks it; `show_result`, called by `open_buffers_in_workspace` and `crates/search/src/text_finder/delegate.rs`) and `page_column.rs`, `crates/editor/src/element.rs` (`page_margin`, `text_origin`), `crates/editor/src/display_map/wrap_map.rs` (`is_indentation`), `crates/editor/src/editor.rs` (`hide_local_cursors`), `crates/workspace/src/` (`item.rs`, `pane.rs`, `toolbar.rs`, `workspace.rs`), `crates/title_bar/src/application_menu.rs` and `crates/zed/src/zed/app_menus/document_menu.rs` (the tick in the menu), `crates/settings_content/src/settings_content.rs`, `assets/settings/default.json`, `assets/keymaps/default-*.json`
 
-## A note is written in the column it is read in, and pictures, diagrams
+## The column of a note, while writing and reading
 
 A note is written in the column it is read in, and pictures, diagrams, formulas and tables stand in its middle, in both modes. `markdown_live_preview.column` turns the column off for writing. Anything shown in the gutter, line numbers for example, does so as well, and other files never have one. The menu of the mouse and the box for a question count from the text of the column. The rows of a column are wrapped to fit it, so the width the page can be scrolled sideways is at most the column: a paragraph of formulas that was never on the screen is measured much wider (a formula has its width only once it was drawn), and typing in the note slid the page by one sign. `test_a_note_is_written_where_it_is_read`, `test_figures_formulas_and_tables_stand_in_the_middle`, `test_the_centred_layout_adds_nothing_to_a_column` and `test_typing_never_moves_the_column_sideways` fail if a merge drops it
 
@@ -123,7 +125,7 @@ The open row: a formula on lines of its own is edited where it is drawn. The row
 
 Files: `crates/markdown_live_preview/src/open_row.rs` and `open_row/` (`keys.rs`, `picture.rs`), `crates/markdown_live_preview/examples/open_row.rs`, `crates/math_render/src/open_row.rs` (a row drawn by itself, and the place of the cursor at each sign); the hook in `crates/editor/src/editor.rs`, used in `scroll/autoscroll.rs`, `input.rs` and `element.rs` (`layout_cursor_popovers`)
 
-## The row that is meant
+## Which row a key acts on (`row_meant`)
 
 The row that is meant: in the reading view a click chooses a row (a row of a formula, or a paragraph with one in it), and without a choice it is the row the pointer has come to since the last key. Space, Tab, `?`, F7, F9 and *cover* mean that row, and a thin line at its left shows it. Whatever acts on a row asks `row_meant` first and does not pick one by height itself; its answer is final, also when nothing is known of that row, and only without one a feature goes by its own rule. A layer tells with `PageLayer::row_line` whether the line is held or hidden while it is open. `crates/markdown_live_preview/src/tests/chosen_row.rs` and `crates/suzuri_study/src/tests/row.rs` fail if a merge drops it
 

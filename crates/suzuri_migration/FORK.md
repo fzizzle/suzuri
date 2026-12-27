@@ -1,8 +1,8 @@
 # suzuri_migration
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
-## Own folders
+## Own config and data folders, separate from Zed's
 
 Suzuri's `paths::APP_NAME` is "Suzuri", so its settings live in `~/.config/suzuri`,
 its data in `~/Library/Application Support/Suzuri` (XDG `suzuri` on Linux,
@@ -30,9 +30,5 @@ via `bundle-windows.ps1`, and `cli: register zed scheme`). `OpenListener` rewrit
 incoming `suzuri://` to `zed://`, so every upstream handler applies unchanged. A
 `zed://` link clicked in a note stays in Suzuri, but other in-app links that go through
 `cx.open_url` (terminal, plain markdown) reach whichever app owns `zed://`.
-
-## Own config and data folders, separate from Zed's
-
-Own config and data folders, separate from Zed's (`APP_NAME = "Suzuri"`, binary still `zed`): one-time copy of an existing user's state, Import from Zed, keychain credentials in shipped builds (see "Own folders")
 
 Files: `crates/suzuri_migration/`, `crates/paths/src/paths.rs` (`APP_NAME`), `crates/zed/src/main.rs` (assert removed, two calls), `crates/onboarding/src/basics_page.rs` and `Cargo.toml` (Zed import button)

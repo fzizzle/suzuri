@@ -1,6 +1,6 @@
 # note_graph
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
 ## Local graph: the notes linked to and from the active note, in a split that follows it
 

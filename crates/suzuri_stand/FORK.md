@@ -1,6 +1,6 @@
 # suzuri_stand
 
-Read this when you change this crate or when a merge from Zed touches it. It describes; the code decides.
+Read the entry you need, not the whole file. It describes; the code decides.
 
 ## The stand: one step of an exercise at a time in large type
 

@@ -7,42 +7,55 @@ Zed lands roughly 15 commits a day, and conflict pain grows faster than
 linearly with drift: reconciling three separate refactors of the same function at once is
 far worse than three merges of one refactor each. Treat a month as the hard ceiling.
 
-Merge on a branch (`git checkout -b merge-upstream-YYYY-MM-DD`), never straight onto `main`.
+Ask the owner first whether to take Zed directly or through `origin/main`, the original Suzuri, which
+merges Zed itself. Taking both means resolving the same conflicts twice.
+
+Run `git fetch upstream main` before anything else, or the name `upstream/main` is unknown. Compare
+with the branch you work on, not with `main`: the local `main` is the original Suzuri of 12 December
+2026 and has none of the study tools.
+
+The steps on a Mac are in `.claude/skills/sync-upstream/SKILL.md`. Where it and this file differ,
+this file counts.
+
+Merge on a branch (`git checkout -b merge-upstream-YYYY-MM-DD`), never straight onto the common branch.
 The conflict-free case is the dangerous one — a 41-commit merge landed clean and still failed
 to compile because `image_resolver` had gained an `&App` parameter. Dependency *removals*
 drift the same way: an upstream dep-cleanup can delete a shared crate's dependency that
 only fork code uses — also conflict-free, caught only by `cargo check`. Restore the dep
 with a `SUZURI:` tag so the next merge keeps it. Order the checks so drift surfaces early:
 
-1. `cargo check -p markdown_live_preview -p pdf_viewer -p typeset_preview -p languages` first
+1. `cargo check --tests` for every crate of the fork (the table in `fork/README.md`) first
    — signature drift in `editor`/`markdown`/`gpui`/`workspace` surfaces in the fork's own
    crates and nowhere earlier.
-2. `cargo check -p zed -p editor -p project_panel` — the shared files the fork patches.
-3. `cargo nextest run -p markdown_live_preview -p pdf_viewer -p typeset_preview` — the
-   contract tests catch semantic drift a clean compile hides.
+2. `cargo check -p zed --all-targets` — the app and the shared files the fork patches.
+3. `cargo nextest run` for the same crates — the contract tests of `markdown_live_preview` catch
+   semantic drift a clean compile hides.
 4. `cargo nextest run -p project_panel -p languages`.
-5. Bundle and smoke-test the real app: live preview, a PDF, a Typst preview, the panel's
-   refresh button. GUI behavior can also be verified without a human at the screen:
-   `VisualTestAppContext` (see `crates/zed/src/visual_test_runner.rs`) renders offscreen
+5. Set `BASE` in `suzuri-checks.yml` to the Zed commit you merged, or GitHub tests every crate that
+   Zed changed, and push to `checks`.
+6. Look at it. Run the programs that save pictures (`fork/how-to.md`) before and after the merge and
+   compare; then open the app: live preview, a PDF, a Typst preview, the panel's refresh button. On a
+   Mac, `VisualTestAppContext` (see `crates/zed/src/visual_test_runner.rs`) also renders offscreen
    with real Metal and captures screenshots without Screen Recording permission.
 
 ### Tests the fork breaks permanently
 
 A full `cargo nextest run --workspace` fails in the same places on every merge. (GitHub does not
 run it for the fork: see "Commands" in `CLAUDE.md`.) None of
-them mean the merge is broken, and all of them are the fork's own doing, so do not spend a
-merge chasing them:
+them mean the merge is broken, and those in this table are the fork's own doing, so do not spend a
+merge chasing them. The list that counts on GitHub is `known.txt` in `suzuri-checks.yml`; it also
+holds one test of `agent_ui`, two of `git_ui` and two of `language`, which fail in the original too.
+Change both places together:
 
 | Tests | Why |
 | --- | --- |
 | 11 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all twelve pass. |
 | `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` | The fork docks the project panel left (`project_panel.dock` in `assets/settings/default.json`, #146). The first test hovers where the right dock would be, and the second asserts the right dock is open. Setting that default back to `"right"` makes both pass (the second also needs `"autosave": "off"`). |
 | `client telemetry::tests::test_telemetry_flush_on_flush_interval`, `test_telemetry_flush_on_max_queue_size`, `test_report_remote_event_tags_origin` | The fork turns Zed's telemetry off (`telemetry.metrics` and `telemetry.diagnostics` in `assets/settings/default.json`), and these tests load the shipped defaults, so no event is ever queued. Setting `"metrics": true` there makes all three pass. |
-| `zed tests::test_action_namespaces` | The test pins the exact set of action namespaces, and the fork adds `pdf_viewer`, `typeset_preview`, `json_canvas`, `note_graph`, `auto_sync`, `lamp`, and `voice`. |
 | `collab db_tests::*_postgres` (14) | Need a local Postgres; CI provisions one. |
 
 Anything *else* that fails is worth investigating. Before blaming the merge, check whether
-the fork has any delta on the files involved: `git diff $(git merge-base upstream/main main) main -- <path>`.
+the fork has any delta on the files involved: `git diff $(git merge-base upstream/main HEAD) HEAD -- <path>`.
 A failure in a file with no fork delta is upstream's, and `undo_create_dirty_file` is the
 cautionary tale — it was recorded here as "fails on clean upstream too", which was wrong
 and sent a later session looking in the wrong place.
@@ -93,10 +106,10 @@ lines are intentional and what they are for.
   `Cargo.toml`, the settings sections list, struct fields, struct-literal fields), bracket it:
   `// SUZURI: begin. <why>` ... `// SUZURI: end`. Without the end, nothing says where the
   fork's part stops and Zed's resumes.
-- Do not tag a fix carried from an upstream PR; see "Carrying a fix locally" above.
+- Do not tag a fix carried from an upstream PR; see "Carrying a fix locally" below.
 - Markers are an aid, not the record. Many older hunks carry none, and adding one to every
   hunk would itself be conflict surface. The exact fork delta for any file is always
-  `git diff $(git merge-base upstream/main main) main -- <path>`; use it whenever a conflict
+  `git diff $(git merge-base upstream/main HEAD) HEAD -- <path>`; use it whenever a conflict
   region has no marker to explain it.
 
 ## Contributing fixes upstream
@@ -104,7 +117,7 @@ lines are intentional and what they are for.
 Bugs found while working here are usually *upstream Zed* bugs in vendor files, not
 Suzuri bugs. Fixing them in the fork converts someone else's bug into a permanent merge
 conflict surface; fixing them upstream means the patch returns as ordinary vendor code on
-the next weekly merge, at zero fork delta. So fix them upstream — but do the work in this
+the next merge, at zero fork delta. So fix them upstream — but do the work in this
 repo, which already has `upstream` wired, rather than a second clone. Add the PR remote
 once:
 
@@ -120,7 +133,7 @@ pull request.
 
 ```sh
 git fetch upstream
-git worktree add ../suzuri-upstream <branch-name> upstream/main
+git worktree add -b <branch-name> ../suzuri-upstream upstream/main
 ```
 
 **2. Use a separate worktree; never switch branches in place.** Suzuri's target dir is
@@ -132,7 +145,7 @@ than spawning one per bug: the disk cost is per-worktree and it adds up fast.
 
 **Carrying a fix locally.** An upstream PR can sit in review for weeks, so you may also
 cherry-pick it onto Suzuri's `main` to get the fix now. That is not free: the local copy
-is a delta on a vendor file, and when upstream merges the same patch, the next weekly
+is a delta on a vendor file, and when upstream merges the same patch, the next
 merge collides with it. So carry only when waiting actually hurts — data loss, or an
 error message so misleading it costs debugging time. Cosmetic fixes should just come back
 through the merge.

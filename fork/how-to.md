@@ -1,5 +1,26 @@
 # How to
 
+## Traps when you write something new
+
+Most of these fail without an error.
+
+- It reads an SVG of the user: take `gpui::usvg_options_without_files`, or the SVG can read files.
+- It shows several files in one editor: call `set_is_results_list`, or typing changes the notes.
+- It writes other text into an open note: call `came_from_elsewhere`, or the reader's sheet lifts.
+- It moves a page without scrolling it: call `leave_opened_place`.
+- It hands the place of the mouse to `select`: use `current_point_for_position`.
+- It acts on a row of a page: ask `row_meant`. It gives a note the keys: use `take_keys`.
+- It waits until a folder is trusted: call `TrustedWorktrees::hold_back`, or the user is never asked.
+- It adds a highlight to the preview: add it to `HighlightColors::paint`.
+- It adds an action: users read and search its doc comment. A new group of actions goes into the
+  list in `test_action_namespaces`.
+- It has a key: put it into `assets/keymaps/default-*.json`; bindings that a crate makes are dropped.
+
+## Pictures without a screen
+
+Many of the fork's crates have programs that draw in a window that is never shown and save pictures:
+`cargo run -p suzuri_study --example study_stills -- FOLDER`. `ls crates/*/examples` shows the others.
+
 ## Document menu
 
 **Document is the only top-level menu Suzuri adds.** Separate Insert or Format menus,
@@ -30,6 +51,9 @@ fire on every brace. The citation and heading shortcuts bind `cmd-alt-*` on macO
 the left side bar, in a note too, so bold is `cmd-ctrl-b` on macOS (the branch
 picker everywhere else) and `alt-b` on Linux and Windows.
 
+One binding still breaks this rule: `ctrl-alt-v` (`kept_versions::OpenLast`) in
+`default-windows.json`. It needs another key; do not take it as an example.
+
 ## Adding a setting
 
 The chain is spread across crates and the compiler only catches part of it:
@@ -41,8 +65,8 @@ The chain is spread across crates and the compiler only catches part of it:
 3. `crates/settings/src/vscode_import.rs` — constructs the content struct exhaustively, so a
    missing field is a compile error here.
 4. `assets/settings/default.json` — the default value plus its user-facing comment.
-5. `crates/settings_ui/src/page_data.rs` if it should appear in the settings UI, and
-   `docs/content/docs/reference/settings.mdx` in `../suzuri.ai` if it should be documented.
+5. `crates/settings_ui/src/suzuri_page.rs` if it should appear in the settings window. This is the
+   fork's own page; do not add it to Zed's `page_data.rs`.
 
 ## Docs, screenshots and other checks
 
@@ -55,7 +79,7 @@ Other checks CI runs: `./script/prettier`, `./script/check-todos`, `./script/che
 `docs/` is upstream Zed's mdBook (vendor; must pass Prettier at 80 cols:
 `cd docs && npx prettier --write src/`). **Suzuri's own user docs are not in this repo.**
 They live in the suzuri.ai site repo ([suzuri.ai](https://github.com/harrywang/suzuri.ai),
-cloned at `../suzuri.ai`) under `docs/`, MDX pages in `docs/content/docs/` (`writing/`,
+cloned at `../suzuri.ai`; the original author's site, not on every computer) under `docs/`, MDX pages in `docs/content/docs/` (`writing/`,
 `typesetting/`, `reading/`, `reference/keybindings.mdx`, `reference/settings.mdx`). The
 separate suzuri-docs repo is archived and read-only. A user-facing fork feature documents
 there, with its own PR in that repo.

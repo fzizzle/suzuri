@@ -1,4 +1,11 @@
-# Cutting a release
+# Releases
+
+## Cutting a release
+
+This is how the original Suzuri (harrywang/suzuri) publishes. The apps of this fork are built on
+GitHub from the branch `study-tools` by `suzuri-study-linux.yml` and `suzuri-study-mac.yml`, as
+artifacts of the run; nothing is published. **Never push a `suzuri-v…` tag unless the owner asks for
+a release.**
 
 Suzuri ships on the **dev** release channel, which is what makes
 `[package.metadata.bundle]` — the block carrying Suzuri's branding — the one
