@@ -398,15 +398,14 @@ impl LocalBufferStore {
         old_file: Option<Option<Arc<dyn language::File>>>,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<()>> {
-        // SUZURI: Until the save has ended, the page is compared with what is being written too.
-        buffer_handle.update(cx, |buffer, _| buffer.will_save(buffer.version()));
+        // SUZURI: The page is told that a save runs, until it has ended one way or the other.
+        let version = buffer_handle.update(cx, |buffer, _| buffer.will_save());
         let buffer = buffer_handle.read(cx);
 
         let text = buffer.as_rope().clone();
         let line_ending = buffer.line_ending();
         let encoding = buffer.encoding();
         let has_bom = buffer.has_bom();
-        let version = buffer.version();
         let buffer_id = buffer.remote_id();
         let file = buffer.file().cloned();
         let has_changed_file = old_file.is_some()
@@ -417,6 +416,15 @@ impl LocalBufferStore {
         // SUZURI: begin
         let is_saved_as = old_file.is_some();
         let note = suzuri_note::save(&buffer_handle, is_saved_as, &worktree, path.clone(), cx);
+        // Only the save of a note leaves a whole text in the file, whatever happens. Any other one
+        // writes into the file itself.
+        let written_into = (note.is_none() && !is_saved_as)
+            .then(|| {
+                let worktree = worktree.read(cx);
+                let fs = worktree.as_local()?.fs().clone();
+                Some((fs, worktree.absolutize(&path)))
+            })
+            .flatten();
         let save = match note {
             Some(save) => save,
             None => {
@@ -432,10 +440,24 @@ impl LocalBufferStore {
         };
 
         let saved = cx.spawn(async move |this, cx| {
-            // A save that fails is no longer under way.
-            let (new_file, mtime) = save.await.inspect_err(|_| {
-                buffer_handle.update(cx, |buffer, cx| buffer.save_failed(&version, cx));
-            })?;
+            let (new_file, mtime) = match save.await {
+                Ok(saved) => saved,
+                Err(error) => {
+                    // The time of the file tells whether it was written into.
+                    let is_half_saved = match written_into {
+                        Some((fs, path)) => {
+                            let file = fs.metadata(&path).await.ok().flatten();
+                            let time = file.map(|file| file.mtime);
+                            buffer_handle.read_with(cx, |buffer, _| buffer.saved_mtime() != time)
+                        }
+                        None => false,
+                    };
+                    buffer_handle.update(cx, |buffer, cx| {
+                        buffer.save_failed(&version, is_half_saved, cx)
+                    });
+                    return Err(error);
+                }
+            };
             // Another program can have written the file since.
             let newer_file = (new_file.disk_state().mtime() != mtime).then(|| new_file.clone());
             // SUZURI: end

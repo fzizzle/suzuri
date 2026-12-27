@@ -3754,7 +3754,21 @@ impl Fs for FakeFs {
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
         }
-        self.write_file_internal(path, content.into_bytes(), false)?;
+        // SUZURI: begin. The file is emptied and written into, so it can be left with a part, and
+        // the save can go on for a while after the text is there.
+        let is_there = self.path_exists(&path);
+        let stops_halfway = is_there && std::mem::take(&mut self.state.lock().stops_halfway);
+        let length = match stops_halfway {
+            true => content.len() / 2,
+            false => content.len(),
+        };
+        self.write_unless_full(&path, &content.as_bytes()[..length])?;
+        let flushing_takes = self.state.lock().flushing_takes;
+        self.executor.timer(flushing_takes).await;
+        if stops_halfway {
+            return Err(io::Error::other("the disk is gone").into());
+        }
+        // SUZURI: end
         Ok(())
     }
 

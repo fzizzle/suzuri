@@ -116,6 +116,10 @@ pub struct Buffer {
     preview_version: clock::Global,
     /// SUZURI: The versions that are being written into the file.
     saving: Vec<clock::Global>,
+    /// SUZURI: A save stopped after it had written into the file, so the page is not what is in it.
+    is_half_saved: bool,
+    /// SUZURI: The file changed for a page with nothing unsaved while it was being written.
+    is_reload_due: bool,
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
@@ -1150,7 +1154,9 @@ impl Buffer {
             tree_sitter_data: Arc::new(tree_sitter_data),
             saved_version: buffer.version(),
             preview_version: buffer.version(),
-            saving: Vec::new(), // SUZURI
+            saving: Vec::new(),   // SUZURI
+            is_half_saved: false, // SUZURI
+            is_reload_due: false, // SUZURI
             reload_task: None,
             given_up: None,
             transaction_depth: 0,
@@ -1580,28 +1586,42 @@ impl Buffer {
         }
     }
 
-    // SUZURI: begin. Until a save has ended, `saved_version` tells of the text that was in the file
-    // before. A page that is brought back to it is not one that the file has or gets.
-    /// A save of this version has begun. It ends with `did_save` or `save_failed`.
-    pub fn will_save(&mut self, version: clock::Global) {
-        self.saving.push(version);
+    // SUZURI: begin. While a save runs, `saved_version`, `saved_mtime` and the file itself tell of
+    // no state that holds. So the page is compared with what is being written too, it does not
+    // follow its file, and a newer time is no conflict. That is looked at again when it has ended.
+    /// A save of the page as it is begins. It ends with `did_save` or `save_failed`, which are
+    /// given the version that this returns.
+    pub fn will_save(&mut self) -> clock::Global {
+        let version = self.version();
+        self.saving.push(version.clone());
+        version
     }
 
-    /// The save of this version did not get to its end.
-    pub fn save_failed(&mut self, version: &clock::Global, cx: &mut Context<Self>) {
+    /// Whether a save has begun and not yet ended.
+    pub fn is_being_saved(&self) -> bool {
+        !self.saving.is_empty()
+    }
+
+    /// The save of this version did not get to its end. With `is_half_saved` it had written into
+    /// the file by then: the page stays unsaved until it is saved or loaded again.
+    pub fn save_failed(
+        &mut self,
+        version: &clock::Global,
+        is_half_saved: bool,
+        cx: &mut Context<Self>,
+    ) {
         let was_dirty = self.is_dirty();
+        self.is_half_saved |= is_half_saved;
         self.end_save(version);
         if was_dirty != self.is_dirty() {
             cx.emit(BufferEvent::DirtyChanged);
         }
         // What came into the file meanwhile was not followed, as the page had something unsaved.
-        if !self.is_dirty()
-            && let Some(file) = self.file.as_ref()
-            && matches!(file.disk_state(), DiskState::Present { .. })
-            && file.disk_state().mtime() != self.saved_mtime
-        {
-            cx.emit(BufferEvent::ReloadNeeded);
-        }
+        self.is_reload_due |= self
+            .file
+            .as_ref()
+            .is_some_and(|file| file.disk_state().mtime() != self.saved_mtime);
+        self.reload_if_due(cx);
         self.was_changed();
         cx.notify();
     }
@@ -1613,10 +1633,34 @@ impl Buffer {
         self.count_unsaved_edits();
     }
 
+    /// The page follows its file, but not while that is being written here: it would load what is
+    /// half written.
+    fn follow_file(&mut self, cx: &mut Context<Self>) {
+        if self.is_being_saved() {
+            self.is_reload_due = true;
+        } else {
+            cx.emit(BufferEvent::ReloadNeeded);
+        }
+    }
+
+    fn reload_if_due(&mut self, cx: &mut Context<Self>) {
+        if !self.is_being_saved()
+            && std::mem::take(&mut self.is_reload_due)
+            && !self.is_dirty()
+            && self
+                .file
+                .as_ref()
+                .is_some_and(|file| matches!(file.disk_state(), DiskState::Present { .. }))
+        {
+            cx.emit(BufferEvent::ReloadNeeded);
+        }
+    }
+
     /// Whether something on the page is not in the file, or will not be once the saves that are
     /// under way have ended. Sets what [`Buffer::has_unsaved_edits`] remembers.
     fn count_unsaved_edits(&self) -> bool {
-        let has_edits = self.has_edits_since(&self.saved_version)
+        let has_edits = self.is_half_saved
+            || self.has_edits_since(&self.saved_version)
             || self
                 .saving
                 .iter()
@@ -1635,11 +1679,13 @@ impl Buffer {
         cx: &mut Context<Self>,
     ) {
         self.saved_version = version.clone();
+        self.is_half_saved = false; // SUZURI
         self.end_save(&version); // SUZURI
         self.has_conflict = false;
         self.saved_mtime = mtime;
         self.was_changed();
         cx.emit(BufferEvent::Saved);
+        self.reload_if_due(cx); // SUZURI
         cx.notify();
     }
 
@@ -1761,6 +1807,7 @@ impl Buffer {
                     }
                     tx.send(transaction).ok();
                     this.has_conflict = false;
+                    this.is_half_saved = false; // SUZURI
                     this.did_reload(this.version(), this.line_ending(), new_mtime, cx);
                 } else {
                     if !diff.edits.is_empty()
@@ -1793,7 +1840,8 @@ impl Buffer {
         cx: &mut Context<Self>,
     ) {
         self.saved_version = version;
-        self.count_unsaved_edits(); // SUZURI
+        self.has_unsaved_edits
+            .set((self.saved_version.clone(), false));
         self.text.set_line_ending(line_ending);
         self.saved_mtime = mtime;
         self.was_changed();
@@ -1817,7 +1865,7 @@ impl Buffer {
             if old_state != new_state {
                 file_changed = true;
                 if !was_dirty && matches!(new_state, DiskState::Present { .. }) {
-                    cx.emit(BufferEvent::ReloadNeeded)
+                    self.follow_file(cx); // SUZURI
                 }
             }
         } else {
@@ -2549,7 +2597,7 @@ impl Buffer {
         match self.file.as_ref().map(|f| f.disk_state()) {
             Some(DiskState::New) | Some(DiskState::Deleted) => {
                 // SUZURI: An emptied page is not clean while a new file is being written.
-                (!self.is_empty() || !self.saving.is_empty()) && self.has_unsaved_edits()
+                (!self.is_empty() || self.is_being_saved()) && self.has_unsaved_edits()
             }
             _ => self.has_unsaved_edits(),
         }
@@ -2566,6 +2614,10 @@ impl Buffer {
     pub fn has_conflict(&self) -> bool {
         if self.has_conflict {
             return true;
+        }
+        // SUZURI: The newer time is that of the save which runs.
+        if self.is_being_saved() {
+            return false;
         }
         let Some(file) = self.file.as_ref() else {
             return false;
@@ -3148,7 +3200,7 @@ impl Buffer {
                 if matches!(file.disk_state(), DiskState::Present { .. })
                     && file.disk_state().mtime() != self.saved_mtime
                 {
-                    cx.emit(BufferEvent::ReloadNeeded);
+                    self.follow_file(cx); // SUZURI
                 }
             }
         }

@@ -23,7 +23,7 @@ the rule; "in part" names tests that try some of it.
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note`; `what_is_taken_back_during_a_save_stays_taken_back` in `rules/every_key/taken_back.rs` |
+| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note`; `what_is_taken_back_during_a_save_stays_taken_back` and `a_save_that_stops_halfway_leaves_the_page_whole` in `rules/every_key/taken_back.rs` |
 | 2 | A key acts where I see the cursor, or it changes nothing | none yet | none yet; in part: `keys_stay_in_a_cell`, `keys_stay_in_a_property`, `the_note_has_its_keys_again` |
 | 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
@@ -35,7 +35,7 @@ the rule; "in part" names tests that try some of it.
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace` | none yet; in part: `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing` |
+| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace` | none yet; in part: `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing`, `closing_during_a_save_asks_only_what_is_true` |
 | 9 | After a restart all is as I left it | restoring in `crates/workspace` and `crates/editor` | none yet; in part: `sdc/tests/starts.rs` |
 | 10 | A message about a note is true while it shows | `crates/suzuri_disk_changes` | none yet; in part: `a_returned_note_is_no_longer_reported_as_deleted`, `a_note_deleted_for_a_moment_is_not_told` |
 | 11 | Trying something and then Escape leaves all as it was; confirming does it once | the control that offers it | none yet; in part: `escape_after_autosave_gives_up_the_whole_visit` |

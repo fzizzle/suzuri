@@ -1007,15 +1007,24 @@ impl Item for Editor {
                 refresh.await.ok();
             }
             for buffer in buffers {
-                // What Suzuri itself has just written looks like a change until it is done.
-                for _ in 0..OWN_SAVE_CHECKS {
-                    if !buffer.read_with(cx, |buffer, _| has_newer_file(buffer)) {
+                // What Suzuri itself has just written looks like a change until it is done. A save
+                // that runs is waited for, and a moment more for what it wrote to be known.
+                let (mut checks_during, mut checks_after) = (0, 0);
+                while buffer.read_with(cx, |buffer, _| has_newer_file(buffer)) {
+                    let (checks, most) = match buffer.read_with(cx, |it, _| it.is_being_saved()) {
+                        true => (&mut checks_during, RUNNING_SAVE_CHECKS),
+                        false => (&mut checks_after, OWN_SAVE_CHECKS),
+                    };
+                    if *checks == most {
                         break;
                     }
+                    *checks += 1;
                     cx.background_executor().timer(OWN_SAVE_CHECK).await;
                 }
                 let reload = buffer.update(cx, |buffer, cx| {
-                    if !has_newer_file(buffer) {
+                    // With a save that does not end, the newer time is still its own. What is
+                    // asked then is the ordinary question about what is unsaved.
+                    if !has_newer_file(buffer) || buffer.is_being_saved() {
                         return None;
                     }
                     if buffer.is_dirty() {
@@ -2563,6 +2572,8 @@ fn path_for_file<'a>(
 /// that Suzuri is writing.
 const OWN_SAVE_CHECKS: usize = 5;
 const OWN_SAVE_CHECK: Duration = Duration::from_millis(100);
+/// SUZURI: As many, five seconds, for a save that still runs. A close waits no longer.
+const RUNNING_SAVE_CHECKS: usize = 50;
 
 /// SUZURI: Has the worktrees read again when the files of `buffers` were changed.
 fn refresh_files(

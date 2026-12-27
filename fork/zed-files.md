@@ -275,9 +275,9 @@ Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module 
 
 ### What is taken back while a note is being saved stays taken back
 
-A buffer knows which versions are being written (`will_save`, `did_save`, `save_failed`) and counts as unsaved while it differs from any of them, also a new file that was emptied. Else a page that was brought back to the text before during a save counted as unchanged, loaded its own echo, and the letter came back or the restored word went. A save that fails lets the page follow what came into the file meanwhile. Saving on another computer (`save_remote_buffer`) does not say when it begins. `what_is_taken_back_during_a_save_stays_taken_back` fails if a merge drops it
+A buffer knows which versions are being written (`will_save`, `did_save`, `save_failed`). Until a save has ended it counts as unsaved while it differs from any of them, also a new file that was emptied, it does not follow its file, and a newer time is no conflict: closing waits for the save, at most five seconds, and then asks only about what is unsaved. Else a page brought back to the text before counted as unchanged and loaded its own echo, and a tab closed at the wrong moment asked about a change from somewhere else. A file that is not a note is written in place, so a save that fails after writing into it leaves the page unsaved until it is saved or loaded again, never replaced by the half. Saving on another computer (`save_remote_buffer`) does not say when it begins. `what_is_taken_back_during_a_save_stays_taken_back`, `closing_during_a_save_asks_only_what_is_true` and `a_save_that_stops_halfway_leaves_the_page_whole` fail if a merge drops it. `FakeFs::save` can be slow, stop halfway or be refused for them
 
-Files: `crates/language/src/buffer.rs`, `crates/project/src/buffer_store.rs` (`save_local_buffer`)
+Files: `crates/language/src/buffer.rs`, `crates/project/src/buffer_store.rs` (`save_local_buffer`), `crates/editor/src/items.rs` (`look_at_files`), `crates/fs/src/fs.rs` (`FakeFs::save`)
 
 ## languages
 
