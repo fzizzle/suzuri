@@ -380,6 +380,11 @@ impl Room {
             let cursor = at + self.text_at;
             editor.edit([(at..at, self.lines)], cx);
             crate::field_source::put_cursor(editor, cursor, window, cx);
+            // The drawing can still reach this cursor until the note is parsed again.
+            // Only the first letter needs a paragraph.
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.after_field = None;
+            }
         });
     }
 }
