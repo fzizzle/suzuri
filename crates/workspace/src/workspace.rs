@@ -23,6 +23,7 @@ pub use shared_screen::SharedScreen;
 pub mod focus_follows_mouse;
 mod status_bar;
 pub mod tasks;
+mod texts_then; // SUZURI: Limit a discard to the question.
 mod theme_preview;
 mod toast_layer;
 mod toolbar;
@@ -144,6 +145,7 @@ use std::{
     time::Duration,
 };
 use task::{DebugScenario, SharedTaskContext, SpawnInTerminal};
+use texts_then::TextsThen; // SUZURI: Limit a discard to the question.
 use theme::{ActiveTheme, SystemAppearance};
 use theme_settings::ThemeSettings;
 pub use toolbar::{
@@ -4241,17 +4243,16 @@ impl Workspace {
             .collect::<Vec<_>>();
 
         let project = self.project.clone();
-        // SUZURI: A second tab can become dirty while the first one is being saved.
+        // SUZURI: begin. A second tab can become dirty while the first one is being saved.
         let is_closing = save_intent == SaveIntent::Close;
-        let mut closing = HashMap::default();
-        if is_closing {
-            for (_, item) in &dirty_items {
-                if let Some(buffer) = item.read_only_toggle_buffer(cx) {
-                    closing.insert(buffer.entity_id(), buffer.read(cx).version());
-                }
-            }
-        }
+        let mut closing = if is_closing {
+            TextsThen::of(dirty_items.iter().map(|(_, item)| item.as_ref()), cx)
+        } else {
+            TextsThen::default()
+        };
         cx.spawn_in(window, async move |workspace, cx| {
+            let mut given_up = None;
+            // SUZURI: end
             let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
                 let mut remaining_dirty_items = Vec::new();
@@ -4289,23 +4290,33 @@ impl Workspace {
                 }
 
                 if remaining_dirty_items.len() > 1 {
-                    let answer = workspace.update_in(cx, |_, window, cx| {
+                    // SUZURI: begin. Autosave and serialization may have changed the list.
+                    let (answer, asked) = workspace.update_in(cx, |_, window, cx| {
                         cx.emit(Event::Activate);
+                        let asked = TextsThen::of(
+                            remaining_dirty_items.iter().map(|(_, item)| item.as_ref()),
+                            cx,
+                        );
                         let detail = Pane::file_names_for_prompt(
                             &mut remaining_dirty_items.iter().map(|(_, handle)| handle),
                             cx,
                         );
-                        window.prompt(
+                        let answer = window.prompt(
                             PromptLevel::Warning,
                             "Do you want to save all changes in the following files?",
                             Some(&detail),
                             &["Save all", "Discard all", "Cancel"],
                             cx,
-                        )
+                        );
+                        (answer, asked)
                     })?;
                     match answer.await.log_err() {
                         Some(0) => save_intent = SaveIntent::SaveAll,
-                        Some(1) => save_intent = SaveIntent::Skip,
+                        Some(1) => {
+                            save_intent = SaveIntent::Skip;
+                            given_up = Some(asked);
+                        }
+                        // SUZURI: end
                         Some(2) => return Ok(false),
                         _ => {}
                     }
@@ -4326,18 +4337,30 @@ impl Workspace {
                 if !singleton && project_entry_ids.is_empty() {
                     continue;
                 }
-                match Pane::save_item(project.clone(), pane, &*item, save_intent, cx).await {
+                // SUZURI: begin. Check each answer at its turn, before beginning the write.
+                let mut item_intent = save_intent;
+                if is_closing {
+                    cx.update(|_, cx| {
+                        if given_up
+                            .as_ref()
+                            .is_some_and(|texts| !texts.has(item.as_ref(), cx))
+                        {
+                            item_intent = SaveIntent::Close;
+                        }
+                        closing.note(item.as_ref(), cx);
+                    })?;
+                }
+                match Pane::save_item(project.clone(), pane, &*item, item_intent, cx).await {
+                    // SUZURI: end
                     Ok(true) => {}
                     Ok(false) => return Ok(false),
-                    // SUZURI: The window would stay, and nobody would know why.
+                    // SUZURI: begin. The window would stay, and nobody would know why.
                     Err(error) if is_closing => {
                         if !Pane::ask_to_lose(item.as_ref(), &error, cx).await? {
                             return Ok(false);
                         }
                         cx.update(|_, cx| {
-                            if let Some(buffer) = item.read_only_toggle_buffer(cx) {
-                                closing.insert(buffer.entity_id(), buffer.read(cx).version());
-                            }
+                            closing.note(item.as_ref(), cx);
                             item.give_up_unsaved(false, cx)
                         })?;
                     }
@@ -4346,14 +4369,12 @@ impl Workspace {
             }
             if is_closing {
                 return workspace.update(cx, |workspace, cx| {
-                    workspace.items(cx).all(|item| {
-                        !item.is_dirty(cx)
-                            || item.read_only_toggle_buffer(cx).is_none_or(|buffer| {
-                                closing.get(&buffer.entity_id()) == Some(&buffer.read(cx).version())
-                            })
-                    })
+                    workspace
+                        .items(cx)
+                        .all(|item| !item.is_dirty(cx) || closing.has(item.as_ref(), cx))
                 });
             }
+            // SUZURI: end
             Ok(true)
         })
     }
@@ -8324,22 +8345,28 @@ impl Workspace {
                 let after = cx
                     .try_global::<AfterWorkspaceWritten>()
                     .map(|after| after.0); // SUZURI
-                let written = cx.background_spawn(async move {
+                // SUZURI: begin. What comes after is not part of the task: while quitting, the
+                // main thread waits for that and runs nothing else. It hears of the writing by a
+                // word, which a writing that is dropped never sends.
+                let (is_written, written) = oneshot::channel::<()>();
+                if let Some(after) = after {
+                    cx.spawn(async move |cx| {
+                        if written.await.is_ok() {
+                            cx.update(after);
+                        }
+                    })
+                    .detach();
+                }
+                // SUZURI: end
+                cx.background_spawn(async move {
                     if let Some(docks) = default_docks {
                         persistence::write_default_dock_state(&kvp, docks)
                             .await
                             .log_err();
                     }
                     db.save_workspace(serialized_workspace).await;
-                });
-                // SUZURI
-                match after {
-                    Some(after) => cx.spawn(async move |cx| {
-                        written.await;
-                        cx.update(after);
-                    }),
-                    None => written,
-                }
+                    is_written.send(()).ok(); // SUZURI
+                })
             }
             WorkspaceLocation::None => {
                 // Save dock state for empty non-local workspaces

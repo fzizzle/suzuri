@@ -168,14 +168,7 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
     let table = addon
         .open_cell()
         .map(|cell| &cell.cell_range)
-        .or(addon
-            .selected_cells
-            .as_ref()
-            .map(|cells| &cells.table_range))
-        .or(addon
-            .selected_table_unit
-            .as_ref()
-            .map(|unit| &unit.table_range));
+        .or_else(|| crate::keys::table(editor.read(cx)).map(|(range, _)| range));
     let selection = match selected {
         Some(range) => {
             page.snapshot.anchor_after(range.start)..page.snapshot.anchor_before(range.end)

@@ -5,6 +5,7 @@
 //! and not what should: when the program is mended, it fails, and has to be turned round. At this
 //! moment there is none.
 
+use super::rules::program::{Random, number_from};
 use super::*;
 use std::sync::atomic::AtomicUsize;
 use workspace::{ItemId, WorkspaceId};
@@ -1108,7 +1109,7 @@ enum Step {
 }
 
 fn steps(seed: u64) -> Vec<Step> {
-    let mut random = two_pens::Random(seed);
+    let mut random = Random(seed);
     (0..18)
         .map(|_| {
             let pen = random.below(2);
@@ -1329,8 +1330,8 @@ async fn two_computers(steps: &[Step], cx: &mut TestAppContext) -> Option<String
 /// pressed at any moment. `REAL_PENS_RUNS` and `REAL_PENS_SEED` make a longer run.
 #[gpui::test]
 async fn two_real_pages_lose_nothing(cx: &mut TestAppContext) {
-    let first = two_pens::number_from("REAL_PENS_SEED", 1);
-    let runs = two_pens::number_from("REAL_PENS_RUNS", 4);
+    let first = number_from("REAL_PENS_SEED", 1);
+    let runs = number_from("REAL_PENS_RUNS", 4);
     init_test(cx);
     for seed in first..first + runs {
         let mut steps = steps(seed);

@@ -10,6 +10,7 @@ mod own;
 mod questions;
 mod save;
 mod store;
+mod taking_apart;
 #[cfg(test)]
 mod tests;
 mod unread;
@@ -20,9 +21,10 @@ pub use own::{Own, has_to_be_told};
 pub use questions::{Asking, Question, Questions};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
 pub use store::{Kept, Store, Why, base_digest};
+pub use taking_apart::TakingApart;
 pub use unread::Unread;
 
-use anyhow::{Error, Result};
+use anyhow::{Error, Result, bail};
 use chrono::Local;
 use collections::HashSet;
 use fs::Fs;
@@ -39,7 +41,8 @@ use text::Rope;
 const SOON: Duration = Duration::from_secs(3);
 /// An agent or a sync that is at work all day changes a note again and again.
 const TIDIED_EVERY: Duration = Duration::from_secs(60 * 60);
-/// By then the sync has taken two versions apart that git put into one file, or never will.
+/// Two versions that git put into one file are taken apart by then if another program is at it, or
+/// never will be. Of a sync of this program it is known ([`Store::taking_apart`]).
 const TAKEN_APART: Duration = Duration::from_secs(30);
 
 /// Tells every window what was kept.
@@ -173,7 +176,13 @@ impl KeptVersions {
                 LineEnding::normalize(&mut new);
                 if join::is_between_versions(&new) {
                     // What comes of it is the next text, for which this one is given up.
+                    store.until_taken_apart().await;
                     executor.timer(TAKEN_APART).await;
+                    // Also if nobody has reported that one yet.
+                    let file = fs.load_bytes(&note).await.unwrap_or_default();
+                    if !join::is_between_versions(&String::from_utf8_lossy(&file)) {
+                        return Ok(None);
+                    }
                 }
                 let is_from_here = store.is_from_here(fs, &note, &page, &new).await;
                 let gone = store.keep_before(fs, &note, &page, &new, Why::GaveWay);
@@ -189,12 +198,13 @@ impl KeptVersions {
                 if let Err(error) = store.take_in(fs, &note, &new).await {
                     log::error!("the text of {note:?} will not be known later: {error:#}");
                 }
-                Ok((kept, is_from_here))
+                Ok(Some((kept, is_from_here)))
             }
         });
         cx.spawn(async move |cx| {
             let (kept, is_from_here) = match keep.await {
-                Ok(done) => done,
+                Ok(Some(done)) => done,
+                Ok(None) => bail!("{note:?} has another text by now"),
                 Err(error) => {
                     cx.update(|cx| Self::tell_not_taken_in(note, &error, cx));
                     return Err(error);

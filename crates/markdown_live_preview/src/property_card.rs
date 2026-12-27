@@ -362,8 +362,8 @@ pub(super) fn start_property_edit(
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
+        crate::keys::set(editor, crate::keys::KeysAt::Field, cx);
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            addon.cursor_left_behind = true;
             addon.open = Some(field_source::OpenField::Property(ActivePropertyEdit {
                 frontmatter_range,
                 target,

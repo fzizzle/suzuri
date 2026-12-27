@@ -17,7 +17,9 @@ use workspace::{
 };
 
 mod arrivals;
+mod closing;
 mod drafts;
+mod rules;
 mod spread;
 mod starts;
 mod two_pens;
@@ -36,6 +38,16 @@ struct Keepers(Vec<WeakEntity<Keeper>>);
 
 impl Global for Keepers {}
 
+/// Call this before the first window is opened.
+fn remember_keepers(cx: &mut App) {
+    cx.set_global(Keepers::default());
+    cx.observe_new(|_: &mut Keeper, _, cx| {
+        let keeper = cx.weak_entity();
+        Keepers::update_global(cx, |keepers, _| keepers.0.push(keeper));
+    })
+    .detach();
+}
+
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings_store = SettingsStore::test(cx);
@@ -44,12 +56,7 @@ fn init_test(cx: &mut TestAppContext) {
         cx.set_global(db::AppDatabase::test_new());
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
-        cx.set_global(Keepers::default());
-        cx.observe_new(|_: &mut Keeper, _, cx| {
-            let keeper = cx.weak_entity();
-            Keepers::update_global(cx, |keepers, _| keepers.0.push(keeper));
-        })
-        .detach();
+        remember_keepers(cx);
         watch_notes(cx);
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
@@ -975,6 +982,28 @@ async fn other_files_are_never_joined(cx: &mut TestAppContext) {
     assert!(!is_told(&workspace, &editor, cx));
 }
 
+/// Another program has written the note, and saving over that keeps its version before it fails.
+#[gpui::test]
+async fn what_a_failed_save_kept_is_told_of(cx: &mut TestAppContext) {
+    let (fs, workspace, editor, mut cx) = open_note(NOTE, cx).await;
+    let cx = &mut cx;
+    write(&editor, "Second.", "Mine.", cx);
+    fs.set_cannot_change_places(true);
+    fs.set_read_only_path(path!("/notes/note.md").as_ref());
+    fs.pause_events();
+    let theirs = NOTE.replace("Fourth.", "Theirs.");
+    fs.insert_file(path!("/notes/note.md"), theirs.clone().into())
+        .await;
+    let buffer = cx.read(|cx| note_buffer(&editor, cx).unwrap());
+    let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+    let save = project.update(cx, |project, cx| project.save_buffer(buffer, cx));
+    assert!(save.await.is_err());
+    wait(SETTLED, cx);
+    assert!(is_kept(fs.as_ref(), "Theirs.", cx).await);
+    assert_eq!(file(&fs).await, theirs);
+    assert!(page(&editor, cx).contains("Mine."));
+}
+
 /// Autosave that fails only writes a line into the log.
 #[cfg(unix)]
 #[gpui::test]
@@ -1463,7 +1492,7 @@ async fn one_notice_is_for_the_note_in_front(cx: &mut TestAppContext) {
     assert!(one.size.height < gpui::px(50.), "{one:?}");
 
     // The answer is for the note that is seen.
-    let keep_both = cx.debug_bounds("suzuri-not-being-saved-answer").unwrap();
+    let keep_both = cx.debug_bounds("suzuri-answer-Keep both").unwrap();
     cx.simulate_click(keep_both.center(), Default::default());
     wait(SETTLED, cx);
     let both = NOTE.replace("Second.", "Mine.\n\nTheirs.");
@@ -1472,12 +1501,12 @@ async fn one_notice_is_for_the_note_in_front(cx: &mut TestAppContext) {
 
     // The other one is not forgotten. The line leads there.
     draw(cx);
-    let show = cx.debug_bounds("suzuri-not-being-saved-answer").unwrap();
+    let show = cx.debug_bounds("suzuri-answer-Show it").unwrap();
     cx.simulate_click(show.center(), Default::default());
     draw(cx);
     let active = workspace.read_with(cx, |workspace, cx| workspace.active_item_as::<Editor>(cx));
     assert_eq!(active.as_ref(), Some(&note));
-    let keep_both = cx.debug_bounds("suzuri-not-being-saved-answer").unwrap();
+    let keep_both = cx.debug_bounds("suzuri-answer-Keep both").unwrap();
     cx.simulate_click(keep_both.center(), Default::default());
     wait(SETTLED, cx);
     assert_eq!(file(&fs).await, both);

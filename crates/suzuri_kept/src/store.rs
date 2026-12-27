@@ -1,7 +1,7 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
-use crate::{join, questions::is_of_questions, save::where_it_leads};
+use crate::{join, questions::is_of_questions, save::where_it_leads, taking_apart::Syncs};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
@@ -171,6 +171,7 @@ pub struct Store {
     /// The notes whose file is about to be written with a question open, and a hash of what is
     /// there until then.
     pub(crate) giving_way: Mutex<HashMap<PathBuf, String>>,
+    pub(crate) syncs: Syncs,
 }
 
 /// What was put into the file of a note last, and by which page.
@@ -230,6 +231,7 @@ impl Store {
             notes: Default::default(),
             asking: Default::default(),
             giving_way: Default::default(),
+            syncs: Default::default(),
         }
     }
 
@@ -253,7 +255,7 @@ impl Store {
     }
 
     /// Keeps `text`, unless a version is there that has all of it, or at least the paragraphs
-    /// `missing` in the note. Nobody is told of it yet.
+    /// `missing` in the note, each as often as `text` has it. Nobody is told of it yet.
     pub async fn keep(
         &self,
         fs: &dyn Fs,
@@ -324,9 +326,10 @@ impl Store {
             let there = fs.load_bytes(&kept.path).await?;
             let has_it = there == text
                 || missing.is_some_and(|missing| {
-                    std::str::from_utf8(&there).is_ok_and(|there| {
-                        let blocks = join::blocks(there);
-                        missing.iter().all(|paragraph| blocks.contains(paragraph))
+                    let there = std::str::from_utf8(&there);
+                    there.is_ok_and(|there| {
+                        std::str::from_utf8(text)
+                            .is_ok_and(|text| join::has_as_often(there, text, missing))
                     })
                 });
             if has_it {
@@ -515,7 +518,7 @@ impl Store {
                 missing.retain(|paragraph| not_known.contains(paragraph));
             }
             let questions = self.questions(fs, note).await?;
-            missing.retain(|paragraph| !questions.have(paragraph));
+            questions.take_out_of(&mut missing);
             if !missing.is_empty() {
                 let text = before.as_bytes();
                 let keep = self.keep(fs, note, text, Some(&missing), Why::Replaced);
@@ -551,7 +554,7 @@ impl Store {
             let mut missing = join::gives_way(&seen, file);
             let not_on_page = join::gives_way(&seen, page);
             missing.retain(|paragraph| not_on_page.contains(paragraph));
-            missing.retain(|paragraph| !questions.have(paragraph));
+            questions.take_out_of(&mut missing);
             if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
                 let texts = [seen.as_str(), file];
                 let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;

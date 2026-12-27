@@ -72,6 +72,7 @@ pub(crate) fn save(
     };
 
     let executor = cx.background_executor().clone();
+    let (tell, told) = oneshot::channel();
     let saved = worktree.update(cx, |worktree, cx| {
         let worktree = worktree.as_local()?;
         let fs = worktree.fs().clone();
@@ -85,16 +86,20 @@ pub(crate) fn save(
                 text: text.text(),
                 format,
             };
-            suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await
+            let saved = suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await;
+            // Nobody waits for it if the page has gone. It is told of at the next start then.
+            tell.send(saved.kept).ok();
+            saved.mtime
         });
         Some(worktree.write_with(path, write, cx))
     })?;
     Some(cx.spawn(async move |cx| {
-        let (file, saved) = saved.await?;
-        if let Some(kept) = saved.kept {
+        let saved = saved.await;
+        for kept in told.await.unwrap_or_default() {
             cx.update(|cx| KeptVersions::tell(kept, cx));
         }
-        Ok((file, Some(saved.mtime)))
+        let (file, mtime) = saved?;
+        Ok((file, Some(mtime)))
     }))
 }
 

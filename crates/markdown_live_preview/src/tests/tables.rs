@@ -161,7 +161,12 @@ async fn without_marks_the_cursor_has_the_keys(cx: &mut TestAppContext) {
             assert!(cx.display_text().contains("| a | b |"));
             cx.simulate_input("x");
             let actual = cx.buffer_snapshot().text();
-            if actual != note.replace("top", "topx") {
+            let expected = if matches!(selected, DeletedRow) {
+                note.replace("\nend", "x\nend")
+            } else {
+                note.replace("top", "topx")
+            };
+            if actual != expected {
                 wrong.push(format!("{selected:?}, diff {diff}: {actual:?}"));
             }
         }

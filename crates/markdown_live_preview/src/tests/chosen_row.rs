@@ -467,15 +467,15 @@ async fn test_a_row_goes_with_the_page_but_not_when_cut_by_the_edge(cx: &mut Tes
 #[gpui::test]
 async fn test_nothing_is_chosen_in_writing_view(cx: &mut TestAppContext) {
     let mut vault = read(cx, &[("Note.md", &note())], "Note.md").await;
-    let source = |vault: &mut Vault| {
-        active(vault).update(vault.cx, |note, cx| {
-            note.display_text(cx).contains("\\begin{aligned}")
+    let is_open = |vault: &mut Vault| {
+        active(vault).read_with(vault.cx, |note, _| {
+            crate::open_row::open_now(note).is_some()
         })
     };
-    assert!(!source(&mut vault));
+    assert!(!is_open(&mut vault));
     let range = thing(&mut vault, ROWS[1]).range;
     click(&mut vault, ROWS[1]);
-    assert!(source(&mut vault), "a click opens the source");
+    assert!(is_open(&mut vault), "a click opens the row");
     assert_chosen(&mut vault, None);
     let note = active(&mut vault);
     vault.cx.update(|window, cx| {

@@ -518,7 +518,16 @@ pub(crate) fn settle_cursor(editor: &mut Editor, window: &mut Window, cx: &mut C
 /// Runs when `editor` starts or stops being read, before its page is drawn anew. What happens once
 /// on such a change goes here; what is drawn differently asks [`is_reading`].
 fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
-    editor.set_show_local_cursors(!reading, cx);
+    crate::keys::set(
+        editor,
+        if reading {
+            crate::keys::KeysAt::Nowhere
+        } else {
+            crate::keys::KeysAt::Note
+        },
+        cx,
+    );
+
     editor.page_changed(cx);
     if !reading {
         search::forget_result(editor, cx);

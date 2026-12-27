@@ -14,6 +14,7 @@ use crate::{
     cell_bars, cell_steps,
     cells::{TableCellSelection, TableStructuralChange, rewrite_table},
     field_source::Asks,
+    keys::{self, KeysAt},
     tables::{TableCellPosition, TableStructure, bar_before_empty_cell, parse_table_at, table_in},
 };
 
@@ -68,12 +69,14 @@ fn cells_on_clipboard(takes_text: bool, cx: &App) -> Option<Vec<Vec<String>>> {
 
 /// Cutting or clearing the rectangle changes its contents but leaves it
 /// in place for the next key. A later edit from elsewhere still invalidates it.
-pub(crate) fn keep_selection(editor: &mut Editor, cx: &App) {
+pub(crate) fn keep_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
     let edits = editor.buffer().read(cx).read(cx).edit_count();
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-        && let Some(selected) = &mut addon.selected_cells
-    {
-        selected.edits = edits;
+    if let Some(selected) = keys::selected_cells(editor).cloned() {
+        keys::set(
+            editor,
+            KeysAt::Cells(TableCellSelection { edits, ..selected }),
+            cx,
+        );
     }
 }
 
@@ -84,13 +87,10 @@ pub(crate) fn paste_over_selected(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    let selected = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.selected_cells.as_ref())
-        .map(|cells| {
-            let first = (*cells.grid_rows().start(), *cells.columns().start());
-            (cells.table_range.clone(), first)
-        });
+    let selected = keys::selected_cells(editor).map(|cells| {
+        let first = (*cells.grid_rows().start(), *cells.columns().start());
+        (cells.table_range.clone(), first)
+    });
     let Some((table, first)) = selected else {
         return false;
     };
@@ -211,14 +211,15 @@ fn write_cells(
     }
     refocus_main_editor(editor, window, cx);
     let edits = editor.buffer().read(cx).read(cx).edit_count();
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.selected_table_unit = None;
-        addon.selected_cells = Some(TableCellSelection {
+    keys::set(
+        editor,
+        KeysAt::Cells(TableCellSelection {
             edits,
             table_range: table.clone(),
             anchor: first,
             head: last,
-        });
-    }
+        }),
+        cx,
+    );
     cx.notify();
 }

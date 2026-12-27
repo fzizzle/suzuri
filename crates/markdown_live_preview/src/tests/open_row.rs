@@ -37,7 +37,7 @@ fn note(formula: &str) -> String {
     format!("top ˇ\n\n$${formula}$$\n\nbelow\n")
 }
 
-fn turn(is_on: bool, cx: &mut EditorTestContext) {
+pub(super) fn turn(is_on: bool, cx: &mut EditorTestContext) {
     cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| {
@@ -66,7 +66,6 @@ async fn open_as_the_app_does(note: &str, cx: &mut TestAppContext) -> EditorTest
 }
 
 fn show(note: &str, mut cx: EditorTestContext) -> EditorTestContext {
-    turn(true, &mut cx);
     cx.set_state(note);
     settle(&mut cx);
     cx
@@ -790,7 +789,7 @@ async fn test_what_cannot_be_mapped_opens_as_before(cx: &mut TestAppContext) {
     assert!(now(&mut cx).is_none());
     go_to(0, &mut cx);
     settle(&mut cx);
-    turn(false, &mut cx);
+    source_rows(&mut cx);
     go_to(head, &mut cx);
     assert!(now(&mut cx).is_none());
 }
@@ -980,7 +979,7 @@ async fn test_the_text_is_that_of_an_ordinary_editor(cx: &mut TestAppContext, mu
         texts.push(text(&mut cx));
     }
 
-    turn(false, &mut cx);
+    source_rows(&mut cx);
     cx.set_state(&note(DERIVATION));
     draw(&mut cx);
     for (index, (key, expected)) in keys.iter().zip(&texts).enumerate() {
