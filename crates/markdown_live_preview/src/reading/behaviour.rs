@@ -20,8 +20,7 @@ use zed_actions::{
 
 use super::{chosen_row, copied, edge, is_reading, journey, place};
 use crate::{
-    LivePreviewAddon, commit_active_cell, commit_active_property, frames_page, note_editor,
-    page_layer, pdf_page, range_in_note, sheet,
+    LivePreviewAddon, frames_page, note_editor, page_layer, pdf_page, range_in_note, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
@@ -524,15 +523,15 @@ pub(crate) fn put_cursor(
 }
 
 /// Puts away what was being edited or selected with the mouse, before the note is read.
-pub(super) fn finish_editing(editor: &mut Editor, cx: &mut Context<Editor>) {
-    commit_active_cell(editor, cx);
-    commit_active_property(editor, cx);
+pub(super) fn finish_editing(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
+    crate::field_source::leave(editor, crate::field_source::Exit::Command, cx)?;
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.selected_image = None;
         addon.source_revealed = None;
         addon.selected_table_unit = None;
         addon.selected_cells = None;
     }
+    Some(())
 }
 
 /// Gives the note the keys, whatever in it had them.

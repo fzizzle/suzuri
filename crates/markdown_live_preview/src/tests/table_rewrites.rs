@@ -298,7 +298,7 @@ async fn emptying_the_first_cell_leaves_the_next_in_its_column(cx: &mut TestAppC
                 buffer.edit([(MultiBufferOffset(0)..end, "")], None, cx);
             });
         });
-        commit_active_cell(editor, cx);
+        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx);
     });
     let text = cx.buffer_text();
     let row = text.lines().nth(4).expect("the row");

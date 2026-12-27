@@ -669,7 +669,9 @@ async fn test_a_click_and_an_edit_after_an_escaped_bar(cx: &mut TestAppContext) 
     click("P(A|B)+x", MathStyle::Inline, 6, Right, &mut cx);
     cx.cx.simulate_input("2");
     cx.executor().run_until_parked();
-    cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
+    cx.update_editor(|editor, _, cx| {
+        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx)
+    });
     assert_eq!(
         cx.buffer_text(),
         format!("top\n\n{}", table.replace("+x", "+2x"))

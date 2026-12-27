@@ -25,8 +25,10 @@ use zed_actions::editor::MoveDown;
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
     MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
-    hidden_placeholder, is_live_preview_enabled, math_rows::InlineMath, page_layer, question_strip,
-    reading, render_math_entry,
+    field_source::{self, Exit},
+    hidden_placeholder, is_live_preview_enabled,
+    math_rows::InlineMath,
+    page_layer, question_strip, reading, render_math_entry,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -288,6 +290,13 @@ pub(crate) fn toggle(
     if !lift_sheet(editor, window, cx) {
         // What a layer keeps from view is covered already, and the keys are the layer's.
         if page_layer::is_partly_off_page(editor) {
+            return;
+        }
+        let Some(left) = field_source::retire(editor, Exit::Command, window, cx) else {
+            return;
+        };
+        if let Some(at) = left.at {
+            cover_below(editor, at, window, cx);
             return;
         }
         match below {
@@ -576,6 +585,9 @@ fn set_sheet(
     last_piece: Option<LastPiece>,
     cx: &mut Context<Editor>,
 ) {
+    if sheet.is_some() && field_source::leave(editor, Exit::Command, cx).is_none() {
+        return;
+    }
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };

@@ -5,8 +5,8 @@ use crate::{
     ActivePropertyEdit, ActiveTableCell, LivePreviewAddon, PropertyEditTarget, cell_bars,
     fill_field, parse_table_at, resolve_property_value_span,
 };
-use editor::Editor;
-use gpui::{App, Context, Entity, Window};
+use editor::{Editor, EditorEvent};
+use gpui::{App, Context, Entity, Focusable as _, Subscription, Window};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
@@ -18,7 +18,144 @@ pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
         && editor
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.sheet.is_none())
+        && !crate::page_layer::is_partly_off_page(editor)
         && !crate::note_is_covered(editor, cx)
+}
+
+/// A click or a motion chooses the next place. A command has no such place.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Exit {
+    Move,
+    Command,
+    Cancel,
+    /// An outside edit has removed the source, or replaced the whole row.
+    Removed,
+}
+
+#[derive(Default)]
+pub(super) struct Left {
+    pub at: Option<Anchor>,
+    pub key: Option<String>,
+}
+
+fn current(editor: &Editor) -> Option<&Entity<Editor>> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    if let Some(cell) = &addon.active_cell {
+        Some(&cell.editor)
+    } else {
+        Some(&addon.active_property.as_ref()?.editor)
+    }
+}
+
+/// A field mirrors each letter into the note. On the way out check the last
+/// letter too. None means it still needs its field.
+pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) -> Option<Left> {
+    if current(editor).is_none() {
+        return Some(Left::default());
+    }
+    let cancel = how == Exit::Cancel;
+    if !cancel && how != Exit::Removed {
+        write(editor, cx)?;
+    }
+    let addon = editor.addon_mut::<LivePreviewAddon>()?;
+    let (mut source, key) = if let Some(cell) = addon.active_cell.take() {
+        (cell.source, None)
+    } else {
+        let property = addon.active_property.take()?;
+        let key = (property.target == PropertyEditTarget::NewKey && !cancel)
+            .then(|| name(&property.editor.read(cx).text(cx)))
+            .filter(|key| !key.is_empty());
+        (property.source, key)
+    };
+    if matches!(how, Exit::Command | Exit::Removed) {
+        addon.cursor_left_behind = true;
+    }
+    if cancel && can_write(editor, cx) {
+        source.restore(editor.buffer(), cx);
+    }
+    editor.forget_focused_descendant();
+    cx.notify();
+    Some(Left {
+        at: Some(source.span.start),
+        key,
+    })
+}
+
+fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
+    let buffer = editor.buffer().clone();
+    let writable = can_write(editor, cx);
+    let addon = editor.addon_mut::<LivePreviewAddon>()?;
+    if let Some(cell) = &mut addon.active_cell {
+        crate::write_active_cell(cell, &buffer, writable, cx)
+    } else {
+        crate::write_active_value(addon.active_property.as_mut()?, &buffer, writable, cx)
+    }
+}
+
+/// A click in another field must also finish the previous one.
+pub(super) fn begin(note: &Entity<Editor>, cx: &mut App) -> bool {
+    note.update(cx, |editor, cx| {
+        can_write(editor, cx) && leave(editor, Exit::Move, cx).is_some()
+    })
+}
+
+/// A lock or another view's cover can arrive without a change of focus.
+/// Give up the keys only if this field still has them.
+fn check(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    if !can_write(editor, cx) {
+        retire(editor, Exit::Command, window, cx);
+    }
+}
+
+pub(super) fn retire(
+    editor: &mut Editor,
+    how: Exit,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<Left> {
+    let focused = current(editor).is_some_and(|field| field.read(cx).is_focused(window));
+    let left = leave(editor, how, cx)?;
+    if focused {
+        crate::refocus_main_editor(editor, window, cx);
+    }
+    Some(left)
+}
+
+/// Both kinds of field have the same lifetime. A blur of the previous field
+/// may arrive after Tab has opened the next one.
+pub(super) fn watch(
+    editor: &Editor,
+    field: &Entity<Editor>,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Vec<Subscription> {
+    vec![
+        cx.on_focus(&editor.focus_handle(cx), window, |editor, _, cx| {
+            leave(editor, Exit::Move, cx);
+        }),
+        cx.observe_in(&cx.entity(), window, |editor, _, window, cx| {
+            check(editor, window, cx)
+        }),
+        cx.observe_global_in::<crate::NoteCovers>(window, check),
+        cx.subscribe_in(
+            field,
+            window,
+            |editor, field, event: &EditorEvent, window, cx| {
+                if current(editor) != Some(&field) {
+                    return;
+                }
+                match event {
+                    EditorEvent::BufferEdited => {
+                        write(editor, cx);
+                    }
+                    EditorEvent::Blurred if window.is_window_active() => {
+                        leave(editor, Exit::Move, cx);
+                    }
+                    _ => {}
+                }
+            },
+        ),
+    ]
 }
 
 pub(super) struct FieldSource {
@@ -57,13 +194,13 @@ impl FieldSource {
         span: Range<MultiBufferOffset>,
         replacement: String,
         cx: &mut Context<Editor>,
-    ) {
+    ) -> Option<()> {
         if replacement == self.text {
-            return;
+            return Some(());
         }
         if replacement == self.original {
             self.restore(buffer, cx);
-            return;
+            return Some(());
         }
         buffer.update(cx, |buffer, cx| {
             // Keep one undo step per visit. Never group across another view's edit.
@@ -71,7 +208,7 @@ impl FieldSource {
             buffer.finalize_last_transaction(cx);
             buffer.edit([(span, replacement.clone())], None, cx);
             if buffer.last_transaction_id(cx) == previous {
-                return;
+                return None;
             }
             if let Some(last) = previous
                 && self.transactions.last() == Some(&last)
@@ -85,7 +222,8 @@ impl FieldSource {
                 self.transactions.push(last);
             }
             self.text = replacement;
-        });
+            Some(())
+        })
     }
 
     pub(super) fn restore(&mut self, buffer: &Entity<MultiBuffer>, cx: &mut Context<Editor>) {
@@ -101,9 +239,19 @@ impl FieldSource {
     }
 }
 
+/// A colon in a name is a letter, not the separator before the value.
+pub(super) fn name(text: &str) -> String {
+    let key = text.trim();
+    if key.contains(':') {
+        serde_json::Value::String(key.to_owned()).to_string()
+    } else {
+        key.to_owned()
+    }
+}
+
 /// Saving may trim the space after the colon.
 pub(super) fn new_key(line: &str) -> Option<&str> {
-    let (key, value) = line.strip_suffix('\n')?.split_once(':')?;
+    let (key, value) = line.strip_suffix('\n')?.rsplit_once(':')?;
     (!key.is_empty() && !key.contains('\n') && value.trim().is_empty()).then_some(key)
 }
 
@@ -114,28 +262,19 @@ pub(super) fn refresh(editor: &mut Editor, window: &mut Window, cx: &mut Context
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    let removed = if let Some(cell) = &mut addon.active_cell {
+    if let Some(cell) = &mut addon.active_cell {
         if refresh_cell(cell, &buffer.read(cx).snapshot(cx), window, cx).is_some() {
             return;
         }
-        addon.active_cell.take().map(|cell| cell.editor)
     } else if let Some(property) = &mut addon.active_property {
         if refresh_property(property, &buffer.read(cx).snapshot(cx), window, cx).is_some() {
             return;
         }
-        addon.active_property.take().map(|property| property.editor)
     } else {
         return;
     };
 
-    // The field's cursor has gone. A motion or a click must bring the
-    // note's cursor back before it can take a key that changes the note.
-    addon.cursor_left_behind = true;
-    editor.forget_focused_descendant();
-    if removed.is_some_and(|field| field.read(cx).is_focused(window)) {
-        crate::refocus_main_editor(editor, window, cx);
-    }
-    cx.notify();
+    retire(editor, Exit::Removed, window, cx);
 }
 
 fn refresh_cell(
@@ -210,7 +349,11 @@ fn refresh_property(
                 return None;
             }
             let line: String = snapshot.text_for_range(start..end).collect();
-            (start..end, new_key(&line)?.to_owned())
+            let key = new_key(&line)?;
+            (
+                start..end,
+                serde_json::from_str::<String>(key).unwrap_or_else(|_| key.to_owned()),
+            )
         }
     };
     property.source = FieldSource::new(snapshot, span);

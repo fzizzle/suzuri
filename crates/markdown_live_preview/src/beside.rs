@@ -273,7 +273,7 @@ fn open_field(editor: &Entity<Editor>, line: WrittenLine, window: &mut Window, c
             active_cell_editor(editor.read(cx))
         }
         Field::Property(key) => {
-            start_property_edit(editor.downgrade(), line.range, key, window, cx);
+            start_property_edit(editor.downgrade(), line.range, Some(key), window, cx);
             let addon = editor.read(cx).addon::<LivePreviewAddon>();
             addon
                 .and_then(|addon| addon.active_property.as_ref())

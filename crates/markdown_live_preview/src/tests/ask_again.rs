@@ -725,7 +725,7 @@ async fn test_a_property_cannot_be_asked_about(cx: &mut TestAppContext) {
             .expect("the note has properties")
     });
     vault.cx.update(|window, cx| {
-        start_property_edit(editor, frontmatter, "title".into(), window, cx);
+        start_property_edit(editor, frontmatter, Some("title".into()), window, cx);
     });
     assert!(!can_ask(&mut vault));
 }

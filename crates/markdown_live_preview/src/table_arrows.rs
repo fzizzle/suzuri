@@ -13,8 +13,9 @@ use text::Point;
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    LivePreviewAddon, active_cell_editor, beside, commit_active_cell, parse_table_at,
-    refocus_main_editor, start_cell_edit,
+    LivePreviewAddon, active_cell_editor, beside,
+    field_source::{self, Exit},
+    parse_table_at, refocus_main_editor, start_cell_edit,
 };
 
 pub(crate) fn enter(
@@ -148,17 +149,9 @@ fn leave(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    if cancel {
-        if let Some(mut active) = editor
-            .addon_mut::<LivePreviewAddon>()
-            .and_then(|addon| addon.active_cell.take())
-            && crate::field_source::can_write(editor, cx)
-        {
-            active.source.restore(editor.buffer(), cx);
-        }
-        cx.notify();
-    } else {
-        commit_active_cell(editor, cx);
+    let how = if cancel { Exit::Cancel } else { Exit::Move };
+    if field_source::leave(editor, how, cx).is_none() {
+        return;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let place = if onward {
@@ -187,7 +180,7 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
             .as_ref()?
             .cell_range
             .clone();
-        commit_active_cell(editor, cx);
+        field_source::leave(editor, Exit::Move, cx)?;
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let (table, _) = parse_table_at(&snapshot, previous.start.to_offset(&snapshot))?;
         editor
@@ -231,7 +224,7 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
                     {
                         return None;
                     }
-                    editor.addon_mut::<LivePreviewAddon>()?.active_cell = None;
+                    field_source::leave(editor, Exit::Move, cx)?;
                     editor.buffer().update(cx, |buffer, cx| buffer.undo(cx))
                 });
                 if let Ok(Some(_)) = undone {

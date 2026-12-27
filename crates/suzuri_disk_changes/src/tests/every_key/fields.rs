@@ -544,3 +544,279 @@ async fn outside_field_removed(cx: &mut TestAppContext) {
         assert_eq!(desk.look().text, format!("{outside}z"));
     }
 }
+
+/// Where these keys can write, including the two letters after the interruption.
+/// Check the whole file: finding the letters somewhere in it is not enough.
+#[gpui::test]
+async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    let note = "---\ntitle: Rods\n---\n\nTop.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|   | 3 |\n\n## Question 1\n\nState the law.\n\n### Answer\n\nIt is $q = k T$.\n";
+    let mut faults = vec![];
+    for (field, old, with_letter) in [
+        ("mdlp-add-property", "Rods\n", "Rods\nj: \n"),
+        ("mdlp-cell-0-0", "| 1 |", "| 1j |"),
+        ("mdlp-cell-1-0", "|   |", "| j |"),
+        ("mdlp-property-field-0", "Rods", "Rodsj"),
+    ] {
+        let cell = field.contains("cell");
+        let name = field == "mdlp-add-property";
+        for way in [
+            "colon",
+            "late lock",
+            "f7",
+            "other sheet",
+            "exam",
+            "ctrl-e",
+            "lock",
+            "file lock",
+            "f9",
+            "click",
+            "tab",
+            "shift-tab",
+            "enter",
+            "escape",
+            "ctrl-w",
+            "ctrl-s",
+            "blur",
+            "words",
+            "row",
+            "block",
+            "split",
+            "duplicate",
+        ] {
+            if !name && matches!(way, "duplicate" | "colon") {
+                continue;
+            }
+            cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+            let mut desk = open(note, cx).await;
+            let other = if way == "other sheet" {
+                desk.does(workspace::SplitRight::default());
+                let other = desk.workspace.read_with(&desk.cx, |workspace, cx| {
+                    workspace
+                        .active_item(cx)
+                        .unwrap()
+                        .downcast::<Editor>()
+                        .unwrap()
+                });
+                Some(other)
+            } else {
+                None
+            };
+            desk.click(field);
+            desk.one_key("end");
+            desk.one_key("j");
+            let mut expected = note.replacen(old, with_letter, 1);
+            assert_eq!(
+                desk.editor
+                    .read_with(&desk.cx, |editor, cx| editor.text(cx)),
+                expected,
+                "{way} {field}"
+            );
+            match way {
+                "other sheet" => {
+                    let mut other = other.unwrap();
+                    if desk.cx.update(|window, cx| {
+                        other.read(cx).focus_handle(cx).contains_focused(window, cx)
+                    }) {
+                        other = desk.editor.clone();
+                    }
+                    other.update_in(&mut desk.cx, |editor, window, cx| {
+                        markdown_live_preview::lay_sheet(
+                            editor,
+                            multi_buffer::Anchor::Min,
+                            window,
+                            cx,
+                        )
+                    });
+                }
+                "exam" => {
+                    desk.does(ToggleReadingMode);
+                    desk.does(suzuri_clock::AnExam);
+                    desk.one_key("enter");
+                    desk.pause(1000);
+                    assert!(
+                        desk.editor
+                            .read_with(&desk.cx, |editor, _| suzuri_clock::is_under_way(editor))
+                    );
+                }
+                "late lock" => {}
+                "file lock" => desk.editor.update(&mut desk.cx, |editor, cx| {
+                    let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+                    buffer.update(cx, |buffer, cx| {
+                        buffer.set_capability(language::Capability::ReadOnly, cx)
+                    });
+                }),
+                "lock" => desk.editor.update(&mut desk.cx, |editor, cx| {
+                    editor.set_read_only(true);
+                    cx.notify();
+                }),
+                "click" => desk.click(if cell {
+                    "mdlp-property-field-0"
+                } else {
+                    "mdlp-cell-0-0"
+                }),
+                "split" => desk.does(workspace::SplitRight::default()),
+                "blur" => {
+                    desk.cx.deactivate_window();
+                    desk.pause(200);
+                    desk.cx.update(|window, _| window.activate_window());
+                }
+                "words" | "row" | "block" => {
+                    let target = match way {
+                        "words" => "j",
+                        "row" => expected.lines().find(|line| line.contains('j')).unwrap(),
+                        _ if cell => {
+                            &expected[expected.find('|').unwrap()..expected.find("\n\n##").unwrap()]
+                        }
+                        _ => &expected[..expected.find("\n\nTop").unwrap()],
+                    };
+                    let replacement = if way == "words" { "fresh" } else { "" };
+                    let start = MultiBufferOffset(expected.find(target).unwrap());
+                    desk.editor.update(&mut desk.cx, |editor, cx| {
+                        editor.buffer().update(cx, |buffer, cx| {
+                            buffer.edit([(start..start + target.len(), replacement)], None, cx)
+                        });
+                    });
+                    expected = expected.replacen(target, replacement, 1);
+                }
+                "duplicate" => {
+                    desk.one_key("backspace");
+                    for key in ["t", "i", "t", "l", "e", "enter"] {
+                        desk.one_key(key);
+                    }
+                    expected = note.into();
+                }
+                "colon" => {
+                    desk.cx.simulate_input(":b");
+                    desk.one_key("ctrl-s");
+                    desk.one_key("enter");
+                }
+                key => desk.one_key(key),
+            }
+            if way == "escape" {
+                expected = note.into();
+            }
+            let before = desk.look();
+            let open = before.field.as_ref().map(|(words, _)| words.as_str());
+            if way == "late lock" {
+                // A last key arrives before the lock notification reaches the field.
+                desk.editor
+                    .update(&mut desk.cx, |editor, _| editor.set_read_only(true));
+            }
+            desk.one_key("z");
+            desk.one_key("x");
+            if way == "late lock" {
+                for key in ["enter", "f7", "f9", "ctrl-e"] {
+                    desk.one_key(key);
+                    let pending = desk.look();
+                    assert_eq!(pending.text, expected, "{field} {key}");
+                    assert!(
+                        pending
+                            .field
+                            .as_ref()
+                            .is_some_and(|(text, _)| text.ends_with("jzx")),
+                        "{field} {key} {:?}",
+                        pending.field
+                    );
+                    assert!(pending.covered.is_none());
+                    desk.cx.update(|window, cx| {
+                        assert!(
+                            !markdown_live_preview::reading::is_window_reading(
+                                window.window_handle().window_id(),
+                                cx
+                            ),
+                            "{field} {key}"
+                        );
+                    });
+                }
+                desk.editor.update(&mut desk.cx, |editor, cx| {
+                    editor.set_read_only(false);
+                    cx.notify();
+                });
+                desk.one_key("enter");
+                expected = expected.replacen("j", "jzx", 1);
+            }
+            let seen = desk.look();
+            let here = seen.field.as_ref().map(|(words, _)| words.as_str());
+            let mut permitted = vec![expected.clone()];
+            if way == "split" {
+                // In the new column the cursor is on the line under the properties.
+                permitted = vec![expected.replacen("---\n\nTop.", "---\nzx\n\nTop.", 1)];
+            } else if way == "click" {
+                let target = if cell { "Rods" } else { "1" };
+                for new in [format!("{target}zx"), format!("zx{target}")] {
+                    permitted.push(expected.replacen(target, &new, 1));
+                }
+            } else if cell && matches!(way, "enter" | "escape") {
+                permitted = vec![expected.replacen("\n\n##", "\nzx\n##", 1)];
+            } else if cell && matches!(way, "tab" | "shift-tab") {
+                let target = match (field, way) {
+                    ("mdlp-cell-0-0", "tab") => "2",
+                    ("mdlp-cell-0-0", _) => "b",
+                    (_, "tab") => "3",
+                    _ => "2",
+                };
+                permitted = vec![expected.replacen(target, &format!("{target}zx"), 1)];
+            } else if name && way == "enter" {
+                permitted = vec![expected.replace("j: ", "j: zx")];
+            } else if way == "duplicate" {
+                permitted = vec![expected.replace("Rods", "Rodszx")];
+            } else if way == "colon" {
+                permitted = vec![expected.replace("j: ", r#""j:b": zx"#)];
+            } else if matches!(way, "ctrl-s" | "words" | "blur" | "f9") {
+                let word = if way == "words" { "fresh" } else { "j" };
+                permitted.push(expected.replacen(word, &format!("{word}zx"), 1));
+            }
+            // The locked file cannot be saved until the lock is lifted.
+            if way == "file lock" {
+                desk.editor.update(&mut desk.cx, |editor, cx| {
+                    let buffer = editor.buffer().read(cx).as_singleton().unwrap();
+                    buffer.update(cx, |buffer, cx| {
+                        buffer.set_capability(language::Capability::ReadWrite, cx)
+                    });
+                });
+                desk.one_key("ctrl-s");
+            }
+            if way == "lock" {
+                desk.editor.update(&mut desk.cx, |editor, cx| {
+                    editor.set_read_only(false);
+                    cx.notify();
+                });
+                desk.one_key("ctrl-s");
+            }
+            desk.cx
+                .executor()
+                .advance_clock(Duration::from_millis(1800));
+            desk.cx.run_until_parked();
+            let saved = file(&desk.fs).await;
+            let filed = |text: &str| text.replace(": \n", ":\n");
+            let visible = here.is_some_and(|text| text.contains("zx"));
+            if !permitted
+                .iter()
+                .any(|text| filed(text) == filed(&seen.text))
+                || filed(&saved) != filed(&seen.text)
+                || (visible && !seen.text.contains("zx"))
+                || (matches!(way, "ctrl-s" | "words" | "blur" | "click")
+                    && !seen.text.contains("zx"))
+                // A sheet treats the properties and the first paragraph as one piece.
+                || (way == "f7" && before.covered != Some(if cell { 11 } else if name { 7 } else { 6 }))
+                || (matches!(way, "lock" | "file lock" | "other sheet" | "f7" | "ctrl-e")
+                    && open.is_some_and(|text| text != before.text))
+            {
+                faults.push(format!(
+                    "{field} {way}: {open:?} -> {here:?}, cover {:?}, {:?}, saved {}",
+                    before.covered,
+                    seen.text,
+                    filed(&saved) == filed(&seen.text)
+                ));
+            }
+            if !cell && !name && matches!(way, "enter" | "tab" | "shift-tab" | "escape") {
+                desk.one_key("ctrl-end");
+                desk.one_key("z");
+                assert_eq!(desk.look().text, format!("{expected}z"), "{way}");
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
