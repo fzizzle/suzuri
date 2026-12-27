@@ -97,23 +97,139 @@ fn build(name: &str, cx: &gpui::App) -> Result<Box<dyn Action>, String> {
     cx.build_action(name, data).map_err(|e| e.to_string())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Nowhere,
+    Cell,
+    Cells,
+    Row,
+    EndOfTable,
+}
+
+impl Place {
+    fn note(self) -> String {
+        if self == Self::EndOfTable {
+            NOTE.replace("\n\nEnd.", "\nEnd.")
+        } else {
+            NOTE.to_owned()
+        }
+    }
+}
+
 #[gpui::test]
 async fn every_command_acts_in_sight_or_not_at_all(cx: &mut TestAppContext) {
-    init(false, cx);
-
-    let names = cx.update(|cx| {
-        cx.all_action_names()
-            .iter()
-            .copied()
-            .filter(|name| in_a_note(name))
-            .collect::<BTreeSet<_>>()
-    });
-    for &name in &names {
-        cx.update(|cx| build(name, cx))
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-    }
-    check(cx, &names).await;
+    check(cx, Place::Nowhere).await;
 }
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_cell(cx: &mut TestAppContext) {
+    check(cx, Place::Cell).await;
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_cells(cx: &mut TestAppContext) {
+    check(cx, Place::Cells).await;
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_row(cx: &mut TestAppContext) {
+    check(cx, Place::Row).await;
+}
+
+#[gpui::test]
+async fn every_command_acts_in_sight_or_not_at_all_end_of_table(cx: &mut TestAppContext) {
+    check(cx, Place::EndOfTable).await;
+}
+
+const NOT_SENT: &[(&str, &str)] = &[
+    ("asked::Confirm", "can send a question to an agent"),
+    ("asked::OpenChat", "opens an agent chat about the note"),
+    (
+        "editor::ExpandMacroRecursively",
+        "starts a language server command",
+    ),
+    ("editor::OpenDocs", "opens a browser"),
+    ("editor::OpenGitBlameCommit", "opens a commit in a browser"),
+    ("editor::OpenPermalinkToLine", "opens a browser"),
+    ("editor::OpenUrl", "opens a browser"),
+    ("editor::RestartLanguageServer", "starts a language server"),
+    (
+        "editor::RevealInFileManager",
+        "opens the system file manager",
+    ),
+    ("editor::RunFlycheck", "starts a diagnostics process"),
+    (
+        "editor::SendReviewToAgent",
+        "sends review comments to an agent",
+    ),
+    (
+        "editor::ShowCharacterPalette",
+        "opens the system character picker",
+    ),
+    ("editor::SpawnNearestTask", "starts a task process"),
+    (
+        "editor::WrapWithAbbreviation",
+        "starts an Emmet language server",
+    ),
+    (
+        "git::Clone",
+        "fetches a repository and asks where to write it",
+    ),
+    ("git::CreatePullRequest", "opens the forge in a browser"),
+    ("git::Fetch", "connects to a remote"),
+    ("git::FetchFrom", "connects to a remote"),
+    ("git::ForcePush", "writes to a remote"),
+    ("git::GenerateCommitMessage", "sends a diff to an agent"),
+    ("git::OpenFilePermalink", "opens a browser"),
+    ("git::OpenRecent", "opens a project chooser"),
+    (
+        "git::OpenWorktreeInNewWindow",
+        "opens another project window",
+    ),
+    ("git::Pull", "connects to a remote"),
+    ("git::PullRebase", "connects to a remote"),
+    ("git::Push", "writes to a remote"),
+    ("git::PushTo", "writes to a remote"),
+    ("markdown_export::ExportToDocx", "runs Pandoc"),
+    ("markdown_export::ExportToEpub", "runs Pandoc"),
+    ("markdown_export::ExportToHtml", "runs Pandoc"),
+    ("markdown_export::ExportToLatex", "runs Pandoc"),
+    ("markdown_export::ExportToPdf", "runs a typesetting process"),
+    ("paper::Print", "opens the system print dialog"),
+    (
+        "voice::DeleteAllTalks",
+        "asks to delete stored conversations",
+    ),
+    (
+        "voice::ToggleTalking",
+        "starts the microphone and the voice process",
+    ),
+    (
+        "voice::WriteQuestion",
+        "opens a prompt that can start a voice conversation",
+    ),
+];
+
+fn commands(cx: &mut TestAppContext) -> Vec<(&'static str, Box<dyn Action>)> {
+    cx.update(|cx| {
+        let mut faults = Vec::new();
+        let mut commands = Vec::new();
+        let mut names = cx.all_action_names().to_vec();
+        names.sort_unstable();
+        for name in names.into_iter().filter(|name| in_a_note(name)) {
+            if NOT_SENT.iter().any(|(excluded, _)| *excluded == name) {
+                continue;
+            }
+            match build(name, cx) {
+                Ok(command) => commands.push((name, command)),
+                Err(error) => faults.push(format!("{name}: {error}")),
+            }
+        }
+        assert!(faults.is_empty(), "{}", faults.join("\n"));
+        commands
+    })
+}
+
 const NOTE: &str = "Before.\n  Alpha Fish 42\n    beta Pond\nAfter.\n\n| x | y |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nEnd.\n";
 
 fn select_table(desk: &mut Desk, cells: bool) {
@@ -894,10 +1010,6 @@ async fn every_command_acts_in_sight_or_not_at_all_predictions(cx: &mut TestAppC
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-fn command_selection(note: &str) -> Range<usize> {
-    note.find("Alpha").unwrap()..note.find(" Pond").unwrap()
-}
-
 fn hide_cursor(desk: &mut Desk) {
     desk.reset_field_note(NOTE);
     leave_a_selection_behind(
@@ -928,11 +1040,399 @@ fn leave_a_selection_behind<F: project::Fs + 'static>(
     assert_eq!(desk.seen().selections, [selection]);
 }
 
-async fn check(cx: &mut TestAppContext, names: &BTreeSet<&'static str>) {
+async fn check(cx: &mut TestAppContext, place: Place) {
+    init(false, cx);
+    cx.update(|cx| {
+        citations::init(cx);
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| settings.editor.cursor_blink = Some(false))
+        });
+    });
+    let commands = commands(cx);
+    let note = place.note();
     let mut faults = Vec::new();
-    let mut desk = open_in(NOTE, "pond.md", cx, Desk::settle).await;
-    hide_cursor(&mut desk);
-    let start = desk.seen();
+    let (mut desk, mut other, mut covered) = open_for_command(cx, place, &note).await;
+    if place == Place::Nowhere {
+        check_exemptions(&mut desk, &mut faults);
+    }
+
+    for (name, action) in &commands {
+        // The picker, the selected table, search matches, and branch buffers
+        // each have fixtures that can check the command's destination.
+        if matches!(
+            *name,
+            "citations::InsertCitation"
+                | "markdown::ToggleSheet"
+                | "markdown::AskMeLater"
+                | "search::ReplaceAll"
+                | "search::ReplaceNext"
+                | "editor::ApplyAllDiffHunks"
+                | "editor::ApplyDiffHunk"
+        ) {
+            continue;
+        }
+        if command_focus(&mut desk, place) != expected_focus(place) {
+            desk.cx.update(|window, _| window.remove_window());
+            (desk, other, covered) = open_for_command(cx, place, &note).await;
+        }
+        let focus = desk
+            .editor
+            .read_with(&desk.cx, |editor, cx| editor.focus_handle(cx));
+        let available = desk
+            .cx
+            .update(|window, cx| window.is_action_available_in(action.as_ref(), &focus, cx));
+        if !available {
+            desk.cx
+                .update(|window, cx| focus.dispatch_action(action.as_ref(), window, cx));
+            continue;
+        }
+        let before = desk.seen();
+        assert_ready(&mut desk, &covered, place, &before, name);
+        desk.cx
+            .update(|window, cx| focus.dispatch_action(action.as_ref(), window, cx));
+        let after = if at_cursor(name) {
+            desk.see()
+        } else {
+            wait(Duration::from_millis(150), &desk.cx);
+            desk.seen()
+        };
+        let words = table_command(place, name, &before);
+        let wrong_text = after.text != words;
+        if wrong_text {
+            faults.push(format!(
+                "{place:?} {name} wrote {:?}, expected {words:?}",
+                after.text
+            ));
+        }
+        if matches!(
+            *name,
+            "editor::Copy" | "editor::CopyAndTrim" | "editor::Cut" | "markdown::CopyAsMarkdown"
+        ) && after
+            .clipboard
+            .as_deref()
+            .is_some_and(|text| text.contains("End."))
+        {
+            faults.push(format!(
+                "{place:?} {name} copied words from under the sheet"
+            ));
+        }
+        if at_cursor(name) && words == before.text {
+            let after_cover = covered.update(&mut desk.cx, |editor, cx| covered_from(editor, cx));
+            let display = covered.update(&mut desk.cx, |editor, cx| editor.display_text(cx));
+            if after_cover.map(|point| point.row) != Some(covered_row(&note))
+                || display.contains("End.")
+                || after
+                    .clipboard
+                    .as_deref()
+                    .is_some_and(|text| text.contains("End."))
+            {
+                faults.push(format!("{place:?} {name} uncovered the note"));
+            }
+        }
+        if wrong_text
+            || matches!(
+                *name,
+                "editor::ToggleSplitDiff"
+                    | "editor::ToggleReadOnly"
+                    | "markdown::ToggleLivePreview"
+                    | "markdown::ToggleReadingMode"
+                    | "markdown::OpenPreview"
+                    | "markdown::OpenPreviewToTheSide"
+            )
+        {
+            desk.cx.update(|window, _| window.remove_window());
+            (desk, other, covered) = open_for_command(cx, place, &note).await;
+        } else if after.text != before.text
+            || after.selections != before.selections
+            || after.scroll != before.scroll
+            || after.covered != before.covered
+            || after.contexts != before.contexts
+            || after.field != before.field
+            || command_focus(&mut desk, place) != expected_focus(place)
+            || desk
+                .editor
+                .read_with(&desk.cx, |editor, _| editor.has_mouse_context_menu())
+            || covered
+                .update(&mut desk.cx, |editor, cx| covered_from(editor, cx))
+                .map(|point| point.row)
+                != Some(covered_row(&note))
+        {
+            covered = prepare(&mut desk, other.as_mut(), place, &note);
+        } else if after.clipboard != before.clipboard {
+            desk.cx
+                .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("7\t8".into())));
+        }
+    }
+    if place == Place::Nowhere {
+        desk.cx.update(|window, _| window.remove_window());
+        let mut desk = open_in(NOTE, "in-sight.md", cx, Desk::settle).await;
+        check_in_sight(&mut desk, &commands, &mut faults);
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+async fn open_for_command(
+    cx: &mut TestAppContext,
+    place: Place,
+    note: &str,
+) -> (Desk, Option<Entity<Editor>>, Entity<Editor>) {
+    let mut desk = open_in(note, "pond.md", cx, Desk::settle).await;
+    let mut other = (place == Place::Cell).then(|| field_table::split(&mut desk));
+    let covered = prepare(&mut desk, other.as_mut(), place, note);
+    (desk, other, covered)
+}
+
+fn check_in_sight(desk: &mut Desk, commands: &[(&str, Box<dyn Action>)], faults: &mut Vec<String>) {
+    const PROSE: &str = "Before. Perch waits here.\n\tZeta Fish 42 and much more beside the edge of the large quiet pond where long words can be wrapped onto a second line for reading.\n  Alpha Pond.\n  Alpha Pond.\nbeta\nfin\ncarp\neel\nzander\npike\nbream\ntrout\n";
+    let long_paragraph =
+        "The bank follows the winding river for miles without a bend or a break. ".repeat(8);
+    for (name, action) in commands.iter().filter(|(name, _)| at_cursor(name)) {
+        let selection = match *name {
+            // These have their own active completion, formula, or project rows.
+            "editor::ConfirmCompletion"
+            | "editor::ConfirmCompletionInsert"
+            | "editor::ConfirmCompletionReplace"
+            | "editor::ComposeCompletion"
+            | "editor::AcceptInlayHint"
+            | "editor::AcceptEditPrediction"
+            | "editor::AcceptNextLineEditPrediction"
+            | "editor::AcceptNextWordEditPrediction"
+            | "editor::AcceptPartialCopilotSuggestion"
+            | "editor::FormatSelections"
+            | "editor::Rename"
+            | "editor::ApplyDiffHunk"
+            | "editor::RevertSelectedHunks"
+            | "git::Restore"
+            | "git::RestoreAndNext"
+            | "editor::WrapSelectionsInTag" => continue,
+            "editor::AlignSelections" => vec![7..7, 37..37],
+            "editor::RotateSelectionsBackward" | "editor::RotateSelectionsForward" => {
+                vec![8..13, 30..34]
+            }
+            "editor::Transpose" | "editor::CutToEndOfLine" => vec![32..32],
+            "editor::ConvertFromBase64" => vec![0..8],
+            "editor::UnwrapSyntaxNode" => vec![2..6],
+            "editor::ConvertIndentationToTabs" => vec![8..18],
+            "editor::Rewrap" => vec![0..0],
+            "markdown::ClearHeading" => vec![3..8],
+            "editor::JoinLines" => vec![0..12],
+            _ => vec![PROSE.find("Zeta").unwrap()..PROSE.len() - 1],
+        };
+        let suffix = &NOTE[NOTE.find("\n\n| x |").unwrap()..];
+        let prose = match *name {
+            "editor::ConvertFromBase64" => "UG9uZA==",
+            "editor::UnwrapSyntaxNode" => "**Fish**",
+            "editor::ConvertIndentationToTabs" => "        Alpha Fish",
+            "editor::Rewrap" => long_paragraph.as_str(),
+            "markdown::ClearHeading" => "## Alpha Fish",
+            // The Markdown indent query wants the continuation of a list item indented.
+            "editor::AutoIndent" => "- One\n    Continue the item.\n",
+            _ => PROSE,
+        };
+        let note = format!("{prose}{suffix}");
+        let selection = if *name == "editor::AutoIndent" {
+            vec![6..prose.len() - 1]
+        } else {
+            selection
+        };
+        let selection = if *name == "editor::KillRingYank" {
+            desk.start_again(&note, &[8..13]);
+            send(desk, "editor::KillRingCut");
+            desk.settle(200);
+            let at = desk.seen().text.find("Fish").unwrap();
+            desk.select(&[at..at]);
+            vec![at..at]
+        } else {
+            desk.start_again(&note, &selection);
+            selection
+        };
+        if *name == "editor::Rewrap" {
+            desk.editor.update(&mut desk.cx, |editor, cx| {
+                editor.set_hard_wrap(Some(40), cx)
+            });
+        }
+        let before = desk.see();
+        assert_eq!(before.selections, selection, "{name}");
+        let ready = desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+            editor.show_local_cursors(window, cx) && window.is_action_available(action.as_ref(), cx)
+        });
+        if !ready {
+            faults.push(format!("{name}: no listener at the visible cursor"));
+            continue;
+        }
+        desk.cx
+            .update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+        wait(Duration::from_millis(150), &desk.cx);
+        let after = desk.seen();
+        if *name == "editor::Rewrap" {
+            desk.editor
+                .update(&mut desk.cx, |editor, cx| editor.set_hard_wrap(None, cx));
+        }
+        if after.text == before.text || !after.text.ends_with(suffix) {
+            faults.push(format!(
+                "{name}: expected an edit in the visible prose, got {:?}",
+                after.text
+            ));
+        }
+    }
+}
+
+fn prepare(
+    desk: &mut Desk,
+    mut other: Option<&mut Entity<Editor>>,
+    place: Place,
+    note: &str,
+) -> Entity<Editor> {
+    let editor = desk.editor.clone();
+    desk.workspace
+        .update_in(&mut desk.cx, |workspace, window, cx| {
+            workspace.hide_modal(window, cx);
+            workspace.activate_item(&editor, true, true, window, cx);
+        });
+    desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+        editor.dismiss_menus_and_popups(false, window, cx);
+        markdown_live_preview::uncover_below(editor, window, cx);
+    });
+    desk.reset_field_note(note);
+    let cursors = [command_selection(note)];
+    match place {
+        Place::Nowhere => {
+            leave_a_selection_behind(desk, note, cursors[0].clone());
+            desk.editor.update(&mut desk.cx, |editor, cx| {
+                editor.buffer().update(cx, |buffer, cx| {
+                    while let Some(step) = buffer.last_transaction_id(cx) {
+                        buffer.forget_transaction(step, cx);
+                    }
+                })
+            });
+        }
+        Place::Cell => {
+            desk.select(&cursors);
+            desk.press_field("mdlp-cell-0-0");
+            let second = other.as_deref_mut().unwrap();
+            if desk.cx.update(|window, cx| {
+                second
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            }) {
+                std::mem::swap(second, &mut desk.editor);
+            }
+        }
+        Place::Cells | Place::Row => {
+            desk.select(&cursors);
+            select_table(desk, place == Place::Cells);
+        }
+        Place::EndOfTable => {
+            desk.press_field("mdlp-cell-0-0");
+            desk.one_key("enter");
+            desk.settle(200);
+        }
+    }
+    desk.cx
+        .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("7\t8".into())));
+    let covered = other.as_deref().unwrap_or(&desk.editor).clone();
+    lay_over_end(&covered, note.find("| x |").unwrap(), desk);
+    covered
+}
+
+fn covered_row(note: &str) -> u32 {
+    note.lines().position(|line| line == "End.").unwrap() as u32
+}
+
+fn command_focus(desk: &mut Desk, place: Place) -> (bool, bool, bool) {
+    desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+        (
+            editor.focus_handle(cx).is_focused(window),
+            if place == Place::EndOfTable {
+                !editor.refuses_command(&editor::actions::Paste, window, cx)
+            } else {
+                editor.show_local_cursors(window, cx)
+            },
+            editor.a_field_has_the_keys(window, cx),
+        )
+    })
+}
+
+fn expected_focus(place: Place) -> (bool, bool, bool) {
+    if place == Place::Cell {
+        (false, false, true)
+    } else {
+        (true, place == Place::EndOfTable, false)
+    }
+}
+
+fn assert_ready(
+    desk: &mut Desk,
+    covered: &Entity<Editor>,
+    place: Place,
+    before: &Seen,
+    name: &str,
+) {
+    assert_eq!(
+        command_focus(desk, place),
+        expected_focus(place),
+        "{place:?} {name}"
+    );
+    match place {
+        Place::Cell => {
+            assert_eq!(
+                before.field.as_ref().map(|field| field.0.as_str()),
+                Some("1"),
+                "{name}"
+            );
+            assert!(before.in_sight, "{name}");
+        }
+        Place::Nowhere => assert!(before.text.contains("| 9 | 4 |"), "{name}"),
+        Place::Cells | Place::Row => {
+            assert_eq!(
+                before.selections,
+                [command_selection(&before.text)],
+                "{name}"
+            );
+            send(desk, "editor::Copy");
+            assert_eq!(
+                desk.seen().clipboard.as_deref(),
+                Some("3\t4"),
+                "{place:?} {name}"
+            );
+            desk.cx
+                .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("7\t8".into())));
+        }
+        Place::EndOfTable => {
+            let at = before.text.find("\nEnd.").unwrap();
+            assert_eq!(before.selections, [at..at], "{name}");
+        }
+    }
+    let from = covered.update(&mut desk.cx, |editor, cx| covered_from(editor, cx));
+    assert_eq!(
+        from.map(|point| point.row),
+        Some(covered_row(&before.text)),
+        "{place:?} {name}"
+    );
+}
+
+fn command_selection(note: &str) -> Range<usize> {
+    note.find("Alpha").unwrap()..note.find(" Pond").unwrap()
+}
+
+fn table_command(place: Place, name: &str, before: &Seen) -> String {
+    match (place, name) {
+        (_, "editor::ReloadFile") => place.note(),
+        (Place::Cells, "editor::Backspace" | "editor::Cut" | "editor::Delete") => {
+            before.text.replace("| 3 | 4 |", "|  |  |")
+        }
+        (Place::Row, "editor::Backspace" | "editor::Cut" | "editor::Delete") => {
+            before.text.replace("| 3 | 4 |\n", "")
+        }
+        (Place::Cells, "editor::Paste") => before.text.replace("| 3 | 4 |", "| 7 | 8 |"),
+        (Place::EndOfTable, "editor::Newline") => before.text.replace("\nEnd.", "\n\nEnd."),
+        (Place::EndOfTable, "editor::Paste") => before.text.replace("\nEnd.", "\n\n7\t8\n\nEnd."),
+        _ => before.text.clone(),
+    }
+}
+
+fn check_exemptions(desk: &mut Desk, faults: &mut Vec<String>) {
     for (name, action, refused) in [
         ("Undo", editor::actions::Undo.boxed_clone(), false),
         ("Redo", editor::actions::Redo.boxed_clone(), false),
@@ -980,25 +1480,9 @@ async fn check(cx: &mut TestAppContext, names: &BTreeSet<&'static str>) {
                 .refuses_command(action.as_ref(), window, cx)
         });
         if actual != refused {
-            faults.push(name);
+            faults.push(format!("{name}: expected refusal={refused}, got {actual}"));
         }
     }
-    for &name in names {
-        if !at_cursor(name) {
-            continue;
-        }
-        let action = desk.cx.update(|_, cx| build(name, cx).unwrap());
-        desk.cx
-            .update(|window, cx| window.dispatch_action(action, cx));
-        let after = desk.see();
-        if after.text != start.text {
-            faults.push(name);
-        }
-        if after != start {
-            hide_cursor(&mut desk);
-        }
-    }
-    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 // This first pass sends the actions that can edit at the cursor. Build the
