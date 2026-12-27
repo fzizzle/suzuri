@@ -75,7 +75,7 @@ pub(super) fn formulas(note: &str) -> (Vec<Found>, Vec<Range<usize>>) {
     // Where the lines end that were searched for a `$$` that nobody closed, and where it is.
     let mut searched = 0;
     let mut unclosed = Vec::new();
-    let mut at = properties_length(note).unwrap_or(0);
+    let mut at = suzuri_note_text::properties(note).map_or(0, |range| range.end);
     if at > 0 {
         no_text.push(0..at);
     }
@@ -240,22 +240,6 @@ pub(super) fn lead(note: &str, found: &[Found], formula: usize) -> Option<Range<
         .sum::<usize>();
     let says = words.chars().any(char::is_alphabetic);
     (is_plain && says && length <= LONGEST_LEAD + 1).then(|| from + start..from + text.len())
-}
-
-/// The properties at the top of a note, between two lines of `---`.
-fn properties_length(note: &str) -> Option<usize> {
-    let rest = note.strip_prefix('\u{feff}').unwrap_or(note);
-    let rest = rest.strip_prefix("---")?;
-    let rest = rest.strip_prefix('\r').unwrap_or(rest).strip_prefix('\n')?;
-    let body = note.len() - rest.len();
-    note[body..]
-        .match_indices("\n---")
-        .find_map(|(found, line)| {
-            let end = body + found + line.len();
-            let after = note[end..].trim_start_matches([' ', '\t']);
-            let after = after.strip_prefix('\r').unwrap_or(after);
-            (after.is_empty() || after.starts_with('\n')).then(|| note.len() - after.len())
-        })
 }
 
 /// The quote marks and spaces that may stand before the mark of a block.

@@ -761,6 +761,54 @@ async fn test_frontmatter_renders_as_block(cx: &mut TestAppContext) {
     assert_eq!(applied_block_count(&mut cx), 0);
 }
 
+#[gpui::test]
+async fn test_frontmatter_agrees_with_suzuri_note_text(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    for note in [
+        "---\ntitle: Some Note\n---\n\nbody\n",
+        "+++\ntitle = \"Some Note\"\n+++\n\nbody\n",
+        "---\n---\nbody\n",
+        "---\n\ntitle: Some Note\n---\nbody\n",
+        "---  \t\ntitle: Some Note\n--- \t\nbody\n",
+        "   ---\ntitle: Some Note\n---\nbody\n",
+        "---\ntitle: Some Note\n...\nbody\n",
+        "---\ntitle: Some Note\nbody\n",
+        "---\ntitle: Some Note\n---",
+        "# Heading\n\n---\ntitle: Not Properties\n---\n\nbody\n",
+    ] {
+        cx.set_state(&format!("{note}ˇ"));
+        cx.executor().run_until_parked();
+        let page_has_properties = cx.update_editor(|editor, _, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            extract_markers(editor, cx)
+                .expect("markdown markers")
+                .blocks
+                .into_iter()
+                .find(|block| matches!(block.kind, BlockRenderKind::Frontmatter))
+                .map(|block| {
+                    let start = block.range.start.to_offset(&snapshot).0;
+                    let end = block.range.end.to_offset(&snapshot).0;
+                    start..end
+                })
+        });
+        let reader_range = suzuri_note_text::properties(note);
+        assert_eq!(
+            page_has_properties.is_some(),
+            reader_range.is_some(),
+            "disagreement on {note:?}: page={page_has_properties:?}, reader={reader_range:?}"
+        );
+        if let (Some(page), Some(reader)) = (page_has_properties, reader_range) {
+            // Live preview's block range stops before the closing line break.
+            let expected_end = note[..reader.end].trim_end_matches(['\r', '\n']).len();
+            assert_eq!(
+                page,
+                reader.start..expected_end,
+                "range mismatch on {note:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn test_frontmatter_timestamps_display_compactly() {
     assert_eq!(

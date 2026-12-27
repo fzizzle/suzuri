@@ -1481,14 +1481,7 @@ pub(crate) fn pieces(text: &str, blocks: &[Range<usize>]) -> Vec<Range<usize>> {
         Item { indent: usize },
     }
 
-    let frontmatter_end = blocks
-        .first()
-        .filter(|block| {
-            block.start == 0
-                && (text.starts_with("---") || text.starts_with("+++"))
-                && text[(*block).clone()].contains('\n')
-        })
-        .map_or(0, |block| block.end);
+    let frontmatter_end = suzuri_note_text::properties(text).map_or(0, |range| range.end);
 
     let mut starts = Vec::new();
     let mut open = Open::Nothing;
