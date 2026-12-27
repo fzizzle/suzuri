@@ -63,58 +63,107 @@ use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
 use settings::Settings as _;
-use std::{any::TypeId, borrow::Cow, ops::Range, sync::Arc};
+use std::{
+    any::TypeId,
+    borrow::Cow,
+    ops::{Deref, Range},
+    sync::Arc,
+};
 use text::Point;
 use ui::prelude::*;
 
-pub(super) struct AppliedBlock {
-    // Compare the resolved path and shared content directly. Formatting the
-    // full target into the source key would copy it on every selection move.
+/// Everything a widget is made from. It is made anew when one of these changes and never otherwise, so
+/// how high it is follows from them, from the page it is on (`heights::Setting`), and from what it
+/// waits for: a file, an embedded note, formulas.
+pub(super) struct BlockInputs {
+    pub(super) kind: BlockRenderKind,
+    /// With what is drawn from elsewhere in the note, such as the definitions of links.
+    pub(super) source: String,
+    /// What is drawn for a formula that is not drawn as it is written: the sheet hides its last rows,
+    /// or it is a step of a derivation.
+    pub(super) drawn_math: Option<SharedString>,
+    /// Whether that is the sheet.
+    pub(super) is_covered: bool,
     pub(super) embed: Option<Box<EmbedState>>,
     /// Where an image's or a PDF's file was found, so that drawing it reads no folder.
     pub(super) image_file: Option<note_files::Lookup>,
-    /// Reused blocks skip construction, but still need their render results.
-    pub(super) math_keys: Vec<MathKey>,
-    pub(super) range: Range<Anchor>,
-    pub(super) source: String,
-    pub(super) kind: BlockRenderKind,
-    pub(super) height_estimate: u32,
-    pub(super) indent_columns: u32,
+    /// Of a picture with text beside it.
+    pub(super) place: Option<line_pictures::Place>,
     /// True when the widget is placed below its source lines instead of
     /// replacing them — display math while its source is revealed.
     pub(super) below: bool,
-    /// A collapsed callout draws different content over identical source, so
-    /// this has to take part in the reuse check or toggling one redraws
-    /// nothing. Always false for every other block kind.
+    /// Always false for what is no callout.
     pub(super) collapsed: bool,
     /// See `BlockMarker::held`.
     pub(super) held: bool,
+    /// A formula with an open row, or a box that has one.
+    pub(super) is_open: bool,
+    pub(super) height_estimate: u32,
+    pub(super) indent_columns: u32,
+}
+
+impl BlockInputs {
+    /// Whether the widget made from the one is the widget of the other.
+    pub(super) fn is_same_widget(&self, other: &Self, snapshot: &MultiBufferSnapshot) -> bool {
+        // Taken apart by name, so that nobody adds an input and forgets it here.
+        let Self {
+            kind,
+            source,
+            drawn_math,
+            is_covered,
+            embed,
+            image_file,
+            place,
+            below,
+            collapsed,
+            held,
+            // The open row is drawn over a widget that stays.
+            is_open: _,
+            height_estimate,
+            indent_columns,
+        } = self;
+        let is_same_embed = match (embed.as_deref(), other.embed.as_deref()) {
+            // The body of the card follows the note by itself.
+            (Some(EmbedState::OwnSection { .. }), Some(EmbedState::OwnSection { .. })) => true,
+            (embed, other) => embed == other,
+        };
+        let is_same_place = match (place, &other.place) {
+            (Some(place), Some(other)) => place.is_same(other, snapshot),
+            (None, None) => true,
+            _ => false,
+        };
+        *source == other.source
+            && *drawn_math == other.drawn_math
+            && *is_covered == other.is_covered
+            && is_same_embed
+            && *image_file == other.image_file
+            && is_same_place
+            && *below == other.below
+            && *collapsed == other.collapsed
+            && *held == other.held
+            && *height_estimate == other.height_estimate
+            && *indent_columns == other.indent_columns
+            && *kind == other.kind
+    }
+}
+
+/// A widget on the page.
+pub(super) struct AppliedBlock {
+    pub(super) inputs: BlockInputs,
+    /// Reused blocks skip construction, but still need their render results.
+    pub(super) math_keys: Vec<MathKey>,
+    pub(super) range: Range<Anchor>,
     pub(super) block_id: CustomBlockId,
     /// To put it back as it was. See [`before_edit::put_widgets_back`].
     pub(super) properties: BlockProperties<Anchor>,
 }
 
-/// A block widget `apply_decorations` wants on screen this pass, paired with
-/// everything the reuse check compares against the block already applied
-/// there.
-struct DesiredBlock<'a> {
-    marker: &'a BlockMarker,
-    source: String,
-    below: bool,
-    /// Of a picture with text beside it.
-    place: Option<line_pictures::Place>,
-    collapsed: bool,
-    /// What the cache held for an embed this pass. Not on `AppliedBlock`,
-    /// because `source` already stands in for it in the reuse check.
-    embed: Option<EmbedState>,
-    image_file: Option<note_files::Lookup>,
-    /// What is drawn this pass for a formula that is not drawn as it is written: the sheet hides
-    /// its last rows, or it is a step of a derivation. Part of `source` too, for the reuse check.
-    drawn_math: Option<SharedString>,
-    /// Whether that is the sheet.
-    is_covered: bool,
-    /// A formula with an open row. Its widget stays while it is edited, and only draws otherwise.
-    is_open: bool,
+impl Deref for AppliedBlock {
+    type Target = BlockInputs;
+
+    fn deref(&self) -> &BlockInputs {
+        &self.inputs
+    }
 }
 
 pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -567,7 +616,8 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 
     image_files.begin_pass(base_directory.clone());
     let hidden = markers.hidden_offsets(&snapshot);
-    let mut desired_blocks: HashMap<(usize, usize), DesiredBlock<'_>> = HashMap::default();
+    let mut desired_blocks: HashMap<(usize, usize), (&BlockMarker, BlockInputs)> =
+        HashMap::default();
     let picture_places = line_pictures::places(&markers.pictures, &joined_rows, &snapshot);
     let pictures = markers
         .pictures
@@ -677,10 +727,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             let drawn = book.drawn(&marker.range.start, &snapshot)?;
             Some(drawn.source.clone())
         });
-        if let Some(drawn_math) = &drawn_math {
-            source.push('\n');
-            source.push_str(drawn_math);
-        }
         let embed = match &marker.kind {
             BlockRenderKind::Embed { target, section } if target.is_empty() => {
                 Some(sections::own_section_state(
@@ -755,18 +801,24 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         };
         desired_blocks.insert(
             (start_offset.0, end_offset.0),
-            DesiredBlock {
+            (
                 marker,
-                source,
-                below,
-                place,
-                collapsed,
-                embed,
-                image_file,
-                drawn_math,
-                is_covered,
-                is_open,
-            },
+                BlockInputs {
+                    kind: marker.kind.clone(),
+                    source,
+                    drawn_math,
+                    is_covered,
+                    embed: embed.map(Box::new),
+                    image_file,
+                    place,
+                    below,
+                    collapsed,
+                    held: marker.held,
+                    is_open,
+                    height_estimate: marker.height_estimate,
+                    indent_columns: marker.indent_columns,
+                },
+            ),
         );
     }
     let mut block_autoscroll = None;
@@ -797,7 +849,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             BlockRenderKind::Math { source }
                 if applied.math_keys.iter().any(|key| key.source.as_ref() != source.as_str())
         );
-        let is_open = desired_blocks.get(&key).is_some_and(|desired| {
+        let is_open = desired_blocks.get(&key).is_some_and(|(_, desired)| {
             desired.is_open
                 && !shows_covered_rows
                 && !applied.below
@@ -809,32 +861,13 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
         });
         let keep = mounted_block_ids.contains(&applied.block_id)
-            && desired_blocks.get(&key).is_some_and(|desired| {
-                is_open
-                    || desired.source == applied.source
-                        && desired.image_file == applied.image_file
-                        && match (desired.embed.as_ref(), applied.embed.as_deref()) {
-                            // The body of the card follows the note by itself.
-                            (
-                                Some(EmbedState::OwnSection { .. }),
-                                Some(EmbedState::OwnSection { .. }),
-                            ) => true,
-                            (desired, applied) => desired == applied,
-                        }
-                        && desired.below == applied.below
-                        && desired
-                            .place
-                            .as_ref()
-                            .is_none_or(|place| place.is_of(&applied, &snapshot))
-                        && desired.collapsed == applied.collapsed
-                        && desired.marker.kind == applied.kind
-                        && desired.marker.height_estimate == applied.height_estimate
-                        && desired.marker.indent_columns == applied.indent_columns
-                        && desired.marker.held == applied.held
-            });
+            && desired_blocks
+                .get(&key)
+                .is_some_and(|(_, desired)| is_open || desired.is_same_widget(&applied, &snapshot));
         if keep {
-            if let Some(desired) = desired_blocks.remove(&key) {
-                applied.embed = desired.embed.map(Box::new);
+            if let Some((_, desired)) = desired_blocks.remove(&key) {
+                applied.inputs.embed = desired.embed;
+                applied.inputs.is_open = desired.is_open;
             }
             new_applied_blocks.push(applied);
             continue;
@@ -872,27 +905,24 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .as_ref()
         .and_then(|buffer| buffer.read(cx).language_registry());
     let language = singleton.and_then(|buffer| buffer.read(cx).language().cloned());
-    for DesiredBlock {
-        marker,
-        source,
-        below,
-        place,
-        collapsed,
-        embed,
-        image_file,
-        drawn_math,
-        is_covered,
-        is_open: _,
-    } in desired_blocks.into_values()
-    {
+    for (marker, inputs) in desired_blocks.into_values() {
+        let BlockInputs {
+            source,
+            drawn_math,
+            image_file,
+            place,
+            ..
+        } = &inputs;
+        let embed = inputs.embed.as_deref();
+        let (below, collapsed) = (inputs.below, inputs.collapsed);
         let height = match &marker.kind {
             BlockRenderKind::Callout { syntax, .. } => {
-                callout_height_estimate(&source, *syntax, collapsed).min(marker.height_estimate)
+                callout_height_estimate(source, *syntax, collapsed).min(marker.height_estimate)
             }
             BlockRenderKind::Quote => {
-                quote_height_estimate(&source, marker.indent_columns).min(marker.height_estimate)
+                quote_height_estimate(source, marker.indent_columns).min(marker.height_estimate)
             }
-            BlockRenderKind::Embed { .. } => match &embed {
+            BlockRenderKind::Embed { .. } => match embed {
                 Some(EmbedState::Ready { body, absolute, .. }) => {
                     TITLED_BLOCK_ROWS + body_height_estimate(body, is_quarto_path(absolute))
                 }
@@ -999,7 +1029,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 );
                 if !markdown_blocks
                     .get(&key)
-                    .is_some_and(|(cached_source, _, _)| cached_source == &source)
+                    .is_some_and(|(cached_source, _, _)| cached_source == source)
                 {
                     let markdown = frame_wait::wait(cx, |time, cx| {
                         cx.new(|cx| {
@@ -1040,12 +1070,12 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     marker.indent_columns,
                     image_cache.clone(),
                     drawing_cache.clone(),
-                    diagram_tab::mermaid_diagram_source(&source),
+                    diagram_tab::mermaid_diagram_source(source),
                 )
             }
             BlockRenderKind::Quote => {
                 let (first_row_offset, body_source) =
-                    plain_quote_body(&source, marker.indent_columns);
+                    plain_quote_body(source, marker.indent_columns);
                 // It would be drawn inside itself without end.
                 if body_source.len() >= source.len() {
                     continue;
@@ -1207,7 +1237,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 None,
                 Some("Drawing".to_string()),
                 "A drawing that cannot be read".into(),
-                Some(svg_block::written_drawing(&source)),
+                Some(svg_block::written_drawing(source)),
                 false,
                 place.is_none(),
                 image_cache.clone(),
@@ -1238,7 +1268,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     image_file.clone(),
                     marker.indent_columns,
                     wish.width,
-                    image_destination(destination.as_deref(), &source).map(Cow::into_owned),
+                    image_destination(destination.as_deref(), source).map(Cow::into_owned),
                     SharedString::from(alt.clone()),
                     None,
                     // Its line is moved with it.
@@ -1258,7 +1288,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 pdf_pages.clone(),
                 pdf_page::PageBlock::new(&marker.kind, image_file.as_ref(), marker.indent_columns),
                 SharedString::from(target.clone()),
-                image_file == Some(note_files::Lookup::Missing),
+                *image_file == Some(note_files::Lookup::Missing),
                 weak_editor.clone(),
                 marker.range.clone(),
                 marker.indent_columns,
@@ -1272,7 +1302,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     below,
                     marker.indent_columns,
                 ),
-                image_file == Some(note_files::Lookup::Missing),
+                *image_file == Some(note_files::Lookup::Missing),
                 weak_editor.clone(),
                 marker.range.clone(),
                 marker.indent_columns,
@@ -1294,7 +1324,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 render_frontmatter_block(weak_editor.clone(), marker.range.clone(), source.clone())
             }
             BlockRenderKind::Embed { target, section } => {
-                let state = embed.clone().unwrap_or(EmbedState::Missing);
+                let state = embed.cloned().unwrap_or(EmbedState::Missing);
                 let start = marker.range.start.to_offset(&snapshot);
                 let body = match &state {
                     EmbedState::Ready {
@@ -1376,11 +1406,11 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .then(|| {
                         let (body_source, mapping) = match syntax {
                             CalloutSyntax::Quote => {
-                                (callout_body(&source), BodyMapping::CalloutQuote)
+                                (callout_body(source), BodyMapping::CalloutQuote)
                             }
                             CalloutSyntax::QuartoDiv { title_from_heading } => {
                                 let (first_row_offset, body_source) =
-                                    quarto_callout_body(&source, *title_from_heading);
+                                    quarto_callout_body(source, *title_from_heading);
                                 (body_source, BodyMapping::Quarto { first_row_offset })
                             }
                         };
@@ -1426,7 +1456,9 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 )
             }
             BlockRenderKind::Math { source } => {
-                let source = drawn_math.unwrap_or_else(|| SharedString::from(source.clone()));
+                let source = drawn_math
+                    .clone()
+                    .unwrap_or_else(|| SharedString::from(source.clone()));
                 // Only a held formula can be empty, and that is no error.
                 if !source.trim().is_empty() {
                     block_math.push(MathKey {
@@ -1442,11 +1474,11 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     marker.indent_columns,
                     marker.last_drawing.clone(),
                     marker.held,
-                    is_covered,
+                    inputs.is_covered,
                 )
             }
         };
-        let placement = match &place {
+        let placement = match place {
             Some(place) => BlockPlacement::Below(place.under),
             None if below => BlockPlacement::Below(marker.range.end),
             None => BlockPlacement::Replace(marker.range.start..=marker.range.end),
@@ -1456,21 +1488,9 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             height: Some(height),
             style: BlockStyle::Flex,
             render: clip_block_to_text_area(render, marker.indent_columns, weak_editor.clone()),
-            priority: place.map_or(0, |place| place.order),
+            priority: place.as_ref().map_or(0, |place| place.order),
         });
-        pending_applied.push((
-            embed.map(Box::new),
-            image_file,
-            block_math,
-            marker.held,
-            marker.range.clone(),
-            source,
-            below,
-            collapsed,
-            marker.kind.clone(),
-            marker.height_estimate,
-            marker.indent_columns,
-        ));
+        pending_applied.push((inputs, block_math, marker.range.clone()));
     }
 
     if !block_ids_to_remove.is_empty() {
@@ -1483,41 +1503,15 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     if !blocks_to_insert.is_empty() {
         let block_ids = editor.insert_blocks(blocks_to_insert.clone(), block_autoscroll.take(), cx);
-        for (
-            (
-                (
-                    embed,
-                    image_file,
-                    math_keys,
-                    held,
-                    range,
-                    source,
-                    below,
-                    collapsed,
-                    kind,
-                    height_estimate,
-                    indent_columns,
-                ),
-                block_id,
-            ),
-            properties,
-        ) in pending_applied
+        for (((inputs, math_keys, range), block_id), properties) in pending_applied
             .into_iter()
             .zip(block_ids)
             .zip(blocks_to_insert)
         {
             new_applied_blocks.push(AppliedBlock {
-                embed,
-                image_file,
+                inputs,
                 math_keys,
                 range,
-                source,
-                kind,
-                height_estimate,
-                indent_columns,
-                below,
-                collapsed,
-                held,
                 block_id,
                 properties,
             });

@@ -75,6 +75,7 @@ mod ask_again;
 mod autoplay;
 mod before_edit;
 mod beside;
+mod block_inputs;
 mod book;
 mod callout_room;
 mod callout_title;

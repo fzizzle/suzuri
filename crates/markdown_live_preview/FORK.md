@@ -68,7 +68,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `markdown_live_preview.rs` | The state `LivePreviewAddon`, what is registered (`attach_live_preview`), the order of a new reading (`recompute`), what a press on a drawn block does, `is_note_extension` |
 | `extraction.rs`, `markers.rs` | Reads a note and says what is drawn, also whether it is Quarto's; the markers and their kinds that this produces |
 | `empty_rows.rs`, `quiet_letter.rs` | A table row with nothing in it, at which the grammar gives up; letters after which the note is not read anew at once |
-| `blocks.rs` | Which blocks are drawn and when one is drawn anew (`apply_decorations`, `clear_decorations`), the rows and places of the selections |
+| `blocks.rs` | What a widget is made from (`BlockInputs`), which are drawn and when one is made anew: when one of those has changed (`apply_decorations`, `clear_decorations`); the rows and places of the selections |
 | `column.rs`, `note_style.rs`, `highlights.rs`, `level_text.rs` | The column of a note; settings and fonts; colours and sizes of letters; text beside formulas on one baseline |
 | `folds.rs`, `list_hang.rs`, `line_break.rs`, `spaces.rs`, `comments.rs` | What stands in place of marks; the wrapped rows of a list item; `<br>`; signs without a picture of their own; text hidden between `%%` |
 | `deleting.rs`, `block_edge.rs` | What Backspace and Delete may not cut away beside something drawn; arrows, Backspace and Delete at the edge of a drawn block. For Backspace and Delete the selected cells of `cells.rs` come first, then `deleting.rs`, then `block_edge.rs` |
