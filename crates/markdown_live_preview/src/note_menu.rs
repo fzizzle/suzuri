@@ -741,11 +741,12 @@ fn lines_for_selected(
 
 fn is_selected(editor: &Editor, offset: MultiBufferOffset, cx: &mut App) -> bool {
     let map = editor.display_snapshot(cx);
-    editor
-        .selections
-        .all::<MultiBufferOffset>(&map)
-        .iter()
-        .any(|selection| (selection.start..selection.end).contains(&offset))
+    // A click beside a drawn table leaves an empty selection inside it.
+    // Going through display points would expand it to the whole table.
+    let snapshot = map.buffer_snapshot();
+    editor.selections.all_anchors(&map).iter().any(|selection| {
+        (selection.start.to_offset(snapshot)..selection.end.to_offset(snapshot)).contains(&offset)
+    })
 }
 
 fn link_lines(

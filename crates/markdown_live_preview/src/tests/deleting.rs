@@ -5,7 +5,7 @@ use super::*;
 use editor::actions::{Backspace, Delete, DeleteToNextWordEnd, DeleteToPreviousWordStart};
 use workspace::Item as _;
 
-pub(super) async fn saved(vault: &mut Vault<'_>) -> String {
+pub(super) async fn save_and_read(vault: &mut Vault<'_>) -> String {
     vault
         .editor
         .update_in(vault.cx, |editor, window, cx| {
@@ -14,6 +14,11 @@ pub(super) async fn saved(vault: &mut Vault<'_>) -> String {
         })
         .await
         .expect("save the note");
+    file(vault).await
+}
+
+/// What stands on the disk. Saves nothing.
+async fn file(vault: &mut Vault<'_>) -> String {
     let fs = vault
         .workspace
         .read_with(vault.cx, |workspace, _| workspace.app_state().fs.clone());
@@ -54,12 +59,12 @@ async fn deleting_to_the_start_or_end_of_a_line_keeps_a_drawn_fence(cx: &mut Tes
         .cx
         .dispatch_action(editor::actions::DeleteToBeginningOfLine::default());
     draw(&mut vault);
-    assert_eq!(saved(&mut vault).await, source);
+    assert_eq!(save_and_read(&mut vault).await, source);
     let before = "# Before".len();
     select(&mut vault, before..before);
     vault.cx.dispatch_action(editor::actions::DeleteToEndOfLine);
     draw(&mut vault);
-    assert_eq!(saved(&mut vault).await, source);
+    assert_eq!(save_and_read(&mut vault).await, source);
 }
 
 #[gpui::test]
@@ -76,7 +81,11 @@ async fn the_properties_survive_deletion_at_either_edge(cx: &mut TestAppContext)
         ] {
             select(&mut vault, range.clone());
             erase(&mut vault, forward, word);
-            assert_eq!(saved(&mut vault).await, source, "{range:?} word {word}");
+            assert_eq!(
+                save_and_read(&mut vault).await,
+                source,
+                "{range:?} word {word}"
+            );
         }
     }
 }
@@ -110,7 +119,11 @@ async fn a_drawn_block_keeps_the_line_breaks_it_needs(cx: &mut TestAppContext) {
                     "missing drawing for {block}"
                 );
                 erase(&mut vault, forward, word);
-                assert_eq!(saved(&mut vault).await, source, "{block} {at} word {word}");
+                assert_eq!(
+                    save_and_read(&mut vault).await,
+                    source,
+                    "{block} {at} word {word}"
+                );
             }
         }
     }
@@ -124,10 +137,10 @@ async fn deleting_a_whole_table_still_works(cx: &mut TestAppContext) {
     let end = source.rfind('|').expect("last bar") + 1;
     select(&mut vault, start..start + 1);
     erase(&mut vault, true, true);
-    assert_eq!(saved(&mut vault).await, source);
+    assert_eq!(save_and_read(&mut vault).await, source);
     select(&mut vault, start..end + 1);
     erase(&mut vault, false, false);
-    assert_eq!(saved(&mut vault).await, "First\n\n\nLast\n");
+    assert_eq!(save_and_read(&mut vault).await, "First\n\n\nLast\n");
 }
 
 #[gpui::test]
@@ -138,10 +151,10 @@ async fn deletion_opens_inline_math_before_touching_a_dollar(cx: &mut TestAppCon
     select(&mut vault, place..place);
     erase(&mut vault, false, false);
     erase(&mut vault, false, false);
-    assert_eq!(saved(&mut vault).await, "Limit $x = 8$mm.\n");
+    assert_eq!(save_and_read(&mut vault).await, "Limit $x = 8$mm.\n");
     vault.cx.simulate_input("0");
     draw(&mut vault);
-    assert_eq!(saved(&mut vault).await, "Limit $x = 80$mm.\n");
+    assert_eq!(save_and_read(&mut vault).await, "Limit $x = 80$mm.\n");
 }
 
 #[gpui::test]
@@ -172,7 +185,7 @@ async fn erasing_at_either_edge_enters_the_visible_words(cx: &mut TestAppContext
                 vault.cx.simulate_input("x");
                 draw(&mut vault);
                 assert_eq!(
-                    saved(&mut vault).await,
+                    save_and_read(&mut vault).await,
                     source.replace('é', if forward { "xé" } else { "éx" }),
                     "{marked} forward {forward} word {word}"
                 );

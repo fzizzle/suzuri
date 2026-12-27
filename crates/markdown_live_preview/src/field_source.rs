@@ -96,7 +96,7 @@ pub(super) enum OpenField {
 }
 
 impl OpenField {
-    fn source_mut(&mut self) -> &mut FieldSource {
+    pub(super) fn source_mut(&mut self) -> &mut FieldSource {
         match self {
             Self::Cell(cell) => &mut cell.source,
             Self::Property(property) => &mut property.source,
@@ -408,6 +408,7 @@ fn save_by_hand(editor: &mut Editor, cx: &mut Context<Editor>) {
     *source = FieldSource::new(
         &snapshot,
         span.start.to_offset(&snapshot)..span.end.to_offset(&snapshot),
+        source.opened_after,
     );
     field.update(cx, |field, cx| field.finalize_last_transaction(cx));
 }
@@ -435,7 +436,20 @@ pub(super) fn watch(
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
     let mut watching = unwritten::watch(editor, window, cx);
+    let mut composing = false;
     watching.extend([
+        // An input method may commit by clearing the mark without editing
+        // the field again. This notifies the view but sends no BufferEdited.
+        cx.observe(field, move |editor, field, cx| {
+            let marked = field
+                .read(cx)
+                .text_highlights(HighlightKey::InputComposition, cx)
+                .is_some();
+            if composing && !marked && current(editor) == Some(&field) {
+                write(editor, cx).ok();
+            }
+            composing = marked;
+        }),
         on_save(field, |action: &Save| action.save_intent, cx),
         on_save(field, |action: &SaveAll| action.save_intent, cx),
         on_save(field, |_: &SaveWithoutFormat| None, cx),
@@ -498,16 +512,37 @@ pub(super) struct FieldSource {
     span: Range<Anchor>,
     pub(super) text: String,
     pub(super) original: String,
+    /// The last step when the field opened or its own editor took a step in the note.
+    pub(super) opened_after: Option<text::TransactionId>,
     transactions: Vec<text::TransactionId>,
 }
 
 impl FieldSource {
-    pub(super) fn new(snapshot: &MultiBufferSnapshot, span: Range<MultiBufferOffset>) -> Self {
+    pub(super) fn open(
+        editor: &Editor,
+        snapshot: &MultiBufferSnapshot,
+        span: Range<MultiBufferOffset>,
+        cx: &mut App,
+    ) -> Self {
+        let opened_after = editor.buffer().update(cx, |buffer, cx| {
+            // What is written elsewhere from now on is a step of its own.
+            buffer.finalize_last_transaction(cx);
+            buffer.last_transaction_id(cx)
+        });
+        Self::new(snapshot, span, opened_after)
+    }
+
+    fn new(
+        snapshot: &MultiBufferSnapshot,
+        span: Range<MultiBufferOffset>,
+        opened_after: Option<text::TransactionId>,
+    ) -> Self {
         let text: String = snapshot.text_for_range(span.clone()).collect();
         Self {
             span: snapshot.anchor_before(span.start)..snapshot.anchor_after(span.end),
             original: text.clone(),
             text,
+            opened_after,
             transactions: Vec::new(),
             pending: None,
         }
@@ -684,7 +719,7 @@ fn refresh_cell(
     if cell.source.pending.is_some() || cell.source.place(snapshot).is_some() {
         return Some(());
     }
-    cell.source = FieldSource::new(snapshot, start..end);
+    cell.source = FieldSource::new(snapshot, start..end, cell.source.opened_after);
     let raw = cell.source.text.trim();
     refill(&cell.editor, &raw.replace(r"\|", "|"), window, cx);
     cell.bars = cell_bars::OriginalBars::new(raw, cell.editor.read(cx), cx);
@@ -730,7 +765,7 @@ fn refresh_property(
             if source.text.is_empty() {
                 // Nothing has been inserted yet. Stay just above the closing line.
                 if property.source.pending.is_none() {
-                    property.source = FieldSource::new(snapshot, end..end);
+                    property.source = FieldSource::new(snapshot, end..end, source.opened_after);
                 }
                 return Some(());
             }
@@ -749,7 +784,7 @@ fn refresh_property(
     if property.source.pending.is_some() {
         return Some(());
     }
-    property.source = FieldSource::new(snapshot, span);
+    property.source = FieldSource::new(snapshot, span, source.opened_after);
     refill(&property.editor, &words, window, cx);
     cx.notify();
     Some(())

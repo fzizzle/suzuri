@@ -13,14 +13,13 @@ use std::{cell::Cell, collections::BTreeMap, ops::Range, path::PathBuf, rc::Rc, 
 
 use before_edit::SourceForCommand;
 use block_edge::{
-    Step, blocks_reached_by, delete_adjacent_citation, delete_adjacent_to_block, return_keys_on,
-    reveal_editable_blocks_toward, step_past_edge_widget_on, takes_no_writing,
+    Step, blocks_reached_by, return_keys_on, reveal_editable_blocks_toward,
+    step_past_edge_widget_on,
 };
 use blocks::{AppliedBlock, apply_decorations};
 use callout_block::{CalloutBody, CalloutBodyCache, CalloutParent, note_editor};
 use cells::{
-    TableUnitSelection, clear_selected_table_cells, copy_selected_in_table, cut_selected_in_table,
-    delete_selected_table_unit, ignore_with_selected_cells, type_over_selected_cells,
+    TableUnitSelection, copy_selected_in_table, cut_selected_in_table, type_over_selected_cells,
 };
 use collections::{HashMap, HashSet};
 use editor::{
@@ -58,6 +57,8 @@ use util::ResultExt as _;
 
 // What other crates use.
 pub use ask_again::{AskMeLater, LineMark};
+#[cfg(any(test, feature = "test-support"))]
+pub use awaited::awaited;
 pub use book_picture::only_picture;
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
@@ -69,6 +70,8 @@ pub use formula_text::{
     formula_in_text, formula_sizes, set_layer_formulas,
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
+#[cfg(any(test, feature = "test-support"))]
+pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
@@ -177,13 +180,13 @@ fn attach_live_preview(
                 }
             }
             EditorEvent::Edited { transaction_id } => {
-                // Undo in this editor can take a step while a different cell is open.
+                // Undo in this editor can take a step while a field is open.
                 let last = editor.buffer().read(cx).last_transaction_id(cx);
-                if let Some(cell) = editor
+                if let Some(field) = editor
                     .addon_mut::<LivePreviewAddon>()
-                    .and_then(LivePreviewAddon::open_cell_mut)
+                    .and_then(|addon| addon.open.as_mut())
                 {
-                    cell.opened_after = last;
+                    field.source_mut().opened_after = last;
                 }
                 // Consecutive letters can have been joined to the first step.
                 if editor
@@ -327,48 +330,35 @@ fn attach_live_preview(
         }),
     );
 
-    // Pasting an image saves it into the attachments folder and inserts an
-    // embed link (Obsidian-style); text pastes pass through untouched.
-    let weak_editor = cx.weak_entity();
-    subscriptions.push(
-        editor.register_action::<editor::actions::Paste>(move |_, window, cx| {
-            let handled = weak_editor
-                .update(cx, |editor, cx| {
-                    // Nothing is written, and no picture is copied into the folder where no
-                    // link to it can be.
-                    if editor.read_only(cx) {
-                        return true;
-                    }
-                    if !keys::in_note(editor) {
-                        if copied_cells::paste_over_selected(editor, window, cx) {
-                            return true;
-                        }
-                        let text = cx.read_from_clipboard().and_then(|item| item.text());
-                        return type_over_selected_cells(editor, text.as_deref(), window, cx);
-                    }
-                    if let Some(room) = beside::room_at_cursor(editor, cx)
-                        && let Some(copied) = cx.read_from_clipboard()
-                        && !(room.is_below
-                            && copied.text().is_some_and(|text| beside::goes_on(&text)))
-                    {
-                        room.make(editor, window, cx);
-                    }
-                    editor::items::paste_clipboard_image(editor, cx)
-                })
-                .unwrap_or(false);
-            if !handled {
-                cx.propagate();
-            }
-        }),
-    );
+    subscriptions.push(keys::own_command::<editor::actions::Paste>(
+        editor,
+        cx,
+        |weak, window, cx| {
+            weak.update(cx, |editor, cx| {
+                if copied_cells::paste_over_selected(editor, window, cx) {
+                    return true;
+                }
+                let text = cx.read_from_clipboard().and_then(|item| item.text());
+                type_over_selected_cells(editor, text.as_deref(), window, cx)
+            })
+            .unwrap_or(false)
+        },
+        |weak, _, window, cx| {
+            weak.update(cx, |editor, cx| {
+                if let Some(room) = beside::room_at_cursor(editor, cx)
+                    && let Some(copied) = cx.read_from_clipboard()
+                    && !(room.is_below && copied.text().is_some_and(|text| beside::goes_on(&text)))
+                {
+                    room.make(editor, window, cx);
+                }
+                // Saving a picture is part of pasting it, so it too must wait for the gate.
+                editor::items::paste_clipboard_image(editor, cx)
+            })
+            .unwrap_or(false)
+        },
+    ));
 
     subscriptions.extend([
-        ignore_with_selected_cells::<editor::actions::Newline>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::NewlineAbove>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::NewlineBelow>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::Tab>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::Backtab>(editor, cx),
-        ignore_with_selected_cells::<editor::actions::DeleteLine>(editor, cx),
         deleting::guard_deletion(editor, false, Editor::delete_to_beginning_of_line, cx),
         deleting::guard_deletion(editor, true, Editor::delete_to_end_of_line, cx),
         deleting::guard_deletion(editor, false, Editor::delete_to_previous_word_start, cx),
@@ -387,18 +377,12 @@ fn attach_live_preview(
             }
         }),
     );
-    let weak_editor = cx.weak_entity();
-    subscriptions.push(
-        editor.register_action::<editor::actions::Cut>(move |_, window, cx| {
-            if !cut_selected_in_table(&weak_editor, window, cx)
-                && !weak_editor
-                    .read_with(cx, |editor, _| !keys::in_note(editor))
-                    .unwrap_or(false)
-            {
-                cx.propagate();
-            }
-        }),
-    );
+    subscriptions.push(keys::own_command::<editor::actions::Cut>(
+        editor,
+        cx,
+        cut_selected_in_table,
+        |_, _, _, _| false,
+    ));
 
     let weak_editor = cx.weak_entity();
     subscriptions.push(
@@ -412,52 +396,10 @@ fn attach_live_preview(
         }),
     );
 
-    // Backspace/Delete removes a selected table row/column (Obsidian-style)
-    // instead of editing text; without a selection they pass through.
-    let weak_editor = cx.weak_entity();
-    subscriptions.push(editor.register_action::<editor::actions::Backspace>(
-        move |action, window, cx| {
-            // These write to the text itself, past what a read-only editor refuses.
-            if takes_no_writing(&weak_editor, cx)
-                || !clear_selected_table_cells(&weak_editor, cx)
-                    && !delete_selected_table_unit(&weak_editor, window, cx)
-                    && !deleting::handle_deletion(
-                        &weak_editor,
-                        false,
-                        false,
-                        window,
-                        cx,
-                        |editor, window, cx| editor.backspace(action, window, cx),
-                    )
-                    && !delete_adjacent_citation(&weak_editor, false, cx)
-                    && !delete_adjacent_to_block(&weak_editor, false, cx)
-            {
-                cx.propagate();
-            }
-        },
-    ));
-    let weak_editor = cx.weak_entity();
-    subscriptions.push(editor.register_action::<editor::actions::Delete>(
-        move |action, window, cx| {
-            // These write to the text itself, past what a read-only editor refuses.
-            if takes_no_writing(&weak_editor, cx)
-                || !clear_selected_table_cells(&weak_editor, cx)
-                    && !delete_selected_table_unit(&weak_editor, window, cx)
-                    && !deleting::handle_deletion(
-                        &weak_editor,
-                        true,
-                        false,
-                        window,
-                        cx,
-                        |editor, window, cx| editor.delete(action, window, cx),
-                    )
-                    && !delete_adjacent_citation(&weak_editor, true, cx)
-                    && !delete_adjacent_to_block(&weak_editor, true, cx)
-            {
-                cx.propagate();
-            }
-        },
-    ));
+    subscriptions.extend([
+        deleting::delete_character(editor, false, Editor::backspace, cx),
+        deleting::delete_character(editor, true, Editor::delete, cx),
+    ]);
 
     // A vertical motion into a rendered quote must resolve against its source
     // rows, so the quote is revealed before the editor's own handler runs. These
@@ -1049,6 +991,16 @@ impl LivePreviewAddon {
 }
 
 impl Addon for LivePreviewAddon {
+    fn refuses_command(
+        &self,
+        editor: &Editor,
+        command: &dyn gpui::Action,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        keys::refuses_command(editor, command, window, cx)
+    }
+
     fn before_edit(&self) -> Option<editor::BeforeEdit> {
         (self.markers.is_some() && !self.reading.on)
             .then_some(before_edit::prepare_edit as editor::BeforeEdit)
@@ -1364,6 +1316,8 @@ pub fn is_note_extension(extension: &str) -> bool {
 
 mod aim;
 mod ask_again;
+#[cfg(any(test, feature = "test-support"))]
+mod awaited;
 mod before_edit;
 mod beside;
 mod block_edge;

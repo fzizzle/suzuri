@@ -1,0 +1,1145 @@
+//! Rule 8: I am asked before something is lost, and never otherwise.
+//!
+//! Each row says whether something is asked, whether the tab is still there and where the words
+//! are. Each row has a program of its own.
+
+use super::super::*;
+use super::program::{App, Change, Start};
+use anyhow::ensure;
+
+const NOTE: &str = "The beam holds.\n";
+const OTHER: &str = "The wall stands.\n";
+const THIRD: &str = "The roof leaks.\n";
+/// What another program writes in the place of `NOTE`.
+const THEIRS: &str = "The long beam holds.\n";
+const TWO_PARTS: &str = "The beam holds.\n\nThe wall stands.\n";
+
+const MINE: &str = "Mine. ";
+const LATER: &str = "Later. ";
+
+/// Rows in which the program does something else than the table says: the row, what is found, and
+/// one sentence about it. A row that fails in another way counts as a fault.
+const KNOWN: &[(&str, &str, &str)] = &[(
+    "page without a file, Window, Don't Save",
+    r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
+    "The words are gone, but an empty untitled tab comes back.",
+)];
+
+/// Keys of the program's keymap. `secondary` is Ctrl, and Cmd on a Mac.
+mod keys {
+    pub const TAB: &str = "secondary-w";
+    pub const OTHERS: &str = "alt-secondary-t";
+    pub const SEVERAL: &str = "secondary-k w";
+    pub const EVERYTHING: &str = "secondary-k secondary-w";
+    pub const WINDOW: &str = "secondary-shift-w";
+    pub const SAVE: &str = "secondary-s";
+    pub const NEW_PAGE: &str = "secondary-n";
+    pub const SPLIT: &str = "secondary-\\";
+}
+
+/// The ways to close the note that is in front.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Tab,
+    /// All tabs but the one in front, which then is the other note.
+    Others,
+    /// All tabs of the column.
+    Several,
+    /// All tabs of all columns.
+    Everything,
+    Window,
+    Quit,
+}
+
+const WAYS: [Way; 6] = [
+    Way::Tab,
+    Way::Others,
+    Way::Several,
+    Way::Everything,
+    Way::Window,
+    Way::Quit,
+];
+
+impl Way {
+    fn go(self, app: &mut App) {
+        match self {
+            Way::Tab => app.press(keys::TAB),
+            Way::Others => {
+                app.open("other.md");
+                app.press(keys::OTHERS);
+            }
+            Way::Several => app.press(keys::SEVERAL),
+            Way::Everything => app.press(keys::EVERYTHING),
+            Way::Window => app.press(keys::WINDOW),
+            Way::Quit => app.quit(),
+        }
+    }
+
+    /// What was to be closed is, and nothing is asked. `other.md` is the tab that was not in front.
+    fn has_closed(self, app: &mut App) -> Result<()> {
+        match self {
+            Way::Tab | Way::Others => has_tabs(app, &["other.md"]),
+            Way::Several | Way::Everything => has_tabs(app, &[]),
+            Way::Window | Way::Quit => has_gone(app),
+        }
+    }
+}
+
+struct Table<'a> {
+    cx: &'a TestAppContext,
+    faults: Vec<String>,
+}
+
+impl Table<'_> {
+    fn row(&mut self, name: impl Into<String>, row: impl FnOnce(&TestAppContext) -> Result<()>) {
+        let name = name.into();
+        let known = KNOWN.iter().find(|known| known.0 == name);
+        match (row(self.cx), known) {
+            (Ok(()), None) => {}
+            (Err(error), Some(known)) if error.to_string() == known.1 => {}
+            (Err(error), _) => self.faults.push(format!("{name}: {error:#}")),
+            (Ok(()), Some(_)) => self
+                .faults
+                .push(format!("{name}: holds now, take it out of KNOWN")),
+        }
+    }
+}
+
+/// Goes through these parts of the table and says all that does not hold.
+fn check(cx: &TestAppContext, parts: &[fn(&mut Table)]) {
+    let mut table = Table {
+        cx,
+        faults: Vec::new(),
+    };
+    for part in parts {
+        part(&mut table);
+    }
+    let faults = table.faults;
+    assert!(faults.is_empty(), "\n{}\n", faults.join("\n"));
+}
+
+/// One table, in parts that each run in well under a minute.
+mod nothing_is_closed_unasked_and_nothing_asked_twice {
+    use super::*;
+
+    #[gpui::test]
+    fn of_what_is_saved_or_saves_itself(cx: &mut TestAppContext) {
+        check(cx, &[nothing_to_lose]);
+    }
+
+    #[gpui::test]
+    fn of_what_was_typed(cx: &mut TestAppContext) {
+        check(cx, &[typed]);
+    }
+
+    #[gpui::test]
+    fn of_what_is_typed_while_asked_or_written(cx: &mut TestAppContext) {
+        check(cx, &[typed_while_asked, typed_while_written]);
+    }
+
+    #[gpui::test]
+    fn of_a_note_changed_or_deleted(cx: &mut TestAppContext) {
+        check(cx, &[changed_elsewhere, deleted]);
+    }
+
+    #[gpui::test]
+    fn of_pages_without_a_file_full_disks_and_second_tabs(cx: &mut TestAppContext) {
+        check(cx, &[pages_without_a_file, disk_full, open_twice]);
+    }
+}
+
+fn after_a_delay() -> AutosaveSetting {
+    AutosaveSetting::AfterDelay {
+        milliseconds: settings::DelayMs(1000),
+    }
+}
+
+fn folder(autosave: AutosaveSetting, cx: &TestAppContext) -> App {
+    let notes = json!({ "note.md": NOTE, "other.md": OTHER, "third.md": THIRD });
+    App::new(notes, autosave, cx)
+}
+
+/// Starts with the folder and opens `other.md`, and then `note.md`, which is in front.
+fn open_two(mut app: App) -> App {
+    app.start(Start::Folder);
+    app.open("other.md");
+    app.open("note.md");
+    app
+}
+
+fn two_notes(autosave: AutosaveSetting, cx: &TestAppContext) -> App {
+    open_two(folder(autosave, cx))
+}
+
+/// The same, where a window that closes keeps no draft. As the program is set it keeps one, and
+/// then has nothing to ask.
+fn two_notes_without_drafts(cx: &TestAppContext) -> App {
+    let mut app = folder(AutosaveSetting::Off, cx);
+    app.keep_no_drafts();
+    open_two(app)
+}
+
+fn two_notes_for(way: Way, cx: &TestAppContext) -> App {
+    if way == Way::Window {
+        two_notes_without_drafts(cx)
+    } else {
+        two_notes(AutosaveSetting::Off, cx)
+    }
+}
+
+/// Types at the start of the page in front, where the cursor of a note just opened stands.
+fn type_on(app: &mut App, words: &str, page: &str) -> Result<()> {
+    app.type_text(words);
+    let found = app.page();
+    ensure!(found == page, "typed \"{words}\", the page has {found:?}");
+    Ok(())
+}
+
+fn type_mine(app: &mut App) -> Result<()> {
+    type_on(app, MINE, &format!("{MINE}{NOTE}"))
+}
+
+/// Both notes have something unsaved, and `note.md` is in front.
+fn type_in_both(app: &mut App) -> Result<()> {
+    app.open("other.md");
+    type_on(app, MINE, &format!("{MINE}{OTHER}"))?;
+    app.open("note.md");
+    type_mine(app)
+}
+
+fn has_tabs(app: &mut App, wanted: &[&str]) -> Result<()> {
+    ensure!(app.is_running(), "the program is gone");
+    not_asked(app)?;
+    let tabs = app.tabs();
+    ensure!(tabs == wanted, "the tabs are {tabs:?}, not {wanted:?}");
+    Ok(())
+}
+
+fn has_gone(app: &mut App) -> Result<()> {
+    if app.is_running() {
+        not_asked(app)?;
+        anyhow::bail!("the window stayed");
+    }
+    Ok(())
+}
+
+fn not_asked(app: &mut App) -> Result<()> {
+    if app.is_asked() {
+        anyhow::bail!("asked: {:?}", app.question());
+    }
+    Ok(())
+}
+
+fn asked(app: &mut App, words: &str) -> Result<()> {
+    ensure!(app.is_running(), "the program is gone, nothing was asked");
+    let question = app.question();
+    ensure!(
+        question
+            .as_ref()
+            .is_some_and(|question| question.contains(words)),
+        "no question with \"{words}\", but {question:?}"
+    );
+    Ok(())
+}
+
+fn has_page(app: &mut App, name: &str, wanted: &str) -> Result<()> {
+    let page = app.page_of(name);
+    ensure!(
+        page.as_deref() == Some(wanted),
+        "the page of {name} has {page:?}, not {wanted:?}"
+    );
+    Ok(())
+}
+
+fn has_text(app: &App, name: &str, wanted: &str) -> Result<()> {
+    ensure!(app.has_file(name), "there is no {name}");
+    let file = app.file(name);
+    ensure!(file == wanted, "{name} has {file:?}, not {wanted:?}");
+    Ok(())
+}
+
+/// Both files are as they were.
+fn files_as_before(app: &App) -> Result<()> {
+    has_text(app, "note.md", NOTE)?;
+    has_text(app, "other.md", OTHER)
+}
+
+/// No version of a note was put aside, and no line says so. Where the program has gone, it is
+/// started again to look.
+fn nothing_kept(app: &mut App) -> Result<()> {
+    if !app.is_running() {
+        app.start(Start::Folder);
+    }
+    for name in ["note.md", "other.md", "third.md"] {
+        let kept = app.kept(name);
+        ensure!(kept.is_empty(), "kept of {name}: {kept:?}");
+    }
+    let lines = app.kept_lines();
+    ensure!(lines.is_empty(), "lines about {lines:?}");
+    ensure!(!app.shows("suzuri-kept"), "a line about a kept version");
+    ensure!(
+        !app.shows("suzuri-not-being-saved"),
+        "a line about saving: not being saved"
+    );
+    Ok(())
+}
+
+fn is_kept(app: &mut App, name: &str, text: &str) -> Result<()> {
+    let kept = app.kept(name);
+    ensure!(
+        kept.iter().any(|kept| kept == text),
+        "{text:?} is not kept, only {kept:?}"
+    );
+    Ok(())
+}
+
+/// Quits, where the program still runs, and starts again with the folder.
+fn restart(app: &mut App) -> Result<()> {
+    if app.is_running() {
+        // What was given up would come back only once its window has been written down.
+        app.wait(SETTLED);
+        app.quit();
+        ensure!(!app.is_running(), "it does not quit: {:?}", app.question());
+    }
+    app.start(Start::Folder);
+    Ok(())
+}
+
+/// What was given up is nowhere, now and after a restart.
+fn is_given_up(app: &mut App) -> Result<()> {
+    files_as_before(app)?;
+    if app.is_running() {
+        nothing_kept(app)?;
+    }
+    restart(app)?;
+    app.open("other.md");
+    has_page(app, "other.md", OTHER)?;
+    app.open("note.md");
+    has_page(app, "note.md", NOTE)?;
+    nothing_kept(app)
+}
+
+fn nothing_to_lose(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    for way in WAYS {
+        table.row(format!("saved, {way:?}"), |cx| {
+            let mut app = two_notes(AutosaveSetting::Off, cx);
+            type_mine(&mut app)?;
+            app.press(keys::SAVE);
+            app.wait(SETTLED);
+            has_text(&app, "note.md", &mine)?;
+            way.go(&mut app);
+            way.has_closed(&mut app)?;
+            has_text(&app, "note.md", &mine)?;
+            nothing_kept(&mut app)?;
+            restart(&mut app)?;
+            app.open("note.md");
+            has_page(&mut app, "note.md", &mine)?;
+            nothing_kept(&mut app)
+        });
+        table.row(format!("typed, autosave on, {way:?}"), |cx| {
+            let mut app = two_notes(after_a_delay(), cx);
+            type_mine(&mut app)?;
+            // Before saving after a delay is due.
+            has_text(&app, "note.md", NOTE)?;
+            way.go(&mut app);
+            way.has_closed(&mut app)?;
+            has_text(&app, "note.md", &mine)?;
+            nothing_kept(&mut app)
+        });
+        // The app keeps the text that was there before, so there is no `nothing_kept` here.
+        table.row(format!("changed elsewhere, nothing typed, {way:?}"), |cx| {
+            let mut app = two_notes(after_a_delay(), cx);
+            app.other_program(Change::Write("note.md", THEIRS));
+            app.wait(SETTLED);
+            has_page(&mut app, "note.md", THEIRS)?;
+            way.go(&mut app);
+            way.has_closed(&mut app)?;
+            has_text(&app, "note.md", THEIRS)
+        });
+    }
+}
+
+fn typed(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    for way in [
+        Way::Tab,
+        Way::Others,
+        Way::Several,
+        Way::Everything,
+        Way::Window,
+    ] {
+        for answer in ["Save", "Don't Save", "Cancel"] {
+            table.row(format!("typed, autosave off, {way:?}, {answer}"), |cx| {
+                let mut app = two_notes_for(way, cx);
+                type_mine(&mut app)?;
+                way.go(&mut app);
+                asked(&mut app, "note.md")?;
+                app.answer(answer);
+                match answer {
+                    "Save" => {
+                        way.has_closed(&mut app)?;
+                        has_text(&app, "note.md", &mine)?;
+                        nothing_kept(&mut app)
+                    }
+                    "Don't Save" => {
+                        way.has_closed(&mut app)?;
+                        is_given_up(&mut app)
+                    }
+                    _ => {
+                        not_asked(&mut app)?;
+                        files_as_before(&app)?;
+                        has_page(&mut app, "note.md", &mine)?;
+                        nothing_kept(&mut app)?;
+                        // As in Zed, a clean tab beside the one asked about may close all the
+                        // same: no word is lost by that.
+                        let tabs: &[&str] = match way {
+                            Way::Several | Way::Everything => &["note.md"],
+                            _ => &["other.md", "note.md"],
+                        };
+                        has_tabs(&mut app, tabs)
+                    }
+                }
+            });
+        }
+    }
+
+    // The same question for two notes at once.
+    for way in [Way::Several, Way::Everything, Way::Window] {
+        for answer in ["Save all", "Cancel"] {
+            table.row(format!("two typed, {way:?}, {answer}"), |cx| {
+                let mut app = two_notes_for(way, cx);
+                type_in_both(&mut app)?;
+                way.go(&mut app);
+                asked(&mut app, "note.md\nother.md")?;
+                app.answer(answer);
+                let other = format!("{MINE}{OTHER}");
+                if answer == "Save all" {
+                    way.has_closed(&mut app)?;
+                    has_text(&app, "note.md", &mine)?;
+                    has_text(&app, "other.md", &other)?;
+                    nothing_kept(&mut app)
+                } else {
+                    files_as_before(&app)?;
+                    has_page(&mut app, "note.md", &mine)?;
+                    has_page(&mut app, "other.md", &other)?;
+                    nothing_kept(&mut app)?;
+                    has_tabs(&mut app, &["other.md", "note.md"])
+                }
+            });
+        }
+        table.row(format!("two typed, {way:?}, Discard all"), |cx| {
+            let mut app = two_notes_for(way, cx);
+            type_in_both(&mut app)?;
+            way.go(&mut app);
+            asked(&mut app, "note.md\nother.md")?;
+            app.answer("Discard all");
+            way.has_closed(&mut app)?;
+            is_given_up(&mut app)
+        });
+    }
+
+    table.row("typed, autosave off, Quit", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_mine(&mut app)?;
+        app.quit();
+        has_gone(&mut app)?;
+        files_as_before(&app)?;
+        app.start(Start::Nothing);
+        has_page(&mut app, "note.md", &mine)?;
+        nothing_kept(&mut app)
+    });
+    // As the program is set, a window keeps a draft.
+    table.row("typed, drafts kept, Window", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_mine(&mut app)?;
+        app.press(keys::WINDOW);
+        has_gone(&mut app)?;
+        files_as_before(&app)?;
+        app.start(Start::Nothing);
+        has_page(&mut app, "note.md", &mine)?;
+        nothing_kept(&mut app)
+    });
+    table.row("typed, drafts kept, one window of two", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_mine(&mut app)?;
+        app.open_in_new_window("third.md");
+        app.window(0);
+        app.press(keys::WINDOW);
+        app.window(0);
+        has_tabs(&mut app, &["third.md"])?;
+        files_as_before(&app)?;
+        app.open_in_new_window("");
+        app.open("note.md");
+        has_page(&mut app, "note.md", &mine)?;
+        nothing_kept(&mut app)
+    });
+
+    table.row("typed, a note alone in its window, Tab", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.start(Start::File);
+        type_mine(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        has_page(&mut app, "note.md", &mine)
+    });
+
+    // A command of Vim's can close without a question, or write everything.
+    table.row("two typed, close all without saving (:qa!)", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_in_both(&mut app)?;
+        app.command(Box::new(workspace::CloseAllItemsAndPanes {
+            save_intent: Some(SaveIntent::Skip),
+        }));
+        has_tabs(&mut app, &[])?;
+        is_given_up(&mut app)
+    });
+    table.row("two typed, close all saving (:wqa)", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_in_both(&mut app)?;
+        app.command(Box::new(workspace::CloseAllItemsAndPanes {
+            save_intent: Some(SaveIntent::SaveAll),
+        }));
+        has_tabs(&mut app, &[])?;
+        has_text(&app, "note.md", &mine)?;
+        has_text(&app, "other.md", &format!("{MINE}{OTHER}"))?;
+        nothing_kept(&mut app)
+    });
+}
+
+fn typed_while_asked(table: &mut Table) {
+    let latest = format!("{MINE}{LATER}{NOTE}");
+
+    table.row("typed while asked, one tab, Don't Save", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_mine(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "note.md")?;
+        type_on(&mut app, LATER, &latest)?;
+        app.answer("Don't Save");
+        has_tabs(&mut app, &["other.md", "note.md"])?;
+        has_page(&mut app, "note.md", &latest)?;
+        files_as_before(&app)?;
+        nothing_kept(&mut app)
+    });
+
+    // Only the note that was typed in is asked about again, by itself.
+    for way in [Way::Several, Way::Everything, Way::Window] {
+        table.row(format!("typed while asked, {way:?}, Discard all"), |cx| {
+            let mut app = two_notes_for(way, cx);
+            type_in_both(&mut app)?;
+            way.go(&mut app);
+            asked(&mut app, "note.md\nother.md")?;
+            type_on(&mut app, LATER, &latest)?;
+            app.answer("Discard all");
+            asked(&mut app, "note.md")?;
+            ensure!(app.page() == latest, "asked about the wrong text");
+            if way != Way::Window {
+                ensure!(app.tabs() == ["note.md"], "the tabs are {:?}", app.tabs());
+            }
+            app.answer("Don't Save");
+            way.has_closed(&mut app)?;
+            is_given_up(&mut app)
+        });
+    }
+
+    for meanwhile in ["", LATER] {
+        let name = if meanwhile.is_empty() {
+            "page without a file and a note, Window, Discard all"
+        } else {
+            "typed while asked, page without a file, Window"
+        };
+        table.row(name, |cx| {
+            let mut app = two_notes_without_drafts(cx);
+            app.press(keys::TAB);
+            app.open("other.md");
+            type_on(&mut app, MINE, &format!("{MINE}{OTHER}"))?;
+            app.press(keys::NEW_PAGE);
+            type_on(&mut app, MINE, MINE)?;
+            app.press(keys::WINDOW);
+            asked(&mut app, "other.md\nuntitled")?;
+            if !meanwhile.is_empty() {
+                let page = format!("{MINE}{meanwhile}");
+                type_on(&mut app, meanwhile, &page)?;
+                app.answer("Discard all");
+                asked(&mut app, "This note has unsaved changes")?;
+                ensure!(app.page() == page, "asked about the wrong text");
+                app.answer("Don't Save");
+            } else {
+                app.answer("Discard all");
+            }
+            has_gone(&mut app)?;
+            is_given_up(&mut app)
+        });
+    }
+
+    // Both tabs of one page see each other, so it is not named, and asked about at its last tab.
+    table.row("typed, one page in two of four tabs, Discard all", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        type_in_both(&mut app)?;
+        app.press(keys::NEW_PAGE);
+        type_on(&mut app, "Shared.", "Shared.")?;
+        app.press(keys::SPLIT);
+        app.command(Box::new(workspace::JoinAll));
+        let tabs = app.tabs();
+        ensure!(tabs.len() == 4, "the tabs are {tabs:?}");
+        app.press(keys::EVERYTHING);
+        asked(&mut app, "note.md\nother.md")?;
+        let question = app.question().unwrap_or_default();
+        ensure!(!question.contains("untitled"), "{question}");
+        app.answer("Discard all");
+        asked(&mut app, "unsaved")?;
+        ensure!(app.page() == "Shared.", "asked about the wrong text");
+        ensure!(app.tabs() == ["untitled"], "the tabs are {:?}", app.tabs());
+        app.answer("Don't Save");
+        has_tabs(&mut app, &[])?;
+        is_given_up(&mut app)
+    });
+
+    // A note that the question does not name keeps its window.
+    for answer in ["Discard all", "Save all"] {
+        table.row(
+            format!("typed while asked in another note, Window, {answer}"),
+            |cx| {
+                let mut app = two_notes_without_drafts(cx);
+                app.open("third.md");
+                type_in_both(&mut app)?;
+                app.press(keys::WINDOW);
+                asked(&mut app, "note.md\nother.md")?;
+                app.open("third.md");
+                type_on(&mut app, LATER, &format!("{LATER}{THIRD}"))?;
+                app.answer(answer);
+                has_tabs(&mut app, &["other.md", "note.md", "third.md"])?;
+                has_page(&mut app, "third.md", &format!("{LATER}{THIRD}"))?;
+                has_text(&app, "third.md", THIRD)?;
+                if answer == "Save all" {
+                    has_text(&app, "note.md", &format!("{MINE}{NOTE}"))?;
+                    has_text(&app, "other.md", &format!("{MINE}{OTHER}"))?;
+                } else {
+                    files_as_before(&app)?;
+                }
+                nothing_kept(&mut app)
+            },
+        );
+    }
+
+    table.row("typed while asked, autosave on, Everything", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        type_in_both(&mut app)?;
+        // The other note is written first, and what is in front is typed in meanwhile.
+        app.saving_takes(Duration::from_millis(100));
+        app.press(keys::EVERYTHING);
+        not_asked(&mut app)?;
+        type_on(&mut app, LATER, &latest)?;
+        app.wait(SETTLED);
+        has_tabs(&mut app, &[])?;
+        has_text(&app, "note.md", &latest)?;
+        has_text(&app, "other.md", &format!("{MINE}{OTHER}"))?;
+        nothing_kept(&mut app)
+    });
+}
+
+/// What is typed once the write has begun cannot be in it, so the tab stays.
+fn typed_while_written(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    let latest = format!("{MINE}{LATER}{NOTE}");
+    for way in [Way::Tab, Way::Window] {
+        table.row(
+            format!("typed during the write, autosave on, {way:?}"),
+            |cx| {
+                let mut app = two_notes(after_a_delay(), cx);
+                type_mine(&mut app)?;
+                app.saving_takes(Duration::from_millis(500));
+                way.go(&mut app);
+                not_asked(&mut app)?;
+                type_on(&mut app, LATER, &latest)?;
+                app.wait(SETTLED);
+                has_tabs(&mut app, &["other.md", "note.md"])?;
+                has_page(&mut app, "note.md", &latest)?;
+                has_text(&app, "note.md", &latest)?;
+                nothing_kept(&mut app)
+            },
+        );
+        table.row(format!("typed during the write, Save, {way:?}"), |cx| {
+            let mut app = two_notes_for(way, cx);
+            type_mine(&mut app)?;
+            app.saving_takes(Duration::from_millis(500));
+            way.go(&mut app);
+            asked(&mut app, "note.md")?;
+            app.answer("Save");
+            type_on(&mut app, LATER, &latest)?;
+            app.wait(SETTLED);
+            has_tabs(&mut app, &["other.md", "note.md"])?;
+            has_page(&mut app, "note.md", &latest)?;
+            has_text(&app, "note.md", &mine)?;
+            nothing_kept(&mut app)
+        });
+    }
+}
+
+fn changed_elsewhere(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    for answer in ["Keep both", "Keep this one", "Take the other one", "Cancel"] {
+        table.row(
+            format!("changed elsewhere and typed, Tab, {answer}"),
+            |cx| {
+                let mut app = two_notes(AutosaveSetting::Off, cx);
+                type_mine(&mut app)?;
+                app.other_program(Change::Write("note.md", THEIRS));
+                app.wait(SETTLED);
+                app.press(keys::TAB);
+                asked(&mut app, "also changed somewhere else")?;
+                app.answer(answer);
+                app.wait(SETTLED);
+                match answer {
+                    "Keep both" => {
+                        has_tabs(&mut app, &["other.md"])?;
+                        // Mine first, and theirs as a paragraph of its own.
+                        has_text(&app, "note.md", &format!("{mine}\n{THEIRS}"))
+                    }
+                    "Keep this one" => {
+                        has_tabs(&mut app, &["other.md"])?;
+                        has_text(&app, "note.md", &mine)?;
+                        is_kept(&mut app, "note.md", THEIRS)
+                    }
+                    "Take the other one" => {
+                        has_tabs(&mut app, &["other.md"])?;
+                        has_text(&app, "note.md", THEIRS)?;
+                        is_kept(&mut app, "note.md", &mine)
+                    }
+                    _ => {
+                        has_tabs(&mut app, &["other.md", "note.md"])?;
+                        has_page(&mut app, "note.md", &mine)?;
+                        has_text(&app, "note.md", THEIRS)
+                    }
+                }
+            },
+        );
+    }
+
+    table.row("changed in another paragraph, Tab, Keep both", |cx| {
+        let notes = json!({ "note.md": TWO_PARTS, "other.md": OTHER });
+        let mut app = App::new(notes, AutosaveSetting::Off, cx);
+        app.start(Start::Folder);
+        app.open("other.md");
+        app.open("note.md");
+        type_on(&mut app, MINE, &format!("{MINE}{TWO_PARTS}"))?;
+        let theirs = TWO_PARTS.replace("The wall", "The long wall");
+        app.other_program(Change::Write("note.md", &theirs));
+        app.wait(SETTLED);
+        app.press(keys::TAB);
+        asked(&mut app, "also changed somewhere else")?;
+        app.answer("Keep both");
+        app.wait(SETTLED);
+        has_tabs(&mut app, &["other.md"])?;
+        let both = format!("{MINE}{theirs}");
+        has_text(&app, "note.md", &both)
+    });
+}
+
+/// Another program deletes `note.md`, which is in front with nothing typed, and it is said so.
+fn delete_elsewhere(app: &mut App) -> Result<()> {
+    app.other_program(Change::Delete("note.md"));
+    app.wait(SETTLED);
+    not_asked(app)?;
+    has_page(app, "note.md", NOTE)
+}
+
+/// After the time that saving takes, the note is still not there.
+fn stays_gone(app: &mut App) -> Result<()> {
+    app.wait(SETTLED);
+    ensure!(!app.has_file("note.md"), "the file was made again");
+    Ok(())
+}
+
+fn deleted(table: &mut Table) {
+    for answer in ["Close", "Cancel"] {
+        table.row(format!("deleted elsewhere, last tab, {answer}"), |cx| {
+            let mut app = two_notes(after_a_delay(), cx);
+            delete_elsewhere(&mut app)?;
+            app.press(keys::TAB);
+            asked(&mut app, "deleted somewhere else")?;
+            app.answer(answer);
+            stays_gone(&mut app)?;
+            let tabs: &[&str] = if answer == "Close" {
+                &["other.md"]
+            } else {
+                &["other.md", "note.md"]
+            };
+            has_tabs(&mut app, tabs)?;
+            restart(&mut app)?;
+            stays_gone(&mut app)?;
+            has_tabs(&mut app, tabs)?;
+            if answer == "Cancel" {
+                has_page(&mut app, "note.md", NOTE)?;
+            }
+            Ok(())
+        });
+    }
+
+    table.row("deleted elsewhere, typed while asked, Close", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        delete_elsewhere(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "deleted somewhere else")?;
+        let typed = format!("{LATER}{NOTE}");
+        type_on(&mut app, LATER, &typed)?;
+        app.answer("Close");
+        app.wait(SETTLED);
+        has_tabs(&mut app, &["other.md", "note.md"])?;
+        has_page(&mut app, "note.md", &typed)?;
+        stays_gone(&mut app)
+    });
+
+    table.row("deleted elsewhere, put back while asked, Keep it", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        delete_elsewhere(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "deleted somewhere else")?;
+        app.other_program(Change::Write("note.md", THEIRS));
+        app.wait(SETTLED);
+        app.answer("Keep it");
+        app.wait(SETTLED);
+        has_tabs(&mut app, &["other.md", "note.md"])?;
+        has_page(&mut app, "note.md", THEIRS)?;
+        has_text(&app, "note.md", THEIRS)?;
+        is_kept(&mut app, "note.md", NOTE)
+    });
+
+    for way in [Way::Several, Way::Everything] {
+        table.row(format!("deleted elsewhere, {way:?}, Cancel"), |cx| {
+            let mut app = two_notes(after_a_delay(), cx);
+            delete_elsewhere(&mut app)?;
+            app.open("other.md");
+            way.go(&mut app);
+            asked(&mut app, "deleted somewhere else")?;
+            app.answer("Cancel");
+            stays_gone(&mut app)?;
+            has_page(&mut app, "note.md", NOTE)?;
+            // As in Zed, the clean tab beside it may close all the same: no word is lost by that.
+            has_tabs(&mut app, &["note.md"])
+        });
+    }
+
+    // What the owner took off the page is on it no more, and may be nowhere else.
+    table.row("emptied by hand, deleted elsewhere, Tab", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        app.press("secondary-a backspace");
+        ensure!(app.page().is_empty(), "the page has {:?}", app.page());
+        app.wait(SETTLED);
+        has_text(&app, "note.md", "")?;
+        app.other_program(Change::Delete("note.md"));
+        app.wait(SETTLED);
+        app.press(keys::TAB);
+        asked(&mut app, "deleted somewhere else")
+    });
+
+    table.row("deleted elsewhere, Keep it, disk full", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        delete_elsewhere(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "deleted somewhere else")?;
+        app.disk_full(true);
+        app.answer("Keep it");
+        asked(&mut app, "could not be saved")?;
+        app.answer("Cancel");
+        has_tabs(&mut app, &["other.md", "note.md"])?;
+        has_page(&mut app, "note.md", NOTE)?;
+        stays_gone(&mut app)
+    });
+
+    for (columns, in_columns) in [(2, "two columns"), (1, "one column")] {
+        table.row(
+            format!("deleted elsewhere, open twice, {in_columns}"),
+            |cx| {
+                let mut app = two_notes(after_a_delay(), cx);
+                app.press(keys::SPLIT);
+                delete_elsewhere(&mut app)?;
+                if columns == 1 {
+                    app.command(Box::new(workspace::JoinAll));
+                }
+                let tabs = app.tabs();
+                ensure!(tabs.len() == 3, "the tabs are {tabs:?}");
+                ensure!(app.columns() == columns, "{} columns", app.columns());
+                app.open("note.md");
+                app.press(keys::TAB);
+                has_tabs(&mut app, &["other.md", "note.md"])?;
+                app.open("note.md");
+                app.press(keys::TAB);
+                asked(&mut app, "deleted somewhere else")?;
+                stays_gone(&mut app)
+            },
+        );
+    }
+
+    // Its tab goes with it, so there is nothing left to ask about. "This tab" and "the others"
+    // cannot mean a note that has no tab, so those two ways are not here.
+    for way in [Way::Several, Way::Everything, Way::Window, Way::Quit] {
+        table.row(format!("deleted here, {way:?}"), |cx| {
+            let mut app = two_notes(after_a_delay(), cx);
+            app.delete_here("note.md");
+            app.wait(SETTLED);
+            has_tabs(&mut app, &["other.md"])?;
+            way.go(&mut app);
+            way.has_closed(&mut app)?;
+            ensure!(!app.has_file("note.md"), "the file was made again");
+            restart(&mut app)?;
+            ensure!(!app.has_file("note.md"), "the file was made again");
+            ensure!(app.page_of("note.md").is_none(), "its tab came back");
+            Ok(())
+        });
+    }
+
+    // Nothing of these two can be lost: one is no note, and on the other there is nothing.
+    for way in WAYS {
+        for (what, name, text) in [
+            ("no note", "data.txt", NOTE),
+            ("an empty page", "note.md", ""),
+        ] {
+            table.row(format!("{what}, deleted elsewhere, {way:?}"), |cx| {
+                let notes = json!({ name: text, "other.md": OTHER });
+                let mut app = App::new(notes, after_a_delay(), cx);
+                app.start(Start::Folder);
+                app.open("other.md");
+                app.open(name);
+                app.other_program(Change::Delete(name));
+                app.wait(SETTLED);
+                ensure!(!app.has_file(name), "{name} was not deleted");
+                has_page(&mut app, name, text)?;
+                way.go(&mut app);
+                way.has_closed(&mut app)?;
+                ensure!(!app.has_file(name), "the file was made again");
+                Ok(())
+            });
+        }
+        table.row(format!("an empty new page of a name, {way:?}"), |cx| {
+            let notes = json!({ "other.md": OTHER });
+            let mut app = App::new(notes, after_a_delay(), cx);
+            app.start(Start::Folder);
+            app.open("other.md");
+            app.open("note.md");
+            has_page(&mut app, "note.md", "")?;
+            way.go(&mut app);
+            way.has_closed(&mut app)?;
+            ensure!(!app.has_file("note.md"), "the file was made");
+            Ok(())
+        });
+    }
+}
+
+fn pages_without_a_file(table: &mut Table) {
+    // No space at the end: saving a page of plain text takes that away.
+    const WORDS: &str = "Mine.";
+    /// A new page with words, in front of `note.md` and `other.md`.
+    fn new_page(app: &mut App) -> Result<()> {
+        app.press(keys::NEW_PAGE);
+        type_on(app, WORDS, WORDS)
+    }
+
+    for way in [Way::Tab, Way::Window] {
+        for answer in ["Save", "Don't Save", "Cancel"] {
+            table.row(format!("page without a file, {way:?}, {answer}"), |cx| {
+                let mut app = two_notes_for(way, cx);
+                new_page(&mut app)?;
+                way.go(&mut app);
+                // Said so only of a page for which a note's name is offered. The name itself does
+                // not reach the dialog of a test, so which one it is stays untried.
+                asked(&mut app, "This note has unsaved changes")?;
+                app.answer(answer);
+                if answer == "Save" {
+                    app.choose_path("Blue.md");
+                    app.wait(SETTLED);
+                }
+                match (answer, way) {
+                    ("Cancel", _) => {
+                        has_tabs(&mut app, &["other.md", "note.md", "untitled"])?;
+                        ensure!(app.page() == WORDS, "the page has {:?}", app.page());
+                        Ok(())
+                    }
+                    (_, Way::Tab) => has_tabs(&mut app, &["other.md", "note.md"]),
+                    _ => has_gone(&mut app),
+                }?;
+                if answer == "Save" {
+                    has_text(&app, "Blue.md", WORDS)?;
+                }
+                if answer == "Don't Save" {
+                    restart(&mut app)?;
+                    nothing_kept(&mut app)?;
+                    let (tabs, page) = (app.tabs(), app.page_of("untitled"));
+                    ensure!(
+                        tabs == ["other.md", "note.md"] && page.is_none(),
+                        "after the restart the tabs are {tabs:?}, and the untitled page has {page:?}"
+                    );
+                }
+                Ok(())
+            });
+        }
+    }
+    table.row("page without a file, drafts kept, Window", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        new_page(&mut app)?;
+        app.press(keys::WINDOW);
+        has_gone(&mut app)?;
+        app.start(Start::Nothing);
+        has_page(&mut app, "untitled", WORDS)
+    });
+
+    for way in WAYS {
+        table.row(format!("page without a file, empty, {way:?}"), |cx| {
+            let mut app = two_notes_for(way, cx);
+            app.press(keys::NEW_PAGE);
+            has_tabs(&mut app, &["other.md", "note.md", "untitled"])?;
+            way.go(&mut app);
+            match way {
+                Way::Tab => has_tabs(&mut app, &["other.md", "note.md"]),
+                _ => way.has_closed(&mut app),
+            }
+        });
+    }
+}
+
+fn disk_full(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    // The question was not there when this was typed, and its answer counts for it all the same.
+    table.row("disk full while written and typed in, Tab", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        type_mine(&mut app)?;
+        app.saving_takes(Duration::from_millis(800));
+        app.press(keys::TAB);
+        app.wait(Duration::from_millis(400));
+        type_on(&mut app, LATER, &format!("{MINE}{LATER}{NOTE}"))?;
+        app.cannot_change_places();
+        app.disk_full(true);
+        app.wait(Duration::from_millis(600));
+        asked(&mut app, "could not be saved")?;
+        app.answer("Close Without Saving");
+        app.wait(SETTLED);
+        has_tabs(&mut app, &["other.md"])?;
+        has_text(&app, "note.md", NOTE)
+    });
+    table.row("disk full, a note alone in its window, Tab", |cx| {
+        let mut app = folder(after_a_delay(), cx);
+        app.start(Start::File);
+        type_mine(&mut app)?;
+        app.disk_full(true);
+        app.press(keys::TAB);
+        app.wait(SETTLED);
+        // The name as the warning gives it, above the reason.
+        asked(&mut app, "lost.\nnote.md\n")
+    });
+    for way in [Way::Tab, Way::Window] {
+        for answer in ["Cancel", "Close Without Saving"] {
+            table.row(format!("disk full, {way:?}, {answer}"), |cx| {
+                let mut app = two_notes(after_a_delay(), cx);
+                type_mine(&mut app)?;
+                app.disk_full(true);
+                way.go(&mut app);
+                app.wait(SETTLED);
+                asked(&mut app, "could not be saved")?;
+                app.answer(answer);
+                app.wait(SETTLED);
+                if answer == "Cancel" {
+                    has_tabs(&mut app, &["other.md", "note.md"])?;
+                    has_page(&mut app, "note.md", &mine)?;
+                } else if way == Way::Tab {
+                    has_tabs(&mut app, &["other.md"])?;
+                } else {
+                    has_gone(&mut app)?;
+                }
+                has_text(&app, "note.md", NOTE)
+            });
+        }
+    }
+
+    for way in [Way::Tab, Way::Window] {
+        table.row(
+            format!("disk full, {way:?}, Close Without Saving, then a restart"),
+            |cx| {
+                let mut app = two_notes(AutosaveSetting::Off, cx);
+                type_mine(&mut app)?;
+                // Long enough for a draft to be written.
+                app.wait(Duration::from_secs(3));
+                app.disk_full(true);
+                way.go(&mut app);
+                app.wait(SETTLED);
+                asked(&mut app, "note.md")?;
+                app.answer("Save");
+                app.wait(SETTLED);
+                asked(&mut app, "could not be saved")?;
+                app.answer("Close Without Saving");
+                app.wait(SETTLED);
+                app.disk_full(false);
+                is_given_up(&mut app)
+            },
+        );
+        // The warning says that what was written last is lost, and what is typed while it is open
+        // is that. Who keeps the tab keeps it all.
+        for answer in ["Cancel", "Close Without Saving"] {
+            table.row(
+                format!("typed while the last warning is open, {way:?}, {answer}"),
+                |cx| {
+                    let mut app = two_notes(after_a_delay(), cx);
+                    type_mine(&mut app)?;
+                    app.disk_full(true);
+                    way.go(&mut app);
+                    app.wait(SETTLED);
+                    asked(&mut app, "could not be saved")?;
+                    let latest = format!("{MINE}{LATER}{NOTE}");
+                    type_on(&mut app, LATER, &latest)?;
+                    app.answer(answer);
+                    app.wait(SETTLED);
+                    if answer == "Cancel" {
+                        has_tabs(&mut app, &["other.md", "note.md"])?;
+                        has_page(&mut app, "note.md", &latest)?;
+                    } else if way == Way::Tab {
+                        has_tabs(&mut app, &["other.md"])?;
+                    } else {
+                        has_gone(&mut app)?;
+                    }
+                    has_text(&app, "note.md", NOTE)
+                },
+            );
+        }
+    }
+}
+
+fn open_twice(table: &mut Table) {
+    let mine = format!("{MINE}{NOTE}");
+    table.row("the same note in two tabs, Tab", |cx| {
+        let mut app = two_notes(AutosaveSetting::Off, cx);
+        app.press(keys::SPLIT);
+        type_mine(&mut app)?;
+        app.press(keys::TAB);
+        has_tabs(&mut app, &["other.md", "note.md"])?;
+        has_page(&mut app, "note.md", &mine)?;
+        has_text(&app, "note.md", NOTE)?;
+        nothing_kept(&mut app)
+    });
+
+    for way in [Way::Several, Way::Everything] {
+        table.row(
+            format!("Discard all, one of the two is in another window, {way:?}"),
+            |cx| {
+                let mut app = two_notes(AutosaveSetting::Off, cx);
+                type_in_both(&mut app)?;
+                app.open_in_new_window("note.md");
+                let theirs = format!("{LATER}{NOTE}");
+                type_on(&mut app, LATER, &theirs)?;
+                app.window(0);
+                way.go(&mut app);
+                asked(&mut app, "note.md\nother.md")?;
+                app.answer("Discard all");
+                way.has_closed(&mut app)?;
+                app.window(1);
+                has_tabs(&mut app, &["note.md"])?;
+                has_page(&mut app, "note.md", &theirs)?;
+                files_as_before(&app)?;
+                nothing_kept(&mut app)?;
+                // A note that has a window by itself is not named in its question.
+                app.press(keys::TAB);
+                asked(&mut app, "unsaved edits")
+            },
+        );
+    }
+}
