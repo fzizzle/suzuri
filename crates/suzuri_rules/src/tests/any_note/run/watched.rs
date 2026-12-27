@@ -123,12 +123,29 @@ impl Drawn {
         format!("{:?}", words.collect::<String>())
     }
 
-    /// Which of these lines stand elsewhere in the next frame.
+    /// How far a page that was moved by so much had to be moved at the least, for the line of the
+    /// cursor to be whole on the screen.
+    fn had_to_move(&self, by: Pixels) -> Pixels {
+        let map = &self.text.snapshot().display_snapshot;
+        let line = self
+            .text
+            .height_of_row(self.cursor.to_display_point(map).row());
+        let to_top = self.bounds.top() - (line.start - by);
+        let to_bottom = self.bounds.bottom() - (line.end - by);
+        // A line that is higher than the screen shows its beginning.
+        to_bottom.min(px(0.)).max(to_top)
+    }
+
+    /// Which of these lines stand elsewhere in the next frame, but for what it took to show the
+    /// line of the cursor.
     fn moved_lines(&self, lines: &[Anchor], next: &Drawn) -> Vec<String> {
         let moved = lines.iter().filter_map(|line| {
             let (was, is) = (self.row_top(*line), next.row_top(*line));
+            let least = next.had_to_move(is - was);
             let words = self.words(*line);
-            ((was - is).abs() >= SAME).then(|| format!("{words} went from {was:?} to {is:?}"))
+            let beyond = (is - was) - (is - was).clamp(least.min(px(0.)), least.max(px(0.)));
+            (beyond.abs() >= SAME)
+                .then(|| format!("{words} went from {was:?} to {is:?}, where {least:?} was enough"))
         });
         moved.collect()
     }
@@ -249,6 +266,7 @@ impl World {
             Stays::LinesOfTheStepBefore => &self.watched.long_before,
             _ => &self.watched.before,
         };
+        let mut has_to_scroll = false;
         if let Some((before, now)) = before.as_ref().zip(now.as_ref()) {
             let lines = match stays {
                 Stays::Nothing | Stays::Glides => Vec::new(),
@@ -263,6 +281,11 @@ impl World {
                     before.lines()
                 }
             };
+            // Another cell can have the name on a page that had to scroll.
+            has_to_scroll = lines.first().is_some_and(|line| {
+                let by = now.row_top(*line) - before.row_top(*line);
+                now.had_to_move(by).abs() >= SAME
+            });
             let lines = before.moved_lines(&lines, now);
             if let Some(first) = lines.first() {
                 let count = lines.len();
@@ -280,7 +303,7 @@ impl World {
                 (is.top() - was.top()).abs() < SAME
                     && (goes_sideways || (is.left() - was.left()).abs() < SAME)
             });
-            if !is_there {
+            if !is_there && !has_to_scroll {
                 moved.push(format!("{name} was drawn at {was:?}, then at {is:?}"));
             }
         }

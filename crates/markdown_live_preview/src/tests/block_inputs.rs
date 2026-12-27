@@ -1,11 +1,13 @@
 //! A widget is made anew when something it is made from has changed, and never otherwise.
 
-use editor::test::editor_test_context::EditorTestContext;
+use editor::{display_map::BlockId, test::editor_test_context::EditorTestContext};
 use gpui::{SharedString, TestAppContext};
 use multi_buffer::{MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
+use project::ProjectPath;
 use text::Point;
+use util::rel_path::rel_path;
 
-use super::markdown_test_context;
+use super::{markdown_test_context, note_files::Vault};
 use crate::{
     LivePreviewAddon, blocks::BlockInputs, callout_block::toggle_callout, embeds::EmbedState,
     line_pictures::Place, markers::BlockRenderKind, note_files::Lookup,
@@ -29,6 +31,7 @@ fn inputs(snapshot: &MultiBufferSnapshot) -> BlockInputs {
         is_covered: false,
         embed: Some(Box::new(EmbedState::Loading)),
         image_file: Some(Lookup::Searching),
+        picture_folder: Some("/notes".into()),
         place: place(1, 0, snapshot),
         below: false,
         collapsed: false,
@@ -41,7 +44,7 @@ fn inputs(snapshot: &MultiBufferSnapshot) -> BlockInputs {
 
 type Change = fn(&mut BlockInputs, &MultiBufferSnapshot);
 
-const MADE_ANEW: [(&str, Change); 14] = [
+const MADE_ANEW: [(&str, Change); 15] = [
     ("the kind", |it, _| it.kind = BlockRenderKind::Rule),
     ("the text", |it, _| it.source.push('x')),
     ("a step", |it, _| it.drawn_math = Some("x".into())),
@@ -54,6 +57,9 @@ const MADE_ANEW: [(&str, Change); 14] = [
     }),
     ("a file that is not there", |it, _| {
         it.image_file = Some(Lookup::Missing)
+    }),
+    ("another folder", |it, _| {
+        it.picture_folder = Some("/notes/old".into())
     }),
     ("another line", |it, text| it.place = place(2, 0, text)),
     ("another order", |it, text| it.place = place(1, 1, text)),
@@ -222,4 +228,92 @@ async fn test_a_widget_is_made_anew_only_for_what_is_in_it(cx: &mut TestAppConte
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Two folders can have a picture of the same name.
+#[gpui::test]
+async fn test_a_note_saved_elsewhere_shows_the_pictures_there(cx: &mut TestAppContext) {
+    let picture = |height: u32| {
+        format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="{height}"><rect width="40" height="{height}" fill="#336699"/></svg>"##
+        )
+    };
+    let note = "\
+top
+
+| a | b |
+| --- | --- |
+| ![](one.svg) | 2 |
+
+<p>
+<img src=\"one.svg\">
+</p>
+
+> | a | b |
+> | --- | --- |
+> | ![](one.svg) | 2 |
+
+![](one.svg)
+
+end
+";
+    let files = [
+        ("low/Note.md", note),
+        ("low/one.svg", &picture(20)),
+        ("high/one.svg", &picture(200)),
+    ];
+    let mut vault = Vault::open(cx, &files, "low/Note.md", "").await;
+    let heights = |vault: &mut Vault| {
+        for _ in 0..4 {
+            vault.cx.run_until_parked();
+            vault.cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+        vault.editor.update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
+            let heights = addon.applied_blocks.iter().map(|block| {
+                let height = map.block_for_id(BlockId::Custom(block.block_id));
+                let start = block.range.start.to_offset(map.buffer_snapshot());
+                (start, height.expect("it is on the page").height())
+            });
+            let mut heights = heights.collect::<Vec<_>>();
+            heights.sort();
+            heights
+                .into_iter()
+                .map(|(_, rows)| rows)
+                .collect::<Vec<_>>()
+        })
+    };
+    let low = heights(&mut vault);
+    vault
+        .workspace
+        .update(vault.cx, |workspace, cx| {
+            let editor = vault.editor.read(cx);
+            let buffer = editor.buffer().read(cx).as_singleton().expect("one note");
+            let project = workspace.project().clone();
+            project.update(cx, |project, cx| {
+                let worktree = project.worktrees(cx).next().expect("the vault");
+                let path = ProjectPath {
+                    worktree_id: worktree.read(cx).id(),
+                    path: rel_path("high/Note.md").into(),
+                };
+                project.save_buffer_as(buffer, path, cx)
+            })
+        })
+        .await
+        .expect("the note is saved");
+    // The note is gone over again with the next key.
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.move_right(&Default::default(), window, cx);
+    });
+    let high = heights(&mut vault);
+    let names = ["a table", "a piece of Markdown", "a quote", "a picture"];
+    assert_eq!(low.len(), names.len(), "{low:?}");
+    let grown = names.iter().zip(low.iter().zip(&high));
+    let wrong = grown.filter(|(_, (low, high))| **high < **low + 4);
+    let wrong = wrong.collect::<Vec<_>>();
+    assert!(wrong.is_empty(), "not the pictures beside it: {wrong:?}");
 }

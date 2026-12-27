@@ -67,6 +67,7 @@ use std::{
     any::TypeId,
     borrow::Cow,
     ops::{Deref, Range},
+    path::PathBuf,
     sync::Arc,
 };
 use text::Point;
@@ -87,6 +88,9 @@ pub(super) struct BlockInputs {
     pub(super) embed: Option<Box<EmbedState>>,
     /// Where an image's or a PDF's file was found, so that drawing it reads no folder.
     pub(super) image_file: Option<note_files::Lookup>,
+    /// The folder that the pictures in a table or in a piece of Markdown are looked for in, which is
+    /// done as they are drawn. What else needs a folder is told of a new one by itself.
+    pub(super) picture_folder: Option<PathBuf>,
     /// Of a picture with text beside it.
     pub(super) place: Option<line_pictures::Place>,
     /// True when the widget is placed below its source lines instead of
@@ -113,6 +117,7 @@ impl BlockInputs {
             is_covered,
             embed,
             image_file,
+            picture_folder,
             place,
             below,
             collapsed,
@@ -137,6 +142,7 @@ impl BlockInputs {
             && *is_covered == other.is_covered
             && is_same_embed
             && *image_file == other.image_file
+            && *picture_folder == other.picture_folder
             && is_same_place
             && *below == other.below
             && *collapsed == other.collapsed
@@ -795,6 +801,10 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             }
             _ => None,
         };
+        let picture_folder = match &marker.kind {
+            BlockRenderKind::Table(_) | BlockRenderKind::Markdown => base_directory.clone(),
+            _ => None,
+        };
         // What the reader last asked for wins over what the `+`/`-` in the
         // syntax asked for.
         let collapsed = match &marker.kind {
@@ -815,6 +825,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     is_covered,
                     embed: embed.map(Box::new),
                     image_file,
+                    picture_folder,
                     place,
                     below,
                     collapsed,
@@ -907,6 +918,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             source,
             drawn_math,
             image_file,
+            picture_folder,
             place,
             ..
         } = &inputs;
@@ -1053,7 +1065,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     markdown,
                     weak_editor.clone(),
                     marker.range.clone(),
-                    base_directory.clone(),
+                    picture_folder.clone(),
                     marker.indent_columns,
                     image_cache.clone(),
                     drawing_cache.clone(),
@@ -1210,7 +1222,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     weak_editor.clone(),
                     marker.range.clone(),
                     marker.indent_columns,
-                    base_directory.clone(),
+                    picture_folder.clone(),
                     image_cache.clone(),
                     drawing_cache.clone(),
                 )
