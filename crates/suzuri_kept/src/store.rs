@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use uuid::Uuid;
 
 /// Has the path of the note.
 const OF_NOTE: &str = ".note";
@@ -159,8 +160,12 @@ fn time_in(name: &str) -> Option<NaiveDateTime> {
     })
 }
 
+/// Whoever needs several of its locks at once takes them in this order, so that no two wait for
+/// each other: that of [`Store::last_saved`], `asking`, `changes`.
 pub struct Store {
     folder: PathBuf,
+    /// Tells what this run of the program has begun from what an earlier one left.
+    pub(crate) run: Uuid,
     /// The folders that are noted down in this run of the program.
     noted_folders: Mutex<HashSet<PathBuf>>,
     /// One change of the folder at a time.
@@ -168,9 +173,6 @@ pub struct Store {
     notes: Mutex<HashMap<PathBuf, Arc<Mutex<LastSaved>>>>,
     /// One change of what is asked at a time.
     pub(crate) asking: Mutex<()>,
-    /// The notes whose file is about to be written with a question open, and a hash of what is
-    /// there until then.
-    pub(crate) giving_way: Mutex<HashMap<PathBuf, String>>,
     pub(crate) syncs: Syncs,
 }
 
@@ -201,7 +203,12 @@ impl LastSaved {
     }
 
     pub(crate) fn is(&self, page: u64, text: &str) -> bool {
-        self.page == page && self.text == hash(text.as_bytes())
+        self.page == page && self.has(text)
+    }
+
+    /// Whether a page put this there last, whichever it was.
+    pub(crate) fn has(&self, text: &str) -> bool {
+        self.text == hash(text.as_bytes())
     }
 }
 
@@ -226,11 +233,11 @@ impl Store {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             folder,
+            run: Uuid::new_v4(),
             noted_folders: Default::default(),
             changes: Default::default(),
             notes: Default::default(),
             asking: Default::default(),
-            giving_way: Default::default(),
             syncs: Default::default(),
         }
     }
@@ -572,6 +579,8 @@ impl Store {
     /// The versions of a note go along with it to its new name.
     /// Resolves to whether there were any.
     pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
+        // Nobody writes down under the old name what was read there before.
+        let _asking = self.asking.lock().await;
         let _change = self.changes.lock().await;
         for extension in ["asked", "own", "file", "unread", "questions"] {
             let path = self.seen_path(old, extension);
@@ -666,17 +675,7 @@ impl Store {
             else {
                 continue;
             };
-            if fs.is_file(&Self::untold_mark(&kept)).await
-                || self
-                    .questions(fs, &kept.note)
-                    .await?
-                    .open
-                    .iter()
-                    .any(|question| {
-                        kept.path
-                            .file_name()
-                            .is_some_and(|name| name == question.kept.as_str())
-                    })
+            if fs.is_file(&Self::untold_mark(&kept)).await || self.is_asked_about(fs, &kept).await?
             {
                 continue;
             }
