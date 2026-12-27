@@ -1688,6 +1688,10 @@ impl Vim {
 
                 let selections = self.editor().map(|editor| {
                     editor.update(cx, |editor, cx| {
+                        // SUZURI: `.` selects as much of the source again.
+                        if matches!(self.mode, Mode::Visual | Mode::VisualBlock) {
+                            editor.prepare_selection(cx);
+                        }
                         let snapshot = editor.display_snapshot(cx);
 
                         (

@@ -1,12 +1,13 @@
 //! Edits in the drawing and the exact bytes that reach the file.
-use super::beside::{set_note, type_text};
+use super::beside::{drag, drawn, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::deleting::saved;
 use super::note_files::Vault;
+use super::note_menu::place_of;
 use super::*;
 use editor::actions::{
     Backspace, Copy, Cut, Delete, DeleteToNextWordEnd, DeleteToPreviousWordStart, MoveToEndOfLine,
-    Newline, Paste, Redo, Tab, Undo,
+    Newline, Paste, Redo, SelectDown, Tab, Undo,
 };
 
 fn text(vault: &mut Vault) -> String {
@@ -252,6 +253,38 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
                     std::slice::from_ref(&shown),
                     "undo {action} in {block}"
                 );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Without Vim a drawing that the mouse or shift and the arrows reach is
+/// selected whole.
+#[gpui::test]
+async fn a_drag_and_shift_with_an_arrow_take_a_drawing_whole(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
+    for block in ["| a | b |\n| - | - |\n| c | d |", "![[chart.svg]]"] {
+        let source = format!("Top\n\n{block}\n\nEnd\n");
+        let whole = &source[..5 + block.len()];
+        for by_mouse in [true, false] {
+            set_note(&mut vault, &source);
+            select(&mut vault, &[0..0]);
+            if by_mouse {
+                let from = place_of("Top", &vault.editor, vault.cx);
+                let (drawing, _) = drawn(&mut vault);
+                drag(&mut vault, from, drawing.center());
+            } else {
+                for _ in 0..3 {
+                    vault.cx.dispatch_action(SelectDown);
+                    draw(&mut vault);
+                }
+            }
+            key(&mut vault, "copy");
+            let copied = clipboard(&mut vault);
+            if copied.trim_end() != whole {
+                wrong.push(format!("by mouse {by_mouse}, {block:?}: {copied:?}"));
             }
         }
     }
