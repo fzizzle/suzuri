@@ -46,15 +46,16 @@ them mean the merge is broken, and those in this table are the fork's own doing,
 merge chasing them.
 
 The lists that count are in `script/suzuri-check`. `FAIL_ANYWAY` holds one test of `agent_ui`, two
-of `git_ui` and two of `language`, which fail in the original too. A test there that passes again
-must leave the list: the script ends red until it does. `WITH_ZED_DEFAULTS` holds the 13 tests of the
-first two rows below. The script runs them with those two settings as Zed has them, so they have to
-pass. Change the script and this table together:
+of `git_ui` and two of `language`, which fail in the original too, and one of `workspace` (the third
+row below). A test there that passes again must leave the list: the script ends red until it does.
+`WITH_ZED_DEFAULTS` holds the 12 tests of the first two rows. The script runs them with those two
+settings as Zed has them, so they have to pass. Change the script and this table together:
 
 | Tests | Why |
 | --- | --- |
-| 11 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all twelve pass. |
+| 10 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all eleven pass. |
 | `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` | The fork docks the project panel left (`project_panel.dock` in `assets/settings/default.json`, #146). The first test hovers where the right dock would be, and the second asserts the right dock is open. Setting that default back to `"right"` makes both pass (the second also needs `"autosave": "off"`). |
+| `workspace tests::test_failed_close_window_resets_removing` | When a save fails while a window closes, the fork asks whether to close all the same (`ask_to_lose` in `crates/workspace/src/pane.rs`). The test does not answer that question, so the window is still closing when it looks. |
 | `client telemetry::tests::test_telemetry_flush_on_flush_interval`, `test_telemetry_flush_on_max_queue_size`, `test_report_remote_event_tags_origin` | The fork turns Zed's telemetry off (`telemetry.metrics` and `telemetry.diagnostics` in `assets/settings/default.json`), and these tests load the shipped defaults, so no event is ever queued. Setting `"metrics": true` there makes all three pass. |
 | `collab db_tests::*_postgres` (14) | Need a local Postgres; CI provisions one. |
 

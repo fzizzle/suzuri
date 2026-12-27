@@ -42,13 +42,17 @@ SETTINGS = ROOT / "assets/settings/default.json"
 # A change in one of these can change what is asked before something closes.
 CLOSING = {"editor", "project", "project_panel", "settings", "workspace", "zed"}
 
-# These fail in the original too. One that passes again must leave the list.
+# These fail whatever is changed. One that passes again must leave the list.
+# Those above the last one fail in the original too.
 FAIL_ANYWAY = {
     "agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer",
     "git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel",
     "git_ui git_panel::tests::test_toggle_without_repository",
     "language buffer_tests::test_bracket_colorization_indices_remain_stable_across_row_chunks",
     "language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends",
+    # The fork asks once more before a window closes over a save that failed, and the test gives no
+    # answer. The fork's own tests hold that question.
+    "workspace tests::test_failed_close_window_resets_removing",
 }
 # Tests of Zed that expect Zed's own defaults: no saving by itself, and the files at the right.
 # They run with those, so that the question before something is lost stays tested.
@@ -61,7 +65,6 @@ WITH_ZED_DEFAULTS = {
     "project_panel tests::undo::undo_create_dirty_file",
     "workspace pane::tests::test_close_all_items",
     "workspace pane::tests::test_dont_save_single_file_reloads_from_disk",
-    "workspace tests::test_failed_close_window_resets_removing",
     "workspace tests::test_no_save_prompt_when_multi_buffer_dirty_items_closed",
     "workspace tests::test_prompting_to_save_only_on_last_item_for_entry",
     "workspace tests::test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane",
