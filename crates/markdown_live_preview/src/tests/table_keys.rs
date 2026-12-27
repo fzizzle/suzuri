@@ -28,8 +28,7 @@ pub(super) fn text(vault: &mut Vault) -> String {
 
 fn selected_unit(vault: &mut Vault) -> Option<TableUnit> {
     vault.editor.read_with(vault.cx, |editor, _| {
-        let addon = editor.addon::<LivePreviewAddon>()?;
-        Some(addon.selected_table_unit.as_ref()?.unit)
+        Some(crate::keys::selected_unit(editor)?.unit)
     })
 }
 

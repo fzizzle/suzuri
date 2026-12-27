@@ -115,6 +115,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 
 - How it works: marks, hidden source, tables and their cells, blocks
 - Which file holds what
+- Where the next key goes
 - Leaving a table cell or a property
 - Tests
 - Live preview

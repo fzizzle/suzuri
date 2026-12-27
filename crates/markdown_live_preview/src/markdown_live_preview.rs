@@ -19,9 +19,8 @@ use block_edge::{
 use blocks::{AppliedBlock, apply_decorations};
 use callout_block::{CalloutBody, CalloutBodyCache, CalloutParent, note_editor};
 use cells::{
-    TableCellSelection, TableUnitSelection, clear_selected_table_cells, copy_selected_in_table,
-    cut_selected_in_table, delete_selected_table_unit, ignore_with_selected_cells,
-    keys_away_from_cursor, type_over_selected_cells,
+    TableUnitSelection, clear_selected_table_cells, copy_selected_in_table, cut_selected_in_table,
+    delete_selected_table_unit, ignore_with_selected_cells, type_over_selected_cells,
 };
 use collections::{HashMap, HashSet};
 use editor::{
@@ -30,13 +29,13 @@ use editor::{
 };
 use embeds::{EmbedCache, EmbedKey, evict_embeds};
 use extraction::{QUARTO_EXTENSION, extract_markers};
-use field_source::return_keys_to_cursor;
 use formulas::{MathCache, MathKey};
 use gpui::{
     App, Context, Entity, Focusable as _, MouseDownEvent, Resource, RetainAllImageCache,
     SharedString, Subscription, WeakEntity, Window, actions,
 };
 use highlights::{apply_emphasis_highlights, apply_heading_line_styles, recolor_highlights};
+use keys::KeysAt;
 use language::Capability;
 use links::buffer_base_directory;
 use markdown::Markdown;
@@ -204,10 +203,8 @@ fn attach_live_preview(
                     if !resizing {
                         addon.selected_image = None;
                     }
-                    addon.selected_cells = None;
-                    addon.selected_table_unit = None;
                 }
-                return_keys_to_cursor(editor);
+                keys::selection_changed(editor, cx);
                 let mouse_released = editor.selections.pending_anchor().is_none();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
                     && addon.focus_awaits_mouse_up
@@ -342,7 +339,7 @@ fn attach_live_preview(
                     if editor.read_only(cx) {
                         return true;
                     }
-                    if keys_away_from_cursor(editor, cx) {
+                    if !keys::in_note(editor) {
                         if copied_cells::paste_over_selected(editor, window, cx) {
                             return true;
                         }
@@ -395,7 +392,7 @@ fn attach_live_preview(
         editor.register_action::<editor::actions::Cut>(move |_, _window, cx| {
             if !cut_selected_in_table(&weak_editor, cx)
                 && !weak_editor
-                    .read_with(cx, keys_away_from_cursor)
+                    .read_with(cx, |editor, _| !keys::in_note(editor))
                     .unwrap_or(false)
             {
                 cx.propagate();
@@ -407,16 +404,8 @@ fn attach_live_preview(
     subscriptions.push(
         editor.register_action::<editor::actions::Cancel>(move |_, _window, cx| {
             let cleared = weak_editor
-                .update(cx, |editor, cx| {
-                    let addon = editor.addon_mut::<LivePreviewAddon>()?;
-                    let had_selection = addon.selected_cells.take().is_some()
-                        | addon.selected_table_unit.take().is_some();
-                    cx.notify();
-                    had_selection.then_some(())
-                })
-                .ok()
-                .flatten()
-                .is_some();
+                .update(cx, keys::clear_selection)
+                .unwrap_or(false);
             if !cleared {
                 cx.propagate();
             }
@@ -853,10 +842,7 @@ fn attach_live_preview(
         own_steps: HashMap::default(),
         open: None,
         open_table_left: Rc::default(),
-        selected_table_unit: None,
-        cursor_left_behind: false,
-        after_field: None,
-        selected_cells: None,
+        keys: keys::Keys::default(),
         cell_press: None,
         drag_source: None,
         drop_boundary: None,
@@ -950,12 +936,7 @@ struct LivePreviewAddon {
     open: Option<field_source::OpenField>,
     /// Where the table with an open cell starts, and how far it is from the left of the text.
     open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
-    selected_table_unit: Option<TableUnitSelection>,
-    /// A control took the keys without moving the note's cursor. Wait for a new selection.
-    cursor_left_behind: bool,
-    /// The end of a drawing and the place just below it chosen on leaving a field.
-    after_field: Option<[Anchor; 2]>,
-    selected_cells: Option<TableCellSelection>,
+    keys: keys::Keys,
     /// The table cell the left button went down on, so dragging out of it
     /// into another cell starts a cell selection. Cleared on mouse up.
     cell_press: Option<(Range<Anchor>, TableCellPosition)>,
@@ -1083,7 +1064,7 @@ impl Addon for LivePreviewAddon {
     }
 
     fn typed_text(&self) -> Option<editor::TypedText> {
-        if self.keys_away_from_cursor() {
+        if !self.keys.in_note() {
             return Some(type_over_selected_cells);
         }
         if self.open_row.is_open() {
@@ -1336,10 +1317,8 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
 }
 
 fn leave_formula_cursor(editor: &mut Editor, cx: &App) {
-    if held_space::writes_in_formula(editor, cx)
-        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-    {
-        addon.cursor_left_behind = true;
+    if held_space::writes_in_formula(editor, cx) {
+        keys::set(editor, KeysAt::Nowhere, cx);
     }
 }
 
@@ -1422,6 +1401,7 @@ mod frames_page;
 mod heights;
 mod held_space;
 mod highlights;
+mod keys;
 mod level_text;
 mod line_break;
 mod line_pictures;

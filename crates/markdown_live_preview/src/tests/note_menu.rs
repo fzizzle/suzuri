@@ -694,10 +694,7 @@ fn select_unit(unit: TableUnit, cx: &mut EditorTestContext) {
     cx.update_editor(|editor, _, cx| {
         let table_range = first_table(editor.addon::<LivePreviewAddon>().expect("a note"));
         let selection = TableUnitSelection::new(editor, table_range, unit, cx);
-        editor
-            .addon_mut::<LivePreviewAddon>()
-            .expect("a note")
-            .selected_table_unit = Some(selection);
+        keys::set(editor, KeysAt::Unit(selection), cx);
         cx.notify();
     });
     draw(&mut cx.cx);
@@ -845,13 +842,13 @@ async fn test_a_selected_row_is_only_copied_on_a_page(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         let edits = editor.buffer().read(cx).read(cx).edit_count();
         let addon = editor.addon_mut::<LivePreviewAddon>().expect("a note");
-        addon.selected_table_unit = None;
-        addon.selected_cells = Some(TableCellSelection {
+        let selection = crate::cells::TableCellSelection {
             edits,
             table_range: first_table(addon),
             anchor: (0, 0),
             head: (1, 0),
-        });
+        };
+        keys::set(editor, KeysAt::Cells(selection), cx);
         cx.notify();
     });
     draw(&mut cx.cx);

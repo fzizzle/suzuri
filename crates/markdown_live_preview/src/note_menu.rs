@@ -28,6 +28,7 @@ use crate::{
     },
     copied_cells,
     field_source::{self, Asks, refusal},
+    keys::{self, KeysAt},
     links::{RENDERED_WIKILINK_SCHEME, open_link_in},
     markers::{BlockRenderKind, InlineKind, LinkDestination, MarkerSet},
     note_files::OpenIn,
@@ -158,7 +159,11 @@ fn build_at(
         return None;
     }
     if is_widget || is_drawn_formula {
-        crate::leave_formula_cursor(editor, cx);
+        if !close_field(editor, window, cx)? {
+            crate::leave_formula_cursor(editor, cx);
+        }
+    } else if !is_body {
+        keys::set(editor, KeysAt::Note, cx);
     }
     if !is_body && !is_selected && !is_widget && !is_drawn_formula {
         // What the menu does is done at the cursor.
@@ -426,10 +431,6 @@ pub(crate) fn open_for_cell(
                 (None, false)
             };
             let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-                return;
-            };
-
             let is_of_this_table = |table: &Range<Anchor>| {
                 let start = cell.start.to_offset(&snapshot);
                 !is_body
@@ -437,13 +438,9 @@ pub(crate) fn open_for_cell(
                         .contains(&start)
             };
             // Cells that the mouse was dragged over, or a row or a column selected by its handle.
-            let has_cells = addon
-                .selected_cells
-                .as_ref()
+            let has_cells = keys::selected_cells(editor)
                 .is_some_and(|cells| is_of_this_table(&cells.table_range));
-            let unit = addon
-                .selected_table_unit
-                .as_ref()
+            let unit = keys::selected_unit(editor)
                 .filter(|selected| is_of_this_table(&selected.table_range));
             let has_selected = has_cells || unit.is_some();
             // What is selected as a whole has lines for that alone.
@@ -518,13 +515,8 @@ pub(crate) fn open_for_cell(
                 };
                 ways_on.lines(menu)
             });
-            // The menu keeps the old selection so that it can act on the table.
-            // That selection is no place to type when the menu closes.
-            if !is_read
-                && !moved_cursor
-                && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-            {
-                addon.cursor_left_behind = true;
+            if !is_read && !moved_cursor && keys::table(editor).is_none() {
+                keys::set(editor, KeysAt::Nowhere, cx);
             }
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
             cx.notify();
@@ -567,9 +559,7 @@ fn close_cell(
         // clear that selection before the menu can copy or cut it.
         field_source::leave(editor, field_source::Exit::Move, cx)?;
         let selection = TableUnitSelection::new(editor, place.table.clone(), unit, cx);
-        let addon = editor.addon_mut::<LivePreviewAddon>()?;
-        addon.selected_cells = None;
-        addon.selected_table_unit = Some(selection);
+        keys::set(editor, KeysAt::Unit(selection), cx);
         false
     } else {
         close_field(editor, window, cx)?
@@ -719,10 +709,6 @@ fn change_table(
         .update(cx, |editor, cx| {
             if !apply_table_structural_change(editor, table, change, cx) {
                 return;
-            }
-            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                addon.selected_cells = None;
-                addon.selected_table_unit = None;
             }
             cx.notify();
         })

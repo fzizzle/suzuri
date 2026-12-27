@@ -3038,10 +3038,7 @@ async fn test_copy_and_cut_selected_table_unit(cx: &mut TestAppContext) {
     let select = |cx: &mut EditorTestContext, unit: TableUnit| {
         cx.update_editor(|editor, _, cx| {
             let selection = TableUnitSelection::new(editor, range.clone(), unit, cx);
-            editor
-                .addon_mut::<LivePreviewAddon>()
-                .unwrap()
-                .selected_table_unit = Some(selection);
+            keys::set(editor, KeysAt::Unit(selection), cx);
         });
     };
     let clipboard = |cx: &mut EditorTestContext| {
@@ -3093,7 +3090,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     cx.update_editor(|editor, _, _| {
         let addon = editor.addon::<LivePreviewAddon>().unwrap();
         assert!(addon.open_cell().is_some(), "click should edit the cell");
-        assert!(addon.selected_cells.is_none());
+        assert!(keys::selected_cells(editor).is_none());
     });
 
     let from = bounds(&mut cx, "mdlp-cell-h-0").center();
@@ -3109,8 +3106,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
         .simulate_mouse_move(shrink_to, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.executor().run_until_parked();
     cx.update_editor(|editor, _, _| {
-        let addon = editor.addon::<LivePreviewAddon>().unwrap();
-        let selection = addon.selected_cells.as_ref().expect("cells selected");
+        let selection = keys::selected_cells(editor).expect("cells selected");
         assert_eq!(selection.head, (0, 1));
     });
     cx.cx
@@ -3124,7 +3120,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
             addon.open_cell().is_none(),
             "dragging out should end editing"
         );
-        let selection = addon.selected_cells.as_ref().expect("cells selected");
+        let selection = keys::selected_cells(editor).expect("cells selected");
         assert_eq!((selection.anchor, selection.head), ((0, 0), (1, 1)));
     });
 
@@ -3154,7 +3150,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     cx.executor().run_until_parked();
     cx.update_editor(|editor, _, _| {
         let addon = editor.addon::<LivePreviewAddon>().unwrap();
-        assert!(addon.selected_cells.is_none());
+        assert!(keys::selected_cells(editor).is_none());
         assert!(addon.cell_press.is_none(), "mouse up clears the press");
     });
 }

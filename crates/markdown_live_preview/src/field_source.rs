@@ -6,6 +6,7 @@ mod unwritten;
 use crate::{
     LivePreviewAddon, cell_bars,
     cells::{ActiveTableCell, fill_field},
+    keys::{self, KeysAt},
     property_card::{ActivePropertyEdit, PropertyEditTarget, resolve_property_value_span},
     tables::parse_table_at,
 };
@@ -178,8 +179,8 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
             (property.source, key)
         }
     };
-    if matches!(how, Exit::Command | Exit::Removed) {
-        addon.cursor_left_behind = true;
+    if matches!(how, Exit::Command | Exit::Removed) || matches!(keys::at(editor), KeysAt::Field) {
+        keys::set(editor, KeysAt::Nowhere, cx);
     }
     if let Some(held) = source.pending.take() {
         if matches!(how, Exit::Removed | Exit::Closed) {
@@ -333,20 +334,6 @@ pub(super) fn retire(
     Some(left)
 }
 
-/// At an edge a motion can return to the cursor without changing the selection.
-pub(super) fn return_keys_to_cursor(editor: &mut Editor) {
-    let head = editor.selections.newest_anchor().head();
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.cursor_left_behind = false;
-        if addon
-            .after_field
-            .is_some_and(|places| !places.contains(&head))
-        {
-            addon.after_field = None;
-        }
-    }
-}
-
 /// Leave a line already in use alone. At the end of the drawing, beside::Room
 /// will make a paragraph when the writer types, without an edit on leaving.
 pub(super) fn put_beside(
@@ -380,12 +367,8 @@ pub(super) fn put_beside(
     editor.change_selections(effects, window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.cursor_left_behind = false;
-        // A sheet may bring the cursor back from the empty line to the end of the table.
-        addon.after_field =
-            onward.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
-    }
+    let places = onward.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
+    keys::beside(editor, places, cx);
 }
 
 /// Undo and a new paragraph always bring their destination into view.
@@ -398,7 +381,7 @@ pub(super) fn put_cursor(
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
-    return_keys_to_cursor(editor);
+    keys::set(editor, KeysAt::Note, cx);
 }
 
 /// Only an explicit save starts another visit. By the time the file is written
@@ -458,8 +441,13 @@ pub(super) fn watch(
         on_save(field, |_: &SaveWithoutFormat| None, cx),
         on_save(field, |_: &FormatAndSave| None, cx),
         on_save(field, |_: &SaveAs| None, cx),
-        cx.on_focus(&editor.focus_handle(cx), window, |editor, _, cx| {
-            leave(editor, Exit::Move, cx);
+        cx.on_focus(&editor.focus_handle(cx), window, |editor, window, cx| {
+            keys::selection_changed(editor, cx);
+            if matches!(keys::at(editor), KeysAt::Field) {
+                retire(editor, Exit::Command, window, cx);
+            } else {
+                leave(editor, Exit::Move, cx);
+            }
         }),
         cx.observe_in(&cx.entity(), window, |editor, _, window, cx| {
             check(editor, window, cx)
@@ -473,18 +461,19 @@ pub(super) fn watch(
                     return;
                 }
                 match event {
+                    EditorEvent::Focused => keys::set(editor, KeysAt::Field, cx),
                     EditorEvent::BufferEdited => {
                         write(editor, cx).ok();
                     }
                     EditorEvent::Blurred if window.is_window_active() => {
                         // A right click has chosen its own place. Moving the cursor
                         // again would dismiss the menu that just took focus.
-                        if editor.is_focused(window)
-                            || editor.mouse_menu_is_focused(window, cx)
-                            || editor.selections.pending_anchor().is_some()
+                        if editor.mouse_menu_is_focused(window, cx)
+                            || editor.has_pending_selection()
                         {
+                            keys::selection_changed(editor, cx);
                             leave(editor, Exit::Move, cx);
-                        } else {
+                        } else if !editor.is_focused(window) {
                             // A palette took focus. Choose where the keys return without taking focus back.
                             retire(editor, Exit::Command, window, cx);
                         }

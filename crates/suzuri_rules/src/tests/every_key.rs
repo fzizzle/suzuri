@@ -649,5 +649,6 @@ async fn undo_in_a_question_keeps_what_was_asked(cx: &mut TestAppContext) {
 mod controls;
 mod field_table;
 mod fields;
+mod key_changes;
 mod keys;
 mod taken_back;

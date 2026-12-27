@@ -241,6 +241,8 @@ async fn test_a_click_on_a_sign_in_a_callout(cx: &mut TestAppContext) {
         "top\n\n> [!note] Beam\n> So $M(x) = -ˇP(L-x)$ holds.\n>\n> $${quoted}$$\n"
     ));
 
+    // Check the exact source position of the left half, as above.
+    source_rows(&mut cx);
     cx.set_state(&note);
     only_callout_body(&mut cx);
     let sign = nth(ALIGNED, "-", 2);
@@ -428,6 +430,8 @@ async fn test_a_click_on_a_sign_in_the_column(cx: &mut TestAppContext) {
     ];
     let sign = nth(IN_A_FONT, "-", 0);
     let mut cx = open("ˇtop\n", cx).await;
+    // Both halves of the minus have distinct positions in plain source.
+    source_rows(&mut cx);
     cx.update_editor(|editor, _, cx| editor.set_show_gutter(false, cx));
     cx.cx
         .simulate_resize(gpui::size(gpui::px(1100.), gpui::px(900.)));

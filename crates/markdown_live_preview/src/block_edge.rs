@@ -4,7 +4,8 @@ use crate::{
     LivePreviewAddon,
     blocks::selection_offset_ranges,
     cell_steps,
-    field_source::{Asks, return_keys_to_cursor},
+    field_source::Asks,
+    keys::{self, KeysAt},
     markers::BlockRenderKind,
     table_arrows,
     tables::parse_table_at,
@@ -86,7 +87,7 @@ pub(super) fn return_keys_on<A: Action>(
 ) -> Subscription {
     let weak = cx.weak_entity();
     editor.register_action::<A>(move |_, _, cx| {
-        weak.update(cx, |editor, _| return_keys_to_cursor(editor))
+        weak.update(cx, |editor, cx| keys::set(editor, KeysAt::Note, cx))
             .log_err();
         cx.propagate();
     })
@@ -109,7 +110,7 @@ pub(super) fn step_past_edge_widget_on<A: Action>(
         let mut cell = None;
         let is_done = weak_editor
             .update(cx, |editor, cx| {
-                return_keys_to_cursor(editor);
+                keys::set(editor, KeysAt::Note, cx);
                 if let Some(table) = table_reached(step, is_vertical, editor, cx) {
                     let snapshot = editor.buffer().read(cx).snapshot(cx);
                     if step.extends_selection {
