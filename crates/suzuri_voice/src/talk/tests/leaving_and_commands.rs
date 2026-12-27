@@ -238,44 +238,107 @@ fn commands_only_when_alone() {
     }
 }
 
+/// Each sentence at each moment: in silence, while Claude speaks, going on from a
+/// question, and last in a breath that said something else first.
 #[test]
 fn what_ends_the_talk_and_what_does_not() {
-    let end = Some(Command::End);
-    let stop = Some(Command::Stop);
-    for (text, command) in [
-        ("Stop listening.", end),
-        ("stop the talk", end),
-        ("End the talk.", end),
-        ("end talk", end),
-        ("Stop talking to me!", end),
-        ("Goodbye.", end),
-        ("Bye.", end),
-        ("That is all.", end),
-        ("That’s all.", end),
-        ("We are done.", end),
-        ("We're done.", end),
-        ("Arrête d’écouter.", end),
-        ("Au revoir !", end),
-        ("C'est tout.", end),
-        ("Ok stop listening please", end),
-        ("Okay, Claude, that's all. Thanks!", end),
-        ("Thank you, goodbye.", end),
-        ("Bye, thank you.", end),
-        ("Stop.", stop),
-        ("Stop talking.", stop),
-        ("Why does it stop listening to the load?", None),
-        ("why does it stop listening to the load", None),
-        ("Stop listening?", None),
-        ("Goodbye?", None),
-        ("stop listening to me and explain", None),
-        ("that is all it takes", None),
-        ("we are done with the first part", None),
-        ("say goodbye", None),
-        ("thank you", None),
-        ("Ok, Claude, please.", None),
+    const ALWAYS: [bool; 4] = [true, true, true, true];
+    const ALONE: [bool; 4] = [true, false, false, false];
+    const NEVER: [bool; 4] = [false, false, false, false];
+    let moments: [fn(&str) -> Script; 4] = [
+        |said| {
+            let mut script = asked_why();
+            script.done();
+            script.sound_all();
+            script.hear(said);
+            script
+        },
+        |said| {
+            let mut script = asked_why();
+            script.sound(5);
+            script.hear(said);
+            script
+        },
+        |said| {
+            let mut script = Script::new();
+            script.hear("why is this");
+            script.on(Input::SpeechStarted);
+            script.on(went_on(&format!("why is this? {said}")));
+            script
+        },
+        |said| {
+            let mut script = Script::new();
+            script.hear(&format!("The load is ten. {said}"));
+            script
+        },
+    ];
+    let mut wrong = Vec::new();
+    for (said, ends) in [
+        ("Stop listening.", ALWAYS),
+        ("stop listening now", ALWAYS),
+        ("Stop listening to me.", ALWAYS),
+        ("Ok, stop listening, please. Thank you.", ALWAYS),
+        ("Stop talking to me!", ALWAYS),
+        ("Stop the talk.", ALWAYS),
+        ("End the talk.", ALWAYS),
+        ("End the conversation.", ALWAYS),
+        ("Exit speak mode.", ALWAYS),
+        ("Leave voice mode now.", ALWAYS),
+        ("Microphone off.", ALWAYS),
+        ("Turn off the microphone, please.", ALWAYS),
+        ("Arrête d’écouter.", ALWAYS),
+        ("Arrête de m’écouter.", ALWAYS),
+        ("Goodbye.", ALONE),
+        ("Bye.", ALONE),
+        ("Bye bye.", ALONE),
+        ("That is all.", ALONE),
+        ("Okay, Claude, that’s all. Thanks!", ALONE),
+        ("Thanks, that's it.", ALONE),
+        ("We're done.", ALONE),
+        ("Merci, au revoir !", ALONE),
+        ("C'est tout.", ALONE),
+        ("Stop.", NEVER),
+        ("Stop talking.", NEVER),
+        ("Why does it stop listening to the load?", NEVER),
+        ("why does it stop listening to the load", NEVER),
+        ("Stop listening to me and explain.", NEVER),
+        ("Stop listening?", NEVER),
+        ("Goodbye?", NEVER),
+        ("That's it.", NEVER),
+        ("that is all it takes", NEVER),
+        ("say goodbye", NEVER),
+        ("Thank you.", NEVER),
     ] {
-        assert_eq!(Command::read(text), command, "{text:?}");
+        let ended = moments.map(|moment| moment(said).talk.state() == State::Ended);
+        if ended != ends {
+            wrong.push(format!("{said:?}: {ended:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What Claude says neither ends the talk with a goodbye nor keeps the student
+/// from ending it.
+#[test]
+fn claude_neither_ends_the_talk_nor_holds_it_open() {
+    let mut wrong = Vec::new();
+    for (spoken, heard, ends) in [
+        ("That is all.", "That is all.", false),
+        ("That is all.", "That's all.", false),
+        ("Au revoir.", "Au revoir.", false),
+        ("You can say stop listening to end.", "stop listening", true),
+        ("Say microphone off.", "Microphone off.", true),
+    ] {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.reply(&format!("{spoken}\n"));
+        script.sound(3);
+        script.hear(heard);
+        if (script.talk.state() == State::Ended) != ends {
+            wrong.push(format!("{spoken:?} heard as {heard:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
@@ -323,21 +386,36 @@ fn saying_goodbye_ends_it_as_shift_twice_does() {
 }
 
 #[test]
-fn its_own_goodbye_does_not_end_the_talk() {
-    for farewell in ["Goodbye.", "That's all.", "Au revoir."] {
-        for (is_sounding, ends) in [(true, false), (false, true)] {
-            let mut script = Script::new();
-            script.hear("why?");
-            script.reply(&format!("{farewell}\nThe slope is zero.\n"));
-            if is_sounding {
-                script.sound(3);
-            } else {
-                script.sound_all();
-            }
-            script.hear(farewell);
-            let has_ended = script.talk.state() == State::Ended;
-            assert_eq!(has_ended, ends, "{farewell:?}, sounding: {is_sounding}");
+fn what_was_said_before_the_words_that_end_goes_with_the_end() {
+    let load = "The load is 10.5 kN.";
+    for (clips, left) in [
+        (vec![heard("The load is 10.5 kN. Stop listening.")], load),
+        (
+            vec![heard(load), went_on("The load is 10.5 kN. Stop listening.")],
+            load,
+        ),
+        (vec![heard(load), heard("Microphone off.")], load),
+        (
+            vec![heard(load), heard("And the span."), heard("End the talk.")],
+            "The load is 10.5 kN. And the span.",
+        ),
+    ] {
+        let mut script = Script::new();
+        for _ in &clips {
+            script.on(Input::SpeechStarted);
         }
+        let story = format!("{clips:?}");
+        let lines: Vec<_> = clips.into_iter().flat_map(|clip| script.on(clip)).collect();
+        let last = lines.last().map(String::as_str);
+        assert_eq!(
+            last,
+            Some(format!("end: Asked, 0 (not sent: {left})").as_str()),
+            "{story}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.starts_with("ask ")),
+            "{story}"
+        );
     }
 }
 
@@ -347,8 +425,16 @@ fn a_command_that_goes_on_from_a_question() {
         ("Why is this? Stop.", "show nothing"),
         ("Why is that? Quiet!", "notice: Quiet"),
         ("Why is this? In French.", "notice: Listening(French)"),
-        ("Why is this? Stop listening.", "end: Asked, 0"),
-        ("Why is the? Okay, bye.", "end: Asked, 0"),
+        (
+            "Why is this? Stop listening.",
+            "end: Asked, 0 (not sent: Why is this?)",
+        ),
+        // A goodbye that follows a question is part of it, however it was understood.
+        (
+            "Why is the? Okay, bye.",
+            "ask 2: Why is the? Okay, bye. (replaces)",
+        ),
+        ("Why? That's all.", "ask 2: Why? That's all. (replaces)"),
         (
             "Why is this? Does it stop listening?",
             "ask 2: Why is this? Does it stop listening? (replaces)",

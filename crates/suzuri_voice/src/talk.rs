@@ -218,6 +218,9 @@ pub struct Ending {
     /// Without those of the earlier talk.
     pub questions: usize,
     pub lasted: Duration,
+    /// What the student said before the words that ended the talk, in the same
+    /// breath. It was not sent and is left to be read.
+    pub not_sent: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +298,8 @@ struct Clip {
     /// Its words are waited for. Not after the microphone was lost, when they can
     /// come late or never.
     holds: bool,
+    /// It began while an answer was being said, or between two of its sentences.
+    while_speaking: bool,
 }
 
 /// A part of a question. The texts of clips that went on from each other are one.
@@ -310,8 +315,6 @@ enum Command {
     Quiet(bool),
     Stop,
     Language(Language),
-    /// Ends the talk, as Shift pressed twice does.
-    End,
 }
 
 impl Command {
@@ -330,11 +333,7 @@ impl Command {
         if text.contains('?') {
             return None;
         }
-        let words = words(text);
-        if says_goodbye(&words) {
-            return Some(Self::End);
-        }
-        match words.join(" ").as_str() {
+        match words(text).join(" ").as_str() {
             "quiet" | "be quiet" | "quiet mode" | "silence" | "tais toi" | "mode silencieux" => {
                 Some(Self::Quiet(true))
             }
@@ -610,7 +609,7 @@ impl Talk {
                     self.set_quiet(quiet, now, outputs);
                 }
             }
-            Input::End => self.end(EndReason::Asked, now, outputs),
+            Input::End => self.end(EndReason::Asked, None, now, outputs),
             Input::SpeechReady => {
                 if !self.speech {
                     self.speech = true;
@@ -724,7 +723,7 @@ impl Talk {
     fn time_passes(&mut self, now: Instant, outputs: &mut Vec<Output>) {
         let (ends_at, reason) = self.ends_at();
         if now >= ends_at {
-            self.end(reason, now, outputs);
+            self.end(reason, None, now, outputs);
             return;
         }
         if self.answer_comes_back_at().is_some_and(|at| now >= at) {
@@ -740,7 +739,13 @@ impl Talk {
         }
     }
 
-    fn end(&mut self, reason: EndReason, now: Instant, outputs: &mut Vec<Output>) {
+    fn end(
+        &mut self,
+        reason: EndReason,
+        not_sent: Option<String>,
+        now: Instant,
+        outputs: &mut Vec<Output>,
+    ) {
         self.interrupt(outputs);
         if let Some(answer) = self.answer.take() {
             self.keep_heard_part(answer, outputs);
@@ -750,6 +755,7 @@ impl Talk {
             reason,
             questions: self.turns.len() - self.earlier_turns,
             lasted: now.duration_since(self.started),
+            not_sent,
         }));
     }
 
@@ -894,11 +900,13 @@ impl Talk {
             return;
         }
         let over = self.answer.as_ref().map(Answer::words_in_the_air);
+        let while_speaking = self.answer.as_ref().is_some_and(Answer::is_being_heard);
         self.clips.push_back(Clip {
             began: now,
             over: over.unwrap_or_default(),
             goes_on: false,
             holds: true,
+            while_speaking,
         });
         let is_unanswered = self
             .unanswered()
@@ -929,6 +937,12 @@ impl Talk {
             return;
         };
         let text = text.trim();
+        // Before anything is asked about an echo, a question or a command.
+        let may_be_goodbye = !clip.while_speaking && self.unsent.is_empty();
+        if let Some(said_before) = ending(text, may_be_goodbye) {
+            self.end_on_words(said_before, goes_on, now, outputs);
+            return;
+        }
         let before = if goes_on { self.last_text.as_str() } else { "" };
         let words = words(text);
         let new_words = words
@@ -961,6 +975,28 @@ impl Talk {
             }
         }
         self.decide(now, outputs);
+    }
+
+    /// Ends the talk as the student's words asked. What was said before them in
+    /// the same breath is not sent, and goes with the end.
+    fn end_on_words(
+        &mut self,
+        said_before: &str,
+        goes_on: bool,
+        now: Instant,
+        outputs: &mut Vec<Output>,
+    ) {
+        let mut said = mem::take(&mut self.unsent);
+        if holds_words(said_before) {
+            let text = said_before.to_string();
+            match said.iter_mut().rfind(|said| !said.typed) {
+                // It holds that of the clip which this one went on from.
+                Some(last) if goes_on && self.last_text_counts => last.text = text,
+                _ => said.push(Said { text, typed: false }),
+            }
+        }
+        let not_sent = (!said.is_empty()).then(|| joined(&said));
+        self.end(EndReason::Asked, not_sent, now, outputs);
     }
 
     fn add_text(&mut self, text: String, replaces: bool) {
@@ -1014,7 +1050,6 @@ impl Talk {
                 self.go_on(now, outputs);
             }
             Command::Stop => self.stop(now, outputs),
-            Command::End => self.end(EndReason::Asked, now, outputs),
             Command::Language(language) => {
                 if language != self.language {
                     self.language = language;
@@ -1322,7 +1357,7 @@ impl Talk {
                     EndReason::ClaudeUnusable
                 };
                 self.notify(notice, outputs);
-                self.end(reason, now, outputs);
+                self.end(reason, None, now, outputs);
                 return;
             }
             Problem::Busy | Problem::Limit { .. } | Problem::TooLong | Problem::Other(_) => {
@@ -1587,41 +1622,92 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether these words end the talk. Polite words around them do not count.
-fn says_goodbye(words: &[String]) -> bool {
-    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
-    let mut said = words.as_slice();
-    while let ["please" | "ok" | "okay" | "thanks" | "claude", rest @ ..]
-    | ["thank", "you", rest @ ..]
-    | [rest @ .., "please" | "ok" | "okay" | "thanks" | "claude"]
-    | [rest @ .., "thank", "you"] = said
+/// The one rule for ending a talk by voice. Gives what was said before the words
+/// that end it, if they do.
+///
+/// Words that name the listening or the talk end it as the last sentence of what
+/// was heard, at every moment, and also when Claude may have said them: an open
+/// microphone against the student's word is worse than a talk that ended once too
+/// often. A goodbye ends it only when nothing else was said and Claude is silent.
+/// A question ends nothing.
+fn ending(text: &str, may_be_goodbye: bool) -> Option<&str> {
+    // Please and thanks can be a sentence of their own after the words that count.
+    let mut said = text;
+    let mut last = last_sentence(said);
+    while without_politeness(&words(last)).is_empty()
+        && let Some(rest) = said.strip_suffix(last)
+        && holds_words(rest)
     {
         said = rest;
+        last = last_sentence(said);
     }
+    if !last.contains('?') && names_the_talk(&without_politeness(&words(last))) {
+        let before = said.strip_suffix(last)?.trim();
+        // Nothing but please and thanks is not worth leaving there.
+        let is_polite_only = without_politeness(&words(before)).is_empty();
+        return Some(if is_polite_only { "" } else { before });
+    }
+    (may_be_goodbye && !text.contains('?') && is_goodbye(&words(text))).then_some("")
+}
+
+fn names_the_talk(said: &str) -> bool {
     matches!(
-        said.join(" ").as_str(),
+        said,
         "stop listening"
-            | "stop the talk"
-            | "end the talk"
-            | "end talk"
+            | "stop listening to me"
             | "stop talking to me"
-            | "goodbye"
-            | "bye"
-            | "that is all"
-            | "that's all"
-            | "we are done"
-            | "we're done"
+            | "stop the talk"
+            | "stop the conversation"
+            | "end talk"
+            | "end the talk"
+            | "end the conversation"
+            | "exit speak mode"
+            | "exit voice mode"
+            | "leave speak mode"
+            | "leave voice mode"
+            | "microphone off"
+            | "turn off the microphone"
+            | "turn the microphone off"
             | "arrête d'écouter"
-            | "au revoir"
-            | "c'est tout"
+            | "arrête de m'écouter"
     )
 }
 
+fn is_goodbye(words: &[String]) -> bool {
+    match without_politeness(words).as_str() {
+        "goodbye" | "good bye" | "bye" | "bye bye" | "that is all" | "that's all"
+        | "we are done" | "we're done" | "au revoir" | "c'est tout" => true,
+        // Without thanks it says that something was right.
+        "that's it" => words.iter().any(|word| word == "thanks" || word == "thank"),
+        _ => false,
+    }
+}
+
+/// The words without what is only polite before and after them.
+fn without_politeness(words: &[String]) -> String {
+    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut said = words.as_slice();
+    while let [
+        "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
+        rest @ ..,
+    ]
+    | ["thank", "you", rest @ ..]
+    | [
+        rest @ ..,
+        "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
+    ]
+    | [rest @ .., "thank", "you"]
+    | [rest @ .., "s'il", "te", "plaît"] = said
+    {
+        said = rest;
+    }
+    said.join(" ")
+}
+
 /// Whether the microphone only heard our own voice. One or two words are more
-/// likely to be the student's, who may well repeat what was just said. Words that
-/// end the talk are not taken for theirs, as our own voice must never end it.
+/// likely to be the student's, who may well repeat what was just said.
 fn is_echo(words: &[String], over: &[String]) -> bool {
-    (words.len() >= 3 || says_goodbye(words)) && over.windows(words.len()).any(|said| said == words)
+    words.len() >= 3 && over.windows(words.len()).any(|said| said == words)
 }
 
 /// To compare two texts of the same sound, whose punctuation can differ.

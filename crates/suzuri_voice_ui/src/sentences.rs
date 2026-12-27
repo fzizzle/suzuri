@@ -144,7 +144,11 @@ pub fn notice(condition: &Condition, model: &ModelChoice) -> StripNotice {
                 EndReason::ClaudeUnusable => return unusable(),
                 EndReason::Asked | EndReason::Silence | EndReason::Away => ended(ending),
             };
-            StripNotice::new(sentence).leave_after(ENDING_STAYS)
+            match &ending.not_sent {
+                // It stays until it is put away, to be read and said again.
+                Some(said) => StripNotice::new(sentence).detail(format!("Not sent: {said}")),
+                None => StripNotice::new(sentence).leave_after(ENDING_STAYS),
+            }
         }
         Condition::WhatIsSent { to } => {
             StripNotice::new(what_is_sent(to)).offer([NoticeAction::Agree, NoticeAction::NotNow])
@@ -463,6 +467,7 @@ mod tests {
             reason: EndReason::Asked,
             questions,
             lasted: Duration::from_secs(seconds),
+            not_sent: None,
         })
     }
 
@@ -766,6 +771,7 @@ mod tests {
             reason: EndReason::ClaudeStopped,
             questions: 1,
             lasted: Duration::from_secs(60),
+            not_sent: None,
         };
         for (condition, sentence) in [
             (
@@ -848,12 +854,25 @@ mod tests {
             reason: EndReason::ClaudeStopped,
             questions: 6,
             lasted: Duration::from_secs(300),
+            not_sent: None,
         };
         let stopped = notice(&Condition::Ended(ending), &CLAUDE);
         assert_eq!(
             stopped.sentence,
             "Claude Code stopped. Press Shift twice to start again."
         );
+
+        // What was said before the words that ended it stays with the sentence.
+        let ending = Ending {
+            reason: EndReason::Asked,
+            questions: 1,
+            lasted: Duration::from_secs(60),
+            not_sent: Some("The load is 10 kN.".into()),
+        };
+        let left = notice(&Condition::Ended(ending), &CLAUDE);
+        assert_eq!(left.sentence, "One question in one minute.");
+        assert_eq!(left.detail.as_deref(), Some("Not sent: The load is 10 kN."));
+        assert_eq!(left.leaves_after, None);
     }
 
     #[test]
@@ -862,6 +881,7 @@ mod tests {
             reason: EndReason::ClaudeUnusable,
             questions: 0,
             lasted: Duration::from_secs(2),
+            not_sent: None,
         };
         let ended = notice(&Condition::Ended(ending), &CLAUDE);
         let during_the_talk = notice(&Condition::Talk(Notice::ClaudeUnusable), &CLAUDE);

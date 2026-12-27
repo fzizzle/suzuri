@@ -1920,6 +1920,7 @@ mod tests {
             reason: EndReason::Asked,
             questions: 6,
             lasted: Duration::from_secs(300),
+            not_sent: None,
         };
         tell(Condition::Ended(ending), &desk, cx);
         assert_eq!(

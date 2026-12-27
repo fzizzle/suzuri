@@ -406,7 +406,13 @@ fn line(output: &Output) -> String {
             let cut = if turn.cut { " (cut)" } else { "" };
             format!("keep{cut}: {} -> {}", turn.question, all(&turn.answer))
         }
-        Output::End(ending) => format!("end: {:?}, {}", ending.reason, ending.questions),
+        Output::End(ending) => {
+            let mut line = format!("end: {:?}, {}", ending.reason, ending.questions);
+            if let Some(said) = &ending.not_sent {
+                line.push_str(&format!(" (not sent: {said})"));
+            }
+            line
+        }
     }
 }
 

@@ -5,9 +5,10 @@ Read the entry you need, not the whole file. It describes; the code decides.
 ## Voice mode: talking with Claude about the open note, aloud or in writing
 
 Shift pressed twice in a note starts a talk with Claude about it, and so does
-Document → Talk About This Note. Shift twice ends it, and so does saying "stop listening",
-"goodbye" or one of the other farewells in `says_goodbye` in `talk.rs`, when nothing else
-is said; "stop" ends only the answer. With `disable_ai` on there are no commands, no listener
+Document → Talk About This Note. Shift twice ends it, and so do spoken words, by the one
+rule of `ending` in `talk.rs`: words that name the listening or the talk ("stop listening",
+"microphone off") at any moment, as the last sentence of a breath, and a goodbye only when
+it is all that was said while Claude is silent. "Stop" ends only the answer. With `disable_ai` on there are no commands, no listener
 for Shift and no section in the settings. The two entries of the Document menu stay and do
 nothing: macOS draws them grey, while the menu that Linux and Windows draw in the window
 does not ask whether an action is available.

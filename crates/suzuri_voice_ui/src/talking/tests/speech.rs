@@ -1661,9 +1661,14 @@ async fn test_saying_goodbye_closes_the_microphone_and_keeps_the_talk(cx: &mut T
         }
         assert_eq!(desk.talk_state(), Some(moment));
 
-        lock(&understanding).text = Some("Ok, stop listening please.");
+        lock(&understanding).text = Some("The load is ten. Ok, stop listening please.");
         desk.speak_a_sentence();
         desk.be_quiet_until("the talk ends", |desk| !desk.is_talking());
+        assert_eq!(
+            desk.detail().as_deref(),
+            Some("Not sent: The load is ten."),
+            "{moment:?}"
+        );
         desk.everything_ends();
         let stored = desk.stored("Cooling.md").expect("the talk is kept");
         assert_eq!(stored.turns.len(), kept, "{moment:?}");
