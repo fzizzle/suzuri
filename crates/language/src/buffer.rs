@@ -1608,7 +1608,7 @@ impl Buffer {
         half_written: Option<Option<MTime>>,
         cx: &mut Context<Self>,
     ) {
-        let was_dirty = self.is_dirty();
+        let (was_dirty, had_conflict) = (self.is_dirty(), self.has_conflict());
         if let Some(written_at) = half_written {
             self.is_half_saved = true;
             self.saved_mtime = written_at.or(self.saved_mtime);
@@ -1616,6 +1616,11 @@ impl Buffer {
         self.end_save(version);
         if was_dirty != self.is_dirty() {
             cx.emit(BufferEvent::DirtyChanged);
+        }
+        // During a save there is no conflict, so whoever heard then that the file had changed saw
+        // nothing to do. It is said again.
+        if had_conflict != self.has_conflict() {
+            cx.emit(BufferEvent::FileHandleChanged);
         }
         // What came into the file meanwhile was not followed, as the page had something unsaved.
         if !self.is_dirty()

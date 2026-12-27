@@ -387,6 +387,7 @@ async fn what_is_taken_back_during_a_save_stays_taken_back(cx: &mut TestAppConte
         // The save of a note fails.
         for (is_taken_back, is_written_elsewhere, is_written_during) in [
             (false, true, false),
+            (false, true, true),
             (true, true, true),
             (true, false, false),
         ] {
