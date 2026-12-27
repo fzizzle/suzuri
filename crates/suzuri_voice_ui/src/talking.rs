@@ -561,6 +561,13 @@ impl Talking {
     // The talk is told what happens, and what it answers is carried out.
 
     fn handle(&mut self, input: Input, cx: &mut Context<Self>) {
+        // Recognition can finish after a cover has paused the talk. At
+        // rest it would discard the question before the session can say why.
+        if matches!(&input, Input::Heard { text, .. } if !text.is_empty())
+            && self.ends_without_help(cx)
+        {
+            return;
+        }
         let can_stop_the_voice = matches!(
             input,
             Input::SpeechStarted
