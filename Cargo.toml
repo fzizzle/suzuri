@@ -235,6 +235,7 @@ members = [
     "crates/suzuri_paper",
     "crates/suzuri_recent_files",
     "crates/suzuri_recovery",
+    "crates/suzuri_rules",
     "crates/suzuri_stand",
     "crates/suzuri_study",
     "crates/suzuri_sync",

@@ -72,7 +72,9 @@ pub fn init(cx: &mut App) {
     watch_notes(cx);
 }
 
-fn watch_notes(cx: &mut App) {
+/// What `init` does in each window. The rule tests call it alone, with a store of kept versions of
+/// their own.
+pub fn watch_notes(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, window: Option<&mut Window>, cx: &mut Context<Workspace>| {
             let Some(window) = window else {
