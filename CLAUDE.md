@@ -41,14 +41,17 @@ file it stands in. For one of Zed's files, search its name:
    start one, say that the review is still to be done.
 6. **Commit after each finished part** and push it to the remote `fork`. Never push or open a pull
    request to `origin` (the original Suzuri) or `upstream` (Zed) unless the owner asks for it. Never
-   rewrite a branch that was pushed. Join into the branch that your order names soon, in small
-   pieces, when no test fails that did not fail before. What it means that a chunk is finished:
+   rewrite a branch that was pushed. The repository is public: no names of people, no paths of
+   somebody's computer, no text from somebody's notes, also not in a commit message. If your order
+   names no branch, begin `lane/c0-<word>` at `lane/next`. Join into the branch that your order names
+   soon, in small pieces, when no test fails that did not fail before. What it means that a chunk is finished:
    `fork/how-to.md`, "From a branch to the owner".
 
 Three differences from `AGENTS.md`:
 
-- It prefers existing files. Here a part with a job of its own gets its own file. Do not make
-  `markdown_live_preview.rs` (about 17,000 lines) longer.
+- It prefers existing files. Here a part with a job of its own gets its own file.
+  `markdown_live_preview.rs` is for the state, what is registered, and the order in which a note
+  is read and drawn. A new function goes into the file of its subject.
 - It asks for `./script/clippy`. That builds everything again in release mode. For daily work use
   `script/suzuri-check`, as GitHub does.
 - What it says about pull requests and about new rules is for work offered to Zed.
@@ -66,8 +69,9 @@ cargo run ~/path/to/a/folder                        # not this repository itself
 
 The script finds the crates that you changed and those of the fork that use them. At home it leaves
 out `zed`. It can take longer than a tool call waits, so start it in the background. All is well only
-if it ends with `Nothing is wrong`. Where a computer has its own rule for cargo, `CARGO` names that
-program. A change of words in a `FORK.md` alone needs only `script/check-rules`. Clippy stops the
+if it ends with `Nothing is wrong`; what it says was left to GitHub is only well when GitHub is green. Where a computer has its own rule for cargo, `CARGO` names that
+program. A change of words in a `FORK.md`, in `fork/` or here needs only `script/check-rules`, and no
+try in the app. Clippy stops the
 check only for what is an error; mend its other remarks in the lines you wrote, and leave the rest.
 GitHub runs the same script for each branch `lane/c<number>-<word>` or `lane/zed-<version>` that is
 pushed. Green means that nothing fails but the tests listed in the script, which fail for known
