@@ -1,9 +1,9 @@
 //! Which blocks are drawn instead of lines, and when one is drawn anew.
 
 use crate::{
-    BlockMarker, BlockRenderKind, EmbedKey, EmbedState, InlineKind, InlineMarker, LivePreviewAddon,
-    LivePreviewFoldTag, MAX_EMBED_DEPTH, MathKey, QUARTO_EXTENSION, SOFT_BREAK_CONTENT_KEY,
-    apply_math_line_styles, atx_heading_marker_offsets, before_edit,
+    BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LivePreviewAddon, LivePreviewFoldTag,
+    MathKey, QUARTO_EXTENSION, SOFT_BREAK_CONTENT_KEY, apply_math_line_styles,
+    atx_heading_marker_offsets, before_edit,
     beside::Beside,
     buffer_base_directory,
     callout_block::{
@@ -18,8 +18,9 @@ use crate::{
     callout_title::CalloutTitle,
     cell_text,
     cell_text::{CellSegment, split_cell_math},
-    comments, dedent_block_source, diagram_tab, embed_state, fold_placeholder, frames_page,
-    heights, hidden_placeholder,
+    comments, dedent_block_source, diagram_tab,
+    embeds::{EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_state, render_embed_block},
+    fold_placeholder, frames_page, heights, hidden_placeholder,
     highlights::QUOTE_PARAGRAPH_GAP,
     image_destination, is_quarto_editor, line_break, line_pictures, list_hang, marker_content_key,
     math_rows, note_files,
@@ -30,9 +31,8 @@ use crate::{
     property_card::render_frontmatter_block,
     reading,
     reading::page::Look,
-    remove_stale_restored_folds, render_embed_block, render_image_block, render_markdown_block,
-    render_math_block, render_references_block, render_rule_block, sections,
-    soft_break_placeholder, still_page,
+    remove_stale_restored_folds, render_image_block, render_markdown_block, render_math_block,
+    render_references_block, render_rule_block, sections, soft_break_placeholder, still_page,
     still_page::reveal_signature,
     svg_block,
     table_block::{CellPiece, RemovedTable, TableCells, render_table_block},
