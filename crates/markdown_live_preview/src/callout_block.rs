@@ -82,6 +82,7 @@ impl CalloutBodyCache {
                 && !self.recent.iter().any(|(id, _)| *id == editor.entity_id())
                 && !Self::has_reader_state(editor, window, cx)
                 // Those are measured once more.
+                && !crate::heights::awaiting_text(editor.read(cx), cx)
                 && !editor
                     .read(cx)
                     .addon::<LivePreviewAddon>()

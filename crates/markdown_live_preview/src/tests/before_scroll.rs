@@ -297,16 +297,25 @@ async fn pages_of_one_size(cx: &mut TestAppContext, first: &str, second: &str, f
         );
         previous = rows[0];
     }
-    vault.editor.update_in(vault.cx, |editor, window, cx| {
-        let map = editor.display_snapshot(cx);
-        let at = Point::new(line, 0).to_display_point(&map).row().0;
-        editor.set_scroll_position(gpui::point(0., f64::from(at) - 3.), window, cx);
-    });
-    frames(&mut vault);
-    vault.editor.update(vault.cx, |editor, cx| {
-        let map = editor.display_snapshot(cx);
-        let at = Point::new(line, 0).to_display_point(&map).row().0;
-        assert_eq!(f64::from(at) - editor.scroll_position(cx).y, 3.);
+    let page = vault.editor.clone();
+    vault.cx.update(|window, cx| {
+        page.update(cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let at = Point::new(line, 0).to_display_point(&map).row().0;
+            editor.set_scroll_position(gpui::point(0., f64::from(at) - 3.), window, cx);
+        });
+        editor::page_counts::take();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let counts = editor::page_counts::take()
+            .remove(&page.entity_id())
+            .expect("note");
+        assert_eq!((counts.layouts, counts.new_heights), (1, 0));
+        page.update(cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let at = Point::new(line, 0).to_display_point(&map).row().0;
+            assert_eq!(f64::from(at) - editor.scroll_position(cx).y, 3.);
+        });
     });
 }
 
@@ -363,4 +372,38 @@ async fn the_last_table_counts_towards_a_tall_box(cx: &mut TestAppContext) {
         assert_eq!((counts.layouts, counts.new_heights), (1, 0));
         assert_eq!(note.update(cx, total), expected);
     });
+}
+
+/// A lock removes the "Add property" row without changing the note, the
+/// width, the active field or the identity of the card.
+#[gpui::test]
+async fn the_last_property_row_follows_the_lock(cx: &mut TestAppContext) {
+    let source = "---\ntitle: Lab\nload: 10\n---\n\nBelow.\n";
+    let vault = read(cx, &[("Lab.md", source)], "Lab.md").await;
+    let note = vault.editor.clone();
+    let mut draw = |locked| {
+        vault.cx.update(|window, cx| {
+            note.update(cx, |editor, _| editor.set_read_only(locked));
+            editor::page_counts::take();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let counts = editor::page_counts::take()
+                .remove(&note.entity_id())
+                .expect("note");
+            assert_eq!(
+                (counts.layouts, counts.new_heights),
+                (1, 0),
+                "locked={locked}"
+            );
+            note.update(cx, |editor, cx| {
+                let map = editor.display_snapshot(cx);
+                Point::new(5, 0).to_display_point(&map).row()
+            })
+        })
+    };
+    let writing = draw(false);
+    let locked = draw(true);
+    assert!(locked < writing);
+    assert_eq!(draw(true), locked);
+    assert_eq!(draw(false), writing);
 }

@@ -256,7 +256,7 @@ impl NoteDiagrams {
             .unwrap_or(UNKNOWN_METRICS);
         block
             .and_then(|block| self.diagram_size(block, &metrics, cx))
-            .map_or((1. + above).ceil() as u32, |size| {
+            .map_or((1. + above).ceil() as u32, |(size, _)| {
                 rows_for(size.height, above, px(metrics.line_height))
             })
     }
@@ -269,22 +269,9 @@ impl NoteDiagrams {
         cx: &mut Context<Self>,
     ) -> (Pixels, crate::heights::Status) {
         use crate::heights::Status;
-        let size = self.diagram_size(block, &metrics, cx);
-        let status = match (&block.target, size) {
-            (PageTarget::File(path), Some(_))
-                if self
-                    .store(cx)
-                    .and_then(|store| store.read(cx).shape(path))
-                    .is_none() =>
-            {
-                Status::Pending
-            }
-            (_, Some(_)) => Status::Ready,
-            _ => Status::Failed,
-        };
-        (
-            size.map_or(px(metrics.line_height), |size| size.height),
-            status,
+        self.diagram_size(block, &metrics, cx).map_or(
+            (px(metrics.line_height), Status::Failed),
+            |(size, status)| (size.height, status),
         )
     }
 
@@ -294,22 +281,23 @@ impl NoteDiagrams {
         block: &PageBlock,
         metrics: &TextMetrics,
         cx: &mut Context<Self>,
-    ) -> Option<Size<Pixels>> {
+    ) -> Option<(Size<Pixels>, crate::heights::Status)> {
+        use crate::heights::Status;
         let PageTarget::File(path) = &block.target else {
             return None;
         };
         let available =
             (metrics.text_width - metrics.em_width * block.indent_columns as f32).max(1.);
         let width = block.wish.width.unwrap_or(available).min(available);
-        let (canvas, has_slider) = match self.store(cx)?.read(cx).shape(path) {
-            Some(PageShape::Diagram { canvas, has_slider }) => (canvas, has_slider),
+        let (canvas, has_slider, status) = match self.store(cx)?.read(cx).shape(path) {
+            Some(PageShape::Diagram { canvas, has_slider }) => (canvas, has_slider, Status::Ready),
             Some(PageShape::Unusable) => return None,
-            None => (UNKNOWN_CANVAS, true),
+            None => (UNKNOWN_CANVAS, true, Status::Pending),
         };
         let width = width.min(canvas.width).round().max(1.);
         let height = width * (canvas.height / canvas.width);
         let row = if has_slider { ROW_HEIGHT } else { 0. };
-        Some(size(px(width), px((height + row).ceil())))
+        Some((size(px(width), px((height + row).ceil())), status))
     }
 
     /// The view of a place, which stays the same however often the note is
@@ -740,7 +728,9 @@ pub(crate) fn render_page_block(
             Some(block) => {
                 let diagram_size = diagrams.update(block_cx.app, |diagrams, cx| {
                     diagrams.editors.insert(editor.clone(), Some(metrics));
-                    diagrams.diagram_size(block, &metrics, cx)
+                    diagrams
+                        .diagram_size(block, &metrics, cx)
+                        .map(|(size, _)| size)
                 });
                 let size = diagram_size.unwrap_or(size(room.width, line_height));
                 // Sizing alone must not bring a player into sight or keep it playing.

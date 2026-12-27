@@ -52,6 +52,7 @@ struct Body {
     revision: u64,
     /// A settled box can leave the reserve without losing its total.
     reusable: bool,
+    _wrap: Option<Subscription>,
     top: Pixels,
 }
 
@@ -67,33 +68,50 @@ impl Measured {
         size: BlockSize,
         parent: &VersionLink,
         resource: Option<Status>,
-        cx: &App,
+        cx: &mut App,
     ) -> Self {
         let body = size.body.and_then(|(editor, top)| {
             let child = editor.upgrade()?;
             let child = child.read(cx);
-            let heights = &child.addon::<LivePreviewAddon>()?.heights;
-            let pending = child
-                .buffer()
-                .read(cx)
-                .as_singleton()
-                .is_some_and(|buffer| buffer.read(cx).is_parsing());
-            heights.version.awaiting_parse.set(pending);
-            heights.version.parent.replace(Some(Container {
+            let map = child.display_map.clone();
+            let pending = is_parsing(child, cx);
+            let addon = child.addon::<LivePreviewAddon>()?;
+            let heights = &addon.heights;
+            let reusable = !pending
+                && !heights.has_live_inputs
+                && heights.inputs.values().all(|input| {
+                    input.cells.is_empty()
+                        && input.page != Some(Status::Pending)
+                        && input.link != Some(Status::Pending)
+                        && !input.formulas.contains(&Status::Pending)
+                });
+            let outer = addon.callout.as_ref()?.editor.entity_id();
+            let version = heights.version.clone();
+            version.awaiting_parse.set(pending);
+            version.parent.replace(Some(Container {
                 version: Rc::downgrade(parent),
                 block: id,
             }));
+            let wrap = map.read(cx).is_rewrapping(cx).then(|| {
+                let mut waiting = true;
+                let version = Rc::downgrade(&version);
+                App::observe(cx, &map, move |map, cx| {
+                    if waiting
+                        && !map.read(cx).is_rewrapping(cx)
+                        && let Some(version) = version.upgrade()
+                    {
+                        waiting = false;
+                        version.changed();
+                        cx.notify(outer);
+                    }
+                })
+            });
             Some(Body {
                 editor,
                 top,
-                revision: heights.version.revision.get(),
-                reusable: !pending
-                    && !heights.has_live_inputs
-                    && heights.inputs.values().all(|input| {
-                        input.cells.is_empty()
-                            && input.page != Some(Status::Pending)
-                            && !input.formulas.contains(&Status::Pending)
-                    }),
+                revision: version.revision.get(),
+                reusable: reusable && wrap.is_none(),
+                _wrap: wrap,
             })
         });
         Self {
@@ -137,6 +155,9 @@ pub(super) struct Inputs {
     pub(super) formulas: Vec<Status>,
     pub(super) cells: Vec<gpui::EntityId>,
     pub(super) page: Option<Status>,
+    pub(super) link: Option<Status>,
+    /// An embedded section of the current note can keep its block as it changes.
+    pub(super) section: Option<gpui::SharedString>,
 }
 
 struct Pass<'a> {

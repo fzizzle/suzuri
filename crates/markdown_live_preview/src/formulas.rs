@@ -691,10 +691,21 @@ pub(super) fn render_math_block(
         let editor = editor.clone();
         let start = range.start;
         let look = Look::of_weak(&editor, block_cx.app);
-        // Reading places the whole formula at once, even if its editing row is still
-        // closing. A row would also show what the sheet covers.
+        // A row would show what the sheet covers. While reading, keep
+        // the pieces only until the replacement picture has arrived.
+        let key = MathKey {
+            source: source.clone(),
+            style: MathStyle::Display,
+        };
         if !below
-            && !look.is_reading()
+            && (!look.is_reading()
+                || matches!(
+                    block_cx
+                        .app
+                        .try_global::<MathCache>()
+                        .and_then(|cache| cache.entries.get(&key)),
+                    Some(MathEntry::Pending)
+                ))
             && !is_covered
             && let Some(drawing) = open_row::draw(&editor, &range, indent_columns, block_cx)
         {
@@ -725,11 +736,6 @@ pub(super) fn render_math_block(
             available_width
         };
         let text_color = cx.theme().colors().editor_foreground;
-        let key = MathKey {
-            source: source.clone(),
-            style: MathStyle::Display,
-        };
-
         let is_read = reading::is_read(&editor, cx);
         let mut drawn = None;
         let mut numbers_at_edge = None;

@@ -209,6 +209,27 @@ pub(crate) fn invalidate(editor: &mut Editor, changed: impl Fn(&AppliedBlock) ->
     }
 }
 
+fn is_parsing(editor: &Editor, cx: &App) -> bool {
+    editor
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .is_some_and(|buffer| buffer.read(cx).is_parsing())
+}
+
+/// An evicted editor cannot report the completion of its pending calculation.
+pub(crate) fn awaiting_text(editor: &Editor, cx: &App) -> bool {
+    is_parsing(editor, cx)
+        || editor.display_map.read(cx).is_rewrapping(cx)
+        || editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
+            addon
+                .heights
+                .inputs
+                .values()
+                .any(|input| !input.cells.is_empty())
+        })
+}
+
 /// A reparse can change a text line inside a box without replacing any widget.
 pub(crate) fn reparsed(editor: &Editor) {
     if let Some(addon) = editor.addon::<LivePreviewAddon>() {
@@ -385,6 +406,24 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             given.insert(id, *rows);
             *status
         });
+        use crate::{embeds::EmbedState, note_files::Lookup};
+        let section = match block.embed.as_deref() {
+            Some(EmbedState::OwnSection { body }) => Some(body.clone()),
+            _ => None,
+        };
+        let link = match block.embed.as_deref() {
+            Some(EmbedState::Loading) => Some(Status::Pending),
+            Some(
+                EmbedState::Missing | EmbedState::MissingSection | EmbedState::Recursive { .. },
+            ) => Some(Status::Failed),
+            Some(EmbedState::Ready { .. } | EmbedState::OwnSection { .. }) => Some(Status::Ready),
+            Some(EmbedState::Covered { .. }) => None,
+            None => block.image_file.as_ref().map(|file| match file {
+                Lookup::Found(_) => Status::Ready,
+                Lookup::Missing => Status::Failed,
+                Lookup::Searching => Status::Pending,
+            }),
+        };
         let distant = can_be_measured(block);
         live |= match &block.kind {
             BlockRenderKind::Frontmatter => addon.open_property().is_some(),
@@ -412,6 +451,8 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 formulas,
                 cells: pending_cells,
                 page,
+                link,
+                section,
             },
         );
     }
