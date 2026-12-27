@@ -1,5 +1,6 @@
 mod tab_bar_visibility;
 
+use crate::texts_then::TextsThen; // SUZURI: Limit a discard to the question.
 use crate::{
     CloseWindow, NewCenterTerminal, NewFile, NewTerminal, OpenInTerminal, OpenOptions,
     OpenTerminal, OpenVisible, SplitDirection, Toast, ToggleFileFinder, ToggleProjectSymbols,
@@ -2073,27 +2074,36 @@ impl Pane {
             })?;
 
             let closing_tabs = save_intent == SaveIntent::Close;
+            let mut given_up = None; // SUZURI: A command can also request Skip, without a question.
             if closing_tabs
                 && dirty_items.len() > 1
                 && !cx.update(|_, cx| {
-                    dirty_items
-                        .iter()
-                        .all(|item| item.is_new_note(cx) && item.can_autosave(cx))
+                    // SUZURI: A group of texts saved on close needs no question either.
+                    dirty_items.iter().all(|item| {
+                        item.read_only_toggle_buffer(cx).is_some() && item.should_save_on_close(cx)
+                    })
                 })?
             {
-                let answer = pane.update_in(cx, |_, window, cx| {
+                // SUZURI: begin. Remember only the texts in this question.
+                let (answer, asked) = pane.update_in(cx, |_, window, cx| {
                     let detail = Self::file_names_for_prompt(&mut dirty_items.iter(), cx);
-                    window.prompt(
+                    let asked = TextsThen::of(dirty_items.iter().map(Box::as_ref), cx);
+                    let answer = window.prompt(
                         PromptLevel::Warning,
                         "Do you want to save changes to the following files?",
                         Some(&detail),
                         &["Save all", "Discard all", "Cancel"],
                         cx,
-                    )
+                    );
+                    (answer, asked)
                 })?;
                 match answer.await {
                     Ok(0) => save_intent = SaveIntent::SaveAll,
-                    Ok(1) => save_intent = SaveIntent::Skip,
+                    Ok(1) => {
+                        save_intent = SaveIntent::Skip;
+                        given_up = Some(asked);
+                    }
+                    // SUZURI: end
                     Ok(2) => return Ok(()),
                     _ => {}
                 }
@@ -2107,7 +2117,11 @@ impl Pane {
                 if closing_tabs {
                     workspace.update(cx, |workspace, cx| {
                         let item = item_to_close.as_ref();
-                        // SUZURI: A clean page with no file was not in the list of
+                        // SUZURI: begin. Earlier tabs could have waited for a save or a question.
+                        if given_up.as_ref().is_some_and(|texts| !texts.has(item, cx)) {
+                            item_intent = SaveIntent::Close;
+                        }
+                        // A clean page with no file was not in the list of
                         // changes above. Ask about it on the last tab only.
                         if !item.is_dirty(cx)
                             && workspace
@@ -2120,18 +2134,15 @@ impl Pane {
                                 other.item_id() != item.item_id()
                                     && other.read_only_toggle_buffer(cx) == buffer
                             });
-                        } else if save_intent == SaveIntent::Close {
+                        } else if item_intent == SaveIntent::Close {
                             should_save = !Self::skip_save_on_close(item, workspace, cx);
                         }
+                        // SUZURI: end
                     })?;
                 }
 
-                // The tab still takes input while the save or a prompt is pending.
-                let closing = cx.update(|_, cx| {
-                    let buffer = item_to_close.read_only_toggle_buffer(cx)?;
-                    let version = buffer.read(cx).version();
-                    Some((buffer, version))
-                })?;
+                // SUZURI: The tab still takes input while the save or a prompt is pending.
+                let before = cx.update(|_, cx| TextsThen::of([item_to_close.as_ref()], cx))?;
                 if should_save {
                     let Some(pane_handle) = pane.upgrade() else {
                         return Ok(());
@@ -2162,15 +2173,14 @@ impl Pane {
                 // Remove the item from the pane.
                 if should_close {
                     pane.update_in(cx, |pane, window, cx| {
-                        // Who was told what is lost, and closes, is not asked again.
-                        if let Some((buffer, version)) = &closing
-                            && !discard_after_error
+                        // SUZURI: begin. Close Without Saving already warned about the failed write.
+                        if !discard_after_error
+                            && item_to_close.is_dirty(cx)
+                            && !before.has(item_to_close.as_ref(), cx)
                         {
-                            let buffer = buffer.read(cx);
-                            if buffer.version() != *version && buffer.is_dirty() {
-                                return;
-                            }
+                            return;
                         }
+                        // SUZURI: end
                         if !should_save
                             || discard_after_error
                             || pane.deleted_elsewhere(item_to_close.as_ref(), cx)
@@ -2629,18 +2639,22 @@ impl Pane {
                             } else {
                                 dirty_message_for(path, path_style)
                             };
-                            Some(window.prompt(
+                            // SUZURI: begin. A running save can have delayed this question.
+                            let asked = TextsThen::of([item], cx);
+                            let answer = window.prompt(
                                 PromptLevel::Warning,
                                 &prompt,
                                 None,
                                 &["Save", "Don't Save", "Cancel"],
                                 cx,
-                            ))
+                            );
+                            Some((answer, asked))
                         } else {
                             None
                         }
                     })?;
-                    if let Some(answer_task) = answer_task {
+                    if let Some((answer_task, asked)) = answer_task {
+                        // SUZURI: end
                         let answer = answer_task.await;
                         pane.update(cx, |pane, _| {
                             if !pane.save_modals_spawned.remove(&item_id) {
@@ -2654,7 +2668,12 @@ impl Pane {
                             Ok(1) => {
                                 // Don't save this file - reload from disk to discard changes
                                 let is_reloaded = can_save && is_singleton;
-                                cx.update(|_window, cx| item.give_up_unsaved(is_reloaded, cx))?; // SUZURI
+                                // SUZURI: begin. Reloading would erase the keys after the question.
+                                if cx.update(|_, cx| item.is_dirty(cx) && !asked.has(item, cx))? {
+                                    return Ok(false);
+                                }
+                                cx.update(|_window, cx| item.give_up_unsaved(is_reloaded, cx))?;
+                                // SUZURI: end
                                 pane.update_in(cx, |pane, _, cx| {
                                     if pane.is_tab_pinned(item_ix) && !item.can_save(cx) {
                                         pane.pinned_tab_count -= 1;

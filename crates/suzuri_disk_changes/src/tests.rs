@@ -17,6 +17,7 @@ use workspace::{
 };
 
 mod arrivals;
+mod closing;
 mod drafts;
 mod spread;
 mod starts;

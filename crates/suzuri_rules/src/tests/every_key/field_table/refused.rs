@@ -379,3 +379,111 @@ async fn refused_words_leave_one_notice_after_continued_typing(cx: &mut TestAppC
         );
     }
 }
+
+/// "Don't Save" gives up the words in the note. Letters that reached
+/// only the field after the question still need their recovery copy.
+#[gpui::test]
+async fn refused_words_after_a_question_survive_discarding_the_note(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = vec![];
+    for (kind, all) in [(Cell, false), (Value, true)] {
+        for later in [None, Some(State::Free), Some(State::Locked)] {
+            let note = note_for(Save, false);
+            let mut desk = open_note(&note, cx, Desk::settle).await;
+            let pane = desk
+                .workspace
+                .read_with(&desk.cx, |ws, _| ws.active_pane().clone());
+            if all {
+                desk.fs
+                    .insert_file(path!("/notes/other.md"), b"Second".to_vec())
+                    .await;
+                let other = desk
+                    .workspace
+                    .update_in(&mut desk.cx, |ws, window, cx| {
+                        ws.open_abs_path(
+                            path!("/notes/other.md").into(),
+                            Default::default(),
+                            window,
+                            cx,
+                        )
+                    })
+                    .await
+                    .unwrap()
+                    .downcast::<Editor>()
+                    .unwrap();
+                write(&other, "Second", "Other.", &mut desk.cx);
+                pane.update_in(&mut desk.cx, |pane, window, cx| {
+                    pane.activate_item(0, true, true, window, cx)
+                });
+                desk.settle(200);
+            }
+            let (selector, old, with_letter) = field_case(kind);
+            desk.press_field(selector);
+            desk.one_key("end");
+            desk.one_key("j");
+            let written = note.replacen(old, with_letter, 1);
+            assert_eq!(desk.see().text, written);
+            let closing = pane.update_in(&mut desk.cx, |pane, window, cx| {
+                pane.close_all_items(&Default::default(), window, cx)
+            });
+            desk.settle(100);
+            assert!(desk.cx.has_pending_prompt());
+            let wanted = written.replacen('j', "jzx", 1);
+            if let Some(state) = later {
+                if desk.focused_input().is_none() {
+                    desk.press_field(selector);
+                    desk.one_key("end");
+                }
+                last_letters(&mut desk, state);
+                let seen = desk.see();
+                assert!(seen.field.is_some_and(|(words, _)| words.ends_with("jzx")));
+                assert_eq!(
+                    seen.text,
+                    if state == State::Free {
+                        &wanted
+                    } else {
+                        &written
+                    }
+                    .as_str()
+                );
+            }
+            desk.cx
+                .simulate_prompt_answer(if all { "Discard all" } else { "Don't Save" });
+            desk.cx.run_until_parked();
+            let asks = desk.cx.has_pending_prompt();
+            if asks != (all && later == Some(State::Free)) {
+                faults.push(format!("{kind:?} {later:?} asked again: {asks}"));
+            }
+            if asks {
+                assert_eq!(page(&desk.editor, &desk.cx), wanted);
+                desk.cx.simulate_prompt_answer("Don't Save");
+            }
+            closing.await.unwrap();
+            desk.settle(200);
+            let open = desk
+                .workspace
+                .read_with(&desk.cx, |ws, cx| ws.active_item(cx).is_some());
+            let stays = !all && later == Some(State::Free);
+            if open != stays || (stays && page(&desk.editor, &desk.cx) != wanted) {
+                faults.push(format!(
+                    "{kind:?} {later:?} tab open: {open}, page {:?}",
+                    page(&desk.editor, &desk.cx)
+                ));
+            }
+            let copies = held(&desk).await;
+            let expected = if later == Some(State::Locked) {
+                vec![wanted]
+            } else {
+                vec![]
+            };
+            if copies != expected || file(&desk.fs).await != note {
+                faults.push(format!(
+                    "{kind:?} {later:?} kept {copies:?}, file {:?}",
+                    file(&desk.fs).await
+                ));
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
