@@ -558,6 +558,126 @@ async fn test_tab_goes_from_row_to_row_and_writes_nothing(cx: &mut TestAppContex
     assert_eq!(text(&mut cx), before);
 }
 
+/// Enter uses the formula as it is written now, even while the open row still
+/// shows a drawing of what was there a few keys ago.
+#[gpui::test]
+async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
+    super::init_test(cx);
+    cx.update(markdown_writing::init);
+    let mut faults = Vec::new();
+    let single = "\\begin{aligned}\nx &= 1 \\\\\n&= 1\n\\end{aligned}";
+    let rows = |row: &str| {
+        format!("\\begin{{aligned}}\n{row} \\\\\nc &= d \\\\\ne &= f\n\\end{{aligned}}")
+    };
+    let middle = rows("a &= b \\\\\n&= b");
+    let before_command = rows(r"a &= ˇ\beta");
+    let bracketed = r"\left( a = b \right)";
+    let whole = format!("\\begin{{aligned}}\n{bracketed} \\\\\n&= {bracketed}\n\\end{{aligned}}");
+    let undo_step = |cx: &mut EditorTestContext| {
+        cx.update_buffer(|buffer, _| buffer.peek_undo_stack().map(|step| step.transaction_id()))
+    };
+
+    // Type at ˇ, move to ¦ if marked, then compare the entire formula.
+    // None leaves the text, cursor and undo stack alone.
+    for (place, keys, expected) in [
+        ("ˇx = 1", "", Some(single)),
+        ("xˇ = 1", "", Some(single)),
+        ("x =ˇ 1", "", Some(single)),
+        ("x = 1ˇ", "", Some(single)),
+        (&rows("ˇa &= b"), "", Some(&middle)),
+        (&rows("a &ˇ= b"), "", Some(&middle)),
+        (&rows("a &=ˇ b"), "", Some(&middle)),
+        (&rows("a &= bˇ"), "", Some(&middle)),
+        (
+            &rows("a &= bˇ").replacen(r"\\", r"\\¦", 1),
+            "",
+            Some(&middle),
+        ),
+        (
+            "\\begin{aligned}\na &= bˇ\n\\end{aligned}",
+            r" \\",
+            Some("\\begin{aligned}\na &= b \\\\\n&= b\n\\end{aligned}"),
+        ),
+        ("x = 1ˇ", r" \\", None),
+        ("ˇ+ 1¦", r"\begin{aligned} a &= b \end{aligned} ", None),
+        ("ˇ+ 1", r"\begin{cases} x =¦ 1 & y \end{cases} ", None),
+        (
+            "A =ˇ",
+            r" \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}",
+            None,
+        ),
+        (&rows("a =ˇ"), r" \begin{pmatrix} 1 & 2 \end{pmatrix}", None),
+        (
+            &before_command,
+            r"\begin{cases} x & y \\ z & w \end{cases}",
+            None,
+        ),
+        (&before_command, r"\", Some(&rows("a &= \\\n\\beta"))),
+        (&format!("{bracketed}ˇ"), "", Some(&whole)),
+        (
+            r"\left( a = b \right) =ˇ c",
+            "",
+            Some("\\begin{aligned}\n\\left( a = b \\right) &= c \\\\\n&= c\n\\end{aligned}"),
+        ),
+        (
+            "\\begin{gathered}\nx = 1ˇ\n\\end{gathered}",
+            "",
+            Some("\\begin{gathered}\nx = 1 \\\\\n= 1\n\\end{gathered}"),
+        ),
+        (r"\left( a =ˇ b \right)", "", None),
+        (r"x = \frˇac{v}{i}", "", None),
+        (r"x = \frac{v}{iˇ}", "", None),
+        ("a =ˇ", r" \frac{V}{I b", None),
+        ("a =ˇ", " (y", None),
+    ] {
+        let mut cx = super::markdown_editor(cx).await;
+        let note = format!("top\n\n$$\n{place}\n$$\n\nbelow\n");
+        open_at(&note.replace('¦', ""), &mut cx);
+        if now(&mut cx).is_none() {
+            faults.push(format!("not open before typing at {place:?}"));
+            continue;
+        }
+        let typed = keys.replace('¦', "");
+        write_lines(&typed, &mut cx);
+        let before = text(&mut cx);
+        assert!(before[..head(&mut cx)].ends_with(&typed), "{before:?}");
+        if let Some(at) = note.replace('ˇ', keys).find('¦') {
+            go_to(at, &mut cx);
+        }
+        let at = head(&mut cx);
+        let step = undo_step(&mut cx);
+        let case = format!("{place:?} + {keys:?}");
+        if now(&mut cx).is_none() {
+            faults.push(format!(
+                "{case}: expected the typed keys in the open row, got {before:?}"
+            ));
+        }
+        act(Newline, &mut cx);
+        let after = text(&mut cx);
+        let wanted = expected.map(|source| format!("top\n\n$$\n{source}\n$$\n\nbelow\n"));
+        if after != *wanted.as_ref().unwrap_or(&before) {
+            faults.push(format!("{case}: got {after:?}"));
+        }
+        let source = after.split("$$").nth(1).expect("a formula");
+        match math_render::render_to_svg(source, MathStyle::Display, &Default::default()) {
+            Ok(drawn) if drawn.unknown.is_empty() => {}
+            Ok(drawn) => faults.push(format!("{case}: unknown {:?}", drawn.unknown)),
+            Err(error) => faults.push(format!("{case}: {error:#}")),
+        }
+        if expected.is_some() {
+            act(Undo, &mut cx);
+            if text(&mut cx) != before {
+                faults.push(format!("{case}: one undo gave {:?}", text(&mut cx)));
+            }
+        } else if head(&mut cx) != at || undo_step(&mut cx) != step {
+            faults.push(format!(
+                "{case}: Enter moved the cursor or made an undo step"
+            ));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 #[gpui::test]
 async fn test_enter_carries_the_row_on(cx: &mut TestAppContext) {
     let mut cx = open(&note(DERIVATION), cx).await;
