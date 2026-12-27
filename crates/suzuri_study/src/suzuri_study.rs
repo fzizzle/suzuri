@@ -84,24 +84,17 @@ pub fn exam_in_progress(cx: &App) -> bool {
 /// disagree about the text, so a sheet edge cannot be copied between them.
 pub fn help_is_blocked(note: &gpui::Entity<editor::Editor>, cx: &App) -> bool {
     use markdown_live_preview::{
-        is_note_partly_off_page, is_partly_off_page, note_editors, note_path, sheet_is_laid,
+        is_note_partly_off_page, is_same_note, note_editors, sheet_is_laid,
     };
     if exam_in_progress(cx) || is_note_partly_off_page(note, cx) {
         return true;
     }
     let editor = note.read(cx);
-    let Some(own) = editor.buffer().read(cx).as_singleton() else {
-        return false;
-    };
-    let path = |editor: &editor::Editor| {
-        let buffer = editor.buffer().read(cx).as_singleton()?;
-        let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-        Some(note_path(&path, editor.project(), cx))
-    };
+    let text = editor.buffer().read(cx).as_singleton();
     note_editors(cx).into_iter().any(|other| {
         let other = other.read(cx);
-        (sheet_is_laid(other) || is_partly_off_page(other))
-            && other.buffer().read(cx).as_singleton().as_ref() != Some(&own)
-            && path(editor).is_some_and(|own| path(other) == Some(own))
+        sheet_is_laid(other)
+            && other.buffer().read(cx).as_singleton() != text
+            && is_same_note(editor, other, cx)
     })
 }

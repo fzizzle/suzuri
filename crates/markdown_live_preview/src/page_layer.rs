@@ -15,6 +15,7 @@ use crate::{
     let_go::ended_where_it_began,
     markers::MarkerSet,
     math_rows::InlineMath,
+    other_views::is_same_note,
     question_strip::DrawnStrip,
     reading::{self, measures::Measures, page::Look},
     sheet,
@@ -269,14 +270,12 @@ pub(crate) fn ranges_kept_by_layers(editor: &Editor) -> Vec<Range<Anchor>> {
 /// What quotes a note asks this, since what it shows could be what is kept. No view of the note may
 /// be in an update.
 pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
-    let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
-    let own = buffer(editor.read(cx));
-    is_partly_off_page(editor.read(cx))
-        || own.is_some()
-            && note_editors(cx).iter().any(|other| {
-                let other = other.read(cx);
-                buffer(other) == own && is_partly_off_page(other)
-            })
+    let editor = editor.read(cx);
+    is_partly_off_page(editor)
+        || note_editors(cx).iter().any(|other| {
+            let other = other.read(cx);
+            is_same_note(editor, other, cx) && is_partly_off_page(other)
+        })
 }
 
 /// Whether the layer of `owner` takes a click at `position`, see [`PageLayer::takes_click`].
