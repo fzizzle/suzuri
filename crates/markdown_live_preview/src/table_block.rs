@@ -2,23 +2,24 @@
 
 use crate::{
     EmptyDragPreview, InlineMathLayout, LivePreviewAddon, MathCache, MathEntry, MathKey,
-    TableStructuralChange, TableUnitSelection, add_and_edit,
     aim::{DrawnFormula, OnFormulaPress},
-    apply_table_structural_change, at_editor_font_size, callout_title, cell_text, clear_cell_press,
+    at_editor_font_size, callout_title, cell_text,
+    cells::{
+        TableStructuralChange, TableUnitSelection, add_and_edit, apply_table_structural_change,
+        clear_cell_press, extend_cell_selection, middle_click_text, record_drag_source,
+        set_drop_boundary, start_cell_edit, write_in_cell,
+    },
     column,
     column::TextRoom,
-    extend_cell_selection, field_source, is_locked, level_text, math_source_fallback,
-    middle_click_text, note_menu,
+    field_source, is_locked, level_text, math_source_fallback, note_menu,
     note_style::block_markdown_style,
     number_check, open_rendered_link, page, reading,
     reading::{
         measures::{Measures, TABLE_HEADER_WEIGHT},
         page::Look,
     },
-    record_drag_source, refocus_main_editor, resolve_image_source, set_drop_boundary,
-    start_cell_edit, table_scroll,
+    refocus_main_editor, resolve_image_source, table_scroll,
     tables::{CellAlignment, TableBoundary, TableStructure, TableUnit, fresh_table_at},
-    write_in_cell,
 };
 use collections::HashMap;
 use editor::{Editor, display_map::RenderBlock};
