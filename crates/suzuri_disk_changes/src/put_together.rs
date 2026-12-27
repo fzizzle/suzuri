@@ -119,6 +119,8 @@ pub(crate) async fn look_at_change(
                         // Written on in the meantime.
                         Ok(false) => continue,
                         Err(error) => {
+                            // With the window gone there is nobody to tell.
+                            cx.update(|_, _| ()).ok()?;
                             log::error!("two versions stay apart: {error:#}");
                             return Some(Notice::not_saved(&error));
                         }
