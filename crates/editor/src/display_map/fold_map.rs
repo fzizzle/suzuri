@@ -448,11 +448,17 @@ impl FoldMapWriter<'_> {
                         continue;
                     }
                     let id = FoldId(post_inc(&mut self.0.next_fold_id.0));
+                    // SUZURI: A hidden delimiter occupies a display column
+                    // for cursor movement, but draws an empty element. Its
+                    // first appearance must not start another layout.
+                    let width = (concealment.placeholder.collapsed_text.as_deref() == Some("")
+                        && !concealment.placeholder.constrain_width)
+                        .then_some(Pixels::ZERO);
                     self.0.snapshot.fold_metadata_by_id.insert(
                         id,
                         FoldMetadata {
                             range: fold_range.clone(),
-                            width: None,
+                            width,
                         },
                     );
                     self.0

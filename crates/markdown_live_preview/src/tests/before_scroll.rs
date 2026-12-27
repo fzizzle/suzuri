@@ -407,3 +407,30 @@ async fn the_last_property_row_follows_the_lock(cx: &mut TestAppContext) {
     assert_eq!(draw(true), locked);
     assert_eq!(draw(false), writing);
 }
+
+/// A hidden delimiter still has a display column for cursor movement. Its
+/// rendered width is already known when the concealment is installed.
+#[gpui::test]
+async fn hiding_bold_and_code_does_not_restart_the_layout(cx: &mut TestAppContext) {
+    use std::any::TypeId;
+    let text = "Start\n\nNear **a word** and `code`.\n";
+    let vault = read(cx, &[("Marks.md", text)], "Marks.md").await;
+    let note = vault.editor.clone();
+    vault.cx.update(|window, cx| {
+        note.update(cx, |editor, cx| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+            let marks = addon.concealments.clone();
+            assert!(marks.len() >= 4);
+            let owner = TypeId::of::<crate::LivePreviewFoldTag>();
+            editor.set_concealments(owner, Vec::new(), cx);
+            editor.set_concealments(owner, marks, cx);
+        });
+        editor::page_counts::take();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let counts = editor::page_counts::take()
+            .remove(&note.entity_id())
+            .expect("note");
+        assert_eq!((counts.layouts, counts.new_heights), (1, 0));
+    });
+}
