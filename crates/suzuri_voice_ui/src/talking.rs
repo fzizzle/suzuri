@@ -228,6 +228,7 @@ impl Talking {
                     self.give_up_wanted(cx);
                 }
             }
+            UserRequest::Resume if !self.is_note_in_front(cx) => {}
             // "Not now". There is no talk to look back on.
             UserRequest::End if self.running.is_none() => self.give_up_wanted(cx),
             UserRequest::End

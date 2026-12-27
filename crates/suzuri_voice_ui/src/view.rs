@@ -17,7 +17,7 @@ use markdown_live_preview::{
 };
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use suzuri_voice::{claude_code::INSTALL_PAGE, context::Rows};
-use ui::{ActiveTheme as _, v_flex};
+use ui::ActiveTheme as _;
 use util::ResultExt as _;
 
 use crate::{
@@ -75,6 +75,7 @@ pub struct TalkView {
     window: Option<AnyWindowHandle>,
     note_events: Option<Subscription>,
     is_talking: bool,
+    pub(crate) is_covered: bool,
     /// Nothing is heard or spoken in the talk that is on.
     is_in_writing: bool,
     is_speaking: bool,
@@ -166,6 +167,7 @@ impl TalkView {
 
     pub fn detach(&mut self, cx: &mut Context<Self>) {
         self.give_keyboard_back(cx);
+        self.is_covered = false;
         let Some(note) = self.note.take() else {
             return;
         };
@@ -205,6 +207,10 @@ impl TalkView {
             self.close_field(&before, cx);
             // What drew the field before has to close.
             cx.notify();
+        }
+        if self.is_drawn_on(note) && !self.is_talking {
+            self.give_question_back(cx);
+            self.empty_strip(cx);
         }
         self.field = Some(Field {
             note: note.downgrade(),
@@ -644,6 +650,9 @@ impl TalkView {
     /// to a written answer that is longer than its place. Returns whether there is
     /// one and it did not have it before.
     pub(crate) fn focus_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_covered || self.field.is_some() {
+            return false;
+        }
         let has_actions = self
             .notice
             .as_ref()
@@ -1047,25 +1056,22 @@ impl TalkView {
         }
         let mut elements = LayerElements::default();
         let has_field = self.is_written_on(note);
-        if self.is_drawn_on(note) {
-            let strip = self
-                .draw_strip(page, note, window, cx)
-                .filter(|(_, height)| !self.is_in_the_way(*height, page, note, cx));
-            let mut foot = strip.as_ref().map_or(px(0.), |(_, height)| *height);
-            if has_field {
-                foot += question_field::height(window);
-            }
-            let line = self.draw_line(page, note, foot, window, cx);
-            elements.over_page = Some(self.over_page(line, page, note, cx));
-            elements.foot = strip.map(|(strip, _)| strip);
-        }
+        let mut foot = px(0.);
         if has_field {
             let column = text_column(page, note, window, cx);
-            let room = question_field::make_room(column, cx.weak_entity(), window);
-            elements.foot = Some(match elements.foot {
-                Some(strip) => v_flex().child(strip).child(room).into_any_element(),
-                None => room,
-            });
+            elements.foot = Some(question_field::make_room(column, cx.weak_entity(), window));
+            foot = question_field::height(window);
+        } else if self.is_drawn_on(note)
+            && !self.is_covered
+            && let Some((strip, height)) = self.draw_strip(page, note, window, cx)
+            && !self.is_in_the_way(height, page, note, cx)
+        {
+            elements.foot = Some(strip);
+            foot = height;
+        }
+        if self.is_drawn_on(note) && !self.is_covered {
+            let line = self.draw_line(page, note, foot, window, cx);
+            elements.over_page = Some(self.over_page(line, page, note, cx));
         }
         elements
     }
@@ -1236,6 +1242,47 @@ impl PageLayer for TalkLayer {
             .unwrap_or_default()
     }
 
+    fn holds_foot(&self, cx: &App) -> bool {
+        self.view.upgrade().is_some_and(|view| {
+            let view = view.read(cx);
+            view.is_talking
+                && view
+                    .note
+                    .as_ref()
+                    .is_some_and(|note| note.entity_id() == self.note)
+        })
+    }
+
+    fn foot_changed(&self, covered: bool, _: &mut Window, cx: &mut App) {
+        self.view
+            .update(cx, |view, cx| {
+                if view
+                    .note
+                    .as_ref()
+                    .is_none_or(|note| note.entity_id() != self.note)
+                {
+                    return;
+                }
+                if covered {
+                    view.give_keyboard_back(cx);
+                    if !view.is_talking {
+                        view.give_question_back(cx);
+                        view.empty_strip(cx);
+                        cx.emit(UserRequest::End);
+                        return;
+                    }
+                }
+                view.is_covered = covered;
+                cx.emit(if covered {
+                    UserRequest::Pause
+                } else {
+                    UserRequest::Resume
+                });
+                view.redraw(cx);
+            })
+            .ok();
+    }
+
     fn has_line_beside(
         &self,
         range: &Range<Anchor>,
@@ -1245,7 +1292,9 @@ impl PageLayer for TalkLayer {
         self.view.upgrade().is_some_and(|view| {
             let view = view.read(cx);
             let line_on = view.note.as_ref().map(|note| note.entity_id());
-            line_on == Some(self.note) && view.is_line_beside(range, snapshot, cx)
+            !view.is_covered
+                && line_on == Some(self.note)
+                && view.is_line_beside(range, snapshot, cx)
         })
     }
 
@@ -1858,18 +1907,17 @@ mod tests {
         desk.start(&note, cx);
         desk.update_view(cx, |view, _, cx| view.show_words(answer(5), cx));
         wait(LINE_MOVES, cx);
-        let asked = cx.debug_bounds(ASKED).expect("the question is asked");
+        assert_eq!(cx.debug_bounds(ASKED), None);
         let words = strip(cx).expect("the answer is shown");
-        assert_eq!(words.bottom(), asked.top());
 
-        // The first line under the words, which start higher because of the question.
+        // The first line under the words.
         let under = (0..120)
             .map(|index| format!("Paragraph {index}."))
             .find(|text| bounds(text, &note, cx).bottom() > words.top() + px(1.))
             .expect("the page goes on");
         put_cursor(&under, &note, cx);
         assert_eq!(strip(cx), None, "{under} can be read");
-        assert_eq!(cx.debug_bounds(ASKED), Some(asked));
+        assert!(cx.debug_bounds(ASKED).is_some());
         put_cursor("Paragraph 0.", &note, cx);
         assert_eq!(strip(cx), Some(words));
     }

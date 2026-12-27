@@ -2472,6 +2472,10 @@ impl PageLayer for AskedLayer {
             .unwrap_or_default()
     }
 
+    fn holds_foot(&self, _: &App) -> bool {
+        self.is_open.get()
+    }
+
     /// The question is about that row until it closes.
     fn row_line(&self, _: &App) -> RowLine {
         if self.is_open.get() {
@@ -2481,7 +2485,7 @@ impl PageLayer for AskedLayer {
         }
     }
 
-    fn close_question(&self, window: &mut Window, cx: &mut App) {
+    fn put_aside(&self, window: &mut Window, cx: &mut App) {
         self.note
             .update(cx, |note, cx| {
                 note.put_off(window, cx);

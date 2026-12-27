@@ -2,7 +2,12 @@
 //! editor has room for one overlay, and Escape has to reach the topmost thing
 //! first, so all of them go through here.
 
-use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 use crate::{
     LivePreviewAddon, ToggleSheet,
@@ -27,12 +32,12 @@ use gpui::{
     SharedString, Subscription, WeakEntity, Window, canvas, px, size,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
-use strum::EnumCount as _;
+use strum::{EnumCount as _, IntoEnumIterator as _};
 use ui::prelude::*;
 
 /// Whose layer it is. Each owner has one place on a note, and the layers lie
 /// over each other in this order, the lowest first.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, strum::EnumCount)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, strum::EnumCount, strum::EnumIter)]
 pub enum LayerOwner {
     /// The line beside the row that a key means.
     Row,
@@ -58,17 +63,92 @@ pub enum LayerOwner {
     Evening,
 }
 
+impl LayerOwner {
+    fn is_transient(self) -> bool {
+        matches!(self, Self::Study | Self::Asked)
+    }
+}
+
 /// The layers of a note, each in the place of its owner.
 #[derive(Clone, Default)]
-pub(crate) struct PageLayers([Option<Rc<dyn PageLayer>>; LayerOwner::COUNT]);
+pub(crate) struct PageLayers {
+    by_owner: [Option<Rc<dyn PageLayer>>; LayerOwner::COUNT],
+    hung: Vec<LayerOwner>,
+    /// A layer can stay on the page between uses of its foot. Remember when
+    /// the foot appeared, independently of the order of painting the page.
+    foot: Rc<RefCell<Vec<LayerOwner>>>,
+}
 
 impl PageLayers {
     pub(crate) fn is_none(&self) -> bool {
-        self.0.iter().all(Option::is_none)
+        self.by_owner.iter().all(Option::is_none)
     }
 
     fn lowest_first(&self) -> impl DoubleEndedIterator<Item = &Rc<dyn PageLayer>> {
-        self.0.iter().flatten()
+        self.by_owner.iter().flatten()
+    }
+
+    fn choose_foot(
+        &self,
+        wanted: &[LayerOwner],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<LayerOwner> {
+        let mut order = self.foot.borrow_mut();
+        let mut covered_before = order.clone();
+        covered_before.pop();
+        order.retain(|owner| wanted.contains(owner));
+        for &owner in &self.hung {
+            if wanted.contains(&owner) && !order.contains(&owner) {
+                // A notice waits for the reader, even if it just arrived.
+                if owner == LayerOwner::TwoVersions {
+                    order.insert(0, owner);
+                } else {
+                    order.push(owner);
+                }
+            }
+        }
+        let now = order.last().copied();
+        for &owner in order.iter() {
+            let covered = Some(owner) != now;
+            if covered == covered_before.contains(&owner) {
+                continue;
+            }
+            let Some(layer) = self.by_owner[owner as usize].clone() else {
+                continue;
+            };
+            window.defer(cx, move |window, cx| {
+                if covered && owner.is_transient() {
+                    layer.put_aside(window, cx);
+                } else {
+                    layer.foot_changed(covered, window, cx);
+                }
+            });
+        }
+        now
+    }
+
+    fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
+        let order = self.foot.borrow().clone();
+        if let Some(owner) = order.last()
+            && let Some(layer) = &self.by_owner[*owner as usize]
+            && layer.dismiss(window, cx)
+        {
+            return true;
+        }
+        let others = LayerOwner::iter()
+            .rev()
+            .filter(|owner| !order.contains(owner))
+            .filter_map(|owner| self.by_owner[owner as usize].as_ref());
+        for rests in [false, true] {
+            if others
+                .clone()
+                .any(|layer| layer.rests_on_page() == rests && layer.dismiss(window, cx))
+            {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -77,8 +157,7 @@ impl PageLayers {
 pub struct LayerElements {
     /// Starts at the top left of the text area, under the question strip.
     pub over_page: Option<AnyElement>,
-    /// Stands at the foot of the text area, on the question asked again when
-    /// there is one, and on the feet of the layers above this one.
+    /// Only the last tool opened stands at the foot of the text area.
     pub foot: Option<AnyElement>,
 }
 
@@ -131,8 +210,16 @@ pub trait PageLayer: 'static {
         Vec::new()
     }
 
-    /// Called on every layout of the note, with a page that ends where a question asked again
-    /// begins. The feet of other layers are not taken off it. Must not notify.
+    /// Some tools put their words in the page itself, or show only a line.
+    /// They still need to give way to the next tool.
+    fn holds_foot(&self, _cx: &App) -> bool {
+        false
+    }
+
+    /// The foot has gone to another tool, or has come back.
+    fn foot_changed(&self, _covered: bool, _window: &mut Window, _cx: &mut App) {}
+
+    /// Called on every layout with the whole text area. Must not notify.
     fn draw(
         &self,
         page: &TextOverlayContext,
@@ -171,8 +258,10 @@ pub trait PageLayer: 'static {
         Vec::new()
     }
 
-    /// Another view of the page is taking the place of the question.
-    fn close_question(&self, _window: &mut Window, _cx: &mut App) {}
+    /// Another view of the page is taking the place of this one.
+    fn put_aside(&self, window: &mut Window, cx: &mut App) {
+        self.dismiss(window, cx);
+    }
 
     /// Escape was pressed. Returns whether that put something away.
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool;
@@ -196,7 +285,14 @@ pub fn set_page_layer(
     if layer.is_none() {
         addon.layer_formulas.retain(|(of, _)| *of != owner);
     }
-    addon.page_layer.0[owner as usize] = layer;
+    let layers = &mut addon.page_layer;
+    let slot = &mut layers.by_owner[owner as usize];
+    if layer.is_none() {
+        layers.hung.retain(|other| *other != owner);
+    } else if slot.is_none() {
+        layers.hung.push(owner);
+    }
+    *slot = layer;
     if owner == LayerOwner::Exam {
         limit_selections(editor, cx);
     }
@@ -285,7 +381,7 @@ pub fn layer_takes_click(
     position: gpui::Point<Pixels>,
     cx: &App,
 ) -> bool {
-    layers(editor).0[owner as usize]
+    layers(editor).by_owner[owner as usize]
         .as_ref()
         .is_some_and(|layer| layer.takes_click(position, cx))
 }
@@ -321,13 +417,39 @@ pub(crate) fn has_line_beside(
 /// Where the layer of `owner` stands in the margin, see [`PageLayer::drawn_beside`]. No view of
 /// the note may be in an update.
 pub fn drawn_beside(editor: &Editor, owner: LayerOwner, cx: &App) -> Vec<gpui::Bounds<Pixels>> {
-    let layer = layers(editor).0[owner as usize].clone();
+    let layer = layers(editor).by_owner[owner as usize].clone();
     layer.map_or_else(Vec::new, |layer| layer.drawn_beside(cx))
+}
+
+/// The margin already drawn under this layer.
+pub fn margin_below(editor: &Editor, owner: LayerOwner, cx: &App) -> Vec<Bounds<Pixels>> {
+    layers(editor).by_owner[..owner as usize]
+        .iter()
+        .flatten()
+        .flat_map(|layer| layer.drawn_beside(cx))
+        .collect()
+}
+
+/// The tool that has the foot, including during a change of focus.
+pub fn layer_at_foot(editor: &Editor) -> Option<LayerOwner> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    addon.page_layer.foot.borrow().last().copied()
+}
+
+/// A tool with its own Escape binding lets the one over it hear Escape first.
+pub fn dismiss_above(
+    editor: &Entity<Editor>,
+    owner: LayerOwner,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    layer_at_foot(editor.read(cx))
+        .is_some_and(|top| top != owner && dismiss_page_layer(editor, top, window, cx))
 }
 
 /// Whether the layer of `owner` has something on the note now.
 pub fn has_page_layer(editor: &Editor, owner: LayerOwner) -> bool {
-    layers(editor).0[owner as usize].is_some()
+    layers(editor).by_owner[owner as usize].is_some()
 }
 
 /// The editors of notes, open or gone, for [`note_editors`].
@@ -364,8 +486,8 @@ pub struct SheetToast;
 /// Put away the previous question and the messages of the page before studying.
 /// Warnings about other work, such as a failure to save, stay.
 pub fn prepare_for_study(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
-    if let Some(layer) = &layers(editor.read(cx)).0[LayerOwner::Asked as usize] {
-        layer.close_question(window, cx);
+    if let Some(layer) = &layers(editor.read(cx)).by_owner[LayerOwner::Asked as usize] {
+        layer.put_aside(window, cx);
     }
     if let Some(workspace) = editor.read(cx).workspace() {
         // The workspace itself can be opening the stand or asking how long the exam is.
@@ -394,7 +516,7 @@ pub fn dismiss_page_layer(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    let layer = layers(editor.read(cx)).0[owner as usize].clone();
+    let layer = layers(editor.read(cx)).by_owner[owner as usize].clone();
     layer.is_some_and(|layer| layer.dismiss(window, cx))
 }
 
@@ -791,15 +913,10 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscri
         });
         // One press puts away one thing, so the topmost layer that has
         // something is the only one to hear of it.
-        let is_done = is_done_before_layer.ok().flatten().unwrap_or_else(|| {
-            let in_order = |rests: bool| {
-                let layers = layers.lowest_first().rev();
-                layers.filter(move |layer| layer.rests_on_page() == rests)
-            };
-            in_order(false)
-                .chain(in_order(true))
-                .any(|layer| layer.dismiss(window, cx))
-        });
+        let is_done = is_done_before_layer
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| layers.dismiss(window, cx));
         if !is_done {
             cx.propagate();
         }
@@ -867,7 +984,7 @@ fn draw_sheet(
     let addon = note.addon::<LivePreviewAddon>()?;
     addon.sheet.as_ref()?;
     if is_partly_off_page(note)
-        || addon.page_layer.0[LayerOwner::Lines as usize]
+        || addon.page_layer.by_owner[LayerOwner::Lines as usize]
             .as_ref()
             .is_some_and(|layer| layer.draws_sheet(cx))
     {
@@ -999,42 +1116,42 @@ pub(crate) fn draw(
     over_page.extend(crate::ask_again::kept(editor.read(cx), cx));
     over_page.extend(draw_sheet(editor, page, window, cx));
     over_page.extend(reading::draw_edge(editor, page, window, cx));
-    let mut feet = Vec::new();
     let layers = layers(editor.read(cx));
-    if !layers.is_none() {
-        let mut text_bounds = page.text_bounds;
-        if let Some(DrawnStrip::Foot(_, height)) = &strip {
-            text_bounds.size.height = (text_bounds.size.height - *height).max(px(0.));
-        }
-        let above_strip = TextOverlayContext {
-            text_bounds,
-            margin: page.margin,
-            line_height: page.line_height,
-            top_row: page.top_row,
-            cursor_y: page.cursor_y,
+    let mut drawn = Vec::new();
+    let mut wanted = Vec::new();
+    for owner in LayerOwner::iter() {
+        let Some(layer) = &layers.by_owner[owner as usize] else {
+            continue;
         };
-        for layer in layers.lowest_first() {
-            let drawn = layer.draw(&above_strip, editor, window, cx);
-            over_page.extend(drawn.over_page);
-            feet.extend(drawn.foot);
+        let elements = layer.draw(page, editor, window, cx);
+        if elements.foot.is_some() || layer.holds_foot(cx) {
+            wanted.push(owner);
         }
+        drawn.push((owner, elements));
+    }
+    let chosen = layers.choose_foot(&wanted, window, cx);
+    let mut foot = None;
+    for (owner, elements) in drawn {
+        if Some(owner) == chosen {
+            foot = elements.foot;
+        } else if owner.is_transient() && wanted.contains(&owner) {
+            // Its words can be part of the page, as with a citation in a narrow window.
+            continue;
+        }
+        over_page.extend(elements.over_page);
     }
     let mut top = None;
     match strip {
         // The stand has the question in a line of its own there.
-        Some(DrawnStrip::Top(_)) if layers.0[LayerOwner::Stand as usize].is_some() => {}
+        Some(DrawnStrip::Top(_)) if layers.by_owner[LayerOwner::Stand as usize].is_some() => {}
         Some(DrawnStrip::Top(strip)) => top = Some(strip),
-        Some(DrawnStrip::Foot(strip, _)) if feet.is_empty() => feet.push(strip),
-        Some(DrawnStrip::Foot(strip, _)) => {
-            feet.push(div().flex_none().child(strip).into_any_element());
+        Some(DrawnStrip::Foot(strip))
+            if foot.is_none() && !chosen.is_some_and(LayerOwner::is_transient) =>
+        {
+            foot = Some(strip)
         }
-        None => {}
+        _ => {}
     }
-    let foot = if feet.len() > 1 {
-        Some(v_flex().children(feet).into_any_element())
-    } else {
-        feet.pop()
-    };
     let covered = editor
         .read(cx)
         .addon::<LivePreviewAddon>()?

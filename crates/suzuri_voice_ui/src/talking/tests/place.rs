@@ -1362,3 +1362,52 @@ async fn test_without_ai_nothing_is_open(cx: &mut TestAppContext) {
     assert_eq!(desk.talk_state(), None);
     assert_eq!(desk.devices().openings(), 1);
 }
+
+#[gpui::test]
+async fn the_microphone_rests_while_another_tool_has_the_foot(cx: &mut TestAppContext) {
+    use gpui::{IntoElement as _, Styled as _, div, px};
+    use markdown_live_preview::{LayerElements, LayerOwner, PageLayer, set_page_layer};
+    struct Question;
+    impl PageLayer for Question {
+        fn draw(
+            &self,
+            _: &editor::TextOverlayContext,
+            _: &gpui::Entity<editor::Editor>,
+            _: &mut Window,
+            _: &mut gpui::App,
+        ) -> LayerElements {
+            LayerElements {
+                foot: Some(div().w_full().h(px(60.)).into_any_element()),
+                over_page: None,
+            }
+        }
+        fn dismiss(&self, _: &mut Window, _: &mut gpui::App) -> bool {
+            false
+        }
+    }
+    let question = |desk: &mut Desk<'_>, open: bool| {
+        desk.note.update(desk.cx, |editor, cx| {
+            let layer = open.then(|| Rc::new(Question) as Rc<dyn PageLayer>);
+            set_page_layer(editor, LayerOwner::Asked, layer, cx);
+        });
+        draw(desk.cx);
+    };
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.is_listening();
+
+    question(&mut desk, true);
+    desk.is_paused();
+    desk.cx.deactivate_window();
+    desk.cx.update(|window, _| window.activate_window());
+    desk.is_paused();
+    question(&mut desk, false);
+    desk.is_listening();
+
+    question(&mut desk, true);
+    desk.cx.deactivate_window();
+    question(&mut desk, false);
+    desk.is_paused();
+    desk.cx.update(|window, _| window.activate_window());
+    desk.is_listening();
+}

@@ -1923,3 +1923,70 @@ async fn a_question_in_own_words_stands_as_it_was_typed(cx: &mut TestAppContext)
         desk.keys("escape escape");
     }
 }
+
+#[gpui::test]
+async fn the_voice_yields_the_foot_back_to_a_draft_but_not_to_an_answer(cx: &mut TestAppContext) {
+    use gpui::{App, IntoElement as _, Styled as _, Window, div};
+    use markdown_live_preview::{LayerElements, LayerOwner, PageLayer, set_page_layer};
+
+    struct Offer(gpui::WeakEntity<Editor>);
+    impl PageLayer for Offer {
+        fn draw(
+            &self,
+            _: &editor::TextOverlayContext,
+            _: &Entity<Editor>,
+            _: &mut Window,
+            _: &mut App,
+        ) -> LayerElements {
+            LayerElements {
+                foot: Some(div().w_full().h(px(60.)).into_any_element()),
+                over_page: None,
+            }
+        }
+        fn dismiss(&self, _: &mut Window, cx: &mut App) -> bool {
+            self.0
+                .update(cx, |editor, cx| {
+                    set_page_layer(editor, LayerOwner::Voice, None, cx)
+                })
+                .is_ok()
+        }
+    }
+
+    let mut desk = Desk::open(cx, NOTE).await;
+    desk.cx.simulate_resize(size(px(640.), px(480.)));
+    desk.draw();
+    for draft in [false, true] {
+        let formula = desk.formula();
+        desk.point_at(formula.center());
+        desk.keys("?");
+        if draft {
+            desk.write("h");
+            assert!(desk.is_shown("asked-question"));
+        } else {
+            desk.keys("enter");
+            assert!(desk.is_shown("asked-answer"));
+        }
+        assert!(desk.is_shown("asked"));
+        let offer = std::rc::Rc::new(Offer(desk.note.downgrade()));
+        desk.note.update(desk.cx, |editor, cx| {
+            set_page_layer(editor, LayerOwner::Voice, Some(offer), cx)
+        });
+        desk.draw();
+        assert!(!desk.is_shown("asked"));
+        desk.keys("escape");
+        assert_eq!(desk.is_shown("asked"), draft);
+        if draft {
+            desk.write("i");
+            let asked = desk.asked();
+            assert_eq!(
+                asked.read_with(desk.cx, |asked, _| asked
+                    .question
+                    .as_ref()
+                    .unwrap()
+                    .typed
+                    .clone()),
+                "hi"
+            );
+        }
+    }
+}
