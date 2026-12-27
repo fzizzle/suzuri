@@ -319,10 +319,15 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
         false
     }
 
-    // SUZURI: Looks at the files that are about to be written over. A change to one is reported
-    // with a delay, or never. Afterwards `has_conflict` knows of it.
-    fn look_at_files(&mut self, _cx: &mut Context<Self>) -> Task<()> {
-        Task::ready(())
+    // SUZURI: Waits for running saves (up to `wait_at_most`, or until done if `None`), then looks
+    // at the files that are about to be written over so `has_conflict` knows of any change.
+    // Resolves to whether a save is still running afterwards.
+    fn look_at_files(
+        &mut self,
+        _wait_at_most: Option<Duration>,
+        _cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        Task::ready(false)
     }
 
     // SUZURI: The student closes this and does not want what is unsaved in it. It is not to be
@@ -577,7 +582,7 @@ pub trait ItemHandle: 'static + Send {
     fn has_conflict(&self, cx: &App) -> bool;
     fn can_save(&self, cx: &App) -> bool;
     fn can_save_as(&self, cx: &App) -> bool;
-    fn look_at_files(&self, cx: &mut App) -> Task<()>; // SUZURI
+    fn look_at_files(&self, wait_at_most: Option<Duration>, cx: &mut App) -> Task<bool>; // SUZURI
     fn give_up_unsaved(&self, is_thrown_away: bool, cx: &mut App); // SUZURI
     fn save(
         &self,
@@ -1176,8 +1181,8 @@ impl<T: Item> ItemHandle for Entity<T> {
     }
 
     // SUZURI
-    fn look_at_files(&self, cx: &mut App) -> Task<()> {
-        self.update(cx, |item, cx| item.look_at_files(cx))
+    fn look_at_files(&self, wait_at_most: Option<Duration>, cx: &mut App) -> Task<bool> {
+        self.update(cx, |item, cx| item.look_at_files(wait_at_most, cx))
     }
 
     // SUZURI

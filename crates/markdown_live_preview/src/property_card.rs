@@ -1,7 +1,10 @@
 //! The properties of a note: how they are read, drawn and changed.
 
 use crate::{
-    LivePreviewAddon, cell_steps, cells::fill_field, column::TextRoom, field_source,
+    LivePreviewAddon, cell_steps,
+    cells::fill_field,
+    column::TextRoom,
+    field_source::{self, Asks, refusal},
     leave_formula_cursor, page, reading,
 };
 use editor::{Editor, display_map::RenderBlock};
@@ -240,13 +243,6 @@ pub(super) fn resolve_property_value_span(
     Some((span, text))
 }
 
-/// Do not offer a field whose letters could not be written into the note.
-pub(super) fn is_locked(editor: &WeakEntity<Editor>, cx: &App) -> bool {
-    editor
-        .upgrade()
-        .is_none_or(|editor| !field_source::can_write(editor.read(cx), cx))
-}
-
 /// Rewrites `key`'s value in place; used by the bool checkbox toggle.
 fn set_property_value(
     editor: &WeakEntity<Editor>,
@@ -255,27 +251,23 @@ fn set_property_value(
     new_value: &str,
     cx: &mut App,
 ) {
-    if is_locked(editor, cx) {
-        return;
-    }
     editor
         .update(cx, |editor, cx| {
-            let snapshot = editor.buffer().read(cx).snapshot(cx);
-            let Some((span, _)) = resolve_property_value_span(&snapshot, frontmatter_range, key)
-            else {
-                return;
-            };
-            leave_formula_cursor(editor, cx);
-            cell_steps::edit(editor, cx, |multibuffer, cx| {
-                multibuffer.edit(
-                    [(
-                        MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                        format!(" {new_value}"),
-                    )],
-                    None,
-                    cx,
-                );
+            let changed = cell_steps::change_note(editor, Asks::Control, cx, |note| {
+                let snapshot = note.snapshot();
+                let Some((span, _)) =
+                    resolve_property_value_span(&snapshot, frontmatter_range, key)
+                else {
+                    return;
+                };
+                note.replace([(
+                    MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
+                    format!(" {new_value}"),
+                )]);
             });
+            if changed.is_ok() {
+                leave_formula_cursor(editor, cx);
+            }
         })
         .log_err();
 }
@@ -365,13 +357,13 @@ pub(super) fn start_property_edit(
     main_editor.update(cx, |editor, cx| {
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.cursor_left_behind = true;
-            addon.active_property = Some(ActivePropertyEdit {
+            addon.open = Some(field_source::OpenField::Property(ActivePropertyEdit {
                 frontmatter_range,
                 target,
                 source,
                 editor: property_editor,
                 _subscriptions: subscriptions,
-            });
+            }));
         }
         cx.notify();
     });
@@ -453,7 +445,7 @@ pub(super) fn render_frontmatter_block(
                 .snapshot(block_cx.app);
             editor_ref
                 .addon::<LivePreviewAddon>()
-                .and_then(|addon| addon.active_property.as_ref())
+                .and_then(LivePreviewAddon::open_property)
                 .filter(|active| {
                     active.frontmatter_range.start.to_offset(&snapshot)
                         == range.start.to_offset(&snapshot)
@@ -744,7 +736,10 @@ pub(super) fn render_frontmatter_block(
                     // A last key can arrive before the lock notification.
                     .when(
                         matches!(active, Some((PropertyEditTarget::NewKey, ..)))
-                            || !is_locked(&editor, block_cx.app),
+                            || editor.upgrade().is_some_and(|editor| {
+                                refusal(editor.read(block_cx.app), Asks::Field, block_cx.app)
+                                    .is_none()
+                            }),
                         |this| this.child(add_property),
                     ),
             )

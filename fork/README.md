@@ -15,7 +15,8 @@
 | `suzuri_update`, `suzuri_recovery`, `suzuri_migration` | Updates, crashes, own folders |
 | `suzuri_rules` | What a person can count on, rule by rule, tried with the whole app. Start here with a fault |
 
-Every other crate in `crates/` is Zed's.
+`simplecss` is our copy of a crate that is not ours, with one mend. Every other crate in `crates/` is
+Zed's.
 
 - `suzuri_claude`, `suzuri_voice_ui` and `suzuri_voice_helper` are described in
   `crates/suzuri_voice/FORK.md`.
@@ -73,6 +74,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - gpui: A window can hold a painted page and paint it again up to a level edge
 - grammars: No LaTeX colors between the dollars of a note
 - language: The test of bracket colors waits for its parser
+- language: What is taken back while a note is being saved stays taken back
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
 - markdown: A Mermaid diagram keeps its picture until the one for the new theme is ready
@@ -139,6 +141,10 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - PDF viewer
 - Sheets and figures in the light of the lamp
 - A PDF tab comes back when Suzuri starts again
+
+**`crates/simplecss/FORK.md`**
+
+- A deep style rule in a deep drawing comes to an end
 
 **`crates/suzuri_asked/FORK.md`**
 

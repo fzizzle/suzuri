@@ -88,7 +88,7 @@ fn on<A: Action>(
             return;
         }
         let next = note.update(cx, |editor, cx| {
-            let active = editor.addon::<LivePreviewAddon>()?.active_cell.as_ref()?;
+            let active = editor.addon::<LivePreviewAddon>()?.open_cell()?;
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let start = active.cell_range.start.to_offset(&snapshot);
             let (table, structure) = parse_table_at(&snapshot, start)?;
@@ -125,43 +125,30 @@ fn on<A: Action>(
 
 /// Tab after the last cell. Keep the edit to that cell separate from the new row.
 pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mut App) {
-    let Ok(Some((table, previous))) = note.update(cx, |editor, cx| {
-        if !crate::field_source::can_write(editor, cx) {
-            return None;
-        }
-        let previous = editor
-            .addon::<LivePreviewAddon>()?
-            .active_cell
-            .as_ref()?
-            .cell_range
-            .clone();
-        field_source::leave(editor, Exit::Move, cx)?;
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let (table, _) = parse_table_at(&snapshot, previous.start.to_offset(&snapshot))?;
-        editor
-            .buffer()
-            .update(cx, |buffer, cx| buffer.finalize_last_transaction(cx));
-        Some((
-            snapshot.anchor_before(table.start)..snapshot.anchor_after(table.end),
-            previous,
-        ))
+    let Ok(Some(previous)) = note.read_with(cx, |editor, _| {
+        Some(
+            editor
+                .addon::<LivePreviewAddon>()?
+                .open_cell()?
+                .cell_range
+                .clone(),
+        )
     }) else {
         return;
     };
-    crate::cells::add_and_edit(
+    if !crate::cells::add_and_edit(
         note,
-        &table,
+        &previous,
         crate::cells::TableStructuralChange::AddRow,
         window,
         cx,
-    );
+    ) {
+        return;
+    }
 
     // Undo goes back to where Tab was pressed.
     note.update(cx, |editor, _| {
-        let active = editor
-            .addon_mut::<LivePreviewAddon>()?
-            .active_cell
-            .as_mut()?;
+        let active = editor.addon_mut::<LivePreviewAddon>()?.open_cell_mut()?;
         active.came_from = active.opened_after.map(|added| (added, previous));
         Some(())
     })

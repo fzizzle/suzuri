@@ -17,13 +17,33 @@ use std::ops::Range;
 use text::Point;
 use workspace::{FormatAndSave, Save, SaveAll, SaveAs, SaveIntent, SaveWithoutFormat};
 
-pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
-    !editor.read_only(cx)
-        && editor
-            .addon::<LivePreviewAddon>()
-            .is_some_and(|addon| addon.sheet.is_none())
-        && !crate::page_layer::is_partly_off_page(editor)
-        && !crate::other_views::note_is_covered(editor, cx)
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Asks {
+    Field,
+    Control,
+    Tick,
+}
+
+pub(super) enum Refusal {
+    Locked,
+    Covered,
+    Changed,
+}
+
+pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return Some(Refusal::Locked);
+    };
+    // Exams and paper covers follow the note. A reader's sheet belongs to this view alone.
+    if crate::page_layer::is_partly_off_page(editor)
+        || (asks == Asks::Field && addon.sheet.is_some())
+    {
+        return Some(Refusal::Covered);
+    }
+    // Reading itself makes the editor read-only. A task may still be ticked
+    // there, but neither an editor lock nor a file lock may be bypassed.
+    let tick_on_page = asks == Asks::Tick && addon.reading.on && editor.capability(cx).editable();
+    (editor.read_only(cx) && !tick_on_page).then_some(Refusal::Locked)
 }
 
 /// A click or a motion chooses the next place. A command has no such place.
@@ -43,10 +63,39 @@ pub(super) struct Left {
     pub key: Option<String>,
 }
 
+pub(super) enum OpenField {
+    Cell(ActiveTableCell),
+    Property(ActivePropertyEdit),
+}
+
+impl LivePreviewAddon {
+    pub(super) fn open_cell(&self) -> Option<&ActiveTableCell> {
+        match self.open.as_ref()? {
+            OpenField::Cell(cell) => Some(cell),
+            OpenField::Property(_) => None,
+        }
+    }
+
+    pub(super) fn open_cell_mut(&mut self) -> Option<&mut ActiveTableCell> {
+        match self.open.as_mut()? {
+            OpenField::Cell(cell) => Some(cell),
+            OpenField::Property(_) => None,
+        }
+    }
+
+    pub(super) fn open_property(&self) -> Option<&ActivePropertyEdit> {
+        match self.open.as_ref()? {
+            OpenField::Property(property) => Some(property),
+            OpenField::Cell(_) => None,
+        }
+    }
+}
+
 fn current(editor: &Editor) -> Option<&Entity<Editor>> {
-    let addon = editor.addon::<LivePreviewAddon>()?;
-    let cell = addon.active_cell.as_ref().map(|cell| &cell.editor);
-    cell.or_else(|| Some(&addon.active_property.as_ref()?.editor))
+    match editor.addon::<LivePreviewAddon>()?.open.as_ref()? {
+        OpenField::Cell(cell) => Some(&cell.editor),
+        OpenField::Property(property) => Some(&property.editor),
+    }
 }
 
 /// A field mirrors each letter into the note. On the way out check the last
@@ -62,7 +111,7 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
     // A duplicate leaves no provisional line. Only Enter and Tab ask to
     // edit the value, and lists and mappings have no value field.
     if how == Exit::Submit
-        && let Some(property) = &editor.addon::<LivePreviewAddon>()?.active_property
+        && let Some(property) = editor.addon::<LivePreviewAddon>()?.open_property()
         && property.target == PropertyEditTarget::NewKey
         && property.source.text.is_empty()
     {
@@ -86,19 +135,19 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         }
     }
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let (source, key) = if let Some(cell) = addon.active_cell.take() {
-        (cell.source, None)
-    } else {
-        let property = addon.active_property.take()?;
-        let key = (property.target == PropertyEditTarget::NewKey && !cancel)
-            .then(|| name(&property.editor.read(cx).text(cx)))
-            .filter(|key| !key.is_empty());
-        (property.source, key)
+    let (source, key) = match addon.open.take()? {
+        OpenField::Cell(cell) => (cell.source, None),
+        OpenField::Property(property) => {
+            let key = (property.target == PropertyEditTarget::NewKey && !cancel)
+                .then(|| name(&property.editor.read(cx).text(cx)))
+                .filter(|key| !key.is_empty());
+            (property.source, key)
+        }
     };
     if matches!(how, Exit::Command | Exit::Removed) {
         addon.cursor_left_behind = true;
     }
-    if cancel && can_write(editor, cx) {
+    if cancel {
         source.restore(editor, cx);
     }
     editor.forget_focused_descendant();
@@ -118,17 +167,13 @@ pub(super) enum Written {
 
 fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
     let buffer = editor.buffer().clone();
-    let writable = can_write(editor, cx);
+    let writable = refusal(editor, Asks::Field, cx).is_none();
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let written = if let Some(cell) = &mut addon.active_cell {
-        crate::cells::write_active_cell(cell, &buffer, writable, cx)
-    } else {
-        crate::property_card::write_active_value(
-            addon.active_property.as_mut()?,
-            &buffer,
-            writable,
-            cx,
-        )
+    let written = match addon.open.as_mut()? {
+        OpenField::Cell(cell) => crate::cells::write_active_cell(cell, &buffer, writable, cx),
+        OpenField::Property(property) => {
+            crate::property_card::write_active_value(property, &buffer, writable, cx)
+        }
     }?;
     if let Written::Step(step) = written {
         crate::cell_steps::remember(editor, Some(step), cx);
@@ -140,14 +185,14 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
 /// A click in another field must also finish the previous one.
 pub(super) fn begin(note: &Entity<Editor>, cx: &mut App) -> bool {
     note.update(cx, |editor, cx| {
-        can_write(editor, cx) && leave(editor, Exit::Move, cx).is_some()
+        refusal(editor, Asks::Field, cx).is_none() && leave(editor, Exit::Move, cx).is_some()
     })
 }
 
 /// A lock or another view's cover can arrive without a change of focus.
 /// Give up the keys only if this field still has them.
 fn check(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    if !can_write(editor, cx) {
+    if refusal(editor, Asks::Field, cx).is_some() {
         retire(editor, Exit::Command, window, cx);
     }
 }
@@ -160,17 +205,14 @@ pub(super) fn retire(
 ) -> Option<Left> {
     let focused = current(editor).is_some_and(|field| field.read(cx).is_focused(window));
     // Keep the end of the card as an anchor. Escape can remove a new property line.
-    let card = editor.addon::<LivePreviewAddon>().and_then(|addon| {
-        addon
-            .active_property
-            .as_ref()
-            .map(|property| property.frontmatter_range.end)
-    });
+    let card = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(LivePreviewAddon::open_property)
+        .map(|property| property.frontmatter_range.end);
     let left = leave(editor, how, cx)?;
     if let Some(at) = left.at
         && how != Exit::Removed
-        && !editor.read_only(cx)
-        && !crate::page_layer::is_partly_off_page(editor)
+        && refusal(editor, Asks::Control, cx).is_none()
     {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let end = if let Some(end) = card {
@@ -265,14 +307,16 @@ fn save_by_hand(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    let (source, span, field) = if let Some(cell) = &mut addon.active_cell {
-        // An empty first cell may have acquired a leading table separator.
-        (&mut cell.source, cell.cell_range.clone(), &cell.editor)
-    } else if let Some(property) = &mut addon.active_property {
-        let span = property.source.span.clone();
-        (&mut property.source, span, &property.editor)
-    } else {
-        return;
+    let (source, span, field) = match &mut addon.open {
+        Some(OpenField::Cell(cell)) => {
+            // An empty first cell may have acquired a leading table separator.
+            (&mut cell.source, cell.cell_range.clone(), &cell.editor)
+        }
+        Some(OpenField::Property(property)) => {
+            let span = property.source.span.clone();
+            (&mut property.source, span, &property.editor)
+        }
+        None => return,
     };
     *source = FieldSource::new(
         &snapshot,
@@ -437,11 +481,10 @@ impl FieldSource {
         let Some(span) = self.place(&editor.buffer().read(cx).snapshot(cx)) else {
             return;
         };
-        editor.finalize_last_transaction(cx);
-        crate::cell_steps::edit(editor, cx, |buffer, cx| {
-            buffer.edit([(span, self.original.as_str())], None, cx);
-        });
-        editor.finalize_last_transaction(cx);
+        crate::cell_steps::change_note(editor, Asks::Field, cx, |note| {
+            note.replace([(span, self.original.as_str())]);
+        })
+        .ok();
     }
 }
 
@@ -476,19 +519,17 @@ pub(super) fn refresh(editor: &mut Editor, window: &mut Window, cx: &mut Context
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    if let Some(cell) = &mut addon.active_cell {
-        if refresh_cell(cell, &buffer.read(cx).snapshot(cx), window, cx).is_some() {
-            return;
-        }
-    } else if let Some(property) = &mut addon.active_property {
-        if refresh_property(property, &buffer.read(cx).snapshot(cx), window, cx).is_some() {
-            return;
-        }
-    } else {
+    let Some(open) = &mut addon.open else {
         return;
     };
-
-    retire(editor, Exit::Removed, window, cx);
+    let snapshot = buffer.read(cx).snapshot(cx);
+    let refreshed = match open {
+        OpenField::Cell(cell) => refresh_cell(cell, &snapshot, window, cx),
+        OpenField::Property(property) => refresh_property(property, &snapshot, window, cx),
+    };
+    if refreshed.is_none() {
+        retire(editor, Exit::Removed, window, cx);
+    }
 }
 
 fn refresh_cell(

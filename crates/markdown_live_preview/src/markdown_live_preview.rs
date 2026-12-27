@@ -19,9 +19,9 @@ use block_edge::{
 use blocks::{AppliedBlock, apply_decorations};
 use callout_block::{CalloutBody, CalloutBodyCache, CalloutParent, note_editor};
 use cells::{
-    ActiveTableCell, TableCellSelection, TableUnitSelection, clear_selected_table_cells,
-    copy_selected_in_table, cut_selected_in_table, delete_selected_table_unit,
-    ignore_with_selected_cells, keys_away_from_cursor, type_over_selected_cells,
+    TableCellSelection, TableUnitSelection, clear_selected_table_cells, copy_selected_in_table,
+    cut_selected_in_table, delete_selected_table_unit, ignore_with_selected_cells,
+    keys_away_from_cursor, type_over_selected_cells,
 };
 use collections::{HashMap, HashSet};
 use editor::{
@@ -46,7 +46,6 @@ use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _
 use note_style::apply_note_font;
 use pictures::is_image_extension;
 use project::PathChange;
-use property_card::ActivePropertyEdit;
 use quiet_letter::QuietLetters;
 use references::attach_citation_rendering;
 use settings::{Settings, SettingsStore};
@@ -177,14 +176,12 @@ fn attach_live_preview(
                     cell_steps::remember(editor, Some(*transaction_id), cx);
                 }
             }
-            EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
-            // A step back or on can put another row where the selected one was.
             EditorEvent::Edited { transaction_id } => {
                 // Undo in this editor can take a step while a different cell is open.
                 let last = editor.buffer().read(cx).last_transaction_id(cx);
                 if let Some(cell) = editor
                     .addon_mut::<LivePreviewAddon>()
-                    .and_then(|addon| addon.active_cell.as_mut())
+                    .and_then(LivePreviewAddon::open_cell_mut)
                 {
                     cell.opened_after = last;
                 }
@@ -196,12 +193,7 @@ fn attach_live_preview(
                 {
                     cell_steps::remember(editor, Some(*transaction_id), cx);
                 }
-                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-                    && (addon.selected_cells.take().is_some()
-                        | addon.selected_table_unit.take().is_some())
-                {
-                    cx.notify();
-                }
+                cells::text_changed(editor, true, cx);
             }
             EditorEvent::SelectionsChanged { .. } => {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -230,18 +222,7 @@ fn attach_live_preview(
             }
             // The row is drawn as it is written at once, and not only when the note was read again.
             EditorEvent::BufferEdited => {
-                // A rectangle is counted in rows and columns. Another writer can
-                // put different cells there without moving the note's cursor.
-                if let Some(selected) = editor
-                    .addon::<LivePreviewAddon>()
-                    .and_then(|addon| addon.selected_cells.as_ref())
-                    && selected.edits != editor.buffer().read(cx).read(cx).edit_count()
-                    && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-                {
-                    addon.selected_cells = None;
-                    addon.cursor_left_behind = true;
-                    cx.notify();
-                }
+                cells::text_changed(editor, false, cx);
                 open_row::refresh(editor, cx);
             }
             // Transclusions resolve against the note's folder, which nothing
@@ -858,8 +839,7 @@ fn attach_live_preview(
         body_cache: Default::default(),
         selected_image: None,
         own_steps: HashMap::default(),
-        active_cell: None,
-        active_property: None,
+        open: None,
         selected_table_unit: None,
         cursor_left_behind: false,
         after_field: None,
@@ -952,11 +932,7 @@ struct LivePreviewAddon {
     /// identified by its marker range.
     selected_image: Option<Range<Anchor>>,
     own_steps: HashMap<text::TransactionId, usize>,
-    /// The table cell currently being edited in place.
-    active_cell: Option<ActiveTableCell>,
-    /// The frontmatter property currently being edited in place through the
-    /// Properties card.
-    active_property: Option<ActivePropertyEdit>,
+    open: Option<field_source::OpenField>,
     selected_table_unit: Option<TableUnitSelection>,
     /// A control took the keys without moving the note's cursor. Wait for a new selection.
     cursor_left_behind: bool,
@@ -1090,10 +1066,7 @@ impl Addon for LivePreviewAddon {
     }
 
     fn typed_text(&self) -> Option<editor::TypedText> {
-        if self.cursor_left_behind
-            || self.selected_cells.is_some()
-            || self.selected_table_unit.is_some()
-        {
+        if self.keys_away_from_cursor() {
             return Some(type_over_selected_cells);
         }
         if self.open_row.is_open() {
@@ -1277,8 +1250,6 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     if !enabled || !renders {
-        addon.cursor_left_behind = false;
-        addon.after_field = None;
         addon.sheet = None;
         addon.restoring_sheet = None;
     }

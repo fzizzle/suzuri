@@ -497,9 +497,15 @@ pub(super) fn fresh_table_at(
     table_range: &Range<Anchor>,
     cx: &App,
 ) -> Option<(Range<MultiBufferOffset>, TableStructure)> {
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    parse_table_at(&snapshot, table_range.start.to_offset(&snapshot))
-        .or_else(|| parse_table_at(&snapshot, table_range.end.to_offset(&snapshot)))
+    table_in(&editor.buffer().read(cx).snapshot(cx), table_range)
+}
+
+pub(super) fn table_in(
+    snapshot: &MultiBufferSnapshot,
+    table_range: &Range<Anchor>,
+) -> Option<(Range<MultiBufferOffset>, TableStructure)> {
+    parse_table_at(snapshot, table_range.start.to_offset(snapshot))
+        .or_else(|| parse_table_at(snapshot, table_range.end.to_offset(snapshot)))
 }
 
 /// The editable table widget: rendered grid, click-to-edit cells, and

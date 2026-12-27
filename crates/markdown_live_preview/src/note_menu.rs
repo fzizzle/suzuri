@@ -26,7 +26,8 @@ use crate::{
         TableStructuralChange, TableUnitSelection, add_and_edit, apply_table_structural_change,
         copy_selected_in_table, cut_selected_in_table, table_cell_source,
     },
-    copied_cells, field_source,
+    copied_cells,
+    field_source::{self, Asks, refusal},
     links::{RENDERED_WIKILINK_SCHEME, open_link_in},
     markers::{BlockRenderKind, InlineKind, LinkDestination, MarkerSet},
     note_files::OpenIn,
@@ -415,7 +416,7 @@ pub(crate) fn open_for_cell(
                 open_in_note(cell.start, window, cx);
                 return;
             }
-            let has_table_lines = !is_body && !is_read && field_source::can_write(editor, cx);
+            let has_table_lines = !is_body && refusal(editor, Asks::Control, cx).is_none();
             let (chosen_words, moved_cursor) = if has_table_lines {
                 let Some(closed) = close_cell(editor, &place, window, cx) else {
                     return;
@@ -542,7 +543,7 @@ fn close_cell(
 ) -> Option<(Option<String>, bool)> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let addon = editor.addon::<LivePreviewAddon>()?;
-    let active = addon.active_cell.as_ref().map(|active| {
+    let active = addon.open_cell().map(|active| {
         let start = active.cell_range.start.to_offset(&snapshot);
         (active.editor.clone(), start)
     });
@@ -565,12 +566,10 @@ fn close_cell(
         // The grip chooses the destination. Moving the note's cursor would
         // clear that selection before the menu can copy or cut it.
         field_source::leave(editor, field_source::Exit::Move, cx)?;
+        let selection = TableUnitSelection::new(editor, place.table.clone(), unit, cx);
         let addon = editor.addon_mut::<LivePreviewAddon>()?;
         addon.selected_cells = None;
-        addon.selected_table_unit = Some(TableUnitSelection {
-            table_range: place.table.clone(),
-            unit,
-        });
+        addon.selected_table_unit = Some(selection);
         false
     } else {
         close_field(editor, window, cx)?
@@ -689,11 +688,10 @@ impl TableLines {
 
 /// Rows and columns were counted when the menu opened. A change meanwhile
 /// can put another cell at the same place.
-fn can_change_table(editor: &WeakEntity<Editor>, edits: usize, cx: &App) -> bool {
+fn table_is_current(editor: &WeakEntity<Editor>, edits: usize, cx: &App) -> bool {
     editor
         .read_with(cx, |editor, cx| {
-            field_source::can_write(editor, cx)
-                && editor.buffer().read(cx).read(cx).edit_count() == edits
+            editor.buffer().read(cx).read(cx).edit_count() == edits
         })
         .unwrap_or(false)
 }
@@ -707,7 +705,7 @@ fn change_table(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !can_change_table(editor, edits, cx) {
+    if !table_is_current(editor, edits, cx) {
         return;
     }
     if matches!(
@@ -719,7 +717,9 @@ fn change_table(
     }
     editor
         .update(cx, |editor, cx| {
-            apply_table_structural_change(editor, table, change, cx);
+            if !apply_table_structural_change(editor, table, change, cx) {
+                return;
+            }
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.selected_cells = None;
                 addon.selected_table_unit = None;
@@ -739,7 +739,14 @@ fn lines_for_selected(
     let cut_editor = editor.clone();
     menu.when(can_cut, |menu| {
         menu.entry("Cut", Some(Box::new(Cut)), move |_, cx| {
-            if can_change_table(&cut_editor, edits, cx) {
+            // Cut copies first. A late lock must leave the clipboard alone too.
+            if table_is_current(&cut_editor, edits, cx)
+                && cut_editor
+                    .read_with(cx, |editor, cx| {
+                        refusal(editor, Asks::Control, cx).is_none()
+                    })
+                    .unwrap_or(false)
+            {
                 cut_selected_in_table(&cut_editor, cx);
             }
         })

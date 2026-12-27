@@ -738,7 +738,7 @@ impl Keeper {
             self.keep_both(key, false, window, cx);
             return;
         }
-        let look = item.look_at_files(cx);
+        let look = item.look_at_files(None, cx);
         cx.spawn_in(window, async move |keeper, cx| {
             look.await;
             let save = keeper.update_in(cx, |keeper, window, cx| {
@@ -1134,7 +1134,7 @@ async fn autosave(
             .await;
     }
     // A note that has no file yet. Somebody else can have made one.
-    cx.update(|_, cx| item.look_at_files(cx))?.await;
+    cx.update(|_, cx| item.look_at_files(None, cx))?.await;
     if cx.update(|_, cx| trouble(item, cx))? == Some(Trouble::Unsaved) {
         save(item, project, cx).await?;
     }
@@ -1481,12 +1481,7 @@ fn trouble(item: &dyn ItemHandle, cx: &App) -> Option<Trouble> {
         DiskState::Deleted => Some(Trouble::Gone),
         // It had a file when it was last open.
         DiskState::New if buffer.saved_mtime().is_some() => Some(Trouble::Gone),
-        DiskState::Present { mtime, .. }
-            if buffer.has_conflict()
-                || buffer
-                    .saved_mtime()
-                    .is_some_and(|saved| saved.bad_is_greater_than(mtime)) =>
-        {
+        DiskState::Present { .. } if buffer.has_conflict() || buffer.has_newer_file() => {
             Some(Trouble::Changed)
         }
         state => {
