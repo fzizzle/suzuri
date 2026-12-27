@@ -281,7 +281,7 @@ pub struct CachedFormula {
     pub ink: FormulaInk,
     /// Its size in shares of the font size, before [`formula_scale`] is applied.
     ///
-    /// [`formula_scale`]: reading::measures::formula_scale
+    /// [`formula_scale`]: crate::reading::measures::formula_scale
     pub width_em: f32,
     pub height_em: f32,
 }
