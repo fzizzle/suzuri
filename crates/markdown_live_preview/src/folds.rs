@@ -68,7 +68,7 @@ pub(super) fn remove_stale_restored_folds(editor: &mut Editor, cx: &mut Context<
 /// boundary) before it becomes display text; the rendered element still
 /// shows the full label, and the measured width replaces this text's width
 /// after the first layout.
-pub(super) fn placeholder_display_text(label: &SharedString) -> SharedString {
+fn placeholder_display_text(label: &SharedString) -> SharedString {
     const MAX_CHUNK_BYTES: usize = 128;
     if label.len() <= MAX_CHUNK_BYTES {
         label.clone()

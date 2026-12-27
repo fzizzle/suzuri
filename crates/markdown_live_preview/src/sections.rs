@@ -14,7 +14,7 @@ use gpui::{Context, SharedString};
 pub(super) struct OwnSection {
     pub(super) body: SharedString,
     /// Where the section is in the note.
-    pub(super) range: Range<usize>,
+    range: Range<usize>,
 }
 
 impl OwnSection {

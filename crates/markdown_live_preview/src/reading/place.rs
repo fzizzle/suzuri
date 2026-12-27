@@ -376,7 +376,7 @@ fn lines_of_code(
 }
 
 /// Whether all of the line at `position` can be seen.
-pub(super) fn is_on_screen(
+fn is_on_screen(
     editor: &mut Editor,
     position: Anchor,
     window: &Window,
@@ -758,7 +758,7 @@ fn replaced_by(editor: &Editor, id: BlockId) -> Option<Range<Anchor>> {
 
 /// The editor that draws the text of the widget that starts at `start`. An embedded note is
 /// another file's text.
-pub(super) fn body_at(
+fn body_at(
     editor: &Editor,
     start: MultiBufferOffset,
     snapshot: &MultiBufferSnapshot,
@@ -790,7 +790,7 @@ fn widget_at<'a>(
 }
 
 /// Where a position of `editor` is in the body that draws it.
-pub(super) fn position_in_body(
+fn position_in_body(
     editor: &Editor,
     position: Point,
     snapshot: &MultiBufferSnapshot,

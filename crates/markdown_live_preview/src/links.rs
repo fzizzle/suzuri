@@ -68,8 +68,8 @@ pub(super) fn resolve_embed_target(
 /// notes. The note graph resolves links through this too, so the note a
 /// link opens and the note the graph draws it to are always the same one.
 pub struct WikilinkTarget {
-    pub(super) path: String,
-    pub(super) stem: String,
+    path: String,
+    stem: String,
 }
 
 impl WikilinkTarget {
@@ -333,7 +333,7 @@ pub(super) fn has_scheme(destination: &str) -> bool {
 
 /// `open_markdown_link`, resolving a relative path against `base_directory`
 /// instead of the editor's note when one is given.
-pub(super) fn open_markdown_link_from(
+fn open_markdown_link_from(
     place: OpenIn,
     editor: &WeakEntity<Editor>,
     destination: &str,
@@ -512,7 +512,7 @@ pub(super) fn open_wikilink(
     open_wikilink_in(OpenIn::Place, editor, target, window, cx);
 }
 
-pub(super) fn open_wikilink_in(
+fn open_wikilink_in(
     place: OpenIn,
     editor: &WeakEntity<Editor>,
     target: &str,

@@ -22,7 +22,7 @@ pub(super) struct ActivePropertyEdit {
     pub(super) target: PropertyEditTarget,
     pub(super) editor: Entity<Editor>,
     pub(super) source: field_source::FieldSource,
-    pub(super) _subscriptions: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -200,7 +200,7 @@ pub(super) fn display_scalar_property(text: &str) -> String {
     text.to_string()
 }
 
-pub(super) fn unquote(value: &str) -> &str {
+fn unquote(value: &str) -> &str {
     for quote in ['"', '\''] {
         if let Some(inner) = value
             .strip_prefix(quote)
@@ -248,7 +248,7 @@ pub(super) fn is_locked(editor: &WeakEntity<Editor>, cx: &App) -> bool {
 }
 
 /// Rewrites `key`'s value in place; used by the bool checkbox toggle.
-pub(super) fn set_property_value(
+fn set_property_value(
     editor: &WeakEntity<Editor>,
     frontmatter_range: &Range<Anchor>,
     key: &str,

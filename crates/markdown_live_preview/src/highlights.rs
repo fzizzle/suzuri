@@ -17,9 +17,9 @@ use ui::prelude::*;
 /// Namespaces within `HighlightKey::MarkdownLivePreview`, one per decoration
 /// kind so each can be written and cleared independently of the others.
 // Apply plain text first so overlapping preview styles can override it.
-pub(super) const PLAIN: usize = 0;
+const PLAIN: usize = 0;
 
-pub(super) const STRIKE: usize = 1;
+const STRIKE: usize = 1;
 
 pub(super) const ITALIC: usize = 2;
 
@@ -27,9 +27,9 @@ pub(super) const BOLD: usize = 3;
 
 pub(super) const LINK: usize = 4;
 
-pub(super) const DEFINITION: usize = 5;
+const DEFINITION: usize = 5;
 
-pub(super) const ORDERED_MARKER: usize = 6;
+const ORDERED_MARKER: usize = 6;
 
 pub(super) const CITATION: usize = 7;
 
@@ -47,20 +47,20 @@ pub(super) const HEADING_STYLE_BASE: usize = 100;
 pub(super) const QUOTE_PARAGRAPH_GAP: usize = 199;
 
 /// The colours the theme gives to what the preview marks in the text.
-pub(super) struct HighlightColors {
-    pub(super) text: Hsla,
-    pub(super) muted: Hsla,
-    pub(super) accent: Hsla,
-    pub(super) error: Hsla,
-    pub(super) citation_background: Hsla,
-    pub(super) highlight_background: Hsla,
-    pub(super) tag_background: Hsla,
-    pub(super) code_background: Hsla,
-    pub(super) headings: [Hsla; 6],
+struct HighlightColors {
+    text: Hsla,
+    muted: Hsla,
+    accent: Hsla,
+    error: Hsla,
+    citation_background: Hsla,
+    highlight_background: Hsla,
+    tag_background: Hsla,
+    code_background: Hsla,
+    headings: [Hsla; 6],
 }
 
 impl HighlightColors {
-    pub(super) fn of(editor: &Editor, cx: &App) -> Self {
+    fn of(editor: &Editor, cx: &App) -> Self {
         let muted_text = editor
             .addon::<LivePreviewAddon>()
             .and_then(|addon| addon.callout.as_ref())
@@ -92,7 +92,7 @@ impl HighlightColors {
     }
 
     /// Gives a mark of this kind its colours, and changes nothing else of it.
-    pub(super) fn paint(&self, kind: usize, style: &mut HighlightStyle) {
+    fn paint(&self, kind: usize, style: &mut HighlightStyle) {
         let (color, background) = match kind {
             PLAIN | ITALIC | BOLD | ORDERED_MARKER => (self.text, None),
             LINK => (self.accent, None),

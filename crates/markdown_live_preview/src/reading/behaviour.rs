@@ -360,7 +360,7 @@ fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
 }
 
 /// The editors that draw what is in the widgets of `editor`, as far as they were drawn.
-pub(super) fn bodies(editor: &Editor) -> Vec<Entity<Editor>> {
+fn bodies(editor: &Editor) -> Vec<Entity<Editor>> {
     editor
         .addon::<LivePreviewAddon>()
         .into_iter()

@@ -13,7 +13,7 @@ use super::{
 /// canvas, before it counts as a jump.
 const LONGEST_MOVE: f32 = 24.;
 /// Stands for a shape that has no partner in the next setting.
-pub(super) const ALONE: u16 = u16::MAX;
+const ALONE: u16 = u16::MAX;
 /// Beyond so many pairs of shapes, which no drawing has, only those at the
 /// same place in both lists are looked at.
 const MAX_COMPARED: usize = 250_000;

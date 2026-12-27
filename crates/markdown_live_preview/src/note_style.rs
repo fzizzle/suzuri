@@ -22,10 +22,7 @@ pub struct MarkdownHeadingStyle {
 }
 
 impl MarkdownHeadingStyle {
-    pub(super) fn with_content(
-        self,
-        content: Option<settings::MarkdownHeadingStyleSettingsContent>,
-    ) -> Self {
+    fn with_content(self, content: Option<settings::MarkdownHeadingStyleSettingsContent>) -> Self {
         let Some(content) = content else {
             return self;
         };
@@ -96,7 +93,7 @@ impl MarkdownHeadingStyles {
     }
 }
 
-pub(super) const HEADING_LINE_HEIGHT_MULTIPLIER: f32 = 1.25;
+const HEADING_LINE_HEIGHT_MULTIPLIER: f32 = 1.25;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HeadingMetrics {

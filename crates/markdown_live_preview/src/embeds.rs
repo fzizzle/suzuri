@@ -322,7 +322,7 @@ pub(super) fn embed_section(text: &str, section: &str) -> Option<String> {
 
 /// Opens the note a transclusion is showing, in the workspace the embedding
 /// editor belongs to.
-pub(super) fn open_embedded_note(
+fn open_embedded_note(
     editor: &WeakEntity<Editor>,
     path: PathBuf,
     window: &mut Window,

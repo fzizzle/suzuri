@@ -69,7 +69,7 @@ pub(super) struct ActiveTableCell {
     pub(super) opened_after: Option<text::TransactionId>,
     /// The step that added this cell with Tab, and the cell the key was pressed in.
     pub(super) came_from: Option<(text::TransactionId, Range<Anchor>)>,
-    pub(super) _subscriptions: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Starts editing a table cell: mounts a focused editor over it, in the
@@ -327,7 +327,7 @@ pub(super) fn start_cell_edit(
 }
 
 /// Writes what is in the open cell, and opens another one.
-pub(super) fn go_to_cell(
+fn go_to_cell(
     weak_editor: &WeakEntity<Editor>,
     cell: Range<Anchor>,
     window: &mut Window,
@@ -403,7 +403,7 @@ pub(super) fn middle_click_text(cx: &App) -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-pub(super) fn middle_click_text(_: &App) -> Option<String> {
+fn middle_click_text(_: &App) -> Option<String> {
     None
 }
 
@@ -536,7 +536,7 @@ pub(super) fn cut_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut A
 }
 
 /// The selected cell rectangle with its table re-parsed from live text.
-pub(super) fn selected_cells_in_table(
+fn selected_cells_in_table(
     editor: &Editor,
     cx: &App,
 ) -> Option<(
@@ -553,7 +553,7 @@ pub(super) fn selected_cells_in_table(
 }
 
 /// Copies the dragged cell rectangle. Returns false when no cells are selected.
-pub(super) fn copy_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+fn copy_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
@@ -683,7 +683,7 @@ pub(super) fn ignore_with_selected_cells<A: Action>(
 
 /// Copies the row/column currently selected via its handle. Returns false when
 /// there is no selection so the caller can propagate.
-pub(super) fn copy_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+fn copy_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
@@ -712,7 +712,7 @@ pub(super) fn table_cell_source(range: &Range<Anchor>, snapshot: &MultiBufferSna
 
 /// The cells of a row, or those of a column with its header, each in a row of
 /// its own.
-pub(super) fn table_unit_cells(
+fn table_unit_cells(
     structure: &TableStructure,
     unit: TableUnit,
     snapshot: &MultiBufferSnapshot,

@@ -26,22 +26,22 @@ use ui::prelude::*;
 /// the lowest, so the key counts down from the end of the range as the height
 /// grows: the tallest formula on a row decides its height. The range sits
 /// above the heading keys, so a heading keeps its own line style.
-pub(super) const MATH_LINE_STYLE_START: usize = 200;
+const MATH_LINE_STYLE_START: usize = 200;
 
-pub(super) const MATH_LINE_STYLE_END: usize = 1000;
+const MATH_LINE_STYLE_END: usize = 1000;
 
-pub(super) const MATH_LINE_MAX_STEPS: usize = MATH_LINE_STYLE_END - MATH_LINE_STYLE_START;
+const MATH_LINE_MAX_STEPS: usize = MATH_LINE_STYLE_END - MATH_LINE_STYLE_START;
 
 /// Row heights are rounded up to this fraction of a row, which bounds the
 /// number of keys.
-pub(super) const MATH_LINE_STEPS_PER_ROW: f32 = 8.0;
+const MATH_LINE_STEPS_PER_ROW: f32 = 8.0;
 
 /// Space a formula keeps from the rows around it, split above and below, in
 /// ems of the buffer font.
 /// Without it, a `\frac` just shorter than the line fits by the measure and
 /// still paints edge to edge against its neighbours. Kept below what grows a
 /// row for a plain subscript such as `x_{ij}`, so prose keeps an even pitch.
-pub(super) const MATH_ROW_CLEARANCE_EM: f32 = 0.1;
+const MATH_ROW_CLEARANCE_EM: f32 = 0.1;
 
 /// Grows each row holding an inline formula that, with its clearance, is
 /// taller than the line, such as a fraction or a matrix, so the formula does
@@ -172,7 +172,7 @@ pub(super) struct MathCache {
     pub(super) running: bool,
     pub(super) inactive: HashMap<MathKey, (u64, usize)>,
     pub(super) by_age: BTreeMap<u64, MathKey>,
-    pub(super) last_used: u64,
+    last_used: u64,
     pub(super) inactive_bytes: usize,
 }
 
@@ -193,7 +193,7 @@ pub(super) const INACTIVE_MATH_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const INACTIVE_MATH_COUNT: usize = 1024;
 
 /// How many formulas are typeset before the editors hear of it.
-pub(super) const MATH_BATCH: usize = 32;
+const MATH_BATCH: usize = 32;
 
 impl MathCache {
     pub(super) fn retire(&mut self, key: &MathKey) {
@@ -397,7 +397,7 @@ pub(super) fn awaits_formulas(addon: &LivePreviewAddon, cx: &App) -> bool {
 
 /// Puts the formulas next to what is on the screen at the front of the queue. The reader can have
 /// gone elsewhere since they were asked for.
-pub(super) fn sort_math_queue(cx: &mut App) {
+fn sort_math_queue(cx: &mut App) {
     let Some(cache) = cx.try_global::<MathCache>() else {
         return;
     };
@@ -445,7 +445,7 @@ pub(super) fn at_editor_font_size(
 }
 
 pub(super) struct AtEditorFontSize {
-    pub(super) render: Option<Box<dyn FnOnce(Pixels, &mut App) -> AnyElement>>,
+    render: Option<Box<dyn FnOnce(Pixels, &mut App) -> AnyElement>>,
 }
 
 impl gpui::Element for AtEditorFontSize {
@@ -544,7 +544,7 @@ pub(super) struct InlineMathLayout {
     pub(super) pad_bottom: Pixels,
     /// The margin of the picture, top and bottom together, which only holds ink that reaches past
     /// the typeset formula.
-    pub(super) margin: Pixels,
+    margin: Pixels,
     /// Where the line through the words beside it goes on, from the top of the element.
     pub(super) strike: Pixels,
 }

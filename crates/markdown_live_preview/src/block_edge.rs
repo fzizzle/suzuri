@@ -54,8 +54,8 @@ pub(super) fn reveal_editable_blocks_toward(
 /// A step of the cursor by a letter or a line.
 #[derive(Clone, Copy)]
 pub(super) struct Step {
-    pub(super) onward: bool,
-    pub(super) extends_selection: bool,
+    onward: bool,
+    extends_selection: bool,
 }
 
 impl Step {
@@ -139,7 +139,7 @@ pub(super) fn step_past_edge_widget_on<A: Action>(
 /// end of the note, so there the step is to the other end of its source.
 ///
 /// Returns false if that is not where all the selections are.
-pub(super) fn step_past_edge_widget(
+fn step_past_edge_widget(
     step: Step,
     editor: &mut Editor,
     window: &mut Window,
@@ -237,7 +237,7 @@ pub(super) fn step_past_edge_widget(
 }
 
 /// The near end of a table, when the next step reaches it.
-pub(super) fn table_reached(
+fn table_reached(
     step: Step,
     is_vertical: bool,
     editor: &mut Editor,
@@ -310,7 +310,7 @@ pub(super) fn table_reached(
     Some(table.clone())
 }
 
-pub(super) fn cell_to_enter(
+fn cell_to_enter(
     start: Anchor,
     onward: bool,
     snapshot: &MultiBufferSnapshot,

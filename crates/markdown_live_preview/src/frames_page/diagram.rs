@@ -266,7 +266,7 @@ impl Diagram {
 
 /// The label to put before an equals sign: a symbol such as `α`, or one that
 /// comes with the sign. `None` for a label in words.
-pub(super) fn equation_label(label: &str) -> Option<&str> {
+fn equation_label(label: &str) -> Option<&str> {
     match label.strip_suffix('=') {
         Some(label) => Some(label.trim_end()),
         None => (label.chars().count() < 3 && !label.is_empty()).then_some(label),

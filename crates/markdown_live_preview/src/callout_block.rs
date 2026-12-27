@@ -46,18 +46,18 @@ pub(super) struct CalloutBodyState {
 
 // Keep recent bodies for small reversals while scrolling. The block itself
 // stays mounted with its measured height, even after its editor is released.
-pub(super) const WARM_CALLOUT_BODIES: usize = 16;
+const WARM_CALLOUT_BODIES: usize = 16;
 
 #[derive(Default)]
 pub(super) struct CalloutBodyCache {
-    pub(super) drawn: HashMap<gpui::EntityId, std::sync::Weak<CalloutBody>>,
+    drawn: HashMap<gpui::EntityId, std::sync::Weak<CalloutBody>>,
     /// Laid out only to know how high they are. See `heights`.
-    pub(super) measured: Vec<std::sync::Weak<CalloutBody>>,
-    pub(super) recent: std::collections::VecDeque<(gpui::EntityId, std::sync::Weak<CalloutBody>)>,
+    measured: Vec<std::sync::Weak<CalloutBody>>,
+    recent: std::collections::VecDeque<(gpui::EntityId, std::sync::Weak<CalloutBody>)>,
 }
 
 impl CalloutBodyCache {
-    pub(super) fn finish_frame(&mut self, window: &Window, cx: &App) {
+    fn finish_frame(&mut self, window: &Window, cx: &App) {
         self.recent
             .retain(|(id, body)| body.strong_count() > 0 && !self.drawn.contains_key(id));
         while self.recent.len() > WARM_CALLOUT_BODIES {
@@ -95,7 +95,7 @@ impl CalloutBodyCache {
 
     // A nested toggle is anchored in a particular read-only buffer. Keep
     // that branch intact until the enclosing source changes.
-    pub(super) fn has_reader_state(editor: &Entity<Editor>, window: &Window, cx: &App) -> bool {
+    fn has_reader_state(editor: &Entity<Editor>, window: &Window, cx: &App) -> bool {
         let editor = editor.read(cx);
         editor.is_focused(window)
             || editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
@@ -117,9 +117,9 @@ pub(super) fn refocus_main_editor(editor: &Editor, window: &mut Window, cx: &mut
 }
 
 /// The line to the left of a nested callout, and the space after it.
-pub(super) const SIDE_LINE_WIDTH: Pixels = gpui::px(1.);
+const SIDE_LINE_WIDTH: Pixels = gpui::px(1.);
 
-pub(super) const SIDE_LINE_GAP: Pixels = gpui::px(12.);
+const SIDE_LINE_GAP: Pixels = gpui::px(12.);
 
 /// Renders a callout the way a printed page would: its title, then its body,
 /// both on the text's own left edge.
@@ -346,7 +346,7 @@ pub(super) fn render_quote_block(
 /// drawn there, and one above the text of a callout in its title. The editor by itself only finds
 /// the start of the block, where a letter before the `>` would break it. What is drawn on top of
 /// this hears of the press later, and can say the place more exactly.
-pub(super) fn aim_beside(
+fn aim_beside(
     body: Option<&Arc<CalloutBody>>,
     title: Option<(DrawnTitle, Range<Anchor>)>,
     editor: &WeakEntity<Editor>,
@@ -400,7 +400,7 @@ pub(super) fn aim_beside(
 
 /// The start of the line beside `position`, or its end when that is on the right. `None` in the
 /// text, which has a mouse of its own.
-pub(super) fn place_beside(
+fn place_beside(
     drawn: &editor::DrawnText,
     parent: &CalloutParent,
     position: gpui::Point<gpui::Pixels>,
@@ -575,8 +575,7 @@ impl CalloutParent {
 /// How long parsing a callout's body may hold up the frame that first shows
 /// it. Past this the body appears as source and is rendered when the parse
 /// finishes.
-pub(super) const CALLOUT_SYNC_PARSE_TIMEOUT: std::time::Duration =
-    std::time::Duration::from_millis(10);
+const CALLOUT_SYNC_PARSE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
 
 impl CalloutBodyEditor {
     pub(super) fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
@@ -640,7 +639,7 @@ impl CalloutBodyEditor {
         }
     }
 
-    pub(super) fn create_editor(
+    fn create_editor(
         &self,
         source: SharedString,
         parent: CalloutParent,
@@ -760,13 +759,13 @@ impl CalloutBodyEditor {
 /// which time the block around it has been given the height they were
 /// estimated to need.
 pub(super) struct CalloutBodyElement {
-    pub(super) editor: Entity<Editor>,
-    pub(super) child: AnyElement,
-    pub(super) places: Arc<parking_lot::Mutex<page::Places>>,
+    editor: Entity<Editor>,
+    child: AnyElement,
+    places: Arc<parking_lot::Mutex<page::Places>>,
 }
 
 impl CalloutBodyElement {
-    pub(super) fn last_row(&self, cx: &mut App) -> editor::display_map::DisplayRow {
+    fn last_row(&self, cx: &mut App) -> editor::display_map::DisplayRow {
         self.editor.update(cx, |editor, cx| {
             editor.display_snapshot(cx).max_point().row()
         })
@@ -930,7 +929,7 @@ pub(super) fn toggle_callout(
         .log_err();
 }
 
-pub(super) fn set_callout_collapsed(
+fn set_callout_collapsed(
     editor: &mut Editor,
     range: &Range<Anchor>,
     collapsed: bool,
@@ -1000,7 +999,7 @@ pub(super) fn unfold_callouts_around(
 }
 
 /// False while no body of a widget at `range` has been drawn.
-pub(super) fn unfold_callouts_in_body(
+fn unfold_callouts_in_body(
     editor: &mut Editor,
     range: &Range<Anchor>,
     row: u32,

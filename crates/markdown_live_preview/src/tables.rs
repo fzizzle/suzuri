@@ -106,16 +106,16 @@ pub(super) fn unescaped_table_pipes(text: &str) -> Vec<usize> {
 }
 
 /// A formula of a row that has a bar in it.
-pub(super) struct FormulaOverBars {
-    pub(super) range: Range<usize>,
+struct FormulaOverBars {
+    range: Range<usize>,
     /// Two prices with the edge of a cell between them can be written like a formula too:
     /// `| $5 | 10$ |`.
-    pub(super) may_be_prices: bool,
+    may_be_prices: bool,
 }
 
 /// The formulas of a row, read sign by sign: the parser of Markdown takes the text for a line of
 /// words, where the dollar of one cell can pair with that of the next and hide a formula.
-pub(super) fn formulas_over_bars(row: &str) -> Vec<FormulaOverBars> {
+fn formulas_over_bars(row: &str) -> Vec<FormulaOverBars> {
     let mut found = Vec::new();
     if !row.contains('$') && !row.contains(r"\(") {
         return found;
@@ -174,7 +174,7 @@ pub(super) fn formulas_over_bars(row: &str) -> Vec<FormulaOverBars> {
 }
 
 /// Where the code ends that so many backticks before `from` began.
-pub(super) fn end_of_code(text: &str, from: usize, ticks: usize) -> Option<usize> {
+fn end_of_code(text: &str, from: usize, ticks: usize) -> Option<usize> {
     let mut at = from;
     while let Some(next) = text[at..].find('`') {
         at += next;
@@ -189,7 +189,7 @@ pub(super) fn end_of_code(text: &str, from: usize, ticks: usize) -> Option<usize
 
 /// Where the dollars are that close the formula which begins at `from`, by the rules for formulas
 /// among words.
-pub(super) fn end_of_formula(text: &str, from: usize, dollars: usize) -> Option<usize> {
+fn end_of_formula(text: &str, from: usize, dollars: usize) -> Option<usize> {
     let mut is_escaped = false;
     let end = text[from..].bytes().enumerate().find_map(|(at, byte)| {
         if is_escaped {
@@ -211,7 +211,7 @@ pub(super) fn end_of_formula(text: &str, from: usize, dollars: usize) -> Option<
 
 /// Whether what is between two dollars reads like the end of one price, cells, and the beginning
 /// of another: `5 | 10`, `5 each | about 7`, `5 | US`.
-pub(super) fn may_be_prices(source: &str) -> bool {
+fn may_be_prices(source: &str) -> bool {
     let bars = unescaped_table_pipes(source);
     let (Some(first), Some(last)) = (bars.first(), bars.last()) else {
         return false;
@@ -238,7 +238,7 @@ pub(super) fn may_be_prices(source: &str) -> bool {
     starts_with_amount(first) && (has_word || ends_like_a_price)
 }
 
-pub(super) fn is_amount(word: &str) -> bool {
+fn is_amount(word: &str) -> bool {
     word.starts_with(|character: char| character.is_ascii_digit())
         && word
             .chars()
@@ -247,7 +247,7 @@ pub(super) fn is_amount(word: &str) -> bool {
 
 /// Whether the text begins with a number that is a price, as in `5 each`, `1.2k` or `5/month`, and
 /// not with one that belongs to a letter, as in `2x`.
-pub(super) fn starts_with_amount(text: &str) -> bool {
+fn starts_with_amount(text: &str) -> bool {
     let end = text
         .find(|character: char| {
             !character.is_ascii_digit() && !matches!(character, '.' | ',' | '\'')
@@ -271,7 +271,7 @@ pub(super) fn exclude_math_pipes(text: &str, pipes: &mut Vec<usize>) {
     });
 }
 
-pub(super) fn table_cell_ranges(text: &str, boundaries: &[usize]) -> Vec<Range<usize>> {
+fn table_cell_ranges(text: &str, boundaries: &[usize]) -> Vec<Range<usize>> {
     let mut segments = Vec::new();
     let mut segment_start = 0;
     for &boundary in boundaries {
@@ -561,7 +561,7 @@ pub(super) fn cell_math_ranges(text: &str) -> Vec<(Range<usize>, Range<usize>)> 
 /// The `\(...\)` formulas of one line of text, as (construct, source) byte
 /// ranges. A delimiter's backslash must not itself be escaped, so `\\(` is a
 /// backslash and a parenthesis.
-pub(super) fn inline_bracket_math(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
+fn inline_bracket_math(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
     let is_delimiter = |index: usize, delimiter: &str| {
         text.get(index..)
             .is_some_and(|rest| rest.starts_with(delimiter))
@@ -620,7 +620,7 @@ pub(super) fn loose_dollars(text: &str, source: &str, end: usize) -> bool {
         || closes_before_digit(text, end)
 }
 
-pub(super) fn closes_before_digit(text: &str, close_end: usize) -> bool {
+fn closes_before_digit(text: &str, close_end: usize) -> bool {
     text.get(close_end..)
         .and_then(|rest| rest.chars().next())
         .is_some_and(|character| character.is_ascii_digit())
