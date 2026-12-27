@@ -51,3 +51,8 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 [[profile.default.overrides]]
 filter = 'package(editor) and test(test_scaled_lines_wrap_right_after_rows_shift)'
 slow-timeout = { period = "300s", terminate-after = 1 }
+
+# SUZURI: Each goes through all keys in a drawn note.
+[[profile.default.overrides]]
+filter = 'package(suzuri_disk_changes) and test(every_key)'
+slow-timeout = { period = "300s", terminate-after = 1 }

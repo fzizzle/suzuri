@@ -740,6 +740,7 @@ fn test_parse_frontmatter_properties() {
           - alpha
           - "beta"
         aliases: [one, two]
+        "unfinished: readable
         ---"#};
 
     let properties = parse_frontmatter_properties(source);
@@ -747,7 +748,7 @@ fn test_parse_frontmatter_properties() {
         .iter()
         .map(|property| (property.key.as_str(), &property.value))
         .collect();
-    assert_eq!(properties.len(), 7);
+    assert_eq!(properties.len(), 8);
 
     let scalar = |value: &FrontmatterValue| match value {
         FrontmatterValue::Scalar(text) => text.clone(),
@@ -766,6 +767,8 @@ fn test_parse_frontmatter_properties() {
     assert_eq!(scalar(by_key[4].1), "");
     assert_eq!(list(by_key[5].1), vec!["alpha", "beta"]);
     assert_eq!(list(by_key[6].1), vec!["one", "two"]);
+    assert_eq!(by_key[7].0, r#""unfinished"#);
+    assert_eq!(scalar(by_key[7].1), "readable");
 
     // The value span starts right after the separator and covers the raw
     // (quoted) text, so an in-place rewrite replaces exactly the value.
@@ -847,7 +850,7 @@ async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
     // Clicking a value mounts a single-line editor seeded with the raw value.
     let weak = editor.downgrade();
     let edit_range = frontmatter_range.clone();
-    cx.update(|window, cx| start_property_edit(weak, edit_range, "title".into(), window, cx));
+    cx.update(|window, cx| start_property_edit(weak, edit_range, Some("title".into()), window, cx));
     let property_editor = cx.update_editor(|editor, _, _| {
         editor
             .addon::<LivePreviewAddon>()
@@ -864,7 +867,11 @@ async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
 
     // Committing writes the new value back into the frontmatter line.
     cx.update_editor(|editor, _, cx| {
-        assert_eq!(commit_active_property(editor, cx), None);
+        assert_eq!(
+            crate::field_source::leave(editor, crate::field_source::Exit::Move, cx)
+                .and_then(|left| left.key),
+            None
+        );
     });
     cx.executor().run_until_parked();
     let text = cx.update_editor(|editor, _, cx| editor.text(cx));
@@ -874,7 +881,7 @@ async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
     // and hands back the key so Enter can chain into editing its value.
     let weak = editor.downgrade();
     let add_range = frontmatter_range;
-    cx.update(|window, cx| start_add_property(weak, add_range, window, cx));
+    cx.update(|window, cx| start_property_edit(weak, add_range, None, window, cx));
     let key_editor = cx.update_editor(|editor, _, _| {
         editor
             .addon::<LivePreviewAddon>()
@@ -885,7 +892,10 @@ async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         key_editor.update(cx, |editor, cx| editor.set_text("tags", window, cx));
     });
-    let created = cx.update_editor(|editor, _, cx| commit_active_property(editor, cx));
+    let created = cx.update_editor(|editor, _, cx| {
+        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx)
+            .and_then(|left| left.key)
+    });
     assert_eq!(created.as_deref(), Some("tags"));
     cx.executor().run_until_parked();
     let text = cx.update_editor(|editor, _, cx| editor.text(cx));
@@ -2244,7 +2254,7 @@ async fn test_clicking_a_link_in_a_table_cell_opens_it(cx: &mut TestAppContext) 
 
     // So does a press beside the label of a cell holding only a link.
     note.update(cx, |editor, cx| {
-        commit_active_cell(editor, cx);
+        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx);
     });
     cx.run_until_parked();
     assert!(!editing_a_cell(&note, cx));
@@ -9776,7 +9786,7 @@ async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
         cell.update(cx, |editor, cx| {
             editor.set_text("0.7 $|x|$ (a|b)", window, cx)
         });
-        commit_active_cell(editor, cx);
+        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx);
     });
     assert_eq!(
         cx.buffer_text(),

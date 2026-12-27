@@ -22,9 +22,9 @@ use crate::{
     AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
     MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableCellPosition, TableStructuralChange,
     TableUnit, TableUnitSelection, ToggleSheet, add_and_edit, apply_table_structural_change,
-    ask_again, callout_parent, commit_active_cell, copied_cells, copy_selected_in_table,
-    cut_selected_in_table, field_source, fresh_table_at, note_editor, open_link_in, range_in_note,
-    reading, refocus_main_editor, sheet, table_cell_source,
+    ask_again, callout_parent, copied_cells, copy_selected_in_table, cut_selected_in_table,
+    field_source, fresh_table_at, note_editor, open_link_in, range_in_note, reading,
+    refocus_main_editor, sheet, table_cell_source,
 };
 
 /// What was clicked.
@@ -398,9 +398,14 @@ pub(crate) fn open_for_cell(
                 return;
             }
             let has_table_lines = !is_body && !is_read && field_source::can_write(editor, cx);
-            let chosen_words = has_table_lines
-                .then(|| close_cell(editor, &place, window, cx))
-                .flatten();
+            let (chosen_words, left_field) = if has_table_lines {
+                let Some(closed) = close_cell(editor, &place, window, cx) else {
+                    return;
+                };
+                closed
+            } else {
+                (None, false)
+            };
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let Some(addon) = editor.addon::<LivePreviewAddon>() else {
                 return;
@@ -496,7 +501,10 @@ pub(crate) fn open_for_cell(
             });
             // The menu keeps the old selection so that it can act on the table.
             // That selection is no place to type when the menu closes.
-            if !is_read && let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            if !is_read
+                && !left_field
+                && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+            {
                 addon.cursor_left_behind = true;
             }
             editor.deploy_mouse_context_menu(event.position, menu, window, cx);
@@ -513,7 +521,7 @@ fn close_cell(
     place: &PlaceInTable,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> Option<String> {
+) -> Option<(Option<String>, bool)> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let addon = editor.addon::<LivePreviewAddon>()?;
     let active = addon.active_cell.as_ref().map(|active| {
@@ -535,7 +543,7 @@ fn close_cell(
             .collect();
         (!words.is_empty()).then_some(words)
     });
-    commit_active_cell(editor, cx);
+    let left = field_source::retire(editor, field_source::Exit::Command, window, cx)?;
     refocus_main_editor(editor, window, cx);
     if let PartOfTable::Unit(unit) = place.part
         && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
@@ -547,7 +555,7 @@ fn close_cell(
         });
     }
     cx.notify();
-    words
+    Some((words, left.at.is_some()))
 }
 
 /// What the menu can do to the table it was opened in.

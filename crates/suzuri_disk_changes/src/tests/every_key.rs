@@ -191,8 +191,19 @@ impl<F: project::Fs + 'static> Desk<F> {
         }
     }
 
+    /// By its name on Linux and Windows. A Mac gets the key that does the same there.
     fn one_key(&mut self, key: &'static str) {
-        let keystroke = Keystroke::parse(key).unwrap();
+        let is_mac = cfg!(target_os = "macos");
+        let mut keystroke = Keystroke::parse(match key {
+            "ctrl-y" if is_mac => "cmd-shift-z",
+            "alt-b" if is_mac => "cmd-ctrl-b",
+            _ => key,
+        })
+        .unwrap();
+        if is_mac && keystroke.modifiers.control {
+            keystroke.modifiers.control = key == "alt-b";
+            keystroke.modifiers.platform = true;
+        }
         self.cx
             .update(|window, cx| window.dispatch_keystroke(keystroke, cx));
     }

@@ -579,7 +579,6 @@ async fn the_menu_of_a_cell_changes_its_table(cx: &mut TestAppContext) {
         draw(&mut cx.cx);
         choose_for_cell(cell, part, line, &mut cx.cx);
         cx.cx.simulate_input("x");
-        cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
         draw(&mut cx.cx);
         assert_eq!(cx.buffer_text(), note(expected), "{cell} {line}");
     }
@@ -644,7 +643,6 @@ async fn an_open_cell_has_the_menu_of_its_table(cx: &mut TestAppContext) {
     click(cell.center(), MouseButton::Left, &mut cx.cx);
     cx.dispatch_action(editor::actions::MoveToEnd);
     cx.dispatch_action(editor::actions::Paste);
-    cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
     let text = cx.buffer_text();
     assert!(text.contains(&format!("| two{copied} |")), "{text}");
 }

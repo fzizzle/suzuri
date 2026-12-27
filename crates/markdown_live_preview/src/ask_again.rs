@@ -21,9 +21,9 @@ use util::ResultExt as _;
 use workspace::{DismissDecision, Item as _, ModalView};
 
 use crate::{
-    LivePreviewAddon, ToggleSheet, commit_active_cell, fill_field,
+    LivePreviewAddon, ToggleSheet, fill_field,
     question_strip::{self, Strip, show_asked_again},
-    reading, refocus_main_editor,
+    reading,
     sheet::{self, Sheet},
 };
 use persistence::SuzuriAskedLinesDb;
@@ -846,13 +846,12 @@ impl QuestionBox {
             below = Some(end);
             row.size.height = row.size.height.max(bottom - row.top());
         }
-        if has_cell {
-            // The cell closes once the box has the keyboard, which then has to
-            // come back to the note.
-            editor.update(cx, |editor, cx| {
-                commit_active_cell(editor, cx);
-                refocus_main_editor(editor, window, cx);
-            });
+        if has_cell
+            && editor
+                .update(cx, |editor, cx| crate::leave_note_field(editor, window, cx))
+                .is_none()
+        {
+            return;
         }
         Self::open_at(editor, line, row, below, window, cx);
     }

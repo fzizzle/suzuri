@@ -338,7 +338,7 @@ fn open_field(vault: &mut Vault, is_cell: bool) {
             .expect("the properties are drawn")
     });
     vault.cx.update(|window, cx| {
-        start_property_edit(weak_editor, range, "title".into(), window, cx);
+        start_property_edit(weak_editor, range, Some("title".into()), window, cx);
     });
     draw(vault);
 }
@@ -1600,7 +1600,7 @@ async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppCon
     });
     assert!(active_text(&mut vault).is_none());
     vault.cx.update(|window, cx| {
-        start_property_edit(weak, frontmatter, "title".into(), window, cx);
+        start_property_edit(weak, frontmatter, Some("title".into()), window, cx);
     });
     assert!(vault.editor.read_with(vault.cx, |editor, _| {
         editor

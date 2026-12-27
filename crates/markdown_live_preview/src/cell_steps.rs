@@ -3,9 +3,8 @@
 //! the cursor goes to its place in the text.
 
 use editor::{
-    Editor, SelectionEffects,
+    Editor,
     actions::{Redo, Undo},
-    scroll::Autoscroll,
 };
 use gpui::{Action, App, Context, Subscription, WeakEntity, Window, px};
 use multi_buffer::{
@@ -15,7 +14,7 @@ use std::ops::Range;
 
 use crate::{
     BlockRenderKind, LivePreviewAddon, TableCellPosition, TableStructure, apply_decorations,
-    beside, page_in_sight, parse_table_at, reading, refocus_main_editor, return_keys_to_cursor,
+    beside, field_source, page_in_sight, parse_table_at, reading, refocus_main_editor,
     table_arrows, table_cell_source,
 };
 
@@ -157,7 +156,7 @@ fn step(
         .came_from
         .clone()
         .filter(|(added, _)| is_back && last == Some(*added));
-    addon.active_cell = None;
+    field_source::leave(editor, field_source::Exit::Move, cx)?;
 
     let before = buffer.read(cx).snapshot(cx);
     buffer.update(cx, |buffer, cx| {
@@ -189,13 +188,7 @@ fn step(
         .find(|block| block.start <= changed.end && changed.end < block.end)
         .map(|block| block.end);
     let cursor = below.unwrap_or(changed.end);
-    editor.change_selections(
-        SelectionEffects::scroll(Autoscroll::fit()),
-        window,
-        cx,
-        |selections| selections.select_ranges([cursor..cursor]),
-    );
-    return_keys_to_cursor(editor);
+    field_source::put_cursor(editor, cursor, window, cx);
     refocus_main_editor(editor, window, cx);
     let hidden = below.map(|_| after.anchor_before(changed.start));
     Some(Shown::Text(hidden))

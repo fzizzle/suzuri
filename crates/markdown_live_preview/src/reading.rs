@@ -375,6 +375,10 @@ pub fn follow_window(editor: &mut Editor, window: &mut Window, cx: &mut Context<
 
 /// Switches the window of a note between reading and writing.
 fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    // The other columns must not turn to reading if this one cannot.
+    if crate::leave_note_field(editor, window, cx).is_none() {
+        return;
+    }
     let Some(addon) = editor
         .addon_mut::<LivePreviewAddon>()
         .filter(|addon| is_note(addon))
@@ -407,7 +411,9 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         place::leave_widget(editor, window, cx);
         behaviour::forget_selected_in_bodies(editor, cx);
     } else {
-        behaviour::finish_editing(editor, cx);
+        if behaviour::finish_editing(editor, cx).is_none() {
+            return;
+        }
         let head = editor.selections.newest_anchor().head();
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.reading.written_at = Some(head);
