@@ -2157,6 +2157,12 @@ fn test_an_answer_right_below_its_question_is_covered() {
             "behind a one-line formula and dollars that are left over",
             "$$E = 210$$ $$ Answer: namely 3 N.",
         ),
+        ("in brackets", "$$\nE = 210\n$$ (It is namely 3 N.)"),
+        (
+            "in brackets behind a number",
+            "$$E = 210$$ (3) (It is namely 3 N.)",
+        ),
+        ("behind a dash", "$$\nE = 210\n$$ — **Answer:** namely 3 N."),
     ]
     .map(|(name, below)| {
         let note = format!("## Question 1\n\nCompute the force with\n\n{below}\n");
@@ -2192,6 +2198,10 @@ fn test_an_answer_right_below_its_question_is_covered() {
         (
             "a heading between dollars, which the page draws as a heading",
             "## Question 1\n\nCompute the force with\n\n$$\nE = 210\n## Solution\nnamely 3 N.\n$$.\n",
+        ),
+        (
+            "what is asked for, in brackets and without a space",
+            "## Question 1\n\nFind $F$ with\n\n$$\nE = 210\n$$ ($F=3\\,\\text{namely}$)\n",
         ),
         (
             "words behind the dollars that end a formula",

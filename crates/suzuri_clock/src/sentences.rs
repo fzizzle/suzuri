@@ -347,15 +347,20 @@ pub(crate) fn opens_answer(text: &str) -> bool {
 }
 
 /// Words written beside a formula, without what only punctuates or numbers it, as `.`, `(3)` and
-/// `{#eq-e}` do.
+/// `{#eq-e}` do. Brackets with a space or a formula in them can say something, and stay.
 fn past_label(mut words: &str) -> &str {
     loop {
-        words = words.trim_start_matches([' ', '.', ',', ';', ':']);
+        words = words.trim_start_matches([' ', '.', ',', ';', ':', '–', '—']);
         let label = [('(', ')'), ('{', '}')]
             .into_iter()
             .find_map(|(open, close)| words.strip_prefix(open)?.split_once(close));
         match label {
-            Some((inside, rest)) if !opens_answer(inside) => words = rest,
+            Some((inside, rest))
+                if !inside.contains(|it: char| it.is_whitespace() || it == '$')
+                    && !opens_answer(inside) =>
+            {
+                words = rest;
+            }
             _ => return words,
         }
     }
