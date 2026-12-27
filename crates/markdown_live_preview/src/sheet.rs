@@ -1355,7 +1355,7 @@ pub(crate) fn keep_piece_in_view(editor: &Entity<Editor>, window: &mut Window, c
         };
         let piece = piece_at_cursor(editor, &editor.display_snapshot(cx));
         if (piece.end - piece.start - height_then).abs() > 0.01 {
-            cx.defer_in(window, scroll_to_piece);
+            scroll_to_piece(editor, window, cx);
         }
     });
 }

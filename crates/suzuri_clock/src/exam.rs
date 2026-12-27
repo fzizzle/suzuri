@@ -27,7 +27,7 @@ use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
     covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
     lay_sheet_again, line_cut_at, note_editors, note_path,
-    reading::{ToggleReadingMode, follow_window, is_page_on_its_way, is_reading, read},
+    reading::{ToggleReadingMode, arrive, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToPoint as _};
@@ -90,9 +90,6 @@ const SECONDS_IT_STAYS: i64 = 4 * 60 * 60;
 const LINE_STAYS: Duration = Duration::from_secs(5);
 /// From the mark beside an answer to the text.
 const MARK_TO_TEXT: Pixels = px(12.);
-const FRAMES_TO_SETTLE: usize = 4;
-/// The line that says where the statement is comes after the first of them, and takes room.
-const FRAMES_TO_BRING_QUESTION: usize = 6;
 /// What the thread and a line of words take there, one above the other.
 const ROOM_AT_FOOT: Pixels = px(140.);
 
@@ -636,22 +633,20 @@ fn show(editor: &mut Editor, from_its_top: bool, window: &mut Window, cx: &mut C
         });
         editor.set_scroll_position(point(0., 0.), window, cx);
         if shows_answer {
-            bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
+            arrive_at_answer(editor, window, cx);
         } else {
-            bring_question_over_frames(FRAMES_TO_BRING_QUESTION, cx.weak_entity(), window);
+            arrive_at_question(editor, window, cx);
         }
     }
 }
 
-fn bring_question_over_frames(frames: usize, editor: WeakEntity<Editor>, window: &Window) {
-    window.on_next_frame(move |window, cx| {
-        let Some(note) = editor.upgrade() else {
-            return;
-        };
+/// What stands above the question has its height only once it is drawn, and some of it is drawn
+/// only when the page has moved.
+fn arrive_at_question(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    arrive(editor, window, cx, |note, window, cx| {
         // Page Up leads away from there.
-        if frames > 0 && !is_page_on_its_way(note.read(cx)) {
-            bring_question(&note, window, cx);
-            bring_question_over_frames(frames - 1, editor, window);
+        if !is_page_on_its_way(note.read(cx)) {
+            bring_question(note, window, cx);
         }
     });
 }
@@ -698,15 +693,10 @@ fn bring_question(note: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// What stands above the answer has its height only once it is drawn, and some of it is drawn only
-/// when the page has moved.
-fn bring_answer_over_frames(frames: usize, window: &mut Window, cx: &mut Context<Editor>) {
-    if frames > 0 {
-        cx.on_next_frame(window, move |editor, window, cx| {
-            bring_answer(editor, window, cx);
-            bring_answer_over_frames(frames - 1, window, cx);
-        });
-    }
+fn arrive_at_answer(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>) {
+    arrive(editor, window, cx, |note, window, cx| {
+        note.update(cx, |editor, cx| bring_answer(editor, window, cx));
+    });
 }
 
 /// Moves the page up when the answer does not fit on it below the question, where it could be
@@ -819,7 +809,7 @@ fn go_on(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         note_compared(editor, cx);
         keep_under_way(editor, cx);
         show(editor, false, window, cx);
-        bring_answer_over_frames(FRAMES_TO_SETTLE, window, cx);
+        arrive_at_answer(editor, window, cx);
         cx.notify();
         return;
     }

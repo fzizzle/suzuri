@@ -17,6 +17,8 @@ const LAYOUTS_PER_FRAME: usize = 8;
 /// In case two heights take turns.
 const MAX_FRAMES_UNSETTLED: usize = 10;
 
+pub type AfterLayout = fn(&Entity<Editor>, &mut Window, &mut App);
+
 #[derive(Default)]
 pub(crate) struct Settling {
     has_new_height: bool,
@@ -31,7 +33,11 @@ impl Editor {
 
     /// Whether what is found out while the editor is laid out counts for the same frame.
     pub(crate) fn lays_out_again(&self) -> bool {
-        self.text_overlay.is_some() && self.settling.frames_unsettled < MAX_FRAMES_UNSETTLED
+        self.after_layout().is_some() && self.settling.frames_unsettled < MAX_FRAMES_UNSETTLED
+    }
+
+    fn after_layout(&self) -> Option<AfterLayout> {
+        self.addons.values().find_map(|addon| addon.after_layout())
     }
 
     /// Whether the last layout is still right. When it is not, the next one is asked for what
@@ -80,6 +86,9 @@ pub(crate) fn settled<T>(
     let mut attempt = |window: &mut Window, cx: &mut App| {
         let asked = editor.read(cx).scroll_manager.autoscroll_request;
         let layout = lay_out(window, cx);
+        if let Some(act) = editor.read(cx).after_layout() {
+            act(editor, window, cx);
+        }
         let is_settled = editor.update(cx, |editor, cx| editor.is_settled(asked, cx));
         (layout, is_settled)
     };

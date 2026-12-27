@@ -70,8 +70,8 @@ mod page; // SUZURI
 mod page_column; // SUZURI
 #[cfg(test)]
 mod results_list_tests; // SUZURI
-mod signature_help;
 mod settled_layout; // SUZURI
+mod signature_help;
 mod tab_bar; // SUZURI
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -153,6 +153,7 @@ pub use note_place::{
 }; // SUZURI
 pub use page::{PageLink, RangeColors}; // SUZURI
 pub use page_column::PageColumn; // SUZURI
+pub use settled_layout::AfterLayout; // SUZURI
 pub use split::{DiffStyleControls, SplittableEditor, ToggleSplitDiff};
 pub use split_editor_view::SplitEditorView;
 pub use text::Bias;
@@ -1000,6 +1001,12 @@ pub trait Addon: 'static {
 
     // SUZURI: For a note that is left in the middle of a widget. See `note_place.rs`.
     fn first_text_on_screen(&self) -> Option<FirstTextOnScreen> {
+        None
+    }
+
+    // SUZURI: Runs once all of the editor is laid out, before that is shown. What it moves is laid
+    // out again. See `settled_layout`.
+    fn after_layout(&self) -> Option<settled_layout::AfterLayout> {
         None
     }
 

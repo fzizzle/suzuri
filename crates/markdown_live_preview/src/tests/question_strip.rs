@@ -859,6 +859,7 @@ fn set_pinned_question(pinned: bool, cx: &mut EditorTestContext) {
 fn draw_frame(cx: &mut EditorTestContext) {
     cx.executor().run_until_parked();
     cx.cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
         window.refresh();
         window.draw(cx).clear(cx);
     });

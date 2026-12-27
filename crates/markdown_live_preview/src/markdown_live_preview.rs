@@ -1143,6 +1143,13 @@ impl Addon for LivePreviewAddon {
             .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
     }
 
+    fn after_layout(&self) -> Option<editor::AfterLayout> {
+        // The body of a callout is laid out with its note.
+        self.callout
+            .is_none()
+            .then_some(reading::after_layout as editor::AfterLayout)
+    }
+
     fn settle_opened_place(&self) -> Option<editor::SettleOpenedPlace> {
         Some(reading::settle_opened_place)
     }

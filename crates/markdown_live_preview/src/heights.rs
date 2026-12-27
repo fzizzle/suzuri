@@ -190,12 +190,7 @@ pub(crate) fn follow_layout(
     if setting.is_none() || setting == known {
         return;
     }
-    let editor = editor.downgrade();
-    cx.defer(move |cx| {
-        editor
-            .update(cx, |editor, cx| set(editor, setting, cx))
-            .ok();
-    });
+    editor.update(cx, |editor, cx| set(editor, setting, cx));
 }
 
 /// The same for the body of a callout in `outer`, before it is laid out.

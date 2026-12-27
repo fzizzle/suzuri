@@ -11,10 +11,11 @@ use gpui::{Context, Pixels, Subscription, Window, px};
 use multi_buffer::Anchor;
 
 use super::{
+    arrival::arrive_with,
     behaviour::{put_cursor, scrolled},
     is_note, is_reading,
     journey::Spot,
-    place::{line_height, over_frames},
+    place::line_height,
     screens::{NEAR, PARTS_SHARE, Row, rows_to_turn},
 };
 use crate::{LivePreviewAddon, page::Page, page_layer, question_strip};
@@ -302,7 +303,7 @@ fn go_to(editor: &mut Editor, top: Top, window: &mut Window, cx: &mut Context<Ed
     scroll_to(editor, top, guessed, window, cx);
     // Once it was there it keeps its room, or the page would go up and down.
     let most = std::cell::Cell::new(px(0.));
-    over_frames(editor, window, cx, move |editor, window, cx| {
+    arrive_with(editor, window, cx, move |editor, window, cx| {
         most.set(most.get().max(question_strip::covered(editor)));
         scroll_to(editor, top, most.get(), window, cx);
     });

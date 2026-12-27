@@ -939,6 +939,7 @@ fn draw_sheet(
                 },
             ))
     };
+    let mut missing_lines = None;
     if !has_room {
         let width = (page.text_bounds.size.width - page.margin).max(px(0.));
         let height = div()
@@ -951,42 +952,38 @@ fn draw_sheet(
         // Only as far as all of the last piece stays in sight. It may be higher than the page.
         let is_near = piece_top >= px(0.) && piece_top < foot && missing <= piece_top;
         if missing > px(0.) && is_near {
-            bring_hint(editor, f64::from(missing / page.line_height), window);
+            missing_lines = Some(f64::from(missing / page.line_height));
         }
     }
-    Some(
-        surface
-            .child(
-                words(cx)
-                    .absolute()
-                    .top(top)
-                    .left(page.margin)
-                    .right_0()
-                    .debug_selector(|| "sheet-hint".into()),
-            )
-            .into_any_element(),
-    )
+    let surface = surface
+        .child(
+            words(cx)
+                .absolute()
+                .top(top)
+                .left(page.margin)
+                .right_0()
+                .debug_selector(|| "sheet-hint".into()),
+        )
+        .into_any_element();
+    if let Some(lines) = missing_lines {
+        bring_hint(editor, lines, window, cx);
+    }
+    Some(surface)
 }
 
-/// Moves the page up by so many lines, once it is drawn, for the words below the sheet's edge.
-fn bring_hint(editor: &Entity<Editor>, lines: f64, window: &Window) {
-    let editor = editor.downgrade();
-    window.on_next_frame(move |window, cx| {
-        editor
-            .update(cx, |editor, cx| {
-                let hint = editor
-                    .addon_mut::<LivePreviewAddon>()
-                    .and_then(|addon| addon.sheet_hint.as_mut())
-                    .filter(|hint| !hint.has_room);
-                if let Some(hint) = hint {
-                    hint.has_room = true;
-                    let map = editor.display_snapshot(cx);
-                    let mut position = editor.scroll_position(cx);
-                    position.y = map.row_after_visual_offset(position.y, lines);
-                    editor.set_scroll_position(position, window, cx);
-                }
-            })
-            .ok();
+/// Moves the page up by so many lines, for the words below the sheet's edge.
+fn bring_hint(editor: &Entity<Editor>, lines: f64, window: &mut Window, cx: &mut App) {
+    editor.update(cx, |editor, cx| {
+        let hint = editor
+            .addon_mut::<LivePreviewAddon>()
+            .and_then(|addon| addon.sheet_hint.as_mut());
+        if let Some(hint) = hint {
+            hint.has_room = true;
+            let map = editor.display_snapshot(cx);
+            let mut position = editor.scroll_position(cx);
+            position.y = map.row_after_visual_offset(position.y, lines);
+            editor.set_scroll_position(position, window, cx);
+        }
     });
 }
 

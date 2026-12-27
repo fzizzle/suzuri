@@ -18,7 +18,7 @@ use zed_actions::{
     editor::{MoveDown, MoveUp},
 };
 
-use super::{chosen_row, copied, edge, is_reading, journey, place};
+use super::{arrive_with, chosen_row, copied, edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon,
     callout_block::{note_editor, range_in_note},
@@ -354,7 +354,7 @@ fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
     edge::end_movement(editor, cx);
     scroll_by_lines(editor, f64::INFINITY, window, cx);
     // The widgets there get their height when they are drawn.
-    place::over_frames(editor, window, cx, |editor, window, cx| {
+    arrive_with(editor, window, cx, |editor, window, cx| {
         scroll_by_lines(editor, f64::INFINITY, window, cx);
     });
 }
