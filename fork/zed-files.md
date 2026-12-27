@@ -221,9 +221,9 @@ Files: `crates/editor/src/items.rs`
 
 ### Unsaved text is never taken out of the database while it is nowhere else
 
-Unsaved text is never taken out of the database while it is nowhere else. A trigger on the `editors` table puts the text of every row that goes (also with its whole window) into `suzuri_unsaved`, and after each writing of a window it is kept (`Why::NotOpened`), comes back in a tab (a page without a file) or stays. What is closed without saving is given up (`Item::give_up_unsaved`). An editor with nothing unsaved (after a save that succeeded) forgets the text in its row at once (`unsaved::init`, `Writing`), or a row that lags behind would be taken for unsaved text and told of. Files named beside their folder at a start bring that window's tabs back. `suzuri_disk_changes/src/tests/starts.rs` fails if a merge drops it. A migration of `EditorDb` that makes the `editors` table anew has to make the trigger again
+Unsaved text is never taken out of the database while it is nowhere else. A trigger on the `editors` table puts the text of every row that goes (also with its whole window) into `suzuri_unsaved`, and after each writing of a window it is kept (`Why::NotOpened`), comes back in a tab (a page without a file) or stays. What is closed without saving is given up (`Item::give_up_unsaved`). An editor with nothing unsaved (after a save that succeeded) forgets the text in its row at once (`unsaved::watch`, `Writing`), or a row that lags behind would be taken for unsaved text and told of. Files named beside their folder at a start bring that window's tabs back. `suzuri_disk_changes/src/tests/starts.rs` fails if a merge drops it. A migration of `EditorDb` that makes the `editors` table anew has to make the trigger again
 
-Files: `crates/editor/src/unsaved.rs`, `crates/editor/src/items.rs`, `crates/workspace/src/workspace.rs` (`AfterWorkspaceWritten`, `new_local`), `pane.rs`
+Files: `crates/editor/src/unsaved.rs`, `crates/editor/src/editor.rs`, `crates/editor/src/items.rs`, `crates/workspace/src/workspace.rs` (`AfterWorkspaceWritten`, `new_local`), `pane.rs`
 
 ### The line that is written, or the one in the middle of a page that is read
 
