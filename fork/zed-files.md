@@ -271,6 +271,22 @@ A window can hold a painted page and paint it again up to a level edge, so that 
 
 Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module and exports), `crates/gpui/src/window.rs` (`last_held_page`, `reap_dropped_svgs`)
 
+## grammars
+
+### No LaTeX colors between the dollars of a note
+
+The inline grammar of Markdown takes far more for a formula than the live preview draws, so that "$120 and $85" was colored as LaTeX. The fork does not inject LaTeX there. Zed's test of that injection stays on `FAIL_ANYWAY` in `script/suzuri-check`
+
+Files: `crates/grammars/src/markdown-inline/injections.scm`
+
+## language
+
+### The test of bracket colors waits for its parser
+
+It reads the colors at once, and a buffer of a test waits only 10 ms for its parser, which a busy computer does not keep
+
+Files: `crates/language/src/buffer_tests.rs`
+
 ## languages
 
 ### Built-in markdown-oxide language server

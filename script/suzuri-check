@@ -47,12 +47,9 @@ EXPORT_TOOLS = ["pandoc", "typst", "pdftotext"]
 # A change in one of these can change what is asked before something closes.
 CLOSING = {"editor", "project", "project_panel", "settings", "workspace", "zed"}
 
-# These fail whatever is changed. One that passes again must leave the list.
-# Those above the last one fail in the original too.
+# These fail whatever is changed, also with Zed's defaults. One that passes must leave the list.
 FAIL_ANYWAY = {
-    "agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer",
-    "git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel",
-    "git_ui git_panel::tests::test_toggle_without_repository",
+    # Expects LaTeX colors between dollars in Markdown, which the fork took out to leave prices plain.
     "language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends",
     # The fork asks once more before a window closes over a save that failed, and the test gives no
     # answer. The fork's own tests hold that question.
@@ -76,9 +73,12 @@ ZED_DEFAULTS = [
 WITH_ZED_DEFAULTS = {
     "agent_settings tests::test_get_layout",
     "agent_settings tests::test_set_layout_minimal_diff",
+    "agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer",
     "client telemetry::tests::test_report_remote_event_tags_origin",
     "client telemetry::tests::test_telemetry_flush_on_flush_interval",
     "client telemetry::tests::test_telemetry_flush_on_max_queue_size",
+    "git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel",
+    "git_ui git_panel::tests::test_toggle_without_repository",
     "project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area",
     "project_panel tests::undo::undo_create_dirty_file",
     "remote_server remote_editing_tests::test_remote_telemetry_event_forwarding",
@@ -250,8 +250,10 @@ def run_tests(report_name, crates, *args):
 
 
 def with_zed_defaults(crates, words):
+    """Runs the tests that expect Zed's defaults, and with them those of FAIL_ANYWAY: one of these
+    that passes here fails only because of a setting."""
     names = {
-        test for test in of(WITH_ZED_DEFAULTS, crates)
+        test for test in of(WITH_ZED_DEFAULTS | FAIL_ANYWAY, crates)
         if not words or any(word in test.split(" ")[1] for word in words)
     }
     if not names:
@@ -315,7 +317,11 @@ def test(crates, args, problems):
         if not args.part or args.part.startswith("1/"):
             passed, failed = with_zed_defaults(crates, args.names)
             ran |= passed | failed
-            problems += [f"Failed with Zed's defaults: {name}" for name in sorted(failed)]
+            problems += [f"Failed with Zed's defaults: {name}" for name in sorted(failed - FAIL_ANYWAY)]
+            problems += [
+                f"Passes with Zed's defaults, move it to WITH_ZED_DEFAULTS in script/suzuri-check: {name}"
+                for name in sorted(passed & FAIL_ANYWAY)
+            ]
     # One part of several may hold none of the tests that were asked for.
     if not ran and (args.timed or args.names and not args.part):
         problems.append("No test has such a name in these crates. --crate NAME chooses others.")

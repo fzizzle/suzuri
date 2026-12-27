@@ -47,22 +47,25 @@ merge chasing them.
 
 The lists that count are in `script/suzuri-check`; change the script and this text together.
 
-`FAIL_ANYWAY` holds one test of `agent_ui`, two of `git_ui` and one of `language`, which fail in the
-original too, and one of `workspace`: when a save fails while a window closes, the fork asks whether
-to close all the same (`ask_to_lose` in `crates/workspace/src/pane.rs`), and
-`test_failed_close_window_resets_removing` does not answer, so the window is still closing when it
-looks. A test there that passes again must leave the list: the script ends red until it does. One
-test of `language`, `test_bracket_colorization_indices_remain_stable_across_row_chunks`, failed only
-on a busy computer: it read the colors after the 10 ms that a buffer of a test waits for its parser.
-It now waits longer (marked `SUZURI:`).
+`FAIL_ANYWAY` holds two tests, which fail with the fork's settings and with Zed's.
+`language`'s `test_markdown_injections_with_same_start_and_different_ends` expects the LaTeX colors
+between dollars that the fork took out of `crates/grammars/src/markdown-inline/injections.scm`, so
+that prices are not colored as formulas. `workspace`'s `test_failed_close_window_resets_removing`
+does not answer what the fork asks when a save fails while a window closes, whether to close all the
+same (`ask_to_lose` in `crates/workspace/src/pane.rs`), so the window is still closing when it looks.
+The script runs both with either settings and ends red if one passes: then it leaves the list, or
+moves to `WITH_ZED_DEFAULTS`. One test of `language`,
+`test_bracket_colorization_indices_remain_stable_across_row_chunks`, failed only on a busy computer:
+it read the colors after the 10 ms that a buffer of a test waits for its parser. It now waits longer
+(marked `SUZURI:`).
 
-`WITH_ZED_DEFAULTS` holds 19 tests that load the shipped `assets/settings/default.json` and expect
+`WITH_ZED_DEFAULTS` holds 22 tests that load the shipped `assets/settings/default.json` and expect
 it as Zed has it. The script runs them with Zed's values, so they have to pass:
 
 | Tests | The fork's setting |
 | --- | --- |
-| 10 tests in `workspace` and `zed`, and `project_panel tests::undo::undo_create_dirty_file` | `autosave`: notes save themselves, so the prompt these tests wait for never comes. |
-| `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` (one of the 10, it needs both), 2 tests of `agent_settings`, 1 of `sidebar` | `dock`: the fork has the panels of files, outline, git and collaboration at the left and the agent at the right (#146), Zed the other way round. |
+| 10 tests in `workspace` and `zed`, `project_panel tests::undo::undo_create_dirty_file`, `agent_ui` `test_accepted_assist_releases_buffer` | `autosave`: notes save themselves, so the prompt these tests wait for never comes, and what was changed is held until it is saved. |
+| `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` (one of the 10, it needs both), 2 tests of `agent_settings`, 1 of `sidebar`, 2 of `git_ui` | `dock`: the fork has the panels of files, outline, git and collaboration at the left and the agent at the right (#146), Zed the other way round. |
 | 3 tests in `client telemetry`, `remote_server` `test_remote_telemetry_event_forwarding` | `telemetry.metrics` is off, so no event is ever queued. |
 
 `NEEDS` holds the tests that need what not every computer has. Where it is missing the script leaves
