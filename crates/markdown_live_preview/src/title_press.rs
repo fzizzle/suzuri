@@ -193,6 +193,19 @@ fn place_in_callout(callout: &str, shown: &str, beside: Beside) -> Option<usize>
     Some(title.start + place)
 }
 
+/// Where what is written as the title of a callout begins.
+pub(crate) fn title_start(callout: &str) -> Option<usize> {
+    let title = written_title(callout)?;
+    let written = callout.get(title.clone())?;
+    let text = written.trim_start();
+    let blank = if text.is_empty() {
+        0
+    } else {
+        written.len() - text.len()
+    };
+    Some(title.start + blank)
+}
+
 /// Where a callout has its title, without the marks before it.
 fn written_title(callout: &str) -> Option<Range<usize>> {
     let first_line = callout.lines().next()?;

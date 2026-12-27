@@ -81,6 +81,7 @@ fn margin_beside(vault: &mut Vault, side: Side, part: f32) -> Point<Pixels> {
 #[gpui::test]
 async fn test_a_letter_typed_after_a_click_beside_a_widget(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
     for (widget, side, part, expected) in [
         (
             TABLE,
@@ -114,14 +115,19 @@ async fn test_a_letter_typed_after_a_click_beside_a_widget(cx: &mut TestAppConte
         ("> > a\n> >\n> > b", Left, 0.5, "> > a\n> >x\n> > b"),
         ("> > a\n> >\n> > b", Right, 0.5, "> > a\n> >x\n> > b"),
         ("> a\n> >\n> b", Left, 0.5, "> a\n> >x\n> b"),
-        // Behind the closing `$$` of a formula in a box, when it is that line that is beside.
-        ("> $$\n> a = b\n> $$", Right, 0.95, "> $$\n> a = b\n> $$x"),
+        // A callout in a box has its title before the letter's place on the left.
+        (
+            "> > [!note] Title\n> > one",
+            Left,
+            0.05,
+            "> > [!note] xTitle\n> > one",
+        ),
         // A folded callout in a box is its title alone.
         (
             "> > [!note]- Title\n> > one\n> > two",
             Left,
             0.5,
-            "> > [!note]- Titlex\n> > one\n> > two",
+            "> > [!note]- xTitle\n> > one\n> > two",
         ),
         (
             "> > [!note]- Title\n> > one\n> > two",
@@ -137,12 +143,75 @@ async fn test_a_letter_typed_after_a_click_beside_a_widget(cx: &mut TestAppConte
         vault.cx.simulate_click(at, Modifiers::none());
         draw(&mut vault);
         type_text(&mut vault, "x");
-        assert_eq!(
-            note_text(&mut vault),
-            format!("top\n\n{expected}\n\nend\n"),
-            "{side:?} of {widget:?} at {part}"
-        );
+        let after = note_text(&mut vault);
+        if after != format!("top\n\n{expected}\n\nend\n") {
+            wrong.push(format!("{side:?} of {widget:?} at {part}: {after:?}"));
+        }
     }
+
+    // In the room that a quote leaves around its text, left of it.
+    set_note(&mut vault, "top\n\n> one\n> two\n\nend\n");
+    let quote = super::callout_body_editors(&vault.editor, vault.cx).remove(0);
+    let text = quote.read_with(vault.cx, |editor, _| {
+        editor.drawn_text().expect("the quote is drawn").bounds()
+    });
+    let at = point(text.left() - px(4.), text.bottom() - px(2.));
+    vault.cx.simulate_click(at, Modifiers::none());
+    draw(&mut vault);
+    type_text(&mut vault, "x");
+    let after = note_text(&mut vault);
+    if after != "top\n\n> one\n> xtwo\n\nend\n" {
+        wrong.push(format!("4 px left of a quote's text: {after:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The letter typed next goes between the two `$$`, high or low beside the formula, so that it
+/// stays a formula.
+#[gpui::test]
+async fn test_a_formula_stands_after_a_press_beside_it(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let mut wrong = Vec::new();
+    for (head, mark) in [("", ""), ("", "> "), ("> [!note] Title\n", "> ")] {
+        for lines in [&["a = b"][..], &["a = b", "c = d"]] {
+            let rows: Vec<&str> = ["$$"]
+                .into_iter()
+                .chain(lines.iter().copied())
+                .chain(["$$"])
+                .collect();
+            let formula = format!("{head}{mark}{}", rows.join(&format!("\n{mark}")));
+            let note = format!("top\n\n{formula}\n\nend\n");
+            let first = lines[0];
+            let last = lines[lines.len() - 1];
+            // On the page the formula takes a press left of it, and opens at its first line.
+            let low_left = if mark.is_empty() { first } else { last };
+            for (side, part, line, typed) in [
+                (Left, 0.05, first, format!("x{first}")),
+                (Left, 0.95, low_left, format!("x{low_left}")),
+                (Right, 0.05, first, format!("{first}x")),
+                (Right, 0.95, last, format!("{last}x")),
+            ] {
+                set_note(&mut vault, &note);
+                let (whole, _) = drawn(&mut vault);
+                let page = vault.editor.read_with(vault.cx, |editor, _| {
+                    *editor.last_bounds().expect("the note is drawn")
+                });
+                let x = match side {
+                    Left => page.left() + px(20.),
+                    Right => page.right() - px(40.),
+                };
+                let at = point(x, whole.top() + whole.size.height * part);
+                vault.cx.simulate_click(at, Modifiers::none());
+                draw(&mut vault);
+                type_text(&mut vault, "x");
+                let after = note_text(&mut vault);
+                if after != note.replacen(line, &typed, 1) {
+                    wrong.push(format!("{side:?} of {formula:?} at {part}: {after:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[gpui::test]

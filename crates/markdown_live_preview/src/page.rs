@@ -45,6 +45,7 @@ use crate::{
     },
     sheet::{list_marker, pieces},
     tables::cell_math_ranges,
+    title_press,
 };
 
 /// The highest line that is left out at the foot of a page rather than cut, by the height of the
@@ -1378,6 +1379,15 @@ impl<'a> Page<'a> {
             return place;
         }
         let row = self.row_in_widget(applied, y);
+        let start = applied.range.start.to_point(&self.snapshot);
+        // A letter before the marks of a callout, or between them and its title, would undo it.
+        if is_start
+            && row == start.row
+            && matches!(applied.kind, BlockRenderKind::Callout { .. })
+            && let Some(place) = before_title(&self.snapshot, &applied.range)
+        {
+            return place;
+        }
         let line_len = self.snapshot.line_len(MultiBufferRow(row));
         if !is_start {
             return text::Point::new(row, line_len);
@@ -1386,9 +1396,8 @@ impl<'a> Page<'a> {
             .snapshot
             .text_for_range(text::Point::new(row, 0)..text::Point::new(row, line_len))
             .collect();
-        let start = applied.range.start.to_point(&self.snapshot);
         let first_sign = match &applied.kind {
-            // What makes it a callout is not text to write before.
+            // A callout that has no place for a title.
             BlockRenderKind::Callout { .. } if row == start.row => line.len(),
             BlockRenderKind::Callout { .. } | BlockRenderKind::Quote => {
                 quote_line_prefix_len(&line, applied.indent_columns)
@@ -1410,6 +1419,11 @@ impl<'a> Page<'a> {
         if applied.collapsed {
             return start;
         }
+        // The two `$$` of a formula have lines of their own, and what is typed goes between them.
+        let (first, last) = match applied.kind {
+            BlockRenderKind::Math { .. } if end > start + 1 => (start + 1, end - 1),
+            _ => (start, end),
+        };
         let index = self.nearest_table_row(applied, y);
         let row = match &applied.kind {
             BlockRenderKind::Table(_) => index.map(|index| match index {
@@ -1430,9 +1444,9 @@ impl<'a> Page<'a> {
         let row = row.or_else(|| {
             let whole = self.place(applied)?.whole?;
             let part = (y - whole.top()) / whole.size.height.max(px(1.));
-            Some(start + (part.max(0.) * (end + 1 - start) as f32) as u32)
+            Some(first + (part.max(0.) * (last + 1 - first) as f32) as u32)
         });
-        row.map_or(start, |row| row.clamp(start, end))
+        row.map_or(first, |row| row.clamp(first, last))
     }
 
     /// Which row of a table, or of the properties, is drawn nearest to a height.
@@ -2299,6 +2313,16 @@ pub(crate) struct PdfInSight {
     pub visible_height: Pixels,
 }
 
+/// The place before what is written as the title of the callout in `range`.
+fn before_title(snapshot: &MultiBufferSnapshot, range: &Range<Anchor>) -> Option<text::Point> {
+    let start = range.start.to_offset(snapshot);
+    let source: String = snapshot
+        .text_for_range(start..range.end.to_offset(snapshot))
+        .collect();
+    let at = title_press::title_start(&source)?;
+    Some(MultiBufferOffset(start.0 + at).to_point(snapshot))
+}
+
 /// The text of a callout or a quote, which an editor of its own draws from a
 /// copy of what the note has.
 struct Body<'a> {
@@ -2315,11 +2339,15 @@ impl Body<'_> {
         let text = drawn.bounds();
         // The title of a callout is above its body. A quote has none, only room left over.
         if y < text.top() && self.parent.is_callout() {
+            if is_start && let Some(place) = before_title(&self.parent_snapshot, &self.parent.range)
+            {
+                return Some(place);
+            }
             let row = self.parent.range.start.to_point(&self.parent_snapshot).row;
             let line_len = self.parent_snapshot.line_len(MultiBufferRow(row));
             return Some(text::Point::new(row, line_len));
         }
-        let row = drawn.row_at(y.min(text.bottom() - px(1.)).max(text.top()))?;
+        let row = drawn.row_at(y.min(text.bottom() - px(1.)))?;
         let offset = self.page.offset_of_row(row)?;
         let snapshot = drawn.snapshot();
         let place = if snapshot.is_block_line(row) {
