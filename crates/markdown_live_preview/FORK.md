@@ -80,7 +80,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `table_block.rs`, `tables.rs`, `table_scroll.rs`, `cell_text.rs` | A table as drawn, with what is dragged in it; the text of a table; its sideways scrolling; the text of a cell around its formulas |
 | `keys.rs` | Who has the keys, and where the first letter makes room after a drawing |
 | `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |
-| `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open cell |
+| `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open field |
 | `property_card.rs` | The properties of a note: reading, drawing, changing |
 | `formulas.rs`, `display_lines.rs`, `formula_ink.rs`, `formula_text.rs` | Formulas: set, kept, drawn as blocks, the room their lines take; which `$$` belong together; the colour a formula is painted in; words and formulas for a layer |
 | `math_rows.rs`, `heights.rs`, `equation_numbers.rs`, `number_check.rs` | The height of a row with formulas; how high formulas and widgets are before they are drawn; numbers of formulas; the line under numbers that disagree |
@@ -108,6 +108,8 @@ reader writes elsewhere.
 | A motion, even at an edge, or a press in the text | The note. A late report of the cursor already seen by `set` changes nothing |
 | Reading ends | The note |
 | A field gets focus | The field |
+| Tab after a new property name | Its value, as with Enter |
+| Tab in a property value or Shift+Tab in a property | The next or previous editable value, or nobody at the edge of the card |
 | A field gives up focus without a new choice in the note | Beside the table or card, if writing is allowed |
 | Cells are selected or pasted, or a grip is chosen | The rectangle, row or column |
 | A row or column is added | Its first cell |
@@ -158,7 +160,7 @@ When Escape changes the note, it makes one edit of its own, so Undo brings the w
 
 Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
 beside the table or properties and keeps the page still for a command. Undo and a new paragraph
-use `put_cursor` to bring their destination into view. Once a cell's own undo history runs out,
+use `put_cursor` to bring their destination into view. Once a field's own undo history runs out,
 `cell_steps` can undo a note step only if this view owns the whole step.
 
 ## Tests

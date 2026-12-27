@@ -195,6 +195,45 @@ async fn the_words_of_a_field_are_never_lost_in_a_new_property_name(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn tab_in_properties_keeps_the_visit_as_one_undo_step(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = vec![];
+    let note = "---\nfirst: one\nready: true\nlast: two\n---\n# Start\n";
+    let mut desk = open_note(note, cx, Desk::settle).await;
+    for (field, key, from, to) in [
+        ("mdlp-property-field-0", "tab", "one", Some("two")),
+        ("mdlp-property-field-2", "shift-tab", "two", Some("one")),
+        ("mdlp-property-field-0", "shift-tab", "one", None),
+        ("mdlp-property-field-2", "tab", "two", None),
+        ("mdlp-add-property", "tab", "", Some("")),
+        ("mdlp-add-property", "shift-tab", "", Some("two")),
+    ] {
+        desk.reset_field_note(note);
+        desk.press_field(field);
+        for press in ["end", "a", "b", key] {
+            desk.one_key(press);
+        }
+        let after = desk.see();
+        let wanted = if from.is_empty() {
+            note.replace("two\n", "two\nab: \n")
+        } else {
+            note.replace(from, &format!("{from}ab"))
+        };
+        assert_eq!(after.text, wanted, "{field} {key}");
+        let open = after.field.as_ref().map(|(text, _)| text.as_str());
+        if open != to {
+            faults.push(format!("{field} {key} reached {open:?}, wanted {to:?}"));
+        }
+        desk.one_key("ctrl-z");
+        let undone = desk.see().text;
+        if undone != note {
+            faults.push(format!("{field} {key} Undo left {undone:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
 async fn the_words_of_a_field_are_never_lost_in_a_new_row(cx: &mut TestAppContext) {
     check_field(cx, NewRow).await;
 }
@@ -524,8 +563,10 @@ fn after(case: Case<'_>, expected: &str) -> String {
         EraseBelow => expected.replacen("\n\n##", "\n\na\n\n##", 1),
         FastLast | FastLong | FastUndo => format!("{expected}\n\nhello"),
         FastAccent => format!("{expected}\n\nélan"),
+        FastBelow if name => expected.replace("Rods", "Rodshello"),
         FastBelow if cell => expected.replace("\nBelow.", "\n\nhello\n\nBelow."),
         FastBelow => expected.replace("\nTop.", "\nhello\n\nTop."),
+        HeadingBelow if name => expected.replace("Rods", "Rodszx"),
         HeadingBelow if cell => expected.replacen("\n##", "\n\nzx\n\n##", 1),
         HeadingBelow => expected.replace("\n# Law", "\nzx\n\n# Law"),
         TextBelow if cell => expected.replace("\nBelow.", "\n\nzx\n\nBelow."),
@@ -553,7 +594,9 @@ fn after(case: Case<'_>, expected: &str) -> String {
             };
             expected.replacen(target, &format!("{target}zx"), 1)
         }
-        Enter if name => expected.replace("j: ", "j: zx"),
+        Enter | Tab if name => expected.replace("j: ", "j: zx"),
+        BackTab if name => expected.replace("Rods", "Rodszx"),
+        Tab | BackTab => expected.to_owned(),
         ListEnter | ListTab => expected.replace("Rods\n", "Rods\ntagszx: \n"),
         Duplicate | DuplicateColon => expected.replace("Rods", "Rodszx"),
         Colon => expected.replace("j: ", r#""j:b": zx"#),
@@ -569,8 +612,7 @@ fn after(case: Case<'_>, expected: &str) -> String {
         DiskBefore | Save | Blur | OtherSheet => expected.replacen("j", "jzx", 1),
         DiskWords | OtherWords => expected.replacen("fresh", "freshzx", 1),
         MenuCopy | F7Below | Last | ReadTwice | Ask | FocusAway | Line | MenuOnCell
-        | MenuOnPicture | ListF7 | ListF9 | ListRead | Sheet | Source | Tab | BackTab | Enter
-        | Escape => after,
+        | MenuOnPicture | ListF7 | ListF9 | ListRead | Sheet | Source | Enter | Escape => after,
     }
 }
 

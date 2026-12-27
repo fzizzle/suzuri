@@ -176,13 +176,13 @@ fn attach_live_preview(
                 }
             }
             EditorEvent::Edited { transaction_id } => {
-                // Undo in this editor can take a step while a different cell is open.
+                // Undo in this editor can take a step while a field is open.
                 let last = editor.buffer().read(cx).last_transaction_id(cx);
-                if let Some(cell) = editor
+                if let Some(field) = editor
                     .addon_mut::<LivePreviewAddon>()
-                    .and_then(LivePreviewAddon::open_cell_mut)
+                    .and_then(|addon| addon.open.as_mut())
                 {
-                    cell.opened_after = last;
+                    field.source_mut().opened_after = last;
                 }
                 // Consecutive letters can have been joined to the first step.
                 if editor

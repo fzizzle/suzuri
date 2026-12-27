@@ -82,8 +82,6 @@ pub(super) struct ActiveTableCell {
     pub(super) editor: Entity<Editor>,
     pub(super) source: field_source::FieldSource,
     pub(super) checked_at: usize,
-    /// The last step when the cell opened or its own editor took a step in the note.
-    pub(super) opened_after: Option<text::TransactionId>,
     /// The step that added this cell with Tab, and the cell the key was pressed in.
     pub(super) came_from: Option<(text::TransactionId, Range<Anchor>)>,
     _subscriptions: Vec<Subscription>,
@@ -320,20 +318,15 @@ pub(super) fn start_cell_edit(
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
-        let opened_after = editor.buffer().update(cx, |buffer, cx| {
-            // What is written elsewhere from now on is a step of its own.
-            buffer.finalize_last_transaction(cx);
-            buffer.last_transaction_id(cx)
-        });
+        let source = field_source::FieldSource::open(editor, &snapshot, start..end, cx);
         keys::set(editor, KeysAt::Field, cx);
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.open = Some(field_source::OpenField::Cell(ActiveTableCell {
                 bars,
                 cell_range,
-                source: field_source::FieldSource::new(&snapshot, start..end),
+                source,
                 editor: cell_editor,
                 checked_at: snapshot.edit_count(),
-                opened_after,
                 came_from: None,
                 _subscriptions: subscriptions,
             }));
