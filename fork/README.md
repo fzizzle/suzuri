@@ -111,6 +111,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 **`crates/markdown_live_preview/FORK.md`**
 
 - How it works: marks, hidden source, tables and their cells, blocks
+- Moving the page
 - Which file holds what
 - Leaving a table cell or a property
 - Tests

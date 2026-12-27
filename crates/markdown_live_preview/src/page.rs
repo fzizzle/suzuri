@@ -647,6 +647,14 @@ pub(crate) fn drawn_bodies(note: &Editor) -> HashMap<EntityId, Vec<WeakEntity<Ed
         .unwrap_or_default()
 }
 
+/// Whether `body` is on the page of the note that `addon` is of, or of one of its bodies. Any other
+/// still says where it was when it was drawn last.
+pub(crate) fn is_drawn(addon: &LivePreviewAddon, body: &Entity<Editor>) -> bool {
+    let places = addon.places.lock();
+    let mut bodies = places.drawn.bodies.values().flatten();
+    bodies.any(|drawn| drawn.entity_id() == body.entity_id())
+}
+
 /// Records where the formula, picture or table of a block is drawn, which can
 /// begin further in than the text.
 pub(crate) fn placed_ink(

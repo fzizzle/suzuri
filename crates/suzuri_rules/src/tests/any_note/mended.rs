@@ -92,6 +92,19 @@ const MENDED: &[Mended] = &[
         steps: &[Step::Cover, Step::Reading, Step::Column(0), Step::Leave],
     },
     Mended {
+        what: "the text at the top, as a callout that was out of sight said where it once was",
+        seed: 5020,
+        note: || {
+            "A diagram:\n\n```mermaid\nflowchart LR\n  Load --> Stress\n  Stress --> Strain\n```\n\n\
+               A picture in a table and one in a callout:\n\n| ![](rod.png) | a rod |\n\n\
+               > [!example] A drawing in a box\n> ![[force.svg]]\n\nOne that is not there:\n\n\
+               ![gone](not-there.png)\n\nAn embed of another note:\n\n![[callouts]]\n\n\
+               After the embed.\n"
+                .into()
+        },
+        steps: &[Step::Key("ctrl-end"), Step::Stand],
+    },
+    Mended {
         what: "the end of the drawing, as a formula with an open row had two heights in turn",
         seed: 5062,
         note: || include_str!("../../../notes/everyday/long.md").into(),
