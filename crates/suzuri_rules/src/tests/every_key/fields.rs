@@ -257,10 +257,7 @@ const ROWS: &str =
 fn disk(cx: &mut TestAppContext) -> TempTree {
     save_after_delay(cx);
     cx.executor().allow_parking();
-    let folder = TempTree::new(json!({}));
-    let fs = RealFs::new(None, cx.executor());
-    cx.update(|cx| KeptVersions::init(folder.path().join(".kept"), fs, cx));
-    folder
+    TempTree::new(json!({}))
 }
 
 async fn on_disk(folder: &TempTree, cx: &mut TestAppContext) -> (PathBuf, Desk<RealFs>) {
@@ -668,7 +665,6 @@ async fn check_field(
         {
             continue;
         }
-        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         let off_screen =
             cell && matches!(way, "question" | "focus away" | "line" | "enter" | "escape");
         let note = if off_screen {

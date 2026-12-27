@@ -18,7 +18,6 @@ use workspace::{
 
 mod arrivals;
 mod drafts;
-mod every_key;
 mod spread;
 mod starts;
 mod two_pens;

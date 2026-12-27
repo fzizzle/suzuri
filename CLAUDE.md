@@ -49,8 +49,9 @@ file it stands in. For one of Zed's files, search its name:
 
 Three differences from `AGENTS.md`:
 
-- It prefers existing files. Here a part with a job of its own gets its own file. Do not make
-  `markdown_live_preview.rs` (about 17,000 lines) longer.
+- It prefers existing files. Here a part with a job of its own gets its own file.
+  `markdown_live_preview.rs` is for the state, what is registered, and the order in which a note
+  is read and drawn. A new function goes into the file of its subject.
 - It asks for `./script/clippy`. That builds everything again in release mode. For daily work use
   `script/suzuri-check`, as GitHub does.
 - What it says about pull requests and about new rules is for work offered to Zed.

@@ -1,0 +1,50 @@
+[package]
+name = "suzuri_rules"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/suzuri_rules.rs"
+doctest = false
+
+# Only tests. They put the whole app together, as no crate of the app does.
+[dev-dependencies]
+assets.workspace = true
+command_palette_hooks.workspace = true
+db = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
+fs = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+grammars.workspace = true
+language = { workspace = true, features = ["test-support"] }
+markdown_export.workspace = true
+markdown_live_preview.workspace = true
+markdown_writing.workspace = true
+multi_buffer.workspace = true
+project = { workspace = true, features = ["test-support"] }
+search = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
+settings = { workspace = true, features = ["test-support"] }
+suzuri_asked.workspace = true
+suzuri_clock.workspace = true
+suzuri_disk_changes.workspace = true
+suzuri_evening.workspace = true
+suzuri_kept.workspace = true
+suzuri_lamp.workspace = true
+suzuri_line.workspace = true
+suzuri_lines.workspace = true
+suzuri_paper.workspace = true
+suzuri_recent_files.workspace = true
+suzuri_stand.workspace = true
+suzuri_study.workspace = true
+suzuri_voice_ui.workspace = true
+theme = { workspace = true, features = ["test-support"] }
+theme_settings.workspace = true
+tree-sitter-md.workspace = true
+util = { workspace = true, features = ["test-support"] }
+workspace = { workspace = true, features = ["test-support"] }
