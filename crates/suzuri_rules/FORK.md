@@ -70,7 +70,7 @@ the rule; "in part" names tests that try some of it.
 | --- | --- | --- | --- |
 | 19 | A menu offers what applies to the thing I clicked | the menu's one list, `mlp/note_menu.rs` | the tests in `mlp/tests/note_menu.rs` |
 | 20 | The page shows the whole note, cuts no line, and labels can be read | drawing in `crates/markdown_live_preview` | the tests of drawing in `mlp/tests` |
-| 21 | The page stays where I was | `crates/editor/src/note_place`, the page places of the live preview | none yet; in part: `mlp/tests/note_place.rs` |
+| 21 | The page stays where I was | `crates/editor/src/settled_layout.rs` and `mlp/reading/arrival.rs` within a frame, `crates/editor/src/note_place` from one day to the next | `what_i_open_and_type_in_moves_nothing_around_it`, `any_note_and_any_key`; the tests in `mlp/tests/note_place.rs` |
 | 22 | At rest nothing is drawn or read again | none yet | none yet; in part: `test_nothing_is_drawn_again_for_nothing`, `test_no_frame_is_asked_for_at_rest` |
 | 23 | Only an intended gesture starts a talk; an interruption keeps exactly what was said and shown | `crates/suzuri_voice/src/talk.rs` | the tests in that file |
 | 24 | An export writes no file I did not agree to, keeps the last good one when it fails, and changes no formula and no code | `crates/markdown_export` (`output.rs`) | none yet; in part: `an_export_replaces_only_what_the_note_was_exported_to` |

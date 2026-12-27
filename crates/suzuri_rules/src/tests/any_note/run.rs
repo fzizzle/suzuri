@@ -27,6 +27,9 @@ use project::{FakeFs, Fs as _};
 use serde_json::json;
 use settings::{RootUserSettings as _, SettingsStore};
 use util::test::TempTree;
+use workspace::Workspace;
+
+use input::Frames;
 
 use super::{Find, Kind, Moved, Run, Said, Step, Tally, known, notes};
 use crate::tests::{desk::Desk, every_key};
@@ -35,6 +38,9 @@ pub(super) fn play(run: &Run, said: Sender<Said>) {
     let dispatcher = TestDispatcher::new(run.seed);
     let scheduler = dispatcher.scheduler().clone();
     let mut cx = TestAppContext::build(dispatcher.clone(), None);
+    // What a frame of the app waits a few milliseconds for is there in time.
+    let ticks = usize::MAX..=usize::MAX;
+    cx.background_executor.set_block_on_ticks(ticks);
     let executor = ForegroundExecutor::new(Arc::new(dispatcher.clone()));
     executor.block_test(async {
         let mut world = World::open(run, &mut cx).await;
@@ -54,9 +60,11 @@ pub(super) fn play(run: &Run, said: Sender<Said>) {
 }
 
 /// Where the text of the page was drawn: the rows by the place in the note where they start.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Drawn {
     is_reading: bool,
+    /// Counts what was written in the text. With other text a page may well be another.
+    edits: usize,
     bounds: Bounds<Pixels>,
     /// How far down the page is, in rows.
     scroll: f64,
@@ -67,7 +75,7 @@ struct Drawn {
 }
 
 /// A widget of the note: where it starts, how many rows high it is and the lines it stands for.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Widget {
     start: usize,
     height: u32,
@@ -183,6 +191,9 @@ struct World {
     _on_disk: TempTree,
     /// What has the keys right after opening, with the cursor in the text.
     plain_keys: BTreeSet<String>,
+    frames: Frames,
+    /// Each frame that followed an input of this step, with the one after it.
+    pairs: Vec<(Drawn, Drawn)>,
     tally: Tally,
 }
 
@@ -249,6 +260,8 @@ impl World {
             folder,
             _on_disk: on_disk,
             plain_keys,
+            frames: Frames::default(),
+            pairs: Vec::new(),
             tally: Tally::new(),
         }
     }
@@ -356,12 +369,8 @@ impl World {
     /// The note's editor in the pane that has the keys, if the note is what it shows.
     fn shown(&mut self) -> Option<Entity<Editor>> {
         let note = self.folder.join("note.md");
-        self.desk
-            .workspace
-            .read_with(&self.desk.cx, |workspace, cx| {
-                let editor = workspace.active_item(cx)?.downcast::<Editor>()?;
-                is_of(&editor, &note, cx).then_some(editor)
-            })
+        let workspace = self.desk.workspace.clone();
+        self.desk.cx.update(|_, cx| shown(&workspace, &note, cx))
     }
 
     /// Whether any column still has the note, so that nothing was closed for good.
@@ -545,6 +554,8 @@ impl World {
                 }
                 let _arrival = self.follow_arrival();
                 self.back_to_the_note().await;
+                // While a note opens it is read bit by bit, and nobody has a place in it yet.
+                self.frames.take();
             }
             Step::Outside(way, after_a_letter) => {
                 if after_a_letter {
@@ -625,81 +636,85 @@ impl World {
         ))
     }
 
-    /// Where the text is in the frame that is on the screen. Nothing is drawn for it.
-    fn on_screen(&mut self) -> Option<Drawn> {
-        let editor = self.shown()?;
-        editor.read_with(&self.desk.cx, |editor, _| {
-            let drawn = editor.drawn_text()?;
-            let snapshot = drawn.snapshot();
-            let mut rows = Vec::new();
-            let mut row = drawn.visible_rows().start;
-            while row < drawn.visible_rows().end {
-                if let Some(bounds) = drawn.row_bounds(row) {
-                    let at = editor::DisplayPoint::new(row, 0)
-                        .to_offset(&snapshot.display_snapshot, editor::Bias::Left);
-                    rows.push((at.0, bounds.origin));
-                }
-                row.0 += 1;
-            }
-            Some(Drawn {
-                is_reading: is_reading(editor),
-                widgets: widgets_of(&drawn.snapshot().display_snapshot),
-                bounds: drawn.bounds(),
-                scroll: drawn.snapshot().scroll_position().y,
-                last_row: drawn.snapshot().max_point().row().0,
-                rows,
-            })
-        })
-    }
-
-    /// Draws one frame and says where the text is.
+    /// Draws one frame and says where the text is in it, before anything that it puts off.
     fn drawn(&mut self) -> Result<Option<Drawn>, (Kind, String)> {
         // Only the drawing is timed. What runs beside the window in the app, such as typesetting,
         // runs on this thread in a test and is done first.
         self.desk.cx.run_until_parked();
-        let taken = self.desk.cx.update(|window, cx| {
+        let editor = self.shown();
+        let (taken, drawn) = self.desk.cx.update(|window, cx| {
             window.simulate_next_frame(cx);
             window.refresh();
             let started = Instant::now();
             window.draw(cx).clear(cx);
-            started.elapsed()
+            let taken = started.elapsed();
+            (taken, editor.and_then(|editor| on_screen(editor.read(cx))))
         });
         if super::number("ANY_NOTE_RUNS").is_some() && taken > Duration::from_secs(2) {
             return Err((Kind::Slow, format!("a frame took {taken:?}")));
         }
-        Ok(self.on_screen())
+        Ok(drawn)
     }
 
-    /// Compares three frames with nothing between them. The first is the one that a person sees
-    /// first. It is on the screen already, as `input` has it drawn.
+    /// What is on the screen. Nothing is drawn for it.
+    fn now(&mut self) -> Option<Drawn> {
+        let editor = self.shown()?;
+        editor.read_with(&self.desk.cx, |editor, _| on_screen(editor))
+    }
+
+    /// Compares the first frame after each input, the one that a person sees first, with what
+    /// followed it, and then two more frames, with nothing done between any of them.
     /// Each pair is asked about on its own, so that a known move hides no move after it.
     fn stands_still(&mut self, run: &Run, step: usize, was_reading: bool) -> Result<(), Find> {
-        let slow = |(kind, message)| Find {
-            kind,
-            step,
-            message,
-            moved: None,
-        };
         // What is still on its way, such as what another program wrote, is let arrive first.
         self.desk.cx.run_until_parked();
-        let mut earlier = self.on_screen();
-        for counted in ["first frame compared", "two frames compared"] {
-            let later = self.drawn().map_err(slow)?;
-            if let (Some(earlier), Some(later)) = (&earlier, &later) {
-                self.count(counted);
-                if let Some((message, moved)) = earlier.moved(later, was_reading) {
-                    let find = Find {
-                        kind: Kind::Jump,
-                        step,
-                        message,
-                        moved,
-                    };
-                    self.go_on(run, find)?;
-                }
+        self.keep_frames();
+        for (first, then) in std::mem::take(&mut self.pairs) {
+            self.compare("first frame compared", first, &then, run, step, was_reading)?;
+        }
+        let mut earlier = self.now();
+        for _ in 0..2 {
+            let later = self.drawn().map_err(|(kind, message)| Find {
+                kind,
+                step,
+                message,
+                moved: None,
+            })?;
+            if let (Some(earlier), Some(later)) = (earlier, &later) {
+                self.compare(
+                    "two frames compared",
+                    earlier,
+                    later,
+                    run,
+                    step,
+                    was_reading,
+                )?;
             }
             earlier = later;
         }
         Ok(())
+    }
+
+    fn compare(
+        &mut self,
+        counted: &'static str,
+        earlier: Drawn,
+        later: &Drawn,
+        run: &Run,
+        step: usize,
+        was_reading: bool,
+    ) -> Result<(), Find> {
+        self.count(counted);
+        let Some((message, moved)) = earlier.moved(later, was_reading) else {
+            return Ok(());
+        };
+        let find = Find {
+            kind: Kind::Jump,
+            step,
+            message,
+            moved,
+        };
+        self.go_on(run, find)
     }
 
     /// Five seconds in which nobody does anything. The app draws for as long as it asks to, so
@@ -779,6 +794,37 @@ impl World {
             Err(difference(written, &text))
         }
     }
+}
+
+/// The note's editor in the pane that has the keys, if the note is what it shows.
+fn shown(workspace: &Entity<Workspace>, note: &Path, cx: &App) -> Option<Entity<Editor>> {
+    let editor = workspace.read(cx).active_item(cx)?.downcast::<Editor>()?;
+    is_of(&editor, note, cx).then_some(editor)
+}
+
+/// Where the text is in the frame that was drawn last.
+fn on_screen(editor: &Editor) -> Option<Drawn> {
+    let drawn = editor.drawn_text()?;
+    let snapshot = drawn.snapshot();
+    let mut rows = Vec::new();
+    let mut row = drawn.visible_rows().start;
+    while row < drawn.visible_rows().end {
+        if let Some(bounds) = drawn.row_bounds(row) {
+            let at = editor::DisplayPoint::new(row, 0)
+                .to_offset(&snapshot.display_snapshot, editor::Bias::Left);
+            rows.push((at.0, bounds.origin));
+        }
+        row.0 += 1;
+    }
+    Some(Drawn {
+        is_reading: is_reading(editor),
+        edits: snapshot.buffer_snapshot().edit_count(),
+        widgets: widgets_of(&snapshot.display_snapshot),
+        bounds: drawn.bounds(),
+        scroll: snapshot.scroll_position().y,
+        last_row: snapshot.max_point().row().0,
+        rows,
+    })
 }
 
 /// Whether the editor shows the file at `path`.

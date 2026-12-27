@@ -3,13 +3,14 @@
 //! have written what the page says, and put a letter typed in plain text where the cursor is.
 //!
 //! `ANY_NOTE_RUNS` is the number of runs and `ANY_NOTE_SEED` the first seed; each night has others.
-//! With `ANY_NOTE_RUNS` a run goes on past a move of the page that `known.rs` holds; without it,
-//! as at a push, any move fails.
+//! With `ANY_NOTE_RUNS` a run goes on past a move of the page if `known.rs` holds it. It holds none
+//! now, and at a push any move fails.
 //! A run is told by its seed alone: the seed chooses the note and the steps. A run that finds
 //! something is shortened to the fewest steps and lines that still show it, ready for `known.rs`;
 //! `ANY_NOTE_SHORTEN` is the number of seconds that may take, and 0 leaves it.
 
 mod known;
+mod mended;
 mod notes;
 mod run;
 
@@ -251,53 +252,58 @@ fn click(rng: &mut StdRng) -> Step {
     Step::Click(x, y)
 }
 
-fn one_of(kind: usize, rng: &mut StdRng) -> Step {
-    match kind {
-        0 => Step::Letter(letter(rng)),
-        1 => key(rng),
-        2 => click(rng),
-        3 => {
-            let (x, y) = place(rng);
-            Step::WindowClick(x, y)
-        }
-        4 => {
-            let (x, y) = place(rng);
-            let (other_x, other_y) = place(rng);
-            Step::Drag(x, y, other_x, other_y)
-        }
-        5 => Step::Scroll(rng.random_range(-12..=12)),
-        6 => Step::Save,
-        7 => Step::Reopen(rng.random_bool(0.5)),
-        8 => Step::Outside(rng.random_range(0..6), rng.random_bool(0.5)),
-        9 => Step::Column(rng.random_range(0..2)),
-        10 => Step::Undo,
-        11 => Step::Cover,
-        12 => Step::Reading,
-        13 => Step::Exam,
-        14 => Step::Stand,
-        15 => Step::Line,
-        _ => Step::Leave,
-    }
-}
+/// How often each kind of step is taken among the others, and how one is made. A new kind has its
+/// line here, its name in `Step::name` and what it does in `World::act`. It changes the steps of
+/// every seed, so the seeds of a push have to be tried again.
+const KINDS_OF_STEPS: [(u32, fn(&mut StdRng) -> Step); 17] = [
+    (30, |rng| Step::Letter(letter(rng))),
+    (28, key),
+    (14, click),
+    (2, |rng| {
+        let (x, y) = place(rng);
+        Step::WindowClick(x, y)
+    }),
+    (3, |rng| {
+        let (x, y) = place(rng);
+        let (other_x, other_y) = place(rng);
+        Step::Drag(x, y, other_x, other_y)
+    }),
+    (5, |rng| Step::Scroll(rng.random_range(-12..=12))),
+    (2, |_| Step::Save),
+    (1, |rng| Step::Reopen(rng.random_bool(0.5))),
+    (2, |rng| {
+        Step::Outside(rng.random_range(0..6), rng.random_bool(0.5))
+    }),
+    (2, |rng| Step::Column(rng.random_range(0..2))),
+    (4, |_| Step::Undo),
+    (1, |_| Step::Cover),
+    (1, |_| Step::Reading),
+    (0, |_| Step::Exam),
+    (0, |_| Step::Stand),
+    (1, |_| Step::Line),
+    (4, |_| Step::Leave),
+];
 
 /// Every kind of step at least once, so that none is left out of any run.
 fn any_steps(rng: &mut StdRng) -> Vec<Step> {
-    // How often each kind is among the others, in the order of `one_of`.
-    const WEIGHTS: [u32; 17] = [30, 28, 14, 2, 3, 5, 2, 1, 2, 2, 4, 1, 1, 0, 0, 1, 4];
-    let mut steps: Vec<Step> = (0..WEIGHTS.len()).map(|kind| one_of(kind, rng)).collect();
+    let mut steps = KINDS_OF_STEPS
+        .iter()
+        .map(|(_, make)| make(rng))
+        .collect::<Vec<_>>();
     // A mode swallows most keys, so there are ways out.
     steps.extend([Step::Leave; 3]);
+    let all = KINDS_OF_STEPS.iter().map(|(weight, _)| weight).sum::<u32>();
     while steps.len() < STEPS {
-        let mut left = rng.random_range(0..WEIGHTS.iter().sum::<u32>());
-        let kind = WEIGHTS
+        let mut left = rng.random_range(0..all);
+        let (_, make) = KINDS_OF_STEPS
             .iter()
-            .position(|weight| {
+            .find(|(weight, _)| {
                 let is_it = left < *weight;
                 left = left.saturating_sub(*weight);
                 is_it
             })
             .expect("a kind");
-        steps.push(one_of(kind, rng));
+        steps.push(make(rng));
     }
     steps.shuffle(rng);
     steps
@@ -427,11 +433,6 @@ fn number(name: &str) -> Option<u64> {
 
 /// The runs of one note: the seeds that choose it, among those of this time.
 fn check(kind: u64) {
-    // The first seed of the empty note turns reading on, which moves the page. That is held in
-    // `known.rs`, and a push lets no move through, so there the empty note takes its next seed.
-    if kind == 1 && number("ANY_NOTE_SEED").is_none() && number("ANY_NOTE_RUNS").is_none() {
-        return check_seeds([kind + notes::KINDS].into_iter());
-    }
     let first = number("ANY_NOTE_SEED").unwrap_or(0);
     let runs = number("ANY_NOTE_RUNS").unwrap_or(notes::KINDS);
     check_seeds((first..first + runs).filter(|seed| seed % notes::KINDS == kind));
@@ -512,5 +513,10 @@ mod any_note_and_any_key {
     #[test]
     fn what_is_known_is_still_so() {
         super::known::check();
+    }
+
+    #[test]
+    fn what_moved_the_page_once_leaves_it_alone() {
+        super::mended::check();
     }
 }

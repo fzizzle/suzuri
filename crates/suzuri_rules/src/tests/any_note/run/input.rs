@@ -1,25 +1,103 @@
 //! Input, given in the order of the app. There, what an input asks to do before the next frame is
-//! done before that frame is drawn. A test's GPUI draws first, a frame that no person sees, and
-//! what is asked for it then reads another layout than in the app.
+//! done before that frame is drawn, and the frame is on the screen before anything that was put off
+//! while it was drawn. A test's GPUI draws first, and again after what was put off, so that a frame
+//! that is mended at once would never be seen here, though a person sees it.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    Action, App, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, Subscription, Window,
+    Action, App, Entity, EntityId, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, Subscription, Window,
 };
 use language::BufferEvent;
+use workspace::Workspace;
 
-use super::World;
+use super::{Drawn, World, on_screen, shown};
+
+/// What an input sets off can itself put something off, and that again. No chain in the app is as
+/// long as this, and GPUI draws only when nothing is waiting.
+const ROUNDS: u8 = 8;
+
+/// The frames that were drawn as the app does, with the editor that is in them.
+pub(super) type Frames = Rc<RefCell<Vec<(EntityId, Drawn)>>>;
+
+/// Draws the next frame as the app does.
+#[derive(Clone)]
+struct Screen {
+    workspace: Entity<Workspace>,
+    note: std::path::PathBuf,
+    frames: Frames,
+}
+
+impl Screen {
+    fn next_frame(self, window: &mut Window, cx: &mut App) {
+        behind_all(ROUNDS, window, cx, move |window, cx| {
+            window.simulate_next_frame(cx);
+            behind_all(ROUNDS, window, cx, move |window, cx| {
+                window.draw(cx).clear(cx);
+                let editor = shown(&self.workspace, &self.note, cx);
+                let drawn = editor.and_then(|editor| {
+                    let drawn = on_screen(editor.read(cx))?;
+                    Some((editor.entity_id(), drawn))
+                });
+                self.frames.borrow_mut().extend(drawn);
+            });
+        });
+    }
+}
+
+/// Does it once all that is waiting by then is done, but before GPUI draws.
+fn behind_all(
+    rounds: u8,
+    window: &mut Window,
+    cx: &mut App,
+    act: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    window.defer(cx, move |window, cx| {
+        if rounds == 0 {
+            act(window, cx);
+        } else {
+            behind_all(rounds - 1, window, cx, act);
+        }
+    });
+}
 
 impl World {
+    fn screen(&self) -> Screen {
+        Screen {
+            workspace: self.desk.workspace.clone(),
+            note: self.folder.join("note.md"),
+            frames: self.frames.clone(),
+        }
+    }
+
     /// Every input goes through here.
     fn input(&mut self, give: impl FnOnce(&mut Window, &mut App)) {
+        let screen = self.screen();
         self.desk.cx.update(|window, cx| {
             give(window, cx);
-            before_the_draw(window, cx, 8);
+            screen.next_frame(window, cx);
         });
         self.desk.cx.run_until_parked();
+        self.keep_frames();
+    }
+
+    /// Has each frame since the last input compared with the next one of the same text, up to what
+    /// is on the screen.
+    pub(super) fn keep_frames(&mut self) {
+        let frames = self.frames.take();
+        let mut next = self.shown().and_then(|editor| {
+            let drawn = editor.read_with(&self.desk.cx, |editor, _| on_screen(editor))?;
+            Some((editor.entity_id(), drawn))
+        });
+        for (editor, drawn) in frames.into_iter().rev() {
+            if let Some((_, then)) = next.take_if(|(other, _)| *other == editor)
+                && then.edits == drawn.edits
+            {
+                self.pairs.push((drawn.clone(), then));
+            }
+            next = Some((editor, drawn));
+        }
     }
 
     pub(super) fn keystroke(&mut self, keystroke: Keystroke) {
@@ -76,10 +154,10 @@ impl World {
     pub(super) fn follow_arrival(&mut self) -> [Subscription; 2] {
         let workspace = self.desk.workspace.clone();
         let editor = self.desk.editor.clone();
-        let has_arrived = Rc::new(Cell::new(false));
+        let screen = Rc::new(RefCell::new(Some(self.screen())));
         let arrives = move |window: &mut Window, cx: &mut App| {
-            if !has_arrived.replace(true) {
-                before_the_draw(window, cx, 8);
+            if let Some(screen) = screen.take() {
+                screen.next_frame(window, cx);
             }
         };
         self.desk.cx.update(|window, cx| {
@@ -103,16 +181,4 @@ impl World {
             ]
         })
     }
-}
-
-/// Runs the next-frame callbacks behind all the effects that are queued by then, and so before
-/// GPUI draws: each round waits behind what the one before set off.
-fn before_the_draw(window: &mut Window, cx: &mut App, rounds: u8) {
-    if rounds == 0 {
-        window.simulate_next_frame(cx);
-        return;
-    }
-    window.defer(cx, move |window, cx| {
-        before_the_draw(window, cx, rounds - 1)
-    });
 }
