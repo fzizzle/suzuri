@@ -617,11 +617,6 @@ impl OpenFormula {
         self.motion.get_mut().cursor = None;
     }
 
-    fn reads_as_rows(&self, snapshot: &MultiBufferSnapshot) -> bool {
-        let source: String = snapshot.text_for_range(self.source.clone()).collect();
-        rows_to_open(&with_blank_quote_marks(&source, self.quote_depth)).is_some()
-    }
-
     /// The formula as it is written now, without the marks of the quote it is in.
     fn key(&self, snapshot: &MultiBufferSnapshot) -> MathKey {
         let source: String = snapshot.text_for_range(self.source.clone()).collect();

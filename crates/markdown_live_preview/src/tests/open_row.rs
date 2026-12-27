@@ -52,7 +52,20 @@ fn turn(is_on: bool, cx: &mut EditorTestContext) {
 }
 
 async fn open(note: &str, cx: &mut TestAppContext) -> EditorTestContext {
-    let mut cx = markdown_test_context(cx).await;
+    let cx = markdown_test_context(cx).await;
+    show(note, cx)
+}
+
+/// As [`open`], with `markdown_writing` set up after the live preview, as the app does it. Both
+/// have an Enter of their own, and the one set up first comes first.
+async fn open_as_the_app_does(note: &str, cx: &mut TestAppContext) -> EditorTestContext {
+    super::init_test(cx);
+    cx.update(markdown_writing::init);
+    let cx = super::markdown_editor(cx).await;
+    show(note, cx)
+}
+
+fn show(note: &str, mut cx: EditorTestContext) -> EditorTestContext {
     turn(true, &mut cx);
     cx.set_state(note);
     settle(&mut cx);
@@ -1689,8 +1702,7 @@ async fn type_in_full(
     lead: &str,
     cx: &mut TestAppContext,
 ) {
-    cx.update(markdown_writing::init);
-    let mut cx = open("ˇ", cx).await;
+    let mut cx = open_as_the_app_does("ˇ", cx).await;
     let mut faults = Vec::new();
     for formula in formulas {
         let typed = &format!("{lead}{formula}");
@@ -1878,49 +1890,98 @@ async fn what_is_typed_in_full_stands_as_typed_in_front_of_a_command(cx: &mut Te
     type_in_full(&[r"\alpha + ", r"\sin "], place, false, "", cx).await;
 }
 
-/// A whole derivation put into a formula of one row is no row of it, alone or with more beside it:
-/// Enter behind it leaves what was written alone, and at most starts a line.
+/// Enter behind a formula of one row writes the next row. It writes nothing where the sign at which
+/// it would part the formula is inside an environment, or where the formula is more than one row or
+/// ends in a comment. A whole derivation put there alone is no row of it: Enter only starts a line.
 #[gpui::test]
 async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
     cx: &mut TestAppContext,
 ) {
-    cx.update(markdown_writing::init);
-    let mut cx = open("ˇ", cx).await;
+    let mut cx = open_as_the_app_does("ˇ", cx).await;
     let mut faults = Vec::new();
+    // The formula that Enter leaves, parted in front of `rest`.
+    let next_row = |first: &str, rest: &str| {
+        format!("\\begin{{aligned}}\n{first}&{rest} \\\\\n&{rest}\n\\end{{aligned}}")
+    };
+    let kept = |formula: &str| formula.to_string();
+    let matrix = r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}";
+    let cases = r"\begin{cases} 1 & x = 0 \\ 2 & x > 0 \end{cases}";
     for place in [
         "top\n\n$$\nx = 1ˇ\n$$\n\nbelow\n",
         "top\n\n$$x = 1ˇ$$\n\nbelow\n",
     ] {
-        // What Enter adds: nothing where the formula does not read as rows.
-        for (derivation, is_pasted, added) in [
+        let derivation = "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}";
+        let one_line = r"\begin{aligned} a &= b \end{aligned}";
+        for (formula, is_pasted, expected) in [
+            (kept(derivation), true, format!("{derivation}\n")),
+            (kept(one_line), false, format!("{one_line}\n")),
             (
-                "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}",
-                true,
-                "\n",
+                format!("A = {matrix}"),
+                false,
+                next_row("A ", &format!("= {matrix}")),
             ),
-            (r"\begin{aligned} a &= b \end{aligned}", false, "\n"),
-            (r"\begin{aligned} a &= b \end{aligned} + 1", false, ""),
-            (r"y = \begin{aligned} a &= b \end{aligned}", true, ""),
+            (
+                format!("f = {cases}"),
+                true,
+                next_row("f ", &format!("= {cases}")),
+            ),
+            (
+                format!("y = {one_line}"),
+                true,
+                next_row("y ", &format!("= {one_line}")),
+            ),
+            (
+                kept(r"\begin{pmatrix} 1 & 2 \end{pmatrix} x = b"),
+                true,
+                next_row(r"\begin{pmatrix} 1 & 2 \end{pmatrix} x ", "= b"),
+            ),
+            (
+                kept(r"x = 1 \nonumber"),
+                true,
+                next_row("x ", r"= 1 \nonumber"),
+            ),
+            (
+                kept(r"x = \substack{a \\ b}"),
+                true,
+                next_row("x ", r"= \substack{a \\ b}"),
+            ),
+            (format!("{one_line} + 1"), false, format!("{one_line} + 1")),
+            (
+                kept(r"\begin{cases} x = 1 & y \end{cases}"),
+                true,
+                kept(r"\begin{cases} x = 1 & y \end{cases}"),
+            ),
+            (kept("x = 1 % one"), true, kept("x = 1 % one")),
+            (kept(r"a = b \\ c = d"), true, kept(r"a = b \\ c = d")),
         ] {
             open_at(place, &mut cx);
-            assert!(
-                now(&mut cx).is_some(),
-                "the row is open before {derivation}"
-            );
+            assert!(now(&mut cx).is_some(), "the row is open before {formula}");
             act(SelectToBeginningOfLine::default(), &mut cx);
             if is_pasted {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(derivation.to_string()));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(formula.clone()));
                 act(Paste, &mut cx);
             } else {
-                write(derivation, &mut cx);
+                write(&formula, &mut cx);
             }
             act(Newline, &mut cx);
-            let expected = place.replace("x = 1ˇ", &format!("{derivation}{added}"));
+            let expected = place.replace("x = 1ˇ", &expected);
             let written = text(&mut cx);
             if written != expected {
-                faults.push(format!("{derivation} in {place:?}: {written:?}"));
+                faults.push(format!("{formula} in {place:?}: {written:?}"));
             }
         }
+    }
+    // In a row of a derivation the `&` of a matrix is not the one of the row.
+    let matrix = r"\begin{pmatrix} 1 & 2 \end{pmatrix}";
+    open_at(ALIGNED_ROW, &mut cx);
+    act(SelectToBeginningOfLine::default(), &mut cx);
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("c = {matrix}")));
+    act(Paste, &mut cx);
+    act(Newline, &mut cx);
+    let expected = ALIGNED_ROW.replace("c &= dˇ", &format!("c = {matrix} \\\\\n&= {matrix}"));
+    let written = text(&mut cx);
+    if written != expected {
+        faults.push(format!("a matrix in a derivation: {written:?}"));
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
@@ -1929,8 +1990,7 @@ async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
 /// is missing where another stands behind the cursor, which has to be written.
 #[gpui::test]
 async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut TestAppContext) {
-    cx.update(markdown_writing::init);
-    let mut cx = open("ˇ", cx).await;
+    let mut cx = open_as_the_app_does("ˇ", cx).await;
     let mut faults = Vec::new();
     // What the row says, and `ˇ` for the cursor in it; `""` is an empty row. In the keys, `→` and
     // `←` are the arrow keys, `⌫` is Backspace and `ˆ` is the dead key for `^`.
