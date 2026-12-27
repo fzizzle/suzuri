@@ -32,7 +32,7 @@ with a `SUZURI:` tag so the next merge keeps it. Order the checks so drift surfa
    semantic drift a clean compile hides.
 4. `cargo nextest run -p project_panel -p languages`.
 5. Set `FORK_BEGAN` in `script/suzuri-check` to the Zed commit you merged, or a run of everything
-   takes every crate that Zed changed. Push a branch `lane/c<number>-<word>`, for GitHub to run.
+   takes every crate that Zed changed. Push a branch `lane/zed-<version>`, for GitHub to run.
 6. Look at it. Run the programs that save pictures (`fork/how-to.md`) before and after the merge and
    compare; then open the app: live preview, a PDF, a Typst preview, the panel's refresh button. On a
    Mac, `VisualTestAppContext` (see `crates/zed/src/visual_test_runner.rs`) also renders offscreen

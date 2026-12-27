@@ -31,7 +31,7 @@ file it stands in. For one of Zed's files, search its name:
    the code that decides it.
 3. **Change that place, not the spot where the fault showed.** If several places decide it, or none,
    change nothing yet: say which places, and propose one home for the rule. Many callers of one
-   deciding place are fine.
+   deciding place are fine. Afterwards the other places that decided it are gone.
 4. **Test the rule as the user sees it.** Look for the test that already goes through the ways to
    break this rule, and add your way to it. If there is none, write one for the rule with the ways
    you know, not for the one fault. See it fail without your mend. Words, tidying and pure looks
@@ -65,9 +65,9 @@ cargo run ~/path/to/a/folder                        # not this repository itself
 The script finds the crates that you changed and those of the fork that use them. At home it leaves
 out `zed`. It can take longer than a tool call waits, so start it in the background. Clippy stops it
 only for what is an error; mend its other remarks in the lines you wrote, and leave the rest. GitHub
-runs the same script for each branch `lane/c<number>-<word>` that is pushed. Green means that nothing
-fails but the tests listed in the script, which fail for known reasons (`fork/merging.md`). Push when
-a step is done: a new push stops the run before it.
+runs the same script for each branch `lane/c<number>-<word>` or `lane/zed-<version>` that is pushed.
+Green means that nothing fails but the tests listed in the script, which fail for known reasons
+(`fork/merging.md`). Push when a step is done: a new push stops the run before it.
 
 Reuse the working copy and build folder that you were given. Each new one costs tens of gigabytes
 and a build from nothing.
