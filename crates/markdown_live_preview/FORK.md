@@ -103,8 +103,16 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 At most one field is open in a view. `OpenField` holds either a cell or a property, with its own
 cursor and undo history. Each edit also reaches the note so that saving or
 closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
-last change, the field stays open. An outside edit that removes the source leaves the note's old
-cursor unable to take letters.
+last change, the field stays open and says why. When the lock or cover lifts, the field tries
+again without taking back the cursor. If another writer has changed the same place, the note
+keeps their words and the field keeps yours and your Undo steps. You can copy your words or
+give them up with Escape. An outside edit that removes the source leaves the note's old cursor
+unable to take letters.
+
+For a note with a file, `field_source/unwritten.rs` keeps a copy with your words in place, at
+once, after a second at rest, at least every five seconds while typing, and on close. Only the
+latest copy needs a notice. Removing the row brings it up now, closing the note leaves it for
+the next start, and writing the words or giving them up clears it.
 
 `field_source::refusal` checks whether a field or control can write now. A lock, an exam or a
 paper cover prevents both. On a page being read only a task can be ticked. A reader's sheet

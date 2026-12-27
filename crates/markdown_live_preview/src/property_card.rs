@@ -372,21 +372,21 @@ pub(super) fn start_property_edit(
 pub(super) fn write_active_value(
     active: &mut ActivePropertyEdit,
     buffer: &Entity<MultiBuffer>,
-    writable: bool,
+    mut blocked: Option<field_source::Refusal>,
     cx: &mut Context<Editor>,
-) -> Option<field_source::Written> {
+) -> Result<field_source::Written, field_source::Refusal> {
     let snapshot = buffer.read(cx).snapshot(cx);
-    let span = active.source.place(&snapshot)?;
+    let span = active.source.offsets(&snapshot);
     let field = active.editor.read(cx).text(cx).replace('\n', " ");
     let text = field.trim();
     let replacement = match &active.target {
         PropertyEditTarget::Value { key } => {
             if text == active.source.text.trim() {
-                return Some(field_source::Written::Already);
+                return Ok(field_source::Written::Already);
             }
             // The value may now be a list. Check the key independently of its type.
             if !field_source::has_key(&snapshot, span.start, key) {
-                return None;
+                blocked = Some(field_source::Refusal::Changed);
             }
             if text == active.source.original.trim() {
                 active.source.original.clone()
@@ -398,9 +398,12 @@ pub(super) fn write_active_value(
         }
         PropertyEditTarget::NewKey => {
             let key = field_source::name(text);
+            if field_source::new_key(&active.source.text) == Some(key.as_str()) {
+                return Ok(field_source::Written::Already);
+            }
             let row = active.frontmatter_range.end.to_point(&snapshot).row;
             if span.end != Point::new(row, 0).to_offset(&snapshot) {
-                return None;
+                blocked = Some(field_source::Refusal::Changed);
             }
             let before: String = snapshot
                 .text_for_range(active.frontmatter_range.start.to_offset(&snapshot)..span.start)
@@ -421,7 +424,7 @@ pub(super) fn write_active_value(
             }
         }
     };
-    active.source.write(buffer, span, replacement, writable, cx)
+    active.source.write(buffer, span, replacement, blocked, cx)
 }
 
 pub(super) fn render_frontmatter_block(

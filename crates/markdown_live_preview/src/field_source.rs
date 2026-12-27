@@ -1,6 +1,8 @@
 //! A field has its own cursor and undo history. Its letters must also reach the
 //! note before the next key, which might close the tab without a focus change.
 
+mod unwritten;
+
 use crate::{
     LivePreviewAddon, cell_bars,
     cells::{ActiveTableCell, fill_field},
@@ -15,7 +17,10 @@ use multi_buffer::{
 };
 use std::ops::Range;
 use text::Point;
-use workspace::{FormatAndSave, Save, SaveAll, SaveAs, SaveIntent, SaveWithoutFormat};
+use workspace::{
+    FormatAndSave, Save, SaveAll, SaveAs, SaveIntent, SaveWithoutFormat, Toast,
+    notifications::NotificationId,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Asks {
@@ -24,6 +29,7 @@ pub(super) enum Asks {
     Tick,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Refusal {
     Locked,
     Covered,
@@ -55,6 +61,8 @@ pub(super) enum Exit {
     Cancel,
     /// An outside edit has removed the source, or replaced the whole row.
     Removed,
+    /// The tab has gone. A kept copy will be announced on the next start.
+    Closed,
 }
 
 #[derive(Default)]
@@ -86,6 +94,15 @@ pub(super) enum OpenField {
     Property(ActivePropertyEdit),
 }
 
+impl OpenField {
+    fn source_mut(&mut self) -> &mut FieldSource {
+        match self {
+            Self::Cell(cell) => &mut cell.source,
+            Self::Property(property) => &mut property.source,
+        }
+    }
+}
+
 impl LivePreviewAddon {
     pub(super) fn open_cell(&self) -> Option<&ActiveTableCell> {
         match self.open.as_ref()? {
@@ -109,6 +126,10 @@ impl LivePreviewAddon {
     }
 }
 
+fn open_mut(editor: &mut Editor) -> Option<&mut OpenField> {
+    editor.addon_mut::<LivePreviewAddon>()?.open.as_mut()
+}
+
 fn current(editor: &Editor) -> Option<&Entity<Editor>> {
     match editor.addon::<LivePreviewAddon>()?.open.as_ref()? {
         OpenField::Cell(cell) => Some(&cell.editor),
@@ -123,8 +144,8 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         return Some(Left::default());
     }
     let cancel = how == Exit::Cancel;
-    if !cancel && how != Exit::Removed {
-        write(editor, cx)?;
+    if !matches!(how, Exit::Cancel | Exit::Removed | Exit::Closed) {
+        write(editor, cx).ok()?;
     }
     // A duplicate leaves no provisional line. Only Enter and Tab ask to
     // edit the value, and lists and mappings have no value field.
@@ -138,22 +159,17 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         if !key.is_empty()
             && resolve_property_value_span(&snapshot, &property.frontmatter_range, &key).is_none()
         {
-            if let Some(workspace) = editor.workspace() {
-                workspace.update(cx, |workspace, cx| {
-                    let id =
-                        workspace::notifications::NotificationId::Named("existing-property".into());
-                    let toast = workspace::Toast::new(
-                        id,
-                        format!("There is already a property called {key}."),
-                    );
-                    workspace.show_toast(toast.autohide(), cx);
-                });
-            }
+            say(
+                editor,
+                Some(format!("There is already a property called {key}.")),
+                false,
+                cx,
+            );
             return None;
         }
     }
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let (source, key) = match addon.open.take()? {
+    let (mut source, key) = match addon.open.take()? {
         OpenField::Cell(cell) => (cell.source, None),
         OpenField::Property(property) => {
             let key = (property.target == PropertyEditTarget::NewKey && !cancel)
@@ -164,6 +180,14 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
     };
     if matches!(how, Exit::Command | Exit::Removed) {
         addon.cursor_left_behind = true;
+    }
+    if let Some(held) = source.pending.take() {
+        if matches!(how, Exit::Removed | Exit::Closed) {
+            held.finish(how == Exit::Removed, cx).detach();
+        } else {
+            held.resolved(cx);
+        }
+        say(editor, None, true, cx);
     }
     if cancel {
         source.restore(editor, cx);
@@ -183,21 +207,70 @@ pub(super) enum Written {
     Step(text::TransactionId),
 }
 
-fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
+fn say(editor: &Editor, words: Option<String>, stays: bool, cx: &mut Context<Editor>) {
+    let Some(workspace) = editor.workspace() else {
+        return;
+    };
+    cx.defer(move |cx| {
+        workspace.update(cx, |workspace, cx| {
+            // The duplicate-name timer dismisses by id, even after the toast
+            // has been replaced. It must never dismiss a later warning.
+            let duplicate = NotificationId::Named("existing-property".into());
+            let id = if stays {
+                workspace.dismiss_toast(&duplicate, cx);
+                NotificationId::Named("unwritten-field".into())
+            } else {
+                duplicate
+            };
+            if let Some(words) = words {
+                let toast = Toast::new(id, words);
+                workspace.show_toast(if stays { toast } else { toast.autohide() }, cx);
+            } else {
+                workspace.dismiss_toast(&id, cx);
+            }
+        });
+    });
+}
+
+fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refusal> {
     let buffer = editor.buffer().clone();
-    let writable = refusal(editor, Asks::Field, cx).is_none();
-    let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let written = match addon.open.as_mut()? {
-        OpenField::Cell(cell) => crate::cells::write_active_cell(cell, &buffer, writable, cx),
+    let blocked = refusal(editor, Asks::Field, cx);
+    let open = open_mut(editor).ok_or(Refusal::Changed)?;
+    let before = open.source_mut().pending.as_ref().map(|held| held.reason);
+    let result = match open {
+        OpenField::Cell(cell) => crate::cells::write_active_cell(cell, &buffer, blocked, cx),
         OpenField::Property(property) => {
-            crate::property_card::write_active_value(property, &buffer, writable, cx)
+            crate::property_card::write_active_value(property, &buffer, blocked, cx)
         }
-    }?;
-    if let Written::Step(step) = written {
-        crate::cell_steps::remember(editor, Some(step), cx);
-        cx.notify();
+    };
+    match result {
+        Err(why) if Some(why) != before => {
+            let words = match why {
+                Refusal::Locked => {
+                    "This note is locked. The words in the open field are not in it yet."
+                }
+                Refusal::Covered => {
+                    "Part of this note is covered. The words in the open field are not in it yet."
+                }
+                Refusal::Changed => {
+                    "This place was changed somewhere else. Your words are still in the open field. Copy them, or press Escape to give them up."
+                }
+            };
+            say(editor, Some(words.to_owned()), true, cx);
+        }
+        Ok(_) => {
+            if let Some(held) = open.source_mut().pending.take() {
+                held.resolved(cx);
+                say(editor, None, true, cx);
+            }
+            if let Ok(Written::Step(step)) = result {
+                crate::cell_steps::remember(editor, Some(step), cx);
+                cx.notify();
+            }
+        }
+        Err(_) => {}
     }
-    Some(())
+    result
 }
 
 /// A click in another field must also finish the previous one.
@@ -210,8 +283,21 @@ pub(super) fn begin(note: &Entity<Editor>, cx: &mut App) -> bool {
 /// A lock or another view's cover can arrive without a change of focus.
 /// Give up the keys only if this field still has them.
 fn check(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    if refusal(editor, Asks::Field, cx).is_some() {
-        retire(editor, Exit::Command, window, cx);
+    let pending = open_mut(editor)
+        .and_then(|open| open.source_mut().pending.as_ref())
+        .map(|held| held.reason);
+    if let Some(reason) = refusal(editor, Asks::Field, cx) {
+        if pending.is_none() {
+            retire(editor, Exit::Command, window, cx);
+        } else if pending != Some(reason) && pending != Some(Refusal::Changed) {
+            write(editor, cx).ok();
+        }
+    } else if matches!(pending, Some(Refusal::Locked | Refusal::Covered))
+        && write(editor, cx).is_ok()
+        && !current(editor).is_some_and(|field| field.read(cx).is_focused(window))
+    {
+        // The click that took focus already put the cursor where it belongs.
+        leave(editor, Exit::Move, cx);
     }
 }
 
@@ -318,7 +404,7 @@ pub(super) fn put_cursor(
 /// Only an explicit save starts another visit. By the time the file is written
 /// the writer may already have typed more in this field.
 fn save_by_hand(editor: &mut Editor, cx: &mut Context<Editor>) {
-    if write(editor, cx).is_none() {
+    if write(editor, cx).is_err() {
         return;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -365,7 +451,8 @@ pub(super) fn watch(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
-    vec![
+    let mut watching = unwritten::watch(editor, window, cx);
+    watching.extend([
         on_save(field, |action: &Save| action.save_intent, cx),
         on_save(field, |action: &SaveAll| action.save_intent, cx),
         on_save(field, |_: &SaveWithoutFormat| None, cx),
@@ -387,7 +474,7 @@ pub(super) fn watch(
                 }
                 match event {
                     EditorEvent::BufferEdited => {
-                        write(editor, cx);
+                        write(editor, cx).ok();
                     }
                     EditorEvent::Blurred if window.is_window_active() => {
                         // A right click has chosen its own place. Moving the cursor
@@ -406,10 +493,12 @@ pub(super) fn watch(
                 }
             },
         ),
-    ]
+    ]);
+    watching
 }
 
 pub(super) struct FieldSource {
+    pending: Option<Box<unwritten::Pending>>,
     span: Range<Anchor>,
     pub(super) text: String,
     pub(super) original: String,
@@ -424,7 +513,12 @@ impl FieldSource {
             original: text.clone(),
             text,
             transactions: Vec::new(),
+            pending: None,
         }
+    }
+
+    pub(super) fn offsets(&self, snapshot: &MultiBufferSnapshot) -> Range<MultiBufferOffset> {
+        self.span.start.to_offset(snapshot)..self.span.end.to_offset(snapshot)
     }
 
     /// The anchors follow edits elsewhere. Never overwrite another writer's
@@ -433,7 +527,7 @@ impl FieldSource {
         if !self.span.start.is_valid(snapshot) || !self.span.end.is_valid(snapshot) {
             return None;
         }
-        let span = self.span.start.to_offset(snapshot)..self.span.end.to_offset(snapshot);
+        let span = self.offsets(snapshot);
         (span.end.0.checked_sub(span.start.0)? == self.text.len()
             && snapshot.text_for_range(span.clone()).collect::<String>() == self.text)
             .then_some(span)
@@ -444,16 +538,29 @@ impl FieldSource {
         buffer: &Entity<MultiBuffer>,
         span: Range<MultiBufferOffset>,
         replacement: String,
-        writable: bool,
+        blocked: Option<Refusal>,
         cx: &mut Context<Editor>,
-    ) -> Option<Written> {
+    ) -> Result<Written, Refusal> {
         if replacement == self.text {
-            return Some(Written::Already);
+            return Ok(Written::Already);
         }
-        // A lock may have arrived after the last letter reached the note.
-        // Only a difference still needs permission to write.
-        if !writable {
-            return None;
+        let snapshot = buffer.read(cx).snapshot(cx);
+        let reason = if self.place(&snapshot).is_none() {
+            Some(Refusal::Changed)
+        } else {
+            blocked
+        };
+        if let Some(reason) = reason {
+            let held = self.pending.get_or_insert_with(|| {
+                let path = buffer
+                    .read(cx)
+                    .as_singleton()
+                    .and_then(|buffer| Some(buffer.read(cx).file()?.as_local()?.abs_path(cx)));
+                Box::new(unwritten::Pending::new(reason, path))
+            });
+            held.reason = reason;
+            held.changed(snapshot, span.start.0..span.end.0, replacement, cx);
+            return Err(reason);
         }
         if replacement == self.original {
             // Undo inside the field has already taken its letters back. Remove
@@ -464,30 +571,32 @@ impl FieldSource {
                 }
             });
             self.text = replacement;
-            return Some(Written::Already);
+            return Ok(Written::Already);
         }
-        buffer.update(cx, |buffer, cx| {
-            // Keep one undo step per visit. Never group across another view's edit.
-            let previous = buffer.last_transaction_id(cx);
-            buffer.finalize_last_transaction(cx);
-            buffer.edit([(span, replacement.clone())], None, cx);
-            if buffer.last_transaction_id(cx) == previous {
-                return None;
-            }
-            if let Some(last) = previous
-                && self.transactions.last() == Some(&last)
-            {
-                buffer.group_until_transaction(last, cx);
-            }
-            buffer.finalize_last_transaction(cx);
-            if let Some(last) = buffer.last_transaction_id(cx)
-                && self.transactions.last() != Some(&last)
-            {
-                self.transactions.push(last);
-            }
-            self.text = replacement;
-            self.transactions.last().copied().map(Written::Step)
-        })
+        buffer
+            .update(cx, |buffer, cx| {
+                // Keep one undo step per visit. Never group across another view's edit.
+                let previous = buffer.last_transaction_id(cx);
+                buffer.finalize_last_transaction(cx);
+                buffer.edit([(span, replacement.clone())], None, cx);
+                if buffer.last_transaction_id(cx) == previous {
+                    return None;
+                }
+                if let Some(last) = previous
+                    && self.transactions.last() == Some(&last)
+                {
+                    buffer.group_until_transaction(last, cx);
+                }
+                buffer.finalize_last_transaction(cx);
+                if let Some(last) = buffer.last_transaction_id(cx)
+                    && self.transactions.last() != Some(&last)
+                {
+                    self.transactions.push(last);
+                }
+                self.text = replacement;
+                self.transactions.last().copied().map(Written::Step)
+            })
+            .ok_or(Refusal::Changed)
     }
 
     /// Escape is a new edit. Undoing the visit here would put the words
@@ -530,17 +639,25 @@ pub(super) fn new_key(line: &str) -> Option<&str> {
     (!key.is_empty() && !key.contains('\n') && value.trim().is_empty()).then_some(key)
 }
 
-/// The note can change under a field, on reload or in another view. Take
-/// the new words as the start of a visit, including for Escape and Undo.
+/// Only a field whose words reached the note can start a new visit
+/// with the words that arrived on reload or from another view.
 pub(super) fn refresh(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let buffer = editor.buffer().clone();
-    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
-    };
-    let Some(open) = &mut addon.open else {
+    let Some(open) = open_mut(editor) else {
         return;
     };
     let snapshot = buffer.read(cx).snapshot(cx);
+    if matches!(open, OpenField::Cell(cell) if cell.checked_at == snapshot.edit_count()) {
+        return;
+    }
+    // The change of the note can be heard before the last letter in the
+    // field. At a changed place, write can only say Already or Changed.
+    if open.source_mut().place(&snapshot).is_none() {
+        write(editor, cx).ok();
+    }
+    let Some(open) = open_mut(editor) else {
+        return;
+    };
     let refreshed = match open {
         OpenField::Cell(cell) => refresh_cell(cell, &snapshot, window, cx),
         OpenField::Property(property) => refresh_property(property, &snapshot, window, cx),
@@ -557,10 +674,6 @@ fn refresh_cell(
     cx: &mut Context<Editor>,
 ) -> Option<()> {
     // A change elsewhere can remove the table without touching these words.
-    // Letters written through this field already have a known place.
-    if cell.checked_at == snapshot.edit_count() {
-        return Some(());
-    }
     let start = cell.cell_range.start.to_offset(snapshot);
     let end = cell.cell_range.end.to_offset(snapshot);
     // Both edges must still belong to one cell. A removed row can
@@ -572,7 +685,7 @@ fn refresh_cell(
             && range.end.to_offset(snapshot) == end
     })?;
     cell.checked_at = snapshot.edit_count();
-    if cell.source.place(snapshot).is_some() {
+    if cell.source.pending.is_some() || cell.source.place(snapshot).is_some() {
         return Some(());
     }
     cell.source = FieldSource::new(snapshot, start..end);
@@ -620,7 +733,9 @@ fn refresh_property(
             let end = Point::new(range.end.to_point(snapshot).row, 0).to_offset(snapshot);
             if source.text.is_empty() {
                 // Nothing has been inserted yet. Stay just above the closing line.
-                property.source = FieldSource::new(snapshot, end..end);
+                if property.source.pending.is_none() {
+                    property.source = FieldSource::new(snapshot, end..end);
+                }
                 return Some(());
             }
             let start = source.span.start.to_offset(snapshot);
@@ -635,6 +750,9 @@ fn refresh_property(
             )
         }
     };
+    if property.source.pending.is_some() {
+        return Some(());
+    }
     property.source = FieldSource::new(snapshot, span);
     refill(&property.editor, &words, window, cx);
     cx.notify();

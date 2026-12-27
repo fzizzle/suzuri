@@ -1214,7 +1214,10 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A callout's body is a read-only copy of part of the note, and drawing
     // it rendered is all it is for. A note whose file cannot be written is drawn as well, as
     // the copy of somebody else's note is not.
-    let renders = addon.callout.is_some()
+    // A lock may have arrived with the last letter. Keep the field on screen
+    // until its words reach the note or the writer gives them up.
+    let renders = addon.open.is_some()
+        || addon.callout.is_some()
         || addon.version_of.is_some()
         || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();

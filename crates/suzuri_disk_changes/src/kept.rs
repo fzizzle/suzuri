@@ -812,6 +812,7 @@ fn message(why: Why, name: &str) -> String {
             format!("There was one more version of {name} that is not on the page. It is kept.")
         }
         Why::WhileClosed => format!("The other version of {name} is kept. You can compare both."),
+        Why::NotWritten => format!("Some words could not be written into {name}. They are kept."),
         Why::NotOpened => {
             format!("{name} could not be opened again. What was not saved is kept.")
         }

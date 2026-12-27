@@ -835,23 +835,27 @@ pub(super) fn delete_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &
 pub(super) fn write_active_cell(
     active: &mut ActiveTableCell,
     buffer: &Entity<MultiBuffer>,
-    writable: bool,
+    mut blocked: Option<field_source::Refusal>,
     cx: &mut Context<Editor>,
-) -> Option<field_source::Written> {
+) -> Result<field_source::Written, field_source::Refusal> {
     let snapshot = buffer.read(cx).snapshot(cx);
-    let span = active.source.place(&snapshot)?;
+    let span = active.source.offsets(&snapshot);
     let start = active.cell_range.start.to_offset(&snapshot);
     let end = active.cell_range.end.to_offset(&snapshot);
     if start < span.start || start > end || end != span.end {
-        return None;
+        blocked = Some(field_source::Refusal::Changed);
     }
-    let current = active.source.text.get(start.0 - span.start.0..)?;
+    let current = active
+        .source
+        .text
+        .get(start.0.saturating_sub(span.start.0)..)
+        .unwrap_or(&active.source.text);
     let field = active.editor.read(cx);
     let text = field.text(cx).replace('\n', " ");
     let encoded = active.bars.write(field, &text, cx);
     let value = encoded.trim();
     if current.trim() == value {
-        return Some(field_source::Written::Already);
+        return Ok(field_source::Written::Already);
     }
     // Undo all the way back restores the original bars and padding too.
     let (replacement, bars) = if text.trim() == active.source.original.trim().replace(r"\|", "|") {
@@ -871,11 +875,11 @@ pub(super) fn write_active_cell(
     let written = span.start + bars..span.start + replacement.len();
     let written_step = active
         .source
-        .write(buffer, span, replacement, writable, cx)?;
+        .write(buffer, span, replacement, blocked, cx)?;
     let snapshot = buffer.read(cx).snapshot(cx);
     active.checked_at = snapshot.edit_count();
     active.cell_range = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
-    Some(written_step)
+    Ok(written_step)
 }
 
 #[derive(Clone, Copy)]

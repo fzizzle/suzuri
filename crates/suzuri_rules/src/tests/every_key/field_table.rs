@@ -2,6 +2,7 @@
 //! still needs a review question: can its own words be lost? The line, the list
 //! of notes, the clock prompt and voice input do not write note text.
 mod actions;
+mod refused;
 
 use super::fields::save_after_delay;
 use super::*;
@@ -222,15 +223,24 @@ async fn the_words_of_a_field_are_never_lost_in_the_evening(cx: &mut TestAppCont
     check_field(cx, Evening).await;
 }
 
+fn field_case(kind: FieldKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        Cell => ("mdlp-cell-0-0", "| 1 |", "| 1j |"),
+        Value => ("mdlp-property-field-0", "Rods", "Rodsj"),
+        Name => ("mdlp-add-property", "Rods\n", "Rods\nj: \n"),
+    }
+}
+
 /// Check the whole file, including the two letters after the interruption.
 async fn check_field(cx: &mut TestAppContext, place: Place) {
     save_after_delay(cx);
     let (kind, selector, old, with_letter) = match place {
-        Field(Cell) => (Cell, "mdlp-cell-0-0", "| 1 |", "| 1j |"),
+        Field(kind) => {
+            let (selector, old, with_letter) = field_case(kind);
+            (kind, selector, old, with_letter)
+        }
         NewRow => (Cell, "mdlp-add-row", "|   | 3 |", "|   | 3 |\n| j |   |"),
         EmptyCell => (Cell, "mdlp-cell-1-0", "|   |", "| j |"),
-        Field(Value) => (Value, "mdlp-property-field-0", "Rods", "Rodsj"),
-        Field(Name) => (Name, "mdlp-add-property", "Rods\n", "Rods\nj: \n"),
         FormulaRow => return check_cursor(cx, place, "Top.\n\n$$\nF = 6\n$$\n\nEnd.\n", "6").await,
         CalloutTitle => {
             return check_cursor(

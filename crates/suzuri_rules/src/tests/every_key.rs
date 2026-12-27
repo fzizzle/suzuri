@@ -167,6 +167,23 @@ impl<F: project::Fs + 'static> Desk<F> {
         self.seen()
     }
 
+    fn focused_input(&mut self) -> Option<Entity<Editor>> {
+        let note = self.editor.clone();
+        let editors = self.cx.update(|_, cx| cx.global::<Editors>().clone());
+        let editors = editors
+            .0
+            .borrow()
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .collect::<Vec<_>>();
+        editors.into_iter().find(|editor| {
+            *editor != note
+                && self
+                    .cx
+                    .update(|window, cx| editor.focus_handle(cx).is_focused(window))
+        })
+    }
+
     fn seen(&mut self) -> Seen {
         let (text, selections) = text_and_selections(&self.editor.clone(), &mut self.cx);
         let scroll = self
@@ -178,19 +195,7 @@ impl<F: project::Fs + 'static> Desk<F> {
             .update(&mut self.cx, |editor, cx| covered_from(editor, cx))
             .map(|covered| covered.row);
         let note = self.editor.clone();
-        let editors = self.cx.update(|_, cx| cx.global::<Editors>().clone());
-        let editors = editors
-            .0
-            .borrow()
-            .iter()
-            .filter_map(WeakEntity::upgrade)
-            .collect::<Vec<_>>();
-        let field = editors.into_iter().find(|editor| {
-            *editor != note
-                && self
-                    .cx
-                    .update(|window, cx| editor.focus_handle(cx).is_focused(window))
-        });
+        let field = self.focused_input();
         let in_sight = field.as_ref().is_some_and(|field| {
             self.cx.update(|_, cx| {
                 let Some(outer) = note.read(cx).last_bounds() else {

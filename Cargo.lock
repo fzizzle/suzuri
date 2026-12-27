@@ -11159,6 +11159,7 @@ dependencies = [
  "settings",
  "strum 0.28.0",
  "suzuri_ink",
+ "suzuri_kept",
  "suzuri_recovery",
  "tempfile",
  "text",
