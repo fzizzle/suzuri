@@ -3,7 +3,7 @@
 name: Suzuri, check
 on:
   push:
-    branches: ['lane/c[0-9]*']
+    branches: ['lane/c[0-9]*', 'lane/zed-*']
   workflow_call:
     inputs:
       ref:
@@ -72,12 +72,31 @@ jobs:
           base=lane/next
           [ -z "$REF" ] || base="$(sed -nE 's/^FORK_BEGAN = "([0-9a-f]+)"$/\1/p' script/suzuri-check)"
           git fetch --quiet --depth=1 origin "$base"
+      # The versions that the app fetches for itself. Without them the tests of the export pass without a look.
+      - name: Pandoc, Typst and pdftotext
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pandoc="$(sed -nE 's/^const PANDOC_TAG: &str = "(.+)";/\1/p' crates/markdown_export/src/pandoc.rs)"
+          typst="$(sed -nE 's/^const TYPST_TAG: &str = "(.+)";/\1/p' crates/typeset_preview/src/typeset_preview.rs)"
+          mkdir "$RUNNER_TEMP/export" && cd "$RUNNER_TEMP/export"
+          gh release download "$pandoc" -R jgm/pandoc -p '*-linux-amd64.tar.gz'
+          gh release download "$typst" -R typst/typst -p 'typst-x86_64-unknown-linux-musl.tar.xz'
+          for archive in ./*.tar.*; do tar -xf "$archive"; done
+          sudo install ./*/bin/pandoc ./typst-*/typst /usr/local/bin/
+          sudo apt-get install -y poppler-utils
+          pandoc --version && typst --version && pdftotext -v
+      - name: Longer random runs, others each night
+        if: inputs.ref
+        run: |
+          echo "REAL_PENS_RUNS=100" >> "$GITHUB_ENV"
+          echo "REAL_PENS_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
       - run: script/suzuri-check tests $SINCE --part ${{ matrix.part }}/6
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}
         with:
           name: tests-${{ matrix.part }}
-          retention-days: 7
+          retention-days: 14
           path: target/nextest/github/*.xml
 
   lint:
