@@ -271,6 +271,30 @@ impl PageStore {
         page_rows + u32::from(self.page_note(block).is_some())
     }
 
+    /// The shape of a page is useful all the way through the note, even
+    /// where its bitmap is not wanted. A failed page shows the error's text.
+    pub(crate) fn dimensions(
+        &self,
+        metrics: TextMetrics,
+        block: &PageBlock,
+    ) -> Option<(Pixels, bool, crate::heights::Status)> {
+        use crate::heights::Status;
+        let page = self.pages.get(&self.shown(block));
+        if page.is_some_and(|page| page.problem.is_some()) {
+            return None;
+        }
+        let status = if page.and_then(|page| page.aspect).is_some() {
+            Status::Ready
+        } else {
+            Status::Pending
+        };
+        Some((
+            self.page_size(metrics, block).height,
+            self.page_note(block).is_some(),
+            status,
+        ))
+    }
+
     /// The page that a block shows now.
     fn shown(&self, block: &PageBlock) -> PageKey {
         let turned = self
@@ -702,7 +726,7 @@ pub(crate) fn turn_page_in_sight(
 
 fn show_next_pages(store: &Entity<PageStore>, cx: &mut App) {
     for (path, next) in store.update(cx, |store, _| store.show_next_pages()) {
-        // The window can be in an update, and the blocks do not have their new height yet.
+        // The window that owns the note may still be in an update.
         cx.defer(move |cx| {
             next.window
                 .update(cx, |_, window, cx| {
@@ -731,7 +755,12 @@ fn show_top(note: &mut Editor, path: &Path, window: &mut Window, cx: &mut Contex
 fn redraw_pages(store: &Entity<PageStore>, cx: &mut App) {
     let editors = store.read(cx).editors.keys().cloned().collect::<Vec<_>>();
     for editor in editors {
-        editor.update(cx, |_, cx| cx.notify()).ok();
+        editor
+            .update(cx, |editor, cx| {
+                crate::heights::pages_arrived(editor, cx);
+                cx.notify();
+            })
+            .ok();
     }
 }
 

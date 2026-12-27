@@ -88,6 +88,9 @@ End of embed."#,
                             .iter()
                             .map(|block| (block.block_id, 1.))
                             .collect();
+                        if fresh {
+                            crate::heights::invalidate(editor, |_| true);
+                        }
                         editor.set_block_heights_ahead(heights, cx);
                     });
                 }
@@ -259,4 +262,105 @@ async fn a_parse_changes_a_text_line_once_without_a_widget(cx: &mut TestAppConte
     assert!(parsed.0 > original.0);
     assert!((parsed.1 - original.1).abs() <= px(1.));
     assert_eq!(parsed, settled);
+}
+
+/// A second page can already use the shape of the first one before its own
+/// bitmap is wanted. Coming up to it from below must not move the next line.
+async fn pages_of_one_size(cx: &mut TestAppContext, first: &str, second: &str, file: (&str, &str)) {
+    use editor::display_map::BlockId;
+    let padding = "A line\n".repeat(150);
+    let note = format!("Intro\n\n{first}\n\n{padding}\n{second}\nBelow\n{padding}");
+    let line = note.lines().position(|line| line == "Below").unwrap() as u32;
+    let mut vault = read(cx, &[("Pages.md", &note), file], "Pages.md").await;
+    let mut previous = u32::MAX;
+    for width in [800., 500., 400.] {
+        vault.cx.simulate_resize(size(px(width), px(750.)));
+        frames(&mut vault);
+        let rows = vault.editor.update(vault.cx, |editor, cx| {
+            let map = editor.display_snapshot(cx);
+            let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+            addon
+                .applied_blocks
+                .iter()
+                .map(|block| {
+                    map.block_for_id(BlockId::Custom(block.block_id))
+                        .unwrap()
+                        .height()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], rows[1], "the two pages at {width} pixels");
+        assert!(
+            rows[0] < previous,
+            "the page did not fit the narrower width"
+        );
+        previous = rows[0];
+    }
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let map = editor.display_snapshot(cx);
+        let at = Point::new(line, 0).to_display_point(&map).row().0;
+        editor.set_scroll_position(gpui::point(0., f64::from(at) - 3.), window, cx);
+    });
+    frames(&mut vault);
+    vault.editor.update(vault.cx, |editor, cx| {
+        let map = editor.display_snapshot(cx);
+        let at = Point::new(line, 0).to_display_point(&map).row().0;
+        assert_eq!(f64::from(at) - editor.scroll_position(cx).y, 3.);
+    });
+}
+
+#[gpui::test]
+async fn an_unseen_page_uses_the_aspect_of_its_pdf(cx: &mut TestAppContext) {
+    let pdf = super::pdf_page::sheet(&[(300, 100); 2]);
+    pages_of_one_size(
+        cx,
+        "![[slides.pdf#page=1]]",
+        "![[slides.pdf#page=2]]",
+        ("slides.pdf", &pdf),
+    )
+    .await;
+}
+
+#[gpui::test]
+async fn an_unseen_diagram_fits_the_current_width(cx: &mut TestAppContext) {
+    let svg = super::frames_page::svg("").replace("0 0 200 100", "0 0 1400 900");
+    let page = super::frames_page::page(
+        serde_json::json!({"label": "a", "values": [0, 1], "svgs": [svg, svg]}),
+    );
+    pages_of_one_size(cx, "![[plot.html]]", "![[plot.html]]", ("plot.html", &page)).await;
+}
+
+/// A table far beyond the viewport is still needed for the size of its enclosing box.
+#[gpui::test]
+async fn the_last_table_counts_towards_a_tall_box(cx: &mut TestAppContext) {
+    let source = format!(
+        "Start\n\n> [!note] Values\n{}>\n> | Name | Load |\n> | --- | --- |\n> | A | 15 |\n> | B | 20 |\n>\n> End.\n\nBelow.",
+        "> One line.\n".repeat(150),
+    );
+    let vault = read(cx, &[("Tall.md", &source)], "Tall.md").await;
+    let note = vault.editor.clone();
+    vault.cx.update(|window, cx| {
+        let total = |editor: &mut Editor, cx: &mut Context<Editor>| {
+            let map = editor.display_snapshot(cx);
+            map.visual_y_for_row(f64::from(map.max_point().row().0))
+        };
+        let expected = note.update(cx, total);
+        assert!(expected > 150.);
+        note.update(cx, |editor, cx| {
+            let addon = editor.addon::<LivePreviewAddon>().expect("a note");
+            let id = addon.applied_blocks[0].block_id;
+            addon.callout_bodies[0].state.lock().editor = None;
+            crate::heights::invalidate(editor, |_| true);
+            editor.set_block_heights_ahead([(id, 1.)].into_iter().collect(), cx);
+        });
+        editor::page_counts::take();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let counts = editor::page_counts::take()
+            .remove(&note.entity_id())
+            .expect("note");
+        assert_eq!((counts.layouts, counts.new_heights), (1, 0));
+        assert_eq!(note.update(cx, total), expected);
+    });
 }

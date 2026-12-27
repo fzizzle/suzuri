@@ -722,8 +722,10 @@ fn attach_live_preview(
                     if images_moved {
                         note_files::refresh(editor, cx);
                     }
-                    // The widgets keep their blocks; they just need to redraw
-                    // so the evicted images are fetched again.
+                    heights::invalidate(editor, |block| {
+                        matches!(&block.image_file, Some(note_files::Lookup::Found(path))
+                            if changed_images.contains(path))
+                    });
                     cx.notify();
                 }
 

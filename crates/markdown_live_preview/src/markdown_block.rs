@@ -31,6 +31,16 @@ pub(super) fn render_markdown_block(
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
         let style = block_markdown_style(look, block_cx.window, block_cx.app);
+        if diagram.is_some() && crate::heights::is_measuring(&editor, block_cx.app) {
+            use crate::heights::Status;
+            let status = if markdown.read(block_cx.app).has_pending_render() {
+                Status::Pending
+            } else {
+                // Markdown has finished laying out a diagram or its error text.
+                Status::Ready
+            };
+            crate::heights::resource(&editor, status, block_cx.app);
+        }
         let diagram_button = diagram.clone().map(|diagram| {
             let editor = editor.clone();
             let start = range.start;

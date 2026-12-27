@@ -17,6 +17,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Version {
     revision: Cell<u64>,
+    awaiting_parse: Cell<bool>,
     parent: RefCell<Option<Container>>,
     dirty: RefCell<HashSet<CustomBlockId>>,
 }
@@ -27,6 +28,14 @@ struct Container {
 }
 
 impl Version {
+    pub(super) fn reparsed(&self) {
+        // A synchronous parse can announce itself just after the first layout
+        // has already used its result. Only a genuinely pending parse is new.
+        if self.awaiting_parse.replace(false) {
+            self.changed();
+        }
+    }
+
     pub(super) fn changed(&self) {
         self.revision.set(self.revision.get().wrapping_add(1));
         if let Some(container) = self.parent.borrow().as_ref()
@@ -49,13 +58,27 @@ struct Body {
 pub(super) struct Measured {
     rows: f64,
     body: Option<Body>,
+    resource: Option<Status>,
 }
 
 impl Measured {
-    fn new(id: CustomBlockId, size: BlockSize, parent: &VersionLink, cx: &App) -> Self {
+    fn new(
+        id: CustomBlockId,
+        size: BlockSize,
+        parent: &VersionLink,
+        resource: Option<Status>,
+        cx: &App,
+    ) -> Self {
         let body = size.body.and_then(|(editor, top)| {
             let child = editor.upgrade()?;
-            let heights = &child.read(cx).addon::<LivePreviewAddon>()?.heights;
+            let child = child.read(cx);
+            let heights = &child.addon::<LivePreviewAddon>()?.heights;
+            let pending = child
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .is_some_and(|buffer| buffer.read(cx).is_parsing());
+            heights.version.awaiting_parse.set(pending);
             heights.version.parent.replace(Some(Container {
                 version: Rc::downgrade(parent),
                 block: id,
@@ -64,19 +87,26 @@ impl Measured {
                 editor,
                 top,
                 revision: heights.version.revision.get(),
-                reusable: !heights.has_live_inputs
+                reusable: !pending
+                    && !heights.has_live_inputs
                     && heights.inputs.values().all(|input| {
-                        input.cells.is_empty() && !input.formulas.contains(&Status::Pending)
+                        input.cells.is_empty()
+                            && input.page != Some(Status::Pending)
+                            && !input.formulas.contains(&Status::Pending)
                     }),
             })
         });
         Self {
             rows: size.rows,
+            resource,
             body,
         }
     }
 
     fn current(&self, cx: &App) -> bool {
+        if self.resource == Some(Status::Pending) {
+            return false;
+        }
         self.body.as_ref().is_none_or(|body| {
             debug_assert!(f32::from(body.top).is_finite());
             body.editor.upgrade().map_or(body.reusable, |editor| {
@@ -106,6 +136,7 @@ pub(super) struct Inputs {
     /// with a failure can change the size, even if another key still waits.
     pub(super) formulas: Vec<Status>,
     pub(super) cells: Vec<gpui::EntityId>,
+    pub(super) page: Option<Status>,
 }
 
 struct Pass<'a> {
@@ -140,10 +171,16 @@ impl Pass<'_> {
             measured.rows
         } else {
             let live = input.live;
+            heights.resource.set(None);
             let Some(size) = self.space.measure(self.editor, block, exact, window, cx) else {
                 return f64::from(block.height());
             };
-            let measured = Measured::new(id, size, &self.version, cx);
+            let resource = self
+                .editor
+                .read(cx)
+                .addon::<LivePreviewAddon>()
+                .and_then(|addon| addon.heights.resource.take());
+            let measured = Measured::new(id, size, &self.version, resource, cx);
             let rows = measured.rows;
             self.live |= live || !measured.current(cx);
             self.measured.insert(id, measured);
@@ -220,8 +257,9 @@ pub(super) fn prepare(
             let addon = editor.addon_mut::<LivePreviewAddon>().expect("a note");
             let heights = &mut addon.heights;
             for id in heights.version.dirty.take() {
-                heights.measured.remove(&id);
-                if heights.inputs.get(&id).is_some_and(|input| input.distant) {
+                if heights.measured.remove(&id).is_some()
+                    && heights.inputs.get(&id).is_some_and(|input| input.distant)
+                {
                     heights.waiting.push(id);
                 }
             }
@@ -251,6 +289,7 @@ pub(super) fn prepare(
             pass.around(at, screen, window, cx);
         }
         let started = Instant::now();
+        waiting.retain(|id| !pass.visited.contains(id));
         while started.elapsed() < Duration::from_millis(3)
             && let Some(id) = waiting.pop()
         {

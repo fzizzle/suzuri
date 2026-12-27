@@ -987,6 +987,20 @@ impl FoldSnapshot {
         self.fold_metadata_by_id.get(fold_id)?.width
     }
 
+    /// SUZURI: Newly installed visual replacements need their own width
+    /// before the editor wraps their lines. A new font changes old ones too.
+    pub(crate) fn marks_to_measure(&self, owner: TypeId, all: bool) -> impl Iterator<Item = &Fold> {
+        self.concealments.iter().filter(move |item| {
+            item.placeholder.type_tag == Some(owner)
+                && item
+                    .placeholder
+                    .collapsed_text
+                    .as_ref()
+                    .is_none_or(|text| !text.is_empty())
+                && (all || self.fold_width(&item.id).is_none())
+        })
+    }
+
     /// SUZURI: The concealments of `owner` that are not known to be as wide as `widths` says. See
     /// [`Editor::set_concealment_widths`](crate::Editor::set_concealment_widths).
     pub(super) fn other_concealment_widths(

@@ -5,7 +5,9 @@
 //! A finished formula already has dimensions. Other widgets report their natural
 //! size in the same space in which the editor will draw them.
 
+mod pages;
 mod prepare;
+pub(crate) use pages::{changed_pages, pages_arrived};
 
 use std::{any::TypeId, ops::Range, time::Duration};
 
@@ -22,8 +24,8 @@ use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use crate::{
     LivePreviewAddon, LivePreviewFoldTag,
     blocks::AppliedBlock,
-    diagram_tab,
     equation_numbers::room_for_formula,
+    field_source::{Asks, refusal},
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math, writing_padding,
     },
@@ -41,7 +43,7 @@ const WIDTHS_AT_ONCE: usize = 64;
 const BETWEEN_WIDTHS: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status {
+pub(crate) enum Status {
     Pending,
     Ready,
     Failed,
@@ -51,6 +53,9 @@ enum Status {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Setting {
     look: Look,
+    // A cover or a lock removes the last row of the property card.
+    can_add_property: bool,
+    controls: bool,
     font: gpui::FontId,
     rem: Pixels,
     text_size: Pixels,
@@ -77,6 +82,7 @@ pub(crate) struct Heights {
     widths: HashMap<Range<Anchor>, Pixels>,
     /// Tells it the rest of them.
     more_widths: Option<Task<()>>,
+    new_marks: bool,
     /// Identity of this body across changes of width and contents.
     version: prepare::VersionLink,
     inputs: HashMap<CustomBlockId, prepare::Inputs>,
@@ -85,6 +91,8 @@ pub(crate) struct Heights {
     install: HashMap<CustomBlockId, f64>,
     waiting: Vec<CustomBlockId>,
     has_live_inputs: bool,
+    /// Set by the loader used for the current intrinsic measurement only.
+    resource: std::cell::Cell<Option<Status>>,
     cells: Vec<Subscription>,
 }
 
@@ -101,6 +109,8 @@ impl Setting {
         let line_height = space.line_height;
         Self {
             look,
+            can_add_property: refusal(editor, Asks::Field, cx).is_none(),
+            controls: refusal(editor, Asks::Control, cx).is_none(),
             font: window.text_system().resolve_font(&space.style.text.font()),
             rem: window.rem_size(),
             text_size: space.style.text.font_size.to_pixels(window.rem_size()),
@@ -166,10 +176,43 @@ pub(crate) fn is_measuring(editor: &WeakEntity<Editor>, cx: &App) -> bool {
         .is_some_and(|editor| editor.read(cx).is_measuring_ahead())
 }
 
+/// Only the renderer knows whether the dimensions came from a placeholder,
+/// a successfully loaded resource, or the message for a failed load.
+pub(crate) fn resource(editor: &WeakEntity<Editor>, status: Status, cx: &App) {
+    if let Some(editor) = editor.upgrade()
+        && editor.read(cx).is_measuring_ahead()
+        && let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>()
+    {
+        addon.heights.resource.set(Some(status));
+    }
+}
+
+/// A file version or a page changed without replacing the widget. Pending
+/// loads wake the view through their own cache. They never start a timer here.
+pub(crate) fn invalidate(editor: &mut Editor, changed: impl Fn(&AppliedBlock) -> bool) {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let heights = &mut addon.heights;
+    let mut dirty = false;
+    for block in addon.applied_blocks.iter().filter(|block| changed(block)) {
+        let id = block.block_id;
+        if heights.measured.remove(&id).is_some() {
+            if heights.inputs.get(&id).is_some_and(|input| input.distant) {
+                heights.waiting.push(id);
+            }
+            dirty = true;
+        }
+    }
+    if dirty {
+        heights.version.changed();
+    }
+}
+
 /// A reparse can change a text line inside a box without replacing any widget.
 pub(crate) fn reparsed(editor: &Editor) {
     if let Some(addon) = editor.addon::<LivePreviewAddon>() {
-        addon.heights.version.changed();
+        addon.heights.version.reparsed();
     }
 }
 
@@ -184,13 +227,27 @@ pub(crate) fn before_layout(
     let Some(addon) = note.addon::<LivePreviewAddon>() else {
         return false;
     };
-    if (addon.applied_blocks.is_empty() && addon.inline_math.is_empty())
-        || (space.viewport.is_some() && addon.callout.is_some())
+    if space.viewport.is_some() && addon.callout.is_some() {
+        return false;
+    }
+    if addon.applied_blocks.is_empty()
+        && addon.inline_math.is_empty()
+        && !addon
+            .concealments
+            .iter()
+            .any(|mark| mark.placeholder.collapsed_text.as_deref() != Some(""))
     {
         return false;
     }
     let setting = Setting::of(note, space, window, cx);
     let changed = addon.heights.setting != Some(setting);
+    let font_changed = addon.heights.setting.is_some_and(|old| {
+        old.font != setting.font
+            || old.text_size != setting.text_size
+            || old.look != setting.look
+            || old.scale_factor != setting.scale_factor
+            || old.rem != setting.rem
+    });
     let pass = addon
         .callout
         .as_ref()
@@ -206,6 +263,7 @@ pub(crate) fn before_layout(
         return false;
     }
     let more = addon.heights.more_widths.is_some();
+    let marks = !addon.concealments.is_empty() && (changed || addon.heights.new_marks);
     editor.update(cx, |editor, cx| {
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             if changed {
@@ -224,7 +282,22 @@ pub(crate) fn before_layout(
             }
         }
     });
-    prepare::prepare(editor, space, window, cx) || changed
+    let wrapped = marks
+        && space.prepare_lines(
+            editor,
+            TypeId::of::<LivePreviewFoldTag>(),
+            font_changed,
+            window,
+            cx,
+        );
+    if marks {
+        editor.update(cx, |editor, _| {
+            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                addon.heights.new_marks = false;
+            }
+        });
+    }
+    prepare::prepare(editor, space, window, cx) || changed || more || wrapped
 }
 
 /// The current measure of a reading page, including a freshly created body.
@@ -247,7 +320,6 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
-    addon.heights.version.changed();
     let look = Look::of(editor);
     let Some(setting) = addon.heights.setting.filter(|known| known.look == look) else {
         return;
@@ -256,6 +328,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
+    let pages = pages::sizes(editor, addon, setting, cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let cache = cx.try_global::<MathCache>();
     let entry = |key: &MathKey| cache?.entries.get(key);
@@ -308,6 +381,10 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
             .collect();
         let pending_cells = unread.iter().map(|cell| cell.entity_id()).collect();
         cells.extend(unread.into_iter().map(|cell| (id, cell)));
+        let page = pages.get(&id).map(|(rows, status)| {
+            given.insert(id, *rows);
+            *status
+        });
         let distant = can_be_measured(block);
         live |= match &block.kind {
             BlockRenderKind::Frontmatter => addon.open_property().is_some(),
@@ -317,7 +394,13 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                     && at <= block.range.end.to_offset(&snapshot)
             }),
             BlockRenderKind::Math { .. } => block.below,
-            _ => !distant,
+            BlockRenderKind::Markdown => {
+                block.source.contains("<img") || block.source.contains("![")
+            }
+            BlockRenderKind::Image { destination, .. } => destination
+                .as_deref()
+                .is_none_or(|url| url.starts_with("https://") || url.starts_with("http://")),
+            _ => false,
         };
         inputs.insert(
             id,
@@ -328,6 +411,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
                 distant,
                 formulas,
                 cells: pending_cells,
+                page,
             },
         );
     }
@@ -360,6 +444,9 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     let known = &mut addon.heights;
+    if known.inputs != inputs || known.given != given {
+        known.version.changed();
+    }
     known.measured.retain(|id, _| {
         inputs
             .get(id)
@@ -372,6 +459,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect();
     known.install.retain(|id, _| given.contains_key(id));
     known.install.extend(install);
+    known.new_marks = !addon.concealments.is_empty();
     known.given = given;
     known.inputs = inputs;
     known.cells = cells;
@@ -380,11 +468,7 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// Whether the block can be laid out without loading or drawing anything for it.
 fn can_be_measured(block: &AppliedBlock) -> bool {
     match &block.kind {
-        BlockRenderKind::Markdown => {
-            diagram_tab::mermaid_diagram_source(&block.source).is_none()
-                && !block.source.contains("<img")
-                && !block.source.contains("![")
-        }
+        BlockRenderKind::Markdown => !block.source.contains("<img") && !block.source.contains("!["),
         BlockRenderKind::Table(_)
         | BlockRenderKind::Callout { .. }
         | BlockRenderKind::Quote
@@ -517,6 +601,9 @@ fn set_widths(editor: &mut Editor, cx: &mut Context<Editor>) {
         })
         .flatten();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        if addon.heights.widths != widths {
+            addon.heights.version.changed();
+        }
         addon.heights.widths = widths;
         addon.heights.more_widths = more_widths;
     }

@@ -27,6 +27,7 @@ use text::Point;
 use ui::prelude::*;
 
 use super::{
+    diagram::Canvas,
     lines::{PageLine, PageSource},
     slider::ROW_HEIGHT,
     store::{DiagramState, DiagramStore, PageShape, ShownPage},
@@ -45,16 +46,18 @@ use crate::{
     page,
     pdf_page::{TextMetrics, UNKNOWN_METRICS},
     pictures::image_destination,
-    reading::{
-        self,
-        page::{Look, room_above},
-    },
+    reading::{self, page::Look},
     recompute, reveal_source_on_mouse_down,
 };
 
-/// Keep the same number of rows from insertion until the shape arrives, even if the
-/// line height was unknown at insertion. A typical 420 px diagram and slider at 24 px.
-const LOADING_ROWS: f32 = 19.;
+/// A provisional canvas until the file supplies its own. It fits the same
+/// column and any explicit width, even before a view is created.
+const UNKNOWN_CANVAS: Canvas = Canvas {
+    x: 0.,
+    y: 0.,
+    width: 680.,
+    height: 420.,
+};
 
 /// A line of a note whose page is known, as a block shows it.
 #[derive(Clone)]
@@ -95,7 +98,7 @@ impl PageBlock {
         })
     }
 
-    fn of(block: &AppliedBlock) -> Option<Self> {
+    pub(crate) fn of(block: &AppliedBlock) -> Option<Self> {
         Self::new(
             &block.kind,
             block.image_file.as_ref(),
@@ -258,6 +261,33 @@ impl NoteDiagrams {
             })
     }
 
+    /// A quiet line takes one row. Loading uses a provisional canvas.
+    pub(crate) fn dimensions(
+        &self,
+        block: &PageBlock,
+        metrics: TextMetrics,
+        cx: &mut Context<Self>,
+    ) -> (Pixels, crate::heights::Status) {
+        use crate::heights::Status;
+        let size = self.diagram_size(block, &metrics, cx);
+        let status = match (&block.target, size) {
+            (PageTarget::File(path), Some(_))
+                if self
+                    .store(cx)
+                    .and_then(|store| store.read(cx).shape(path))
+                    .is_none() =>
+            {
+                Status::Pending
+            }
+            (_, Some(_)) => Status::Ready,
+            _ => Status::Failed,
+        };
+        (
+            size.map_or(px(metrics.line_height), |size| size.height),
+            status,
+        )
+    }
+
     /// `None` for the quiet line.
     fn diagram_size(
         &self,
@@ -274,7 +304,7 @@ impl NoteDiagrams {
         let (canvas, has_slider) = match self.store(cx)?.read(cx).shape(path) {
             Some(PageShape::Diagram { canvas, has_slider }) => (canvas, has_slider),
             Some(PageShape::Unusable) => return None,
-            None => return Some(size(px(width), px(metrics.line_height * LOADING_ROWS))),
+            None => (UNKNOWN_CANVAS, true),
         };
         let width = width.min(canvas.width).round().max(1.);
         let height = width * (canvas.height / canvas.width);
@@ -529,59 +559,14 @@ fn rows_for(height: Pixels, above: f32, line_height: Pixels) -> u32 {
     ((height / line_height + above).ceil() as u32).max(1)
 }
 
-/// The size of the text in an editor none of whose diagrams has been drawn. The
-/// text may be narrower than this, which shows when one is.
-fn estimated_metrics(editor: &Editor, cx: &App) -> Option<TextMetrics> {
-    let mut size = editor.last_bounds()?.size;
-    if let Some(column) = editor.page_column(cx) {
-        size.width = column.text_width(size.width);
-    }
-    let line_count = editor.visible_line_count().filter(|count| *count > 0.)?;
-    Some(TextMetrics {
-        text_width: f32::from(size.width),
-        em_width: 0.,
-        line_height: f32::from(size.height) / line_count as f32,
-    })
-}
-
 fn apply_shapes(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return;
-    };
-    let diagrams = addon.diagrams.clone();
-    let blocks = addon
-        .applied_blocks
-        .iter()
-        .filter_map(|block| {
-            let above = room_above(editor, block.block_id);
-            Some((block.block_id, PageBlock::of(block)?, above))
-        })
-        .collect::<Vec<_>>();
-    let weak_editor = cx.weak_entity();
-    let estimated_metrics = estimated_metrics(editor, cx);
-    let snapshot = editor.display_snapshot(cx);
-    let heights = diagrams.update(cx, |diagrams, cx| {
-        if let Some(metrics) = estimated_metrics {
-            diagrams
-                .editors
-                .entry(weak_editor.clone())
-                .or_default()
-                .get_or_insert(metrics);
-        }
-        blocks
-            .into_iter()
-            .filter_map(|(id, block, above)| {
-                let height = snapshot.block_for_id(BlockId::Custom(id))?.height();
-                let rows = diagrams.present_rows(&weak_editor, Some(&block), above, cx);
-                (rows != height).then_some((id, rows))
-            })
-            .collect::<HashMap<_, _>>()
-    });
+    let heights = crate::heights::changed_pages(editor, cx);
     if heights.is_empty() {
         return;
     }
     // Where the top of the window is in a block, what is seen of the block is
     // its end, and that is what has to stay where it is, with the text below.
+    let snapshot = editor.display_snapshot(cx);
     let position = editor.scroll_position(cx);
     let cut_block = heights.keys().copied().find_map(|id| {
         let rows = block_rows(editor, id, cx)?;
@@ -591,7 +576,7 @@ fn apply_shapes(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edito
             snapshot.visual_y_for_row(rows.end as f64) - snapshot.visual_y_for_row(position.y);
         is_cut.then_some((id, height_seen))
     });
-    editor.resize_blocks(heights, None, cx);
+    editor.set_block_heights_ahead(heights, cx);
     if let Some((id, height_seen)) = cut_block
         && let Some(rows) = block_rows(editor, id, cx)
     {

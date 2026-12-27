@@ -7965,6 +7965,16 @@ pub(crate) struct LineWithInvisibles {
     line_height: Pixels,
 }
 
+// SUZURI: See `BlockSpace::prepare_lines`.
+impl LineWithInvisibles {
+    pub(crate) fn renderer_widths(&self) -> impl Iterator<Item = (ChunkRendererId, Pixels)> + '_ {
+        self.fragments.iter().filter_map(|fragment| match fragment {
+            LineFragment::Element { id, size, .. } => Some((*id, size.width)),
+            LineFragment::Text(_) => None,
+        })
+    }
+}
+
 enum LineFragment {
     Text(ShapedLine),
     Element {
@@ -9940,23 +9950,12 @@ impl Element for EditorElement {
                         window,
                         cx,
                     );
-                    let new_renderer_widths = (!is_minimap).then(|| {
-                        line_layouts
-                            .iter()
-                            .flat_map(|layout| &layout.fragments)
-                            .filter_map(|fragment| {
-                                if let LineFragment::Element { id, size, .. } = fragment {
-                                    Some((*id, size.width))
-                                } else {
-                                    None
-                                }
-                            })
-                    });
-                    let renderer_widths_changed = request_layout.has_remaining_prepaint_depth()
-                        && new_renderer_widths.is_some_and(|new_renderer_widths| {
-                            self.editor.update(cx, |editor, cx| {
-                                editor.update_renderer_widths(new_renderer_widths, cx)
-                            })
+                    // SUZURI: The same widths as in the measurement of a newly hidden mark.
+                    let renderer_widths_changed = !is_minimap
+                        && request_layout.has_remaining_prepaint_depth()
+                        && self.editor.update(cx, |editor, cx| {
+                            let widths = line_layouts.iter().flat_map(LineWithInvisibles::renderer_widths);
+                            editor.update_renderer_widths(widths, cx)
                         });
                     if renderer_widths_changed {
                         return self.prepaint(

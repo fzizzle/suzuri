@@ -308,6 +308,25 @@ pub(super) fn render_image_block(
                 } else {
                     alt.clone()
                 };
+                let source = if crate::heights::is_measuring(&editor, block_cx.app)
+                    && let ImageSource::Custom(load) = &source
+                {
+                    let owner = editor.clone();
+                    let load = load.clone();
+                    ImageSource::Custom(Arc::new(move |window, cx| {
+                        use crate::heights::Status;
+                        let loaded = load(window, cx);
+                        let status = match &loaded {
+                            None => Status::Pending,
+                            Some(Ok(_)) => Status::Ready,
+                            Some(Err(_)) => Status::Failed,
+                        };
+                        crate::heights::resource(&owner, status, cx);
+                        loaded
+                    }))
+                } else {
+                    source
+                };
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
                     .paint_as(Rc::new(lamp_pictures::paint_figure))
