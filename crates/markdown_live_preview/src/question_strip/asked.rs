@@ -888,7 +888,7 @@ fn blocks(markdown: &str) -> Vec<Block> {
     read_blocks(markdown).0
 }
 
-/// The [`blocks`], and whether a figure, a table, code or a callout was left out.
+/// The [`blocks()`], and whether a figure, a table, code or a callout was left out.
 fn read_blocks(markdown: &str) -> (Vec<Block>, bool) {
     let mut blocks: Vec<Block> = Vec::new();
     let mut has_others = false;
