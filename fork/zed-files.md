@@ -183,6 +183,8 @@ How high a widget is, and with it where a text is on the screen, is known after 
 
 Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`keep_opening_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
 
+What that takes is counted for tests in `crates/editor/src/page_counts.rs`, from one tagged call each in `element.rs` (`prepaint`, and where blocks are resized), `scroll.rs` (`set_anchor`) and `scroll/autoscroll.rs` (`request_autoscroll`). None of it is built into the app. The rows of `page_stays.rs` in `suzuri_rules` fail if a merge drops the count of layouts
+
 ### Many widgets on a page that get their real height at once
 
 Widgets that get their real height on a page need more passes than one frame has when many are lower than was thought, each pass bringing up more of them. The rest goes to the next frame, with the exact heights of a page; Zed drops it, and panics in a debug build on opening such a note in a tall window. `test_a_page_of_widgets_lower_than_thought` crashes if a merge drops it

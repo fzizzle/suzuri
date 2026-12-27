@@ -3,14 +3,20 @@
 //! while it was drawn. A test's GPUI draws first, and again after what was put off, so that a frame
 //! that is mended at once would never be seen here, though a person sees it.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
-    Action, App, Entity, EntityId, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    Action, App, Entity, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, Point, Subscription, Window,
 };
 use language::BufferEvent;
 use workspace::Workspace;
+
+use editor::page_counts;
 
 use super::{Drawn, World, on_screen, shown};
 
@@ -18,8 +24,8 @@ use super::{Drawn, World, on_screen, shown};
 /// long as this, and GPUI draws only when nothing is waiting.
 const ROUNDS: u8 = 8;
 
-/// The frames that were drawn as the app does, with the editor that is in them.
-pub(super) type Frames = Rc<RefCell<Vec<(EntityId, Drawn)>>>;
+/// The frames that were drawn as the app does, with how long that took.
+pub(super) type Frames = Rc<RefCell<Vec<(Duration, Drawn)>>>;
 
 /// Draws the next frame as the app does.
 #[derive(Clone)]
@@ -32,14 +38,15 @@ struct Screen {
 impl Screen {
     fn next_frame(self, window: &mut Window, cx: &mut App) {
         behind_all(ROUNDS, window, cx, move |window, cx| {
+            page_counts::first_frame_begins();
             window.simulate_next_frame(cx);
             behind_all(ROUNDS, window, cx, move |window, cx| {
+                let started = Instant::now();
                 window.draw(cx).clear(cx);
+                let taken = started.elapsed();
                 let editor = shown(&self.workspace, &self.note, cx);
-                let drawn = editor.and_then(|editor| {
-                    let drawn = on_screen(editor.read(cx))?;
-                    Some((editor.entity_id(), drawn))
-                });
+                let drawn = editor.and_then(|editor| on_screen(&editor, cx));
+                let drawn = drawn.map(|drawn| (taken, drawn));
                 self.frames.borrow_mut().extend(drawn);
             });
         });
@@ -74,6 +81,8 @@ impl World {
     /// Every input goes through here.
     fn input(&mut self, give: impl FnOnce(&mut Window, &mut App)) {
         let screen = self.screen();
+        page_counts::input_begins();
+        self.watched.begin_input();
         self.desk.cx.update(|window, cx| {
             give(window, cx);
             screen.next_frame(window, cx);
@@ -86,18 +95,20 @@ impl World {
     /// match of a search, up to what is on the screen.
     pub(super) fn keep_frames(&mut self) {
         let frames = self.frames.take();
-        let mut next = self.shown().and_then(|editor| {
-            let drawn = editor.read_with(&self.desk.cx, |editor, _| on_screen(editor))?;
-            Some((editor.entity_id(), drawn))
-        });
-        for (editor, drawn) in frames.into_iter().rev() {
-            if let Some((_, then)) = next.take_if(|(other, _)| *other == editor)
+        for (taken, drawn) in &frames {
+            self.watched.on_first_frame(*taken);
+            self.watched.keep(Some(drawn));
+        }
+        let mut next = self.now();
+        self.watched.keep(next.as_ref());
+        for (_, drawn) in frames.into_iter().rev() {
+            if let Some(then) = next.take_if(|next| next.editor == drawn.editor)
                 && then.edits == drawn.edits
                 && then.found == drawn.found
             {
                 self.pairs.push((drawn.clone(), then));
             }
-            next = Some((editor, drawn));
+            next = Some(drawn);
         }
     }
 
@@ -153,6 +164,8 @@ impl World {
     /// the app's order. It counts only once: a later run would take the callbacks of the frame
     /// after.
     pub(super) fn follow_arrival(&mut self) -> [Subscription; 2] {
+        page_counts::input_begins();
+        self.watched.begin_input();
         let workspace = self.desk.workspace.clone();
         let editor = self.desk.editor.clone();
         let screen = Rc::new(RefCell::new(Some(self.screen())));

@@ -395,6 +395,8 @@ impl ScrollManager {
         if current.scroll_anchor == adjusted_anchor {
             return WasScrolled(false);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        crate::page_counts::moved(cx.entity_id()); // SUZURI
 
         self.anchor.update(cx, |shared, _| {
             shared.scroll_anchor = adjusted_anchor;
