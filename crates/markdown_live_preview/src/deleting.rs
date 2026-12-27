@@ -9,8 +9,7 @@ use multi_buffer::{
 };
 
 use crate::{
-    LivePreviewAddon,
-    cells::keys_away_from_cursor,
+    LivePreviewAddon, keys,
     markers::{BlockRenderKind, InlineKind, InlineMarker},
     still_page,
 };
@@ -23,7 +22,9 @@ pub(crate) fn guard_deletion<A: Action>(
 ) -> Subscription {
     let weak = cx.weak_entity();
     editor.register_action::<A>(move |action, window, cx| {
-        let away = weak.read_with(cx, keys_away_from_cursor).unwrap_or(false);
+        let away = weak
+            .read_with(cx, |editor, _| !keys::in_note(editor))
+            .unwrap_or(false);
         if !away
             && !handle_deletion(&weak, forward, true, window, cx, |editor, window, cx| {
                 delete(editor, action, window, cx)
@@ -49,7 +50,7 @@ pub(crate) fn handle_deletion(
         let Some(addon) = editor.addon::<LivePreviewAddon>() else {
             return false;
         };
-        if addon.cursor_left_behind {
+        if !keys::in_note(editor) {
             return true;
         }
         if addon.reading.on || editor.read_only(cx) || editor.selections.pending_anchor().is_some()

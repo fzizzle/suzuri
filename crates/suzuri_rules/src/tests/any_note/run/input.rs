@@ -82,8 +82,8 @@ impl World {
         self.keep_frames();
     }
 
-    /// Has each frame since the last input compared with the next one of the same text, up to what
-    /// is on the screen.
+    /// Has each frame since the last input compared with the next one of the same text and the same
+    /// match of a search, up to what is on the screen.
     pub(super) fn keep_frames(&mut self) {
         let frames = self.frames.take();
         let mut next = self.shown().and_then(|editor| {
@@ -93,6 +93,7 @@ impl World {
         for (editor, drawn) in frames.into_iter().rev() {
             if let Some((_, then)) = next.take_if(|(other, _)| *other == editor)
                 && then.edits == drawn.edits
+                && then.found == drawn.found
             {
                 self.pairs.push((drawn.clone(), then));
             }

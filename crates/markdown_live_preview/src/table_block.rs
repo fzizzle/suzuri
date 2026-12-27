@@ -15,6 +15,7 @@ use crate::{
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
     },
+    keys::{self, KeysAt},
     level_text,
     links::open_rendered_link,
     note_menu,
@@ -784,11 +785,7 @@ pub(super) fn render_table_block(
                 .upgrade()
                 .zip(resolved.as_ref())
                 .and_then(|(entity, snapshot)| {
-                    let selection = entity
-                        .read(block_cx.app)
-                        .addon::<LivePreviewAddon>()?
-                        .selected_cells
-                        .as_ref()?;
+                    let selection = keys::selected_cells(entity.read(block_cx.app))?;
                     (selection.table_range.start.to_offset(snapshot)
                         == table_range.start.to_offset(snapshot))
                     .then(|| (selection.grid_rows(), selection.columns()))
@@ -799,9 +796,8 @@ pub(super) fn render_table_block(
             .and_then(|(entity, snapshot)| {
                 let addon = entity.read(block_cx.app).addon::<LivePreviewAddon>()?;
                 let table_start = table_range.start.to_offset(snapshot);
-                let unit_in_this_table = |selection: &Option<TableUnitSelection>| {
+                let unit_in_this_table = |selection: Option<&TableUnitSelection>| {
                     selection
-                        .as_ref()
                         .filter(|selection| {
                             selection.table_range.start.to_offset(snapshot) == table_start
                         })
@@ -815,8 +811,8 @@ pub(super) fn render_table_block(
                     .map(|(_, boundary)| *boundary)
                     .filter(|_| dragging);
                 Some((
-                    unit_in_this_table(&addon.selected_table_unit),
-                    unit_in_this_table(&addon.drag_source).filter(|_| dragging),
+                    unit_in_this_table(keys::selected_unit(entity.read(block_cx.app))),
+                    unit_in_this_table(addon.drag_source.as_ref()).filter(|_| dragging),
                     boundary,
                 ))
             })
@@ -1400,15 +1396,15 @@ pub(super) fn render_table_block(
                     refocus_main_editor(editor, window, cx);
                     let selection =
                         TableUnitSelection::new(editor, unit_table_range.clone(), unit, cx);
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.selected_cells = None;
-                        let already = addon
-                            .selected_table_unit
-                            .as_ref()
-                            .is_some_and(|selection| selection.unit == unit);
-                        // The first click of two has selected it.
-                        let is_selected = !already || event.click_count > 1;
-                        addon.selected_table_unit = is_selected.then_some(selection);
+                    let already = keys::selected_unit(editor).is_some_and(|selected| {
+                        selected.unit == unit
+                            && selected.table_range.start == unit_table_range.start
+                    });
+                    // The first click of two has selected it.
+                    if already && event.click_count == 1 {
+                        keys::clear_selection(editor, window, cx);
+                    } else {
+                        keys::set(editor, KeysAt::Unit(selection), cx);
                     }
                     cx.notify();
                 })
@@ -1685,9 +1681,7 @@ pub(super) fn render_table_block(
         let reveal_source_range = table_range.clone();
 
         let unit_button =
-            |id: &'static str,
-             icon: IconName,
-             action: Option<(TableStructuralChange, Option<TableUnit>)>| {
+            |id: &'static str, icon: IconName, action: Option<TableStructuralChange>| {
                 let weak = editor.clone();
                 let action_range = table_range.clone();
                 let enabled = action.is_some();
@@ -1702,32 +1696,19 @@ pub(super) fn render_table_block(
                     } else {
                         Color::Disabled
                     }))
-                    .when_some(action, move |this, (change, new_unit)| {
+                    .when_some(action, move |this, change| {
                         this.cursor_pointer()
                             .hover(|this| this.bg(colors.element_hover))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();
                                 weak.update(cx, |editor, cx| {
-                                    if !apply_table_structural_change(
+                                    crate::cells::delete_unit(
                                         editor,
                                         &action_range,
                                         change,
+                                        window,
                                         cx,
-                                    ) {
-                                        return;
-                                    }
-                                    let selection = new_unit.map(|unit| {
-                                        TableUnitSelection::new(
-                                            editor,
-                                            action_range.clone(),
-                                            unit,
-                                            cx,
-                                        )
-                                    });
-                                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                                        addon.selected_table_unit = selection;
-                                    }
-                                    cx.notify();
+                                    );
                                 })
                                 .log_err();
                             })
@@ -1740,10 +1721,10 @@ pub(super) fn render_table_block(
             let columns_len = structure.header.len();
             let delete = match unit {
                 TableUnit::Row(row) => {
-                    (row < rows_len).then_some((TableStructuralChange::DeleteRow(row), None))
+                    (row < rows_len).then_some(TableStructuralChange::DeleteRow(row))
                 }
                 TableUnit::Column(column) => (columns_len > 1 && column < columns_len)
-                    .then_some((TableStructuralChange::DeleteColumn(column), None)),
+                    .then_some(TableStructuralChange::DeleteColumn(column)),
             };
             h_flex()
                 .h(gpui::px(22.))
@@ -1764,6 +1745,17 @@ pub(super) fn render_table_block(
                     else {
                         return;
                     };
+                    // Even an insertion above the dragged row can change which row it is.
+                    let source = editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.drag_source.as_ref());
+                    if !source.is_some_and(|source| {
+                        source.unit == from_unit
+                            && source.table_range.start == container_table_range.start
+                            && source.edits == editor.buffer().read(cx).read(cx).edit_count()
+                    }) {
+                        return;
+                    }
                     // Boundary b means "insert before index b". Removing the
                     // source first shifts later indices down by one; the two
                     // boundaries flanking the source are no-ops.
@@ -1805,8 +1797,8 @@ pub(super) fn render_table_block(
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.drag_source = None;
                         addon.drop_boundary = None;
-                        addon.selected_table_unit = Some(selection);
                     }
+                    keys::set(editor, KeysAt::Unit(selection), cx);
                     cx.notify();
                 })
                 .log_err();

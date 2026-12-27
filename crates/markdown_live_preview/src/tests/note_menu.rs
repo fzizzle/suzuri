@@ -491,7 +491,7 @@ async fn test_a_table_is_not_cut_by_its_menu(cx: &mut TestAppContext) {
         right_click_on(cell, &mut cx.cx);
         let expected = ["Copy", "Row", "Column", "Cover the Page Below"];
         assert_eq!(lines(&mut cx.cx), expected);
-        cx.assert_editor_state(&note);
+        cx.assert_editor_state(&format!("top\n\n{TABLE}ˇ\nend\n"));
         close_menu(&mut cx.cx);
     }
     right_click_on("mdlp-cell-0-0", &mut cx.cx);
@@ -580,7 +580,12 @@ async fn the_menu_of_a_cell_changes_its_table(cx: &mut TestAppContext) {
         choose_for_cell(cell, part, line, &mut cx.cx);
         cx.cx.simulate_input("x");
         draw(&mut cx.cx);
-        assert_eq!(cx.buffer_text(), note(expected), "{cell} {line}");
+        let expected = if line == "MENU_ITEM-Delete" {
+            note(expected).replace("\nend", "\nx\n\nend")
+        } else {
+            note(expected)
+        };
+        assert_eq!(cx.buffer_text(), expected, "{cell} {line}");
     }
 }
 
@@ -694,10 +699,7 @@ fn select_unit(unit: TableUnit, cx: &mut EditorTestContext) {
     cx.update_editor(|editor, _, cx| {
         let table_range = first_table(editor.addon::<LivePreviewAddon>().expect("a note"));
         let selection = TableUnitSelection::new(editor, table_range, unit, cx);
-        editor
-            .addon_mut::<LivePreviewAddon>()
-            .expect("a note")
-            .selected_table_unit = Some(selection);
+        keys::set(editor, KeysAt::Unit(selection), cx);
         cx.notify();
     });
     draw(&mut cx.cx);
@@ -845,13 +847,13 @@ async fn test_a_selected_row_is_only_copied_on_a_page(cx: &mut TestAppContext) {
     cx.update_editor(|editor, _, cx| {
         let edits = editor.buffer().read(cx).read(cx).edit_count();
         let addon = editor.addon_mut::<LivePreviewAddon>().expect("a note");
-        addon.selected_table_unit = None;
-        addon.selected_cells = Some(TableCellSelection {
+        let selection = crate::cells::TableCellSelection {
             edits,
             table_range: first_table(addon),
             anchor: (0, 0),
             head: (1, 0),
-        });
+        };
+        keys::set(editor, KeysAt::Cells(selection), cx);
         cx.notify();
     });
     draw(&mut cx.cx);
@@ -1240,7 +1242,7 @@ async fn a_cell_menu_that_was_open_before_the_note_was_locked(cx: &mut TestAppCo
     draw(&mut cx.cx);
     cx.update_editor(|editor, _, _| editor.set_read_only(true));
     choose("MENU_ITEM-Delete", &mut cx.cx);
-    cx.assert_editor_state(&note);
+    cx.assert_editor_state(&format!("top\n\n{TABLE}ˇ\nend\n"));
 }
 
 #[gpui::test]

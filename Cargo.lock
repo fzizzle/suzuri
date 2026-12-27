@@ -19039,6 +19039,7 @@ dependencies = [
  "tempfile",
  "text",
  "util",
+ "watch",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 //! What is typed while something is selected or open in a table, and the arrow keys around one.
 
-use super::beside::{finished_note, set_note, type_text};
+use super::beside::{note_text, set_note, type_text};
 use super::column::{bounds, draw, open};
 use super::note_files::Vault;
 use super::*;
@@ -20,16 +20,9 @@ pub(super) fn click(vault: &mut Vault, selector: &'static str) {
     draw(vault);
 }
 
-pub(super) fn text(vault: &mut Vault) -> String {
-    vault
-        .editor
-        .read_with(vault.cx, |editor, cx| editor.text(cx))
-}
-
 fn selected_unit(vault: &mut Vault) -> Option<TableUnit> {
     vault.editor.read_with(vault.cx, |editor, _| {
-        let addon = editor.addon::<LivePreviewAddon>()?;
-        Some(addon.selected_table_unit.as_ref()?.unit)
+        Some(crate::keys::selected_unit(editor)?.unit)
     })
 }
 
@@ -65,23 +58,23 @@ async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) 
             _ => {}
         }
         if clear != "none" {
-            assert_eq!(text(&mut vault), replaced(""), "{clear}");
+            assert_eq!(note_text(&mut vault), replaced(""), "{clear}");
         }
         type_text(&mut vault, "new");
-        assert_eq!(text(&mut vault), replaced("new"), "{clear}");
+        assert_eq!(note_text(&mut vault), replaced("new"), "{clear}");
     }
 
     set_note(&mut vault, NOTE);
     drag_over_cells(&mut vault);
     vault.cx.dispatch_action(Newline);
     draw(&mut vault);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
     vault
         .cx
         .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("two words".into())));
     vault.cx.dispatch_action(Paste);
     draw(&mut vault);
-    assert_eq!(finished_note(&mut vault), replaced("two words"));
+    assert_eq!(note_text(&mut vault), replaced("two words"));
 }
 
 fn copy_text(vault: &mut Vault, text: &str) {
@@ -110,16 +103,16 @@ async fn cells_that_were_cut_are_pasted_as_cells(cx: &mut TestAppContext) {
     let empty = NOTE
         .replace("| 1 | 2 |", "|  |  |")
         .replace("| 3 | 4 |", "|  |  |");
-    assert_eq!(text(&mut vault), empty);
+    assert_eq!(note_text(&mut vault), empty);
     act(&mut vault, Paste);
-    assert_eq!(text(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
 
     // Paste also works when the writer clicks a destination first.
     act(&mut vault, Cut);
-    assert_eq!(text(&mut vault), empty);
+    assert_eq!(note_text(&mut vault), empty);
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Paste);
-    assert_eq!(finished_note(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
 
     // What was pasted is selected, so it can be seen and taken along.
     copy_text(&mut vault, "");
@@ -128,7 +121,7 @@ async fn cells_that_were_cut_are_pasted_as_cells(cx: &mut TestAppContext) {
 
     // One step back takes all of it away.
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), empty);
+    assert_eq!(note_text(&mut vault), empty);
 }
 
 #[gpui::test]
@@ -140,9 +133,9 @@ async fn a_table_grows_for_the_cells_pasted_at_its_edge(cx: &mut TestAppContext)
     click(&mut vault, "mdlp-cell-1-1");
     act(&mut vault, Paste);
     let grown = "top\n\n| a | b |   |\n| --- | --- | --- |\n| 1 | 2 |   |\n| 3 | 1 | 2 |\n|   | 3 | 4 |\n\nend\n";
-    assert_eq!(finished_note(&mut vault), grown);
+    assert_eq!(note_text(&mut vault), grown);
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
 
     // A short row gets the cells it leaves out.
     let short = "top\n\n| a | b |\n| - | - |\n| 1 | 2 |\n| 3 |\n\nend\n";
@@ -151,7 +144,7 @@ async fn a_table_grows_for_the_cells_pasted_at_its_edge(cx: &mut TestAppContext)
     copy_text(&mut vault, "5\t6\r\n7\t8\r\n");
     act(&mut vault, Paste);
     let filled = "top\n\n| a | b |\n| --- | --- |\n| 5 | 6 |\n| 7 | 8 |\n\nend\n";
-    assert_eq!(finished_note(&mut vault), filled);
+    assert_eq!(note_text(&mut vault), filled);
 }
 
 /// A row has its cells beside each other, a column has them below each other.
@@ -164,7 +157,7 @@ async fn a_copied_row_or_column_is_pasted_as_cells(cx: &mut TestAppContext) {
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Paste);
     let note = NOTE.replace("| 1 | 2 |", "| 3 | 4 |");
-    assert_eq!(finished_note(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
 
     set_note(&mut vault, NOTE);
     click(&mut vault, "mdlp-column-handle-0");
@@ -172,7 +165,7 @@ async fn a_copied_row_or_column_is_pasted_as_cells(cx: &mut TestAppContext) {
     click(&mut vault, "mdlp-cell-h-1");
     act(&mut vault, Paste);
     let note = "top\n\n| a | a |\n| - | - |\n| 1 | 1 |\n| 3 | 3 |\n\nend\n";
-    assert_eq!(finished_note(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
 }
 
 /// Words with tabs and lines are cells only for cells that are selected.
@@ -186,14 +179,14 @@ async fn words_with_tabs_are_cells_only_over_selected_cells(cx: &mut TestAppCont
     let note = NOTE
         .replace("| 1 | 2 |", r"| x\|y | z |")
         .replace("| 3 | 4 |", "|  | w |");
-    assert_eq!(finished_note(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
 
     set_note(&mut vault, NOTE);
     click(&mut vault, "mdlp-cell-0-1");
     act(&mut vault, editor::actions::MoveToEnd);
     copy_text(&mut vault, "x\ty\nz");
     act(&mut vault, Paste);
-    let finished = finished_note(&mut vault);
+    let finished = note_text(&mut vault);
     assert_eq!(finished, NOTE.replace("| 1 | 2 |", "| 1 | 2x\ty z |"));
 }
 
@@ -204,7 +197,7 @@ async fn test_typing_with_a_selected_column_writes_nothing(cx: &mut TestAppConte
     click(&mut vault, "mdlp-column-handle-1");
     assert_eq!(selected_unit(&mut vault), Some(TableUnit::Column(1)));
     type_text(&mut vault, "x");
-    assert_eq!(finished_note(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
 
     // Once the cursor moves, the keys are for the text again.
     vault.cx.dispatch_action(MoveRight);
@@ -212,7 +205,7 @@ async fn test_typing_with_a_selected_column_writes_nothing(cx: &mut TestAppConte
     assert_eq!(selected_unit(&mut vault), None);
     vault.cx.dispatch_action(Backspace);
     type_text(&mut vault, "x");
-    assert_eq!(finished_note(&mut vault), NOTE.replace("top", "xop"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("top", "xop"));
 }
 
 /// The cursor is somewhere else in the note, where nobody looks.
@@ -229,7 +222,7 @@ async fn test_no_key_changes_the_text_elsewhere_while_cells_are_selected(cx: &mu
     vault.cx.dispatch_action(NewlineBelow);
     vault.cx.dispatch_action(DeleteLine);
     draw(&mut vault);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
 }
 
 /// What was selected in a table does not keep the keys once the table is gone from the page.
@@ -241,7 +234,7 @@ async fn test_typing_goes_to_the_cursor_once_no_table_is_drawn(cx: &mut TestAppC
     vault.cx.dispatch_action(ToggleLivePreview);
     draw(&mut vault);
     type_text(&mut vault, "x");
-    assert_eq!(text(&mut vault), format!("x{NOTE}"));
+    assert_eq!(note_text(&mut vault), format!("x{NOTE}"));
 }
 
 pub(super) fn put_cursor(vault: &mut Vault, place: usize) {
@@ -268,7 +261,7 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
         draw(&mut vault);
     }
     type_text(&mut vault, "xy");
-    assert_eq!(text(&mut vault), format!("xy\n\n{first}"));
+    assert_eq!(note_text(&mut vault), format!("xy\n\n{first}"));
 
     let last = format!("top\n\n{table}");
     set_note(&mut vault, &last);
@@ -277,7 +270,7 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
         draw(&mut vault);
     }
     type_text(&mut vault, "xy");
-    assert_eq!(text(&mut vault), format!("{last}\n\nxy"));
+    assert_eq!(note_text(&mut vault), format!("{last}\n\nxy"));
 
     set_note(&mut vault, &first);
     vault
@@ -285,12 +278,12 @@ async fn test_what_is_typed_at_an_end_of_a_widget_gets_a_line_of_its_own(cx: &mu
         .update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("word".into())));
     vault.cx.dispatch_action(Paste);
     draw(&mut vault);
-    assert_eq!(text(&mut vault), format!("word\n\n{first}"));
+    assert_eq!(note_text(&mut vault), format!("word\n\n{first}"));
 
     let properties = "---\ntitle: One\n---";
     set_note(&mut vault, &format!("{properties}\n\nend\n"));
     type_text(&mut vault, "xy");
-    assert_eq!(text(&mut vault), format!("{properties}\nxy\n\nend\n"));
+    assert_eq!(note_text(&mut vault), format!("{properties}\nxy\n\nend\n"));
 }
 
 /// A table is drawn from its second line on, while the rest of it is still being typed.
@@ -307,7 +300,7 @@ async fn test_a_table_can_be_typed_by_hand(cx: &mut TestAppContext) {
             type_text(&mut vault, &letter.to_string());
         }
     }
-    assert_eq!(text(&mut vault), lines.join("\n"));
+    assert_eq!(note_text(&mut vault), lines.join("\n"));
 }
 
 #[gpui::test]
@@ -327,13 +320,13 @@ async fn test_a_field_stays_open_while_another_window_is_in_front(cx: &mut TestA
 
         vault.cx.deactivate_window();
         draw(&mut vault);
-        let written = text(&mut vault);
+        let written = note_text(&mut vault);
         assert!(written.contains(away), "nothing gets lost: {written}");
 
         vault.cx.update(|window, _| window.activate_window());
         draw(&mut vault);
         type_text(&mut vault, "CD");
-        let written = finished_note(&mut vault);
+        let written = note_text(&mut vault);
         assert!(written.contains(back), "{written}");
         assert_eq!(written.matches("CD").count(), 1);
     }
@@ -376,11 +369,11 @@ async fn test_an_open_field_leaves_alone_what_another_program_wrote(cx: &mut Tes
         type_text(&mut vault, "AB");
         vault.cx.deactivate_window();
         draw(&mut vault);
-        let written = text(&mut vault);
+        let written = note_text(&mut vault);
         rewrite(&mut vault, before, after);
         vault.cx.update(|window, _| window.activate_window());
         draw(&mut vault);
-        assert_eq!(finished_note(&mut vault), written.replace(before, after));
+        assert_eq!(note_text(&mut vault), written.replace(before, after));
     }
 }
 
@@ -433,7 +426,7 @@ async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut Test
             click_count,
         });
         draw(&mut vault);
-        assert_eq!(text(&mut vault), NOTE);
+        assert_eq!(note_text(&mut vault), NOTE);
         assert_eq!(selected_unit(&mut vault), Some(TableUnit::Column(0)));
         assert_eq!(
             bounds(&mut vault, "mdlp-cell-0-0"),
@@ -443,7 +436,7 @@ async fn test_a_double_click_on_a_column_handle_selects_the_column(cx: &mut Test
     }
     click(&mut vault, "mdlp-unit-delete");
     let without_column = "top\n\n| b |\n| --- |\n| 2 |\n| 4 |\n\nend\n";
-    assert_eq!(text(&mut vault), without_column);
+    assert_eq!(note_text(&mut vault), without_column);
 }
 
 #[gpui::test]
@@ -588,13 +581,12 @@ async fn test_a_cell_that_is_written_grows_and_wraps_in_the_letter_of_the_note(
     assert_eq!(field, cell_editor(&mut vault), "down within the cell");
     vault.cx.dispatch_action(Newline);
     draw(&mut vault);
-    let written = text(&mut vault);
+    let written = note_text(&mut vault);
     assert_eq!(written.lines().count(), SMALL_TABLE.lines().count());
     assert!(
         written.contains(&format!("and some more words{}", long.trim_end())),
         "{written}"
     );
-    assert_eq!(finished_note(&mut vault), written);
 }
 
 /// Rows with line breaks, so that the table is taller than its estimate.
@@ -752,7 +744,7 @@ async fn test_a_table_drawn_again_keeps_its_cells_and_its_height(cx: &mut TestAp
         .editor
         .update(vault.cx, |editor, cx| recompute(editor, cx));
     assert_drawn_again(&mut vault, &drawn, 0, 0, "Enter");
-    assert!(text(&mut vault).contains("4 and more"));
+    assert!(note_text(&mut vault).contains("4 and more"));
     draw(&mut vault);
 
     // A row at the end, which is a row taller than it was.
@@ -838,7 +830,7 @@ async fn adding_a_row_keeps_the_rest_of_the_page_drawn(cx: &mut TestAppContext) 
         Modifiers::none(),
     );
     draw(&mut vault);
-    let after = text(&mut vault);
+    let after = note_text(&mut vault);
     assert!(after.contains("|   |   |"), "{after}");
     assert!(after.ends_with(second), "{after}");
     check(&mut vault);
@@ -874,7 +866,7 @@ async fn leaving_a_cell_draws_the_formula_just_written(cx: &mut TestAppContext) 
             window.dispatch_event(event, cx);
         });
     }
-    assert!(text(&mut vault).contains("| $z^2$ |"));
+    assert!(note_text(&mut vault).contains("| $z^2$ |"));
     vault.cx.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
@@ -900,16 +892,6 @@ async fn leaving_a_cell_draws_the_formula_just_written(cx: &mut TestAppContext) 
 async fn clicking_a_table_closes_the_open_formula(cx: &mut TestAppContext) {
     let source = "Top\n\n$$\n\\begin{aligned}\nx &= 1 \\\\\n  &= 2\n\\end{aligned}\n$$\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nEnd\n";
     let mut vault = open(cx, source).await;
-    vault.cx.update(|_, cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings
-                    .markdown_live_preview
-                    .get_or_insert_default()
-                    .open_row = Some(true);
-            });
-        });
-    });
     let card_is_open = |vault: &mut Vault| {
         vault.editor.read_with(vault.cx, |editor, _| {
             editor
@@ -955,7 +937,7 @@ async fn an_arrow_stays_in_a_field_with_more_than_one_cursor(cx: &mut TestAppCon
     vault.cx.dispatch_action(MoveRight);
     draw(&mut vault);
     type_text(&mut vault, "z");
-    assert_eq!(finished_note(&mut vault), source.replace("ABC", "AzBCz"));
+    assert_eq!(note_text(&mut vault), source.replace("ABC", "AzBCz"));
 }
 
 pub(super) fn active_text(vault: &mut Vault) -> Option<String> {
@@ -1008,7 +990,7 @@ async fn arrows_at_the_two_ends_of_a_note_can_return_to_the_table(cx: &mut TestA
                     &format!(" {target} |"),
                     if onward { " za |" } else { " dz |" },
                 );
-                assert_eq!(finished_note(&mut vault), expected);
+                assert_eq!(note_text(&mut vault), expected);
             }
         }
     }
@@ -1045,7 +1027,7 @@ async fn arrows_keep_the_column_across_short_rows_and_commit_the_last_cell(
     draw(&mut vault);
     type_text(&mut vault, "Q");
     assert_eq!(
-        finished_note(&mut vault),
+        note_text(&mut vault),
         source
             .replace(" b ", " Ωb ")
             .replace(" 3 ", " Z3 ")
@@ -1098,10 +1080,10 @@ async fn shift_at_a_table_keeps_the_selection_in_the_note(cx: &mut TestAppContex
         type_text(&mut vault, "z");
         let mut wanted = NOTE.to_string();
         wanted.replace_range(shown, "z");
-        assert_eq!(text(&mut vault), wanted);
+        assert_eq!(note_text(&mut vault), wanted);
         vault.cx.dispatch_action(editor::actions::Undo);
         draw(&mut vault);
-        assert_eq!(text(&mut vault), NOTE);
+        assert_eq!(note_text(&mut vault), NOTE);
     }
 }
 
@@ -1230,7 +1212,7 @@ async fn an_arrow_moves_an_existing_selection_without_opening_a_cell(cx: &mut Te
             .update(|window, cx| window.dispatch_action(step.boxed_clone(), cx));
         draw(&mut vault);
         assert!(active_text(&mut vault).is_none());
-        assert_eq!(text(&mut vault), NOTE);
+        assert_eq!(note_text(&mut vault), NOTE);
     }
 }
 
@@ -1265,7 +1247,7 @@ async fn test_a_new_row_or_column_has_the_cursor(cx: &mut TestAppContext) {
     draw(&mut vault);
     type_text(&mut vault, "6");
     assert_eq!(
-        finished_note(&mut vault),
+        note_text(&mut vault),
         NOTE.replace("| 3 | 4 |\n", "| 3 | 4 |\n| 5 | 6 |\n")
             .replace("| - | - |", "| --- | --- |")
     );
@@ -1274,7 +1256,7 @@ async fn test_a_new_row_or_column_has_the_cursor(cx: &mut TestAppContext) {
     click(&mut vault, "mdlp-add-column");
     type_text(&mut vault, "c");
     assert_eq!(
-        finished_note(&mut vault),
+        note_text(&mut vault),
         NOTE.replace("| a | b |", "| a | b | c |")
             .replace("| - | - |", "| --- | --- | --- |")
             .replace("| 1 | 2 |", "| 1 | 2 |   |")
@@ -1291,7 +1273,7 @@ async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut Tes
         type_text(&mut vault, "α");
         click(&mut vault, add);
         type_text(&mut vault, "β");
-        let finished = finished_note(&mut vault);
+        let finished = note_text(&mut vault);
         assert!(finished.contains('α'), "{finished}");
         assert_eq!(finished.matches('β').count(), 1, "{finished}");
         if add == "mdlp-add-row" {
@@ -1311,7 +1293,7 @@ async fn what_is_typed_under_a_table_is_no_row_of_it(cx: &mut TestAppContext) {
     act(&mut vault, Newline);
     type_text(&mut vault, "xy");
     let note = NOTE.replace("\n\nend", "\n\nxy\n\nend");
-    assert_eq!(text(&mut vault), note);
+    assert_eq!(note_text(&mut vault), note);
 
     let last = NOTE.replace("\nend\n", "");
     set_note(&mut vault, &last);
@@ -1319,14 +1301,14 @@ async fn what_is_typed_under_a_table_is_no_row_of_it(cx: &mut TestAppContext) {
     act(&mut vault, Newline);
     copy_text(&mut vault, "word");
     act(&mut vault, Paste);
-    assert_eq!(text(&mut vault), format!("{last}\nword"));
+    assert_eq!(note_text(&mut vault), format!("{last}\nword"));
 
     // A row of its own is still one.
     set_note(&mut vault, &last);
     put_cursor(&mut vault, last.len());
     copy_text(&mut vault, "| 5 | 6 |");
     act(&mut vault, Paste);
-    assert_eq!(text(&mut vault), format!("{last}| 5 | 6 |"));
+    assert_eq!(note_text(&mut vault), format!("{last}| 5 | 6 |"));
 }
 
 /// The mark was on the row that was moved, and undo puts that row back somewhere else.
@@ -1345,15 +1327,15 @@ async fn undo_leaves_no_mark_on_another_row(cx: &mut TestAppContext) {
     vault.cx.simulate_mouse_move(to, left, none);
     vault.cx.simulate_mouse_up(to, left, none);
     draw(&mut vault);
-    let moved = text(&mut vault);
+    let moved = note_text(&mut vault);
     assert!(moved.find("| 3") < moved.find("| 1"), "{moved}");
     assert_eq!(selected_unit(&mut vault), Some(TableUnit::Row(1)));
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
     assert_eq!(selected_unit(&mut vault), None);
     click(&mut vault, "mdlp-row-handle-1");
     act(&mut vault, editor::actions::Redo);
-    assert_eq!(text(&mut vault), moved);
+    assert_eq!(note_text(&mut vault), moved);
     assert_eq!(selected_unit(&mut vault), None);
 }
 
@@ -1449,7 +1431,7 @@ async fn many_steps_back_and_on_leave_the_page_drawn(cx: &mut TestAppContext) {
         set_note(&mut vault, &note);
         // One step back too many takes the whole note away, and the table with it.
         let click_if_drawn = |vault: &mut Vault, selector| {
-            if text(vault).contains("| a") {
+            if note_text(vault).contains("| a") {
                 click(vault, selector);
             }
         };
@@ -1508,7 +1490,7 @@ async fn a_cell_or_property_starts_again_with_the_words_from_another_view(cx: &m
             }
             // What is typed next goes on from the other view's words. Escape takes back only that.
             let kept = if cancel { "other" } else { "otherCD" };
-            assert_eq!(finished_note(&mut vault), note.replace(old, kept));
+            assert_eq!(note_text(&mut vault), note.replace(old, kept));
         }
     }
 }
@@ -1522,15 +1504,18 @@ async fn escape_in_a_field_keeps_an_edit_elsewhere(cx: &mut TestAppContext) {
         type_text(&mut vault, "AB");
         rewrite(&mut vault, "top", "a longer heading");
         type_text(&mut vault, "CD");
-        let typed = text(&mut vault);
+        let typed = note_text(&mut vault);
         assert!(typed.contains("ABCD"));
         act(&mut vault, editor::actions::Cancel);
-        assert_eq!(text(&mut vault), note.replace("top", "a longer heading"));
+        assert_eq!(
+            note_text(&mut vault),
+            note.replace("top", "a longer heading")
+        );
 
         // The two parts of the visit come back together, even from another cell.
         click(&mut vault, "mdlp-cell-0-1");
         act(&mut vault, Undo);
-        assert_eq!(text(&mut vault), typed);
+        assert_eq!(note_text(&mut vault), typed);
     }
 }
 
@@ -1564,7 +1549,7 @@ async fn a_cell_or_property_cannot_write_after_the_note_is_locked(cx: &mut TestA
             });
             // A sheet can take the focus. Deliver a late edit to the field itself.
             field.update_in(vault.cx, |field, window, cx| field.insert("AB", window, cx));
-            assert_eq!(finished_note(&mut vault), note);
+            assert_eq!(note_text(&mut vault), note);
         }
     }
 }
@@ -1580,7 +1565,10 @@ async fn undo_in_a_field_keeps_the_original_padding(cx: &mut TestAppContext) {
         open_field(&mut vault, cell);
         type_text(&mut vault, "A");
         vault.cx.dispatch_action(editor::actions::Undo);
-        assert_eq!(finished_note(&mut vault), note);
+        assert_eq!(note_text(&mut vault), note);
+        // Leaving a field that was only undone does not tidy the writer's blanks.
+        act(&mut vault, Newline);
+        assert_eq!(note_text(&mut vault), note);
     }
 }
 
@@ -1639,7 +1627,7 @@ async fn cell_paste_leaves_a_changed_destination_alone(cx: &mut TestAppContext) 
         });
         assert!(copied_cells::paste_at_open_cell(editor, window, cx));
     });
-    assert_eq!(text(&mut vault), NOTE.replace("3", "new"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("3", "new"));
 }
 
 #[gpui::test]
@@ -1656,13 +1644,13 @@ async fn cell_paste_stops_at_the_next_block_with_a_bar(cx: &mut TestAppContext) 
         act(&mut vault, Copy);
         click(&mut vault, "mdlp-cell-1-1");
         act(&mut vault, Paste);
-        let after = text(&mut vault);
+        let after = note_text(&mut vault);
         assert!(
             after.ends_with(&format!("|   | 3 | 4 |\n{below}\n")),
             "{after}"
         );
         act(&mut vault, Undo);
-        assert_eq!(text(&mut vault), note);
+        assert_eq!(note_text(&mut vault), note);
     }
 }
 
@@ -1682,7 +1670,7 @@ async fn cell_undo_does_not_take_an_outside_edit_after_tab(cx: &mut TestAppConte
     assert_eq!(active_text(&mut vault).as_deref(), Some("2"));
     vault.cx.simulate_keystrokes("ctrl-z");
     draw(&mut vault);
-    assert_eq!(text(&mut vault), NOTE.replace("end", "other"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("end", "other"));
 }
 
 #[gpui::test]
@@ -1695,7 +1683,7 @@ async fn cell_redo_cannot_put_back_an_outside_edit(cx: &mut TestAppContext) {
     draw(&mut vault);
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, editor::actions::Redo);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
 }
 
 #[gpui::test]
@@ -1704,10 +1692,10 @@ async fn cell_undo_stops_at_a_reload(cx: &mut TestAppContext) {
     let other = NOTE.replace("end", "other");
     vault.write("Note.md", &other).await;
     draw(&mut vault);
-    assert_eq!(text(&mut vault), other);
+    assert_eq!(note_text(&mut vault), other);
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), other);
+    assert_eq!(note_text(&mut vault), other);
 }
 
 #[gpui::test]
@@ -1729,7 +1717,7 @@ async fn cell_undo_cannot_take_a_letter_from_a_second_column(cx: &mut TestAppCon
     let other = super::reading_behaviour::active(&mut vault);
     assert_ne!(other.entity_id(), vault.editor.entity_id());
     type_text(&mut vault, "Q");
-    let edited = text(&mut vault);
+    let edited = note_text(&mut vault);
     assert_eq!(edited, format!("Q{NOTE}"));
     pane.update_in(vault.cx, |pane, window, cx| {
         pane.remove_item(other.entity_id(), true, true, window, cx);
@@ -1738,7 +1726,7 @@ async fn cell_undo_cannot_take_a_letter_from_a_second_column(cx: &mut TestAppCon
     click(&mut vault, "mdlp-cell-0-0");
     assert_eq!(active_text(&mut vault).as_deref(), Some("1"));
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), edited);
+    assert_eq!(note_text(&mut vault), edited);
 }
 
 #[gpui::test]
@@ -1751,10 +1739,10 @@ async fn cell_undo_does_not_take_a_shared_step(cx: &mut TestAppContext) {
     });
     type_text(&mut vault, "Z");
     rewrite(&mut vault, "end", "other");
-    let edited = text(&mut vault);
+    let edited = note_text(&mut vault);
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Undo);
-    assert!(text(&mut vault).contains("other"), "{edited}");
+    assert!(note_text(&mut vault).contains("other"), "{edited}");
 }
 
 #[gpui::test]
@@ -1765,7 +1753,7 @@ async fn cell_paste_leaves_a_changed_rectangle_alone(cx: &mut TestAppContext) {
     rewrite(&mut vault, "3", "new");
     draw(&mut vault);
     act(&mut vault, Paste);
-    assert_eq!(text(&mut vault), NOTE.replace("3", "new"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("3", "new"));
 }
 
 #[gpui::test]
@@ -1779,15 +1767,15 @@ async fn cell_paste_after_refresh_can_be_undone_and_typed_over(cx: &mut TestAppC
     draw(&mut vault);
     assert_eq!(active_text(&mut vault).as_deref(), Some("red"));
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), NOTE.replace("1", "red"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("1", "red"));
     act(&mut vault, Paste);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
     click(&mut vault, "mdlp-cell-1-0");
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), NOTE.replace("1", "red"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("1", "red"));
     assert_eq!(active_text(&mut vault).as_deref(), Some("red"));
     type_text(&mut vault, "y");
-    assert_eq!(text(&mut vault), NOTE.replace("1", "redy"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("1", "redy"));
 }
 
 fn undo_note(vault: &mut Vault) {
@@ -1802,13 +1790,13 @@ async fn cell_redo_after_the_note_took_back_the_previous_cell(cx: &mut TestAppCo
     let mut vault = open(cx, NOTE).await;
     click(&mut vault, "mdlp-cell-0-0");
     type_text(&mut vault, "x");
-    let edited = text(&mut vault);
+    let edited = note_text(&mut vault);
     act(&mut vault, editor::actions::Tab);
     undo_note(&mut vault);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
     assert_eq!(active_text(&mut vault).as_deref(), Some("2"));
     act(&mut vault, editor::actions::Redo);
-    assert_eq!(text(&mut vault), edited);
+    assert_eq!(note_text(&mut vault), edited);
     assert_eq!(active_text(&mut vault).as_deref(), Some("1x"));
 }
 
@@ -1817,18 +1805,18 @@ async fn cell_redo_after_the_note_took_back_its_own_words(cx: &mut TestAppContex
     let mut vault = open(cx, NOTE).await;
     click(&mut vault, "mdlp-cell-0-0");
     type_text(&mut vault, "x");
-    let edited = text(&mut vault);
+    let edited = note_text(&mut vault);
     undo_note(&mut vault);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
     assert_eq!(active_text(&mut vault).as_deref(), Some("1"));
     act(&mut vault, editor::actions::Redo);
-    assert_eq!(text(&mut vault), edited);
+    assert_eq!(note_text(&mut vault), edited);
     assert_eq!(active_text(&mut vault).as_deref(), Some("1x"));
     act(&mut vault, Undo);
-    assert_eq!(text(&mut vault), NOTE);
+    assert_eq!(note_text(&mut vault), NOTE);
     assert_eq!(active_text(&mut vault).as_deref(), Some("1"));
     type_text(&mut vault, "z");
-    assert_eq!(text(&mut vault), NOTE.replace("1", "1z"));
+    assert_eq!(note_text(&mut vault), NOTE.replace("1", "1z"));
 }
 
 #[gpui::test]
@@ -1838,7 +1826,10 @@ async fn cell_refresh_when_the_table_delimiter_is_gone(cx: &mut TestAppContext) 
     rewrite(&mut vault, "| - | - |", "No more table");
     draw(&mut vault);
     type_text(&mut vault, "X");
-    assert_eq!(text(&mut vault), NOTE.replace("| - | - |", "No more table"));
+    assert_eq!(
+        note_text(&mut vault),
+        NOTE.replace("| - | - |", "No more table")
+    );
     assert_eq!(active_text(&mut vault), None);
 }
 
@@ -1848,7 +1839,7 @@ async fn cell_undo_with_a_cover(cx: &mut TestAppContext) {
         let mut vault = open(cx, NOTE).await;
         click(&mut vault, "mdlp-cell-0-0");
         type_text(&mut vault, "x");
-        let edited = text(&mut vault);
+        let edited = note_text(&mut vault);
         act(&mut vault, editor::actions::Tab);
         vault.editor.update_in(vault.cx, |editor, window, cx| {
             if exam {
@@ -1877,12 +1868,12 @@ async fn cell_undo_with_a_cover(cx: &mut TestAppContext) {
         assert_eq!(active_text(&mut vault), None);
         if exam {
             assert!(covered(&mut vault));
-            assert_eq!(text(&mut vault), edited);
+            assert_eq!(note_text(&mut vault), edited);
             assert!(vault.cx.debug_bounds("mdlp-cell-0-0").is_none());
         } else {
             // As for ordinary words, Undo in the note lifts a writing sheet.
             assert!(!covered(&mut vault));
-            assert_eq!(text(&mut vault), NOTE);
+            assert_eq!(note_text(&mut vault), NOTE);
         }
     }
 }
@@ -1898,7 +1889,10 @@ async fn cell_positions_after_empty_rows_and_multibyte_letters(cx: &mut TestAppC
         click(&mut vault, "mdlp-cell-1-1");
         assert_eq!(active_text(&mut vault).as_deref(), Some("4"));
         type_text(&mut vault, "漢");
-        assert_eq!(text(&mut vault), format!("È語{}", note.replace("4", "4漢")));
+        assert_eq!(
+            note_text(&mut vault),
+            format!("È語{}", note.replace("4", "4漢"))
+        );
         assert!(vault.cx.debug_bounds("mdlp-formula-λ").is_some(), "{row}");
     }
 }
@@ -1911,7 +1905,7 @@ async fn cell_paste_with_a_short_delimiter_and_no_outer_bars(cx: &mut TestAppCon
     copy_text(&mut vault, "a\tb\nc\td");
     act(&mut vault, Paste);
     assert_eq!(
-        text(&mut vault),
+        note_text(&mut vault),
         source.replace("1 | 2\n3 | 4", " a | b \n c | d ")
     );
 }

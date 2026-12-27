@@ -166,8 +166,10 @@ pub(super) fn put_cursor(vault: &mut Vault, row: u32) {
 
 pub(super) fn cursor_row(vault: &mut Vault) -> u32 {
     active(vault).update(vault.cx, |editor, cx| {
-        let map = editor.display_snapshot(cx);
-        editor.selections.newest::<Point>(&map).head().row
+        // Not through what is drawn: a cursor in a drawn formula would be at the end of it there.
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        let head = editor.selections.newest_anchor().head();
+        head.to_point(&snapshot).row
     })
 }
 

@@ -540,8 +540,6 @@ pub(super) fn finish_editing(editor: &mut Editor, cx: &mut Context<Editor>) -> O
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.selected_image = None;
         addon.source_revealed = None;
-        addon.selected_table_unit = None;
-        addon.selected_cells = None;
     }
     Some(())
 }

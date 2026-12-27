@@ -996,6 +996,8 @@ async fn test_typing_in_a_covered_derivation_keeps_all_of_its_drawing(cx: &mut T
         cx,
     )
     .await;
+    // With plain source the drawing below it must keep even the previously covered rows.
+    source_rows(&mut cx);
     let drawing = |cx: &mut EditorTestContext| {
         cx.update_editor(|editor, _, _| {
             let markers = editor.addon::<LivePreviewAddon>().unwrap().markers.clone();

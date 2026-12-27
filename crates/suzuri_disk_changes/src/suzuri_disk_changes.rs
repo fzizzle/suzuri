@@ -993,7 +993,7 @@ async fn look_at_change(
     key: EntityId,
     cx: &mut AsyncWindowContext,
 ) -> Option<Notice> {
-    let started = cx.background_executor().now();
+    let mut started = cx.background_executor().now();
     let mut last_change = None;
     loop {
         cx.background_executor().timer(LOOK_AGAIN).await;
@@ -1010,10 +1010,13 @@ async fn look_at_change(
                 Some((item, buffer, keeper.base(key), keeper.is_told(key)))
             })
             .ok()??;
+        let before = cx.background_executor().now();
         let versions = match buffer {
             Some(_) => Versions::of(item.as_ref(), base, cx).await.log_err(),
             None => None,
         };
+        // A file that had to be waited for is not one that never comes to rest.
+        started += cx.background_executor().now() - before;
         if let Some(versions) = &versions
             && versions.are_the_same
         {
@@ -1030,7 +1033,7 @@ async fn look_at_change(
             _ => now,
         };
         last_change = Some((at, at_rest_since));
-        // Git has put two versions into the file, and the sync takes them apart in a moment.
+        // Git has put two versions into the file, and another program takes them apart in a moment.
         let is_between = versions
             .as_ref()
             .is_some_and(|versions| join::is_between_versions(&versions.theirs));
@@ -1175,14 +1178,22 @@ impl Versions {
         base: Option<Arc<HashSet<String>>>,
         cx: &mut AsyncWindowContext,
     ) -> Result<Self> {
-        let (buffer, load) = cx.update(|_, cx| {
-            let buffer = note_buffer(item, cx).context("not a text file")?;
-            let file = File::from_dyn(buffer.read(cx).file()).context("has no file")?;
-            let (worktree, path) = (file.worktree.clone(), file.path.clone());
-            let load = worktree.update(cx, |worktree, cx| worktree.load_file(&path, cx));
-            anyhow::Ok((buffer, load))
-        })??;
-        let other = load.await?;
+        let (buffer, other) = loop {
+            let (buffer, load) = cx.update(|_, cx| {
+                let buffer = note_buffer(item, cx).context("not a text file")?;
+                let file = File::from_dyn(buffer.read(cx).file()).context("has no file")?;
+                let (worktree, path) = (file.worktree.clone(), file.path.clone());
+                let load = worktree.update(cx, |worktree, cx| worktree.load_file(&path, cx));
+                anyhow::Ok((buffer, load))
+            })??;
+            let other = load.await?;
+            if let Some((store, _)) = cx.update(|_, cx| KeptVersions::store(cx))?
+                && store.was_between_versions(&other.text.to_string()).await
+            {
+                continue;
+            }
+            break (buffer, other);
+        };
         let (page, saved_version, can_be_joined) = buffer.read_with(cx, |buffer, cx| {
             (
                 buffer.text_snapshot(),

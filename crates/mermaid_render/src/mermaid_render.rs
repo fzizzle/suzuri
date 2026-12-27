@@ -8,7 +8,7 @@ use merman::theme::{Appearance, ThemeCompiler, ThemeSelection};
 
 pub use render::render_to_svg;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)] // SUZURI: `PartialEq`
 pub struct MermaidTheme {
     pub dark_mode: bool,
     pub font_family: String,

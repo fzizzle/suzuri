@@ -60,11 +60,14 @@ enum By {
 }
 
 impl Questions {
-    /// Whether nothing is lost when this is not on any page.
-    pub(crate) fn have(&self, paragraph: &str) -> bool {
-        self.open
-            .iter()
-            .any(|question| question.theirs == paragraph)
+    /// Leaves only what is lost if no page has it. Each question has its paragraph once.
+    pub(crate) fn take_out_of(&self, missing: &mut Vec<String>) {
+        for question in &self.open {
+            let mut paragraphs = missing.iter();
+            if let Some(index) = paragraphs.position(|paragraph| *paragraph == question.theirs) {
+                missing.remove(index);
+            }
+        }
     }
 
     /// `text` is what the note has now.

@@ -1,5 +1,5 @@
-//! The shortest runs that once moved the page while nobody did, one for each way in which it came
-//! about. A find leaves `known.rs` for here only if no other row has its cause.
+//! The shortest runs that once moved the page while nobody did, or drew it without end, one for each
+//! way in which it came about. A find leaves `known.rs` for here only if no other row has its cause.
 
 use super::{Run, STUCK, Step, play};
 
@@ -78,6 +78,71 @@ const MENDED: &[Mended] = &[
         seed: 362025,
         note: || "![[force.svg]]\n".into(),
         steps: &[Step::Column(0)],
+    },
+    Mended {
+        what: "the scroll of a page that begins to be read under the line of Ctrl+P",
+        seed: 5022,
+        note: || "| here |\n".into(),
+        steps: &[Step::Line, Step::Reading],
+    },
+    Mended {
+        what: "a diagram that was drawn before, in a widget made anew",
+        seed: 5075,
+        note: || "A diagram:\n\n```mermaid\nflowchart LR\n```\n\n".into(),
+        steps: &[Step::Cover, Step::Reading, Step::Column(0), Step::Leave],
+    },
+    Mended {
+        what: "the text at the top, as a callout that was out of sight said where it once was",
+        seed: 5020,
+        note: || {
+            "A diagram:\n\n```mermaid\nflowchart LR\n  Load --> Stress\n  Stress --> Strain\n```\n\n\
+               A picture in a table and one in a callout:\n\n| ![](rod.png) | a rod |\n\n\
+               > [!example] A drawing in a box\n> ![[force.svg]]\n\nOne that is not there:\n\n\
+               ![gone](not-there.png)\n\nAn embed of another note:\n\n![[callouts]]\n\n\
+               After the embed.\n"
+                .into()
+        },
+        steps: &[Step::Key("ctrl-end"), Step::Stand],
+    },
+    Mended {
+        what: "the height of a quote in a quote in a quote, twelve deep",
+        seed: 5048,
+        note: || {
+            "---\ntitle: never ended\n\n>>>>>>>>>>>> very deep\n\n\
+               ![a picture](does-not-exist.png) ![[gone.svg|900]]\n\n\
+               | a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 | 5 | 6 |\n\n# A title\n\n***\n___\n\n\
+               ````\n\n- one\n  - > [!warning]-\n    > | a |\n    > | - |\n    > | 1 |\n\n\
+               A price of 5 $ and of 7 $.\n\n![[note]]\n\n$$\na &= b\n"
+                .into()
+        },
+        steps: &[
+            Step::Undo,
+            Step::Click(610, 146),
+            Step::Leave,
+            Step::Letter('u'),
+            Step::Outside(1, false),
+            Step::Column(0),
+            Step::Key("alt-down"),
+            Step::Key("ctrl-z"),
+            Step::Leave,
+            Step::Reading,
+        ],
+    },
+    Mended {
+        what: "the end of the drawing, as a formula with an open row had two heights in turn",
+        seed: 5062,
+        note: || include_str!("../../../notes/everyday/long.md").into(),
+        steps: &[
+            Step::Click(811, 851),
+            Step::Reading,
+            Step::Scroll(-3),
+            Step::Key("home"),
+            Step::Letter('}'),
+            Step::Save,
+            Step::Key("ctrl-v"),
+            Step::Line,
+            Step::Leave,
+        ],
     },
 ];
 
