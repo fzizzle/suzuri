@@ -310,16 +310,9 @@ pub enum StyleSource {
 /// The `csl:` (or `citation-style:`) value in a document's leading
 /// frontmatter, as written, minus quotes.
 pub fn document_style_source(text: &str) -> Option<StyleSource> {
-    let mut lines = text.lines();
-    let opener = lines.next()?.trim();
-    if opener != "---" && opener != "+++" {
-        return None;
-    }
-    for line in lines {
+    let range = suzuri_note_text::properties(text)?;
+    for line in text[range].lines() {
         let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "+++" || trimmed == "..." {
-            break;
-        }
         let Some((key, value)) = trimmed.split_once(':').or_else(|| trimmed.split_once('=')) else {
             continue;
         };
