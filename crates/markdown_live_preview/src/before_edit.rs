@@ -11,6 +11,7 @@ use std::{
     any::TypeId,
     cell::Cell,
     ops::{Range, RangeInclusive},
+    sync::Arc,
 };
 
 use collections::HashSet;
@@ -20,6 +21,7 @@ use editor::{
     display_map::{BlockId, Concealment, CustomBlockId, DisplaySnapshot},
 };
 use gpui::{Action, Context, Subscription, Window};
+use language::Selection;
 use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
@@ -50,6 +52,8 @@ pub(crate) struct SourceForCommand {
     /// The widgets that motion ends in. A command opens more than one
     /// transaction, and the first is before the motion.
     landed_on: Option<HashSet<CustomBlockId>>,
+    /// The anchors before a command started choosing a selection in source.
+    before_selecting_source: Option<Arc<[Selection<Anchor>]>>,
 }
 
 impl SourceForCommand {
@@ -119,11 +123,36 @@ pub(crate) fn prepare_edit(
 pub(crate) fn prepare_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
     show_hidden_text(editor, &Reach::Page, true, cx);
     take_widgets_off(editor, &Reach::Page, cx);
+
+    let selections = editor.selections.disjoint_anchors_arc();
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let source = &mut addon.source_for_command;
+    if source.taken_off.is_empty() || source.before_selecting_source.is_some() {
+        return;
+    }
+    source.before_selecting_source = Some(selections);
+    let editor = cx.weak_entity();
+    cx.defer(move |cx| {
+        // Restoration can run before SelectionsChanged. Keep the original
+        // anchors until the effects queued by this command have been delivered.
+        cx.defer(move |cx| {
+            editor
+                .update(cx, |editor, _| {
+                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                        addon.source_for_command.before_selecting_source = None;
+                    }
+                })
+                // The editor was closed by the command.
+                .ok();
+        });
+    });
 }
 
 /// A selection can end inside the source of a table even though the
-/// whole table is highlighted. Settle its anchors on mouse-up, before a
-/// drag, an edit or Copy can remove the widget and see a shorter range.
+/// whole table is highlighted. Settle its anchors before a drag, an edit or
+/// Copy can remove the widget and see a shorter range.
 pub(crate) fn include_drawn_blocks(
     editor: &mut Editor,
     window: &mut Window,
@@ -143,6 +172,16 @@ pub(crate) fn include_drawn_blocks(
         return;
     };
     if addon.reading.on || addon.applied_blocks.is_empty() {
+        return;
+    }
+    // A command that chose new anchors with the source showing has already
+    // resolved the selection. Redrawing a widget cannot add to it.
+    if addon
+        .source_for_command
+        .before_selecting_source
+        .as_deref()
+        .is_some_and(|before| before != editor.selections.disjoint_anchors())
+    {
         return;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);

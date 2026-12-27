@@ -677,15 +677,34 @@ async fn test_selecting_a_line_break_leaves_the_widget_below(cx: &mut gpui::Test
 /// A character selected is one of the source, whatever is drawn there.
 #[gpui::test]
 async fn test_selecting_in_a_widget_on_the_last_line(cx: &mut gpui::TestAppContext) {
+    let states = ["![[p.png]]", WIDGETS[1], WIDGETS[2], WIDGETS[4]]
+        .into_iter()
+        .flat_map(|widget| {
+            let (first, rest) = widget.split_at(1);
+            [
+                format!("{first}ˇ{rest}\na"),
+                format!("a\nˇ{widget}\nb"),
+                format!("a\nˇ{widget}"),
+            ]
+        })
+        .chain(["a\n\nˇ| a |\n| - |\n| b |".into()])
+        .collect::<Vec<_>>();
     assert_edits_match_the_source(
-        &["a\nˇ![[p.png]]", "a\n\nˇ| a |\n| - |\n| b |"],
+        &states,
         &[
             "v d",
             "v y",
             "v ~",
             "v l d",
+            "v j d",
+            "v k d",
             "v j k d",
+            "v j k x",
+            "v j k c escape",
+            "v j k p",
             "v o l d",
+            "ctrl-v l d",
+            "ctrl-v j l d",
             "v $ ~",
             "v $ d",
             "v escape g v d",

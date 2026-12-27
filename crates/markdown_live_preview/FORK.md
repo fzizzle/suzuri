@@ -47,6 +47,8 @@ blocks give way to their source when the selection reaches their lines. Formulas
 slider diagrams stay drawn, with the source beside them or in the open row. Tables, images, SVG
 drawings and the properties stay drawn too (`stays_drawn_when_selected`): they are edited through
 their widgets and only reveal source via the `</>` button (`source_revealed`).
+A selection made across a drawn block includes the whole drawing. Vim selections made in its
+source keep their exact endpoints when the drawing returns.
 
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
