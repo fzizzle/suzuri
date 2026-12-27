@@ -6,8 +6,8 @@ use std::ops::Range;
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId};
 use markdown_live_preview::{
-    covered_from, is_partly_off_page, is_wholly_off_page, note_editors, note_path,
-    ranges_kept_from_view, sheet_is_laid,
+    covered_from, is_partly_off_page, is_same_note as is_same_text_or_file, is_wholly_off_page,
+    note_editors, ranges_kept_from_view, sheet_is_laid,
 };
 use multi_buffer::{MultiBufferRow, ToPoint as _};
 use suzuri_study::outgoing::{self, Change};
@@ -60,20 +60,12 @@ fn relation(note: &Editor, other: &Entity<Editor>, cx: &App) -> Option<Relation>
     if !sheet_is_laid(other) && !is_partly_off_page(other) {
         return None;
     }
-    let own_buffer = note.buffer().read(cx).as_singleton()?;
-    let buffer = other.buffer().read(cx).as_singleton()?;
-    if buffer == own_buffer {
-        return Some(Relation::SameWords);
-    }
-    let path = |editor: &Editor| {
-        let buffer = editor.buffer().read(cx).as_singleton()?;
-        let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-        Some(note_path(&path, editor.project(), cx))
-    };
-    if path(note)? != path(other)? {
+    if !is_same_text_or_file(note, other, cx) {
         return None;
     }
-    let has_same_words = own_buffer.read(cx).text() == buffer.read(cx).text();
+    let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
+    let (own, theirs) = buffer(note).zip(buffer(other))?;
+    let has_same_words = own == theirs || own.read(cx).text() == theirs.read(cx).text();
     Some(if has_same_words {
         Relation::SameWords
     } else {

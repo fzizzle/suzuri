@@ -793,7 +793,12 @@ impl TalkView {
             return self.is_talking;
         };
         let own_note = own_note.upgrade();
-        self.is_talking && own_note.is_some_and(|own_note| is_same_note(&own_note, note, cx))
+        // Asked from a window of another folder, the talk moves there, where it can be seen.
+        self.is_talking
+            && own_note.is_some_and(|own_note| {
+                own_note.read(cx).project() == note.read(cx).project()
+                    && is_same_note(&own_note, note, cx)
+            })
     }
 
     /// Starts a talk about `note`, the note in front, or ends the one that is

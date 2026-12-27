@@ -183,10 +183,9 @@ fn editor_in_front(
     same.or_else(|| beside.into_iter().next())
 }
 
-/// Whether two editors show the same note.
+/// Whether two editors are one, or show the same note.
 pub(crate) fn is_same_note(note: &Entity<Editor>, other: &Entity<Editor>, cx: &App) -> bool {
-    let buffer = |note: &Entity<Editor>| note.read(cx).buffer().read(cx).as_singleton();
-    note == other || buffer(note).is_some_and(|own| buffer(other) == Some(own))
+    note == other || markdown_live_preview::is_same_note(note.read(cx), other.read(cx), cx)
 }
 
 /// The editor with this note that the student has before them, if a talk aloud can

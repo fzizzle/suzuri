@@ -331,9 +331,12 @@ fn path(editor: &Editor, cx: &App) -> Option<PathBuf> {
     Some(note_path(&path, editor.project(), cx))
 }
 
-fn is_same_note(editor: &Editor, other: &Editor, cx: &App) -> bool {
+/// Whether two editors show the same note: the same text, or the same file by whatever way it was
+/// reached, as from a window of its own, where it has another copy of the text. An editor that
+/// shows several files shows no note, and is the same as no other.
+pub fn is_same_note(editor: &Editor, other: &Editor, cx: &App) -> bool {
     let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
-    buffer(editor) == buffer(other)
+    buffer(editor).is_some_and(|own| buffer(other) == Some(own))
         || path(editor, cx).is_some_and(|own| Some(own) == path(other, cx))
 }
 

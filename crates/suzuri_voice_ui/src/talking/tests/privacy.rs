@@ -3,7 +3,9 @@
 use super::*;
 use markdown_live_preview::{LayerOwner, has_page_layer, reading::ToggleReadingMode};
 use pretty_assertions::assert_eq;
+use project::Project;
 use suzuri_voice::talk::Input;
+use workspace::MultiWorkspace;
 
 async fn listening(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = Desk::aloud(cx).await;
@@ -64,6 +66,58 @@ async fn good_night_over_a_spoken_question(cx: &mut TestAppContext) {
     desk.write("Why?");
     assert_eq!(desk.sessions(), 0);
     assert_eq!(desk.notice().as_deref(), said);
+}
+
+/// A window opened on the note alone, which has its own copy of the text.
+async fn window_on_the_note(desk: &mut Desk<'_>) -> (Entity<Editor>, VisualTestContext) {
+    let path = path!("/notes/Cooling.md");
+    let files = desk.desk.file_system.clone();
+    let project = Project::test(files, [path.as_ref()], desk.cx).await;
+    project.read_with(desk.cx, |project, _| {
+        project.languages().add(language::markdown_lang())
+    });
+    let window = desk
+        .cx
+        .add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let mut there = VisualTestContext::from_window(window.into(), &desk.cx.cx);
+    let workspace = window
+        .read_with(&there, |root, _| root.workspace().clone())
+        .expect("the window is there");
+    let opened = workspace.update_in(&mut there, |workspace, window, cx| {
+        workspace.open_abs_path(path.into(), workspace::OpenOptions::default(), window, cx)
+    });
+    let note = opened.await.expect("it opens").downcast::<Editor>();
+    draw(&mut there);
+    (note.expect("in an editor"), there)
+}
+
+#[gpui::test]
+async fn good_night_in_a_window_of_another_folder(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    let (other, mut there) = window_on_the_note(&mut desk).await;
+    there.dispatch_action(suzuri_evening::GoodNight);
+    draw(&mut there);
+    assert!(other.read_with(&there, |note, _| has_page_layer(note, LayerOwner::Evening)));
+
+    desk.write("Why?");
+    assert_eq!(desk.sessions(), 0);
+    let said = Some("No help under the Good Night sheet.");
+    assert_eq!(desk.notice().as_deref(), said);
+}
+
+/// The answer is drawn where the talk runs, so it has to run where it was asked.
+#[gpui::test]
+async fn a_question_in_a_window_of_another_folder_moves_the_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx).await;
+    desk.write("Why?");
+    desk.wait(2);
+    assert_eq!(desk.sessions(), 1);
+
+    let (other, mut there) = window_on_the_note(&mut desk).await;
+    desk.desk.update_view(&mut there, |view, _, cx| {
+        view.write(&other, "And here?".into(), cx)
+    });
+    assert_eq!(desk.sessions(), 2);
 }
 
 #[gpui::test]
