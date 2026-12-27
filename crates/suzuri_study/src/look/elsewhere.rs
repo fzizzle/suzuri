@@ -1,7 +1,8 @@
 //! What a line needs from another place than its note's own file: another part of Suzuri finds it,
 //! has it ready before anybody asks and draws it. A look goes through it after all that the note's
 //! own file says. What is not ready when the key goes down does not come while it is held, and
-//! where nothing is ready Space does what it did before.
+//! where nothing is ready Space does what it would do without it: a row that is meant is answered
+//! from the note's own file alone, and without one the page turns.
 
 use markdown_live_preview::reading::show_text;
 

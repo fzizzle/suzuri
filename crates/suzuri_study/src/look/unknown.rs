@@ -1,5 +1,5 @@
 //! What a look says where it has nothing to show: that nothing is noted about the row, with the
-//! agent to ask if there is one, or that the row above is off the page. It stands beside the row,
+//! agent to ask if there is one, or why what is noted cannot be shown. It stands beside the row,
 //! or at the foot of a narrow window, for as long as Space is down.
 
 use gpui::{
@@ -17,6 +17,7 @@ const ENTER_ASKS: &str = "Enter asks Claude.";
 /// was pressed for something else.
 pub const BEFORE_YES: Duration = Duration::from_millis(400);
 const ABOVE_IS_OFF: &str = "The row above is off the page.";
+const UNSHOWN: &str = "What is noted about this row cannot be shown.";
 
 /// As a question about a sign stands, which comes in the same place.
 const BESIDE: Pixels = px(34.);
@@ -50,6 +51,8 @@ pub(super) enum Silence {
     Covered,
     /// Something is noted, but not without the row above.
     AboveIsOff,
+    /// Something is noted, but it cannot be told where on the page it belongs.
+    Unshown,
 }
 
 /// The line that says so.
@@ -75,10 +78,21 @@ impl Nothing {
 impl NoteStudy {
     /// Space has been held on a row of which nothing is known. Called once for each time.
     pub(super) fn held_on_unknown(&mut self, row: &Thing, cx: &mut Context<Self>) {
+        self.offer_to_ask(row, NOTHING, cx);
+    }
+
+    /// Space has been held on a row whose note has no place on the page.
+    pub(super) fn held_on_unshown(&mut self, row: &Thing, cx: &mut Context<Self>) {
+        self.offer_to_ask(row, UNSHOWN, cx);
+    }
+
+    /// The offer to ask about a formula, and where that cannot be done, `otherwise`.
+    fn offer_to_ask(&mut self, row: &Thing, otherwise: &'static str, cx: &mut Context<Self>) {
         let editor = self.editor.upgrade();
         let can_ask = matches!(row.kind, ThingKind::Formula | ThingKind::FormulaRow { .. })
             && editor.is_some_and(|editor| asks_row(editor.read(cx), cx).is_some());
-        self.say_nothing(row, if can_ask { ENTER_ASKS } else { NOTHING }, can_ask, cx);
+        let words = if can_ask { ENTER_ASKS } else { otherwise };
+        self.say_nothing(row, words, can_ask, cx);
     }
 
     /// Space has been held on a row whose step cannot be shown now.
