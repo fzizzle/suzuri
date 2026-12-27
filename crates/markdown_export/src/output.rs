@@ -6,7 +6,10 @@
 //! The document is made elsewhere and put here when it is whole. That takes a
 //! while, so [`put`] looks again before it writes over anything.
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context as _, Result, bail};
 use db::kvp::KeyValueStore;
@@ -96,8 +99,8 @@ pub fn may_write(
 
 /// Puts each finished file at its place, by way of a file in the same folder, or in `beside` while
 /// there is none, so that what is there stays whole until the new one is. A link stays, and the
-/// file it leads to is written. When all are ready `may_write` is asked about every place, and one
-/// "no" leaves all of them as they are. Says which files it wrote.
+/// file it leads to is written if it exists. When all are ready `may_write` is asked about every
+/// place, and one "no" leaves all of them as they are. Says which files it wrote.
 pub fn put(
     finished: &[(PathBuf, PathBuf)],
     beside: &Path,
@@ -106,7 +109,17 @@ pub fn put(
     let mut ready = Vec::new();
     for (made, place) in finished {
         let writing = || format!("writing {}", place.display());
-        let target = place.canonicalize().unwrap_or_else(|_| place.clone());
+        let target = match place.canonicalize() {
+            Ok(target) => target,
+            Err(error)
+                if error.kind() == ErrorKind::NotFound
+                    && std::fs::symlink_metadata(place)
+                        .is_err_and(|error| error.kind() == ErrorKind::NotFound) =>
+            {
+                place.clone()
+            }
+            Err(error) => return Err(error).with_context(writing),
+        };
         let folder = target.parent().filter(|folder| folder.is_dir());
         let waiting = tempfile::Builder::new()
             .prefix(".suzuri-export-")

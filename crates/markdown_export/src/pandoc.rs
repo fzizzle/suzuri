@@ -210,7 +210,7 @@ fn pandoc_dir() -> PathBuf {
 /// The archive's internal layout differs by platform and has changed between
 /// releases, so the binary is discovered in the unpacked tree rather than
 /// predicted from a path that a version bump would quietly invalidate.
-fn provisioned_pandoc() -> Option<PathBuf> {
+pub(crate) fn provisioned_pandoc() -> Option<PathBuf> {
     find_binary(&pandoc_dir(), &executable_name("pandoc"), 4)
 }
 
@@ -710,7 +710,7 @@ fn number_after(text: &str, prefix: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::tool;
+    use crate::test_support::tool;
     use std::sync::Arc;
 
     #[test]
