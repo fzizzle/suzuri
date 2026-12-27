@@ -74,6 +74,7 @@ mod aim;
 mod ask_again;
 mod autoplay;
 mod before_edit;
+mod before_scroll;
 mod beside;
 mod block_inputs;
 mod book;

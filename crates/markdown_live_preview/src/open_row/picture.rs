@@ -345,7 +345,9 @@ pub(crate) fn draw(
         .open_row
         .at(start, &snapshot)
         .filter(|formula| !formula.motion.borrow().is_done)?;
-    let is_cursor_shown = entity.update(cx, |editor, cx| editor.show_local_cursors(window, cx));
+    let measuring = crate::heights::is_measuring(editor, cx);
+    let is_cursor_shown =
+        !measuring && entity.update(cx, |editor, cx| editor.show_local_cursors(window, cx));
 
     let mut clock = Clock {
         now: cx.background_executor().now(),
@@ -370,7 +372,11 @@ pub(crate) fn draw(
         is_cursor_shown,
         snapshot: &snapshot,
     };
-    let drawing = formula.draw(&page, &mut clock, window, cx);
+    let drawing = formula.draw(&page, &mut clock, measuring, window, cx);
+    if measuring {
+        let (_, height) = drawing?;
+        return Some(div().h(height).into_any_element());
+    }
 
     let mut motion = formula.motion.borrow_mut();
     let drawn_at = motion.bounds.get();
@@ -492,6 +498,7 @@ impl OpenFormula {
         &self,
         page: &Page,
         clock: &mut Clock,
+        measuring: bool,
         window: &mut Window,
         cx: &App,
     ) -> Option<(Vec<AnyElement>, Pixels)> {
@@ -572,6 +579,9 @@ impl OpenFormula {
             _ => height,
         };
 
+        if measuring {
+            return Some((Vec::new(), height));
+        }
         let old_tops = std::mem::take(&mut motion.tops);
         let is_first_frame = old_tops.is_empty();
         let mut old_tops = old_tops

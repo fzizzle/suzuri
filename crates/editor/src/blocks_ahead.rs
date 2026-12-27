@@ -1,25 +1,20 @@
-//! SUZURI: the heights of blocks before they are drawn. The editor learns how high a block is when
-//! it comes on the screen, and until then has a guess, which puts everything below it in the wrong
-//! place. Whoever made the block can say how high it will be
-//! ([`Editor::set_block_heights_ahead`]), or have the editor lay it out while nobody sees it
-//! ([`Editor::measure_blocks_ahead`]).
-//!
-//! The same goes for what is drawn in place of a piece of a line, whose width decides where the
-//! line is wrapped ([`Editor::set_concealment_widths`]).
-//!
-//! What is on the screen stays there: the scroll position is a place in the text.
-
-use std::{any::TypeId, cmp::Reverse, ops::Range, time::Duration};
-
-use collections::{HashMap, HashSet};
-use gpui::{App, Context, Entity, Pixels, TextStyleRefinement, Window};
-use multi_buffer::Anchor;
+//! SUZURI: measure the blocks of an add-on before the editor computes its scroll limits.
+//! Only the owner knows which blocks can be measured without drawing and when the result expires.
 
 use crate::{
     Editor, EditorStyle, GutterDimensions,
-    display_map::{CustomBlockId, EditorMargins},
-    scroll::ScrollAnchor,
+    display_map::{
+        Block, BlockContext, BlockId, CustomBlockId, DisplaySnapshot, EditorMargins,
+        ToDisplayPoint as _,
+    },
 };
+use collections::HashMap;
+use gpui::{
+    AnyElement, App, AvailableSpace, Context, Entity, IntoElement, LayoutId, ParentElement as _,
+    Pixels, Size, Styled as _, TextStyleRefinement, WeakEntity, Window, div, size,
+};
+use multi_buffer::Anchor;
+use std::{any::TypeId, ops::Range};
 
 /// True if the editor needs a fresh snapshot before scrolling. Run outside
 /// an editor update so the widgets can read the editor they belong to.
@@ -108,63 +103,99 @@ impl BlockSpace<'_> {
     }
 }
 
-/// How long a frame may go on laying out blocks nobody sees. It always does one.
-pub(crate) const TIME_PER_FRAME: Duration = Duration::from_millis(3);
-/// The page has come to rest when it was in the same place for so many frames.
-const STILL_FRAMES: usize = 3;
-
 #[derive(Default)]
 pub(crate) struct BlocksAhead {
-    /// While they are measured, the next one last.
-    waiting: Vec<CustomBlockId>,
-    scrolled_to: Option<ScrollAnchor>,
-    still_frames: usize,
     is_measuring: bool,
+    /// Taken before the measuring element is dropped. A layout id lasts only for this frame.
+    body: Option<(WeakEntity<Editor>, LayoutId)>,
 }
 
-/// What a frame that is being laid out does about the blocks that wait.
-pub(crate) enum Ahead {
-    Nothing,
-    /// The page is moving. They are for a later frame.
-    Wait,
-    Measure,
+/// The height in rows and, for a container, the body and its offset from the top.
+pub struct BlockSize {
+    pub rows: f64,
+    pub body: Option<(WeakEntity<Editor>, Pixels)>,
 }
 
-impl BlocksAhead {
-    pub(crate) fn on_frame(&mut self, scrolled_to: ScrollAnchor) -> Ahead {
-        if self.waiting.is_empty() {
-            return Ahead::Nothing;
-        }
-        if self.scrolled_to == Some(scrolled_to) {
-            self.still_frames += 1;
-        } else {
-            self.scrolled_to = Some(scrolled_to);
-            self.still_frames = 0;
-        }
-        if self.still_frames < STILL_FRAMES {
-            Ahead::Wait
-        } else {
-            Ahead::Measure
-        }
+impl DisplaySnapshot {
+    pub fn uses_exact_heights(&self) -> bool {
+        self.exact_block_heights().is_some()
     }
+}
 
-    /// The blocks to measure now, the next one last. `distance` is how far a block is from what is
-    /// on the screen, or `None` for one that is drawn or gone.
-    pub(crate) fn begin(&mut self, distance: impl Fn(CustomBlockId) -> Option<u32>) {
-        self.waiting.retain(|block| distance(*block).is_some());
-        self.waiting
-            .sort_by_cached_key(|block| Reverse(distance(*block)));
-        self.is_measuring = true;
+impl BlockSpace<'_> {
+    /// Lay out a widget without prepainting it or consuming input. A Flex widget
+    /// fills its pane and its owner positions it relative to the text margin.
+    pub fn measure(
+        self,
+        editor: &Entity<Editor>,
+        block: &Block,
+        exact: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<BlockSize> {
+        let Block::Custom(custom) = block else {
+            return None;
+        };
+        editor.update(cx, |editor, _| editor.blocks_ahead.is_measuring = true);
+        let width = self.margins.viewport_width;
+        let height = window.with_id("before-scroll", |window| {
+            let child = custom.render(&mut BlockContext {
+                window,
+                app: cx,
+                anchor_x: self.margins.gutter.full_width(),
+                margins: &self.margins,
+                line_height: self.line_height,
+                em_width: self.em_width,
+                block_id: BlockId::Custom(custom.id),
+                height: block.height(),
+                selected: false,
+                max_width: width - self.margins.gutter.width,
+                editor_style: self.style,
+                indent_guide_padding: Pixels::ZERO,
+            });
+            let mut element = div().size_full().child(child).into_any_element();
+            layout(
+                &mut element,
+                width.into(),
+                self.line_height,
+                exact,
+                window,
+                cx,
+            )
+            .height
+        });
+        let body = editor
+            .update(cx, |editor, _| {
+                editor.blocks_ahead.is_measuring = false;
+                editor.blocks_ahead.body.take()
+            })
+            .map(|(editor, id)| {
+                let top =
+                    window.layout_bounds(id).top() - window.pixel_snap(window.element_offset().y);
+                (editor, top)
+            });
+        Some(BlockSize {
+            rows: f64::from(height / self.line_height).max(0.001),
+            body,
+        })
     }
+}
 
-    pub(crate) fn next(&mut self) -> Option<CustomBlockId> {
-        self.waiting.pop()
-    }
-
-    /// Returns whether some are left.
-    pub(crate) fn finish(&mut self) -> bool {
-        self.is_measuring = false;
-        !self.waiting.is_empty()
+/// The same intrinsic size and whole-row alignment in measurement and drawing.
+pub(crate) fn layout(
+    element: &mut AnyElement,
+    width: AvailableSpace,
+    line_height: Pixels,
+    exact: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Size<Pixels> {
+    let natural = element.layout_as_root(size(width, AvailableSpace::MinContent), window, cx);
+    let rounded = (natural.height / line_height).ceil() * line_height;
+    if exact || natural.height == rounded {
+        natural
+    } else {
+        element.layout_as_root(size(width, rounded.into()), window, cx)
     }
 }
 
@@ -176,28 +207,38 @@ impl Editor {
         &mut self,
         heights: HashMap<CustomBlockId, f64>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let is_changed = self
             .display_map
             .update(cx, |map, cx| map.set_block_heights_ahead(heights, cx));
         if is_changed {
             cx.notify();
         }
+        is_changed
     }
 
-    /// Lays blocks out while the page is at rest, a few in each frame and the nearest first, to
-    /// know their heights before they come on the screen. It ends when all are measured.
-    pub fn measure_blocks_ahead(
-        &mut self,
-        blocks: impl IntoIterator<Item = CustomBlockId>,
-        cx: &mut Context<Self>,
-    ) {
-        let waiting = &mut self.blocks_ahead.waiting;
-        let already = waiting.iter().copied().collect::<HashSet<_>>();
-        let before = waiting.len();
-        waiting.extend(blocks.into_iter().filter(|block| !already.contains(block)));
-        if waiting.len() > before {
-            cx.notify();
+    /// The point of a requested jump, without taking it from autoscroll.
+    pub fn block_destination(&self, map: &DisplaySnapshot) -> Option<f64> {
+        use crate::scroll::Autoscroll;
+        let anchor = match self.scroll_manager.autoscroll_request {
+            Some((Autoscroll::Strategy(_, Some(anchor)), _)) => anchor,
+            Some(_) => self.selections.newest_anchor().head(),
+            None => {
+                if let Some(line) = self.scroll_manager.held_line {
+                    return Some(line.scroll_top(map));
+                }
+                self.opened_text()?.text
+            }
+        };
+        anchor
+            .is_valid(map.buffer_snapshot())
+            .then(|| f64::from(anchor.to_display_point(map).row().0))
+    }
+
+    /// The child records its layout during the measurement of its containing block.
+    pub fn measuring_body(&mut self, body: WeakEntity<Editor>, layout: LayoutId) {
+        if self.blocks_ahead.is_measuring {
+            self.blocks_ahead.body = Some((body, layout));
         }
     }
 

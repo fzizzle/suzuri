@@ -753,35 +753,39 @@ pub(crate) fn render_page_block(
         let room = TextRoom::of(&editor, indent_columns, block_cx);
         let (content, height): (AnyElement, Pixels) = match &block {
             Some(block) => {
-                let view = view.get_or_init(|| {
-                    diagrams.update(block_cx.app, |diagrams, cx| {
-                        diagrams.view(&editor, &range, block, block_cx.window, cx)
-                    })
-                });
-                let in_sight = block_cx.window.use_keyed_state(
-                    ("mdlp-diagram", view.entity_id()),
-                    block_cx.app,
-                    |_, cx| InSight::new(view, cx),
-                );
-                view.update(block_cx.app, |view, cx| {
-                    view.come_into_sight(in_sight.entity_id(), cx)
-                });
                 let diagram_size = diagrams.update(block_cx.app, |diagrams, cx| {
                     diagrams.editors.insert(editor.clone(), Some(metrics));
                     diagrams.diagram_size(block, &metrics, cx)
                 });
                 let size = diagram_size.unwrap_or(size(room.width, line_height));
-                let content = div()
-                    .w(size.width)
-                    .h(size.height)
-                    .debug_selector(|| {
-                        let name = Path::new(name.as_ref()).file_stem().unwrap_or_default();
-                        format!("mdlp-page-{}", name.to_string_lossy())
-                    })
-                    // Not `cached`, which would do nothing: a pane is such a
-                    // view, and GPUI draws all of one anew if any of it has
-                    // changed. The view itself keeps the outlines it built.
-                    .child(view.clone());
+                // Sizing alone must not bring a player into sight or keep it playing.
+                let content = div().w(size.width).h(size.height);
+                let content = if crate::heights::is_measuring(&editor, block_cx.app) {
+                    content
+                } else {
+                    let view = view.get_or_init(|| {
+                        diagrams.update(block_cx.app, |diagrams, cx| {
+                            diagrams.view(&editor, &range, block, block_cx.window, cx)
+                        })
+                    });
+                    let in_sight = block_cx.window.use_keyed_state(
+                        ("mdlp-diagram", view.entity_id()),
+                        block_cx.app,
+                        |_, cx| InSight::new(view, cx),
+                    );
+                    view.update(block_cx.app, |view, cx| {
+                        view.come_into_sight(in_sight.entity_id(), cx)
+                    });
+                    content
+                        .debug_selector(|| {
+                            let name = Path::new(name.as_ref()).file_stem().unwrap_or_default();
+                            format!("mdlp-page-{}", name.to_string_lossy())
+                        })
+                        // Not `cached`, which would do nothing: a pane is such a
+                        // view, and GPUI draws all of one anew if any of it has
+                        // changed. The view itself keeps the outlines it built.
+                        .child(view.clone())
+                };
                 (content.into_any_element(), size.height)
             }
             None => {

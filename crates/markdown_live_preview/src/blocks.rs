@@ -48,13 +48,13 @@ use crate::{
     sections,
     still_page::{self, reveal_signature},
     svg_block,
-    table_block::{CellPiece, RemovedTable, TableCells, render_table_block},
+    table_block::{CellPiece, TableCells, render_table_block},
 };
 use collections::{HashMap, HashSet};
 use editor::{
-    Editor, HighlightKey, display_map::BlockId, display_map::BlockPlacement,
-    display_map::BlockProperties, display_map::BlockStyle, display_map::Concealment,
-    display_map::CustomBlockId, display_map::RenderBlock,
+    Editor, HighlightKey, display_map::BlockPlacement, display_map::BlockProperties,
+    display_map::BlockStyle, display_map::Concealment, display_map::CustomBlockId,
+    display_map::RenderBlock,
 };
 use gpui::{App, AppContext as _, Context, ElementId, SharedString, WeakEntity, Window};
 use markdown::Markdown;
@@ -834,10 +834,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashSet<_>>();
     let mut new_applied_blocks = Vec::new();
     let mut block_ids_to_remove = HashSet::default();
-    // What a table that is drawn again was on the page, for the new one to
-    // start at, so that nothing below it moves for a frame.
-    let mut removed_tables = HashMap::default();
-    let mut display_snapshot = None;
     for mut applied in applied_blocks {
         let start = applied.range.start.to_offset(&snapshot).0;
         let end = applied.range.end.to_offset(&snapshot).0;
@@ -873,24 +869,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
 
-        if let BlockRenderKind::Table(structure) = &applied.kind {
-            let display_snapshot =
-                display_snapshot.get_or_insert_with(|| editor.display_snapshot(cx));
-            let measured = display_snapshot
-                .block_for_id(BlockId::Custom(applied.block_id))
-                .map(|block| block.height())
-                .filter(|height| *height > 0);
-            if let Some(measured) = measured {
-                removed_tables.insert(
-                    start,
-                    RemovedTable {
-                        rows: structure.rows.len(),
-                        measured,
-                        estimate: applied.height_estimate,
-                    },
-                );
-            }
-        }
         block_ids_to_remove.insert(applied.block_id);
     }
 
@@ -959,17 +937,6 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 diagrams.update(cx, |diagrams, cx| {
                     diagrams.rows(&weak_editor, page.as_ref(), cx)
                 })
-            }
-            BlockRenderKind::Table(structure) => {
-                let start = marker.range.start.to_offset(&snapshot).0;
-                match removed_tables.get(&start) {
-                    Some(old) if old.rows == structure.rows.len() => old.measured,
-                    // Rows came or went, which the estimate knows the size of.
-                    Some(old) => {
-                        (old.measured + marker.height_estimate).saturating_sub(old.estimate)
-                    }
-                    None => marker.height_estimate,
-                }
             }
             _ => marker.height_estimate,
         };

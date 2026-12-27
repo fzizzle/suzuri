@@ -378,10 +378,7 @@ impl Room {
     fn of(editor: &Editor, cx: &App) -> Option<Self> {
         let measures = Measures::new(cx);
         let look = Look::Reading;
-        let width = editor
-            .page_column(cx)
-            .zip(editor.last_bounds())
-            .map(|(column, bounds)| column.text_width(bounds.size.width))?;
+        let width = crate::heights::reading_width(editor)?;
         let text_size = measures.text_size();
         let text_system = cx.text_system();
         let font = text_system.resolve_font(&look.font(cx));

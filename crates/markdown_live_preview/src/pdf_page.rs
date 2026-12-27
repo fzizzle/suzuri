@@ -266,7 +266,7 @@ impl PageStore {
             return 1;
         }
         let line_height = self.metrics(editor).line_height;
-        let height = f32::from(self.page_size(editor, block).height);
+        let height = f32::from(self.page_size(self.metrics(editor), block).height);
         let page_rows = ((height / line_height).ceil() as u32).max(1);
         page_rows + u32::from(self.page_note(block).is_some())
     }
@@ -360,8 +360,7 @@ impl PageStore {
         self.editors.get(editor).copied().unwrap_or(UNKNOWN_METRICS)
     }
 
-    fn page_size(&self, editor: &WeakEntity<Editor>, block: &PageBlock) -> Size<Pixels> {
-        let metrics = self.metrics(editor);
+    fn page_size(&self, metrics: TextMetrics, block: &PageBlock) -> Size<Pixels> {
         let available = metrics.text_width - metrics.em_width * block.indent_columns as f32;
         let width = block
             .display_width
@@ -388,7 +387,7 @@ impl PageStore {
         cx: &mut Context<Self>,
     ) -> Size<Pixels> {
         self.editors.insert(editor.clone(), metrics);
-        let size = self.page_size(editor, block);
+        let size = self.page_size(metrics, block);
         let pixel_width = (f32::from(size.width) * window.scale_factor())
             .ceil()
             .min(MAX_PIXEL_WIDTH) as u32;
@@ -797,9 +796,14 @@ fn render_page(
     metrics: TextMetrics,
     block_cx: &mut BlockContext,
 ) -> AnyElement {
-    let size = store.update(block_cx.app, |store, cx| {
-        store.ask(editor, metrics, block, block_cx.window, cx)
-    });
+    // Only the drawing may request a bitmap or put this PDF on the list for page turns.
+    let size = if crate::heights::is_measuring(editor, block_cx.app) {
+        store.read(block_cx.app).page_size(metrics, block)
+    } else {
+        store.update(block_cx.app, |store, cx| {
+            store.ask(editor, metrics, block, block_cx.window, cx)
+        })
+    };
     let (page, image, problem, page_note) = {
         let store = store.read(block_cx.app);
         let shown = store.shown(block);

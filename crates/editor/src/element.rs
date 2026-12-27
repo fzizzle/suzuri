@@ -8,7 +8,7 @@ pub(crate) use header::StickyHeader;
 pub use header::file_status_label_color;
 pub(crate) use header::{header_jump_data, render_buffer_header};
 
-use crate::blocks_ahead::{self, Ahead}; // SUZURI
+use crate::blocks_ahead; // SUZURI
 use crate::line_indents::LinesBesideBlock; // SUZURI
 use crate::settled_layout; // SUZURI
 use crate::{
@@ -3768,22 +3768,18 @@ impl EditorElement {
                 )
             }
         };
-        // Discover the element's content height, then round up to the nearest multiple of line height.
-        let preliminary_size = element.layout_as_root(
-            size(available_width, AvailableSpace::MinContent),
-            window,
-            cx,
-        );
-        // SUZURI: Unless the editor draws its blocks at their own height.
+        // SUZURI: Share the natural measurement and rounding with the owner.
         let exact_heights = snapshot
             .exact_block_heights()
             .filter(|_| matches!(block, Block::Custom(_)) && !block.place_near());
-        let quantized_height = (preliminary_size.height / line_height).ceil() * line_height;
-        let final_size = if exact_heights.is_some() || preliminary_size.height == quantized_height {
-            preliminary_size
-        } else {
-            element.layout_as_root(size(available_width, quantized_height.into()), window, cx)
-        };
+        let final_size = blocks_ahead::layout(
+            &mut element,
+            available_width,
+            line_height,
+            exact_heights.is_some(),
+            window,
+            cx,
+        );
         let mut element_height_in_lines = ((final_size.height / line_height).ceil() as u32).max(1);
 
         let effective_row_start = block_row_start.0 as i32 + *block_resize_offset;
@@ -4129,100 +4125,6 @@ impl EditorElement {
             *scroll_width =
                 (*scroll_width).max(fixed_block_max_width - editor_margins.gutter.width);
         }
-
-        // SUZURI: begin. See `blocks_ahead`.
-        if resized_blocks.is_empty() && measured_blocks.is_empty() {
-            let ahead = self.editor.update(cx, |editor, _| {
-                let ahead = editor
-                    .blocks_ahead
-                    .on_frame(snapshot.scroll_anchor.scroll_anchor);
-                if matches!(ahead, Ahead::Measure) {
-                    let buffer = snapshot.buffer_snapshot();
-                    let top = snapshot
-                        .display_point_to_point(DisplayPoint::new(rows.start, 0), Bias::Left)
-                        .row;
-                    let drawn = blocks.iter().map(|block| block.id).collect::<HashSet<_>>();
-                    editor.blocks_ahead.begin(|id| {
-                        let id = BlockId::Custom(id);
-                        let Block::Custom(block) = snapshot.block_for_id(id)? else {
-                            return None;
-                        };
-                        (!drawn.contains(&id))
-                            .then(|| block.start().to_point(buffer).row.abs_diff(top))
-                    });
-                }
-                ahead
-            });
-            match ahead {
-                Ahead::Nothing => {}
-                Ahead::Wait => window.request_animation_frame(),
-                Ahead::Measure => {
-                    let mut resized = HashMap::default();
-                    let mut measured = HashMap::default();
-                    let started = Instant::now();
-                    while started.elapsed() < blocks_ahead::TIME_PER_FRAME
-                        && let Some(id) = self
-                            .editor
-                            .update(cx, |editor, _| editor.blocks_ahead.next())
-                    {
-                        let id = BlockId::Custom(id);
-                        let Some(block) = snapshot.block_for_id(id) else {
-                            continue;
-                        };
-                        let width = hitbox.size.width.max(fixed_block_max_width).max(
-                            editor_margins.gutter.width
-                                + *scroll_width
-                                + editor_margins.extended_right,
-                        );
-                        self.render_block(
-                            &block,
-                            width.into(),
-                            id,
-                            rows.end,
-                            snapshot,
-                            text_x,
-                            &rows,
-                            line_layouts,
-                            editor_margins,
-                            line_height,
-                            em_width,
-                            text_hitbox,
-                            editor_width,
-                            scroll_width,
-                            &mut resized,
-                            &mut measured,
-                            &mut HashMap::default(),
-                            selections,
-                            selected_buffer_ids,
-                            latest_selection_anchors,
-                            is_row_soft_wrapped,
-                            sticky_header_excerpt_id,
-                            indent_guides,
-                            &mut 0,
-                            window,
-                            cx,
-                        );
-                    }
-                    let is_unfinished = self
-                        .editor
-                        .update(cx, |editor, _| editor.blocks_ahead.finish());
-                    if is_unfinished || !resized.is_empty() || !measured.is_empty() {
-                        let editor = self.editor.clone();
-                        cx.defer(move |cx| {
-                            editor.update(cx, |editor, cx| {
-                                if !measured.is_empty() {
-                                    editor.display_map.update(cx, |map, _| {
-                                        map.set_measured_block_heights(measured)
-                                    });
-                                }
-                                editor.resize_blocks(resized, None, cx);
-                            });
-                        });
-                    }
-                }
-            }
-        }
-        // SUZURI: end
 
         RenderBlocksOutput {
             non_spacer_blocks: blocks,

@@ -124,16 +124,6 @@ const STILL_MOVES: &[StillMoves] = &[
         why: LATE_BOX,
     },
     StillMoves {
-        row: once::SEED_9017,
-        steps: &[1],
-        why: "P2: the table has another height in the narrower column",
-    },
-    StillMoves {
-        row: once::SEED_9058,
-        steps: &[2],
-        why: "P2: a horizontal rule is 24 pixels high and then 1",
-    },
-    StillMoves {
         row: once::SEED_9072,
         steps: &[3],
         why: "P4: the size of a drawing is forgotten when the note is opened again",

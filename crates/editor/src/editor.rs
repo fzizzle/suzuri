@@ -95,7 +95,7 @@ mod rewrap;
 mod selection;
 
 pub(crate) use actions::*;
-pub use blocks_ahead::{BeforeLayout, BlockSpace}; // SUZURI
+pub use blocks_ahead::{BeforeLayout, BlockSize, BlockSpace}; // SUZURI
 pub use clipboard::ClipboardSelection;
 pub use code_actions::CodeActionProvider;
 use collections::TypeIdHashMap;

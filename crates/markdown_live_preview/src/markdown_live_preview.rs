@@ -171,6 +171,7 @@ fn attach_live_preview(
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
             EditorEvent::Reparsed(_) => {
+                heights::reparsed(editor);
                 if !quiet_letter::can_wait(editor, cx) {
                     recompute(editor, cx);
                 }

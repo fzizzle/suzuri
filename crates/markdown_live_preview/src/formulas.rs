@@ -427,24 +427,12 @@ pub(super) fn finish_math_batch(
             cache.entries.remove(&key);
         }
     }
-    let mut bodies = Vec::new();
     for reader in affected.iter().filter_map(WeakEntity::upgrade) {
         reading::hold_page(&reader, cx, |editor, cx| {
             apply_math_line_styles(editor, cx);
             cx.notify();
-            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-                return;
-            };
-            let is_last = !awaits_formulas(addon, cx);
-            if is_last {
-                let parent = addon.callout.as_ref();
-                bodies.extend(parent.map(|parent| (parent.editor.clone(), parent.range.start)));
-            }
-            heights::batch_was_typeset(editor, is_last, cx);
+            heights::refresh_page(editor, cx);
         });
-    }
-    for (outer, start) in bodies {
-        heights::body_was_typeset(&outer, start, cx);
     }
 }
 
