@@ -19,6 +19,17 @@ env:
   # Where the study tools left the branch of the original.
   BASE: 1acc36f8adeb28e3c4b8485129e7f4000808a1eb
 jobs:
+  # Every agent reads CLAUDE.md before any work. It had grown to 122,000 letters.
+  rules:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: script/check-rules
+
   tests:
     if: github.repository == 'fzizzle/suzuri'
     # Each part builds all the tests, which the cache makes short, and runs a

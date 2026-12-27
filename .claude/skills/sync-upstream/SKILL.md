@@ -5,8 +5,12 @@ description: Merge zed-industries/zed into Suzuri — report drift, preview conf
 
 # Sync with upstream Zed
 
-Suzuri tracks Zed's `main`. Zed lands roughly 15 commits a day, so **merge weekly**;
-a month is the hard ceiling. Conflict pain grows faster than linearly with drift —
+Read `fork/merging.md` first: it says what to ask the owner, what to compare with and in which order
+to check. Where the two differ, it counts. This file adds the table of recurring conflicts and the
+steps that work only on a Mac.
+
+Suzuri tracks Zed's `main`. Zed lands roughly 15 commits a day, so merge at least once
+a month, as a piece of work of its own. Conflict pain grows faster than linearly with drift —
 reconciling three overlapping refactors at once is far worse than three merges of one
 refactor each.
 
@@ -48,7 +52,7 @@ Summarize for the user before merging: N commits, which conflicts, which risky A
 
 ## 2. Merge on a branch
 
-Never merge straight onto `main`. Record the visual-test baselines (step 5) after creating
+Never merge straight onto the common branch. Record the visual-test baselines (step 5) after creating
 the branch and before running `git merge`, because they have to show the pre-merge app.
 
 ```sh
@@ -99,11 +103,10 @@ cargo nextest run -p project_panel -p languages
 
 The fork breaks a fixed set of upstream tests on every merge — 11 save-prompt tests in
 `workspace`/`zed` plus `project_panel tests::undo::undo_create_dirty_file` (the fork's
-`autosave` default in `assets/settings/default.json`), `zed tests::test_action_namespaces`
-(the fork's two extra action namespaces), and the `collab *_postgres` tests (no local
-database). See "Tests the fork breaks permanently" in CLAUDE.md. Before blaming a merge for
+`autosave` default in `assets/settings/default.json`), and the `collab *_postgres` tests (no local
+database). See "Tests the fork breaks permanently" in fork/merging.md. Before blaming a merge for
 anything else, check whether the fork touches the files involved at all:
-`git diff $(git merge-base upstream/main main) main -- <path>`.
+`git diff $(git merge-base upstream/main HEAD) HEAD -- <path>`.
 
 ## 5. Smoke-test the real app
 
@@ -180,11 +183,12 @@ trailing `; echo $?` hides failure.
 
 ## 6. Open a pull request
 
-Push the branch and open a PR; do not push to `main` yourself. The user merges it.
+Push the branch to `fork` and open a PR there, never at `origin`, which is the original Suzuri. The
+owner names the branch it goes into and merges it.
 
 ```sh
-git push -u origin merge-upstream-<date>
-gh pr create --base main --head merge-upstream-<date> \
+git push -u fork merge-upstream-<date>
+gh pr create --repo fzizzle/suzuri --base <common branch> --head merge-upstream-<date> \
   --title "Merge upstream Zed main (<date>)" --body-file <body.md>
 ```
 
@@ -193,13 +197,13 @@ Open the body with this warning, because the repo squash-merges by convention:
 > **Merge with "Create a merge commit", not squash.** Squashing flattens the upstream
 > merge, and the next sync would re-merge every commit in it.
 
-A squash leaves `main` without upstream as a parent, so the next `git merge upstream/main`
+A squash leaves the branch without upstream as a parent, so the next `git merge upstream/main`
 replays the whole range and conflicts all over again. Then give the commit count, a
 table of each conflict and how it was resolved, any change to the "Pending upstream"
-table in CLAUDE.md, and the step 4 and 5 results, with the permanently broken tests named
+table in fork/merging.md, and the step 4 and 5 results, with the permanently broken tests named
 as such. End with `Release Notes:` and `- N/A`.
 
-If `main` moves before the PR is merged, merge `origin/main` into the branch (as
+If the common branch moves before the PR is merged, merge it into the branch (as
 `merge-upstream-2026-09-29` did) rather than rebasing, which would rewrite the merge.
 
 Offer a release tag (`suzuri-vX.Y.Z`) only if the user wants the merge shipped — tagging

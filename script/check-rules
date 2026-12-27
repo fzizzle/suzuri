@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Checks that the rules for agents stay short and that the index of the fork is complete.
+
+script/check-rules           says what is wrong
+script/check-rules --write   writes the index in fork/README.md anew
+"""
+
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+INDEX = ROOT / "fork/README.md"
+START = "<!-- index: written by script/check-rules --write -->\n"
+# Every agent reads CLAUDE.md before any work. It had once grown to 122,000 bytes.
+RULES_LIMIT = 7000
+# An entry says how something is now, in a few sentences. The longest today has 4,700 letters.
+ENTRY_LIMIT = 5000
+
+
+def entries(path):
+    """The title of each entry of a file, with its text."""
+    level = "###" if path.name == "zed-files.md" else "##"
+    crate, title, text = "", None, []
+    for line in path.read_text().splitlines():
+        if level == "###" and line.startswith("## "):
+            crate = line[3:] + ": "
+        elif line.startswith(level + " "):
+            if title:
+                yield title, "\n".join(text)
+            title, text = crate + line[len(level) + 1 :], []
+        text.append(line)
+    if title:
+        yield title, "\n".join(text)
+
+
+files = [ROOT / "fork/zed-files.md", *sorted((ROOT / "crates").glob("*/FORK.md"))]
+files += [ROOT / "fork" / name for name in ("how-to.md", "merging.md", "release.md")]
+
+index, problems = [], []
+for path in files:
+    name = path.relative_to(ROOT)
+    titles = []
+    for title, text in entries(path):
+        titles.append(title)
+        if path.name in ("FORK.md", "zed-files.md") and len(text) > ENTRY_LIMIT:
+            problems.append(f"{name}: '{title}' has {len(text)} letters, at most {ENTRY_LIMIT}.")
+    for title in {title for title in titles if titles.count(title) > 1}:
+        problems.append(f"{name}: two entries are called '{title}'.")
+    if titles:
+        index.append(f"**`{name}`**\n\n" + "\n".join(f"- {title}" for title in titles) + "\n")
+
+size = (ROOT / "CLAUDE.md").stat().st_size
+if size > RULES_LIMIT:
+    problems.append(
+        f"CLAUDE.md has {size} bytes, at most {RULES_LIMIT}. Descriptions belong in a FORK.md."
+    )
+
+before, start, written = INDEX.read_text().partition(START)
+if not start:
+    sys.exit(f"{INDEX.relative_to(ROOT)} lost the line: {START}")
+wanted = "\n" + "\n".join(index)
+if "--write" in sys.argv:
+    INDEX.write_text(before + start + wanted)
+elif written != wanted:
+    problems.append("fork/README.md is not up to date. Run script/check-rules --write.")
+
+for crate in re.findall(r"`([a-z_]+)`", "".join(re.findall(r"(?m)^\| `.*?\|", before))):
+    if not (ROOT / "crates" / crate).exists():
+        problems.append(f"fork/README.md names the crate {crate}, which is not there.")
+
+if problems:
+    sys.exit("\n".join(problems))

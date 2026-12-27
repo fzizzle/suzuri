@@ -245,7 +245,7 @@ elif [[ "$channel" == "nightly" ]]; then
   export APP_NAME="Zed Nightly"
   APP_ID="dev.zed.Zed-Nightly"
 elif [[ "$channel" == "dev" ]]; then
-  # SUZURI: dev is Suzuri's release channel (see CLAUDE.md), so this branch
+  # SUZURI: dev is Suzuri's release channel (see fork/release.md), so this branch
   # carries its branding. The identifier matches Cargo.toml's bundle metadata.
   export APP_NAME="Suzuri"
   APP_ID="app.suzuri.Suzuri"

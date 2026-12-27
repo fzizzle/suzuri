@@ -1,0 +1,143 @@
+# markdown_live_preview
+
+Read the entry you need, not the whole file. It describes; the code decides.
+
+## How it works: marks, hidden source, tables and their cells, blocks
+
+The live preview is an **`Editor` addon** that drives existing editor primitives. Most of it is
+in `src/markdown_live_preview.rs`, about 17,000 lines, so search it instead of reading it whole;
+the other files beside it hold one part each.
+
+**Registration.** `init(cx)` calls `cx.observe_new(register_editor)`, so every `Editor`
+gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected image,
+active table cell, drag state, explicitly source-revealed block) lives on that addon and
+is reached with `editor.addon_mut::<LivePreviewAddon>()`.
+
+**The cycle.** On buffer edit / selection change:
+`extract_markers` walks the tree-sitter tree (`Markdown` + `Markdown-Inline` grammars) into
+a `MarkerSet` of `InlineMarker`s and `BlockMarker`s → `recompute` →
+`apply_emphasis_highlights` + `apply_heading_line_styles` + `apply_decorations`.
+`apply_decorations` writes four kinds of decoration:
+
+1. **Concealments** — `editor.set_concealments(owner, ..)` hides syntax markers (`**`, `` ` ``,
+   link targets, list bullets, heading prefixes). This is a *rendering-only* mechanism added
+   by this fork in `fold_map.rs`, deliberately separate from real folds: user folds and other
+   fold consumers must not see them. `test_concealments_invisible_to_fold_machinery` pins that.
+2. **Text highlights** — all under `HighlightKey::MarkdownLivePreview(index)`, where the
+   index is one of the module-level constants from `PLAIN` to `CODE` (12, 13, 100 and up, and 199
+   are taken as well). Each index is an independent namespace so one can be cleared without
+   disturbing the others; that is a contract, not an implementation detail. A change of theme
+   does not go through the cycle: `recolor_highlights` gives each index its colours, so a new
+   one needs a line in `HighlightColors::paint`.
+3. **Line styles** — `editor.style_lines` keeps headings in the main editor while refining
+   their font scale, wrapping width, and line height. Search, Vim, selections, IME, and
+   accessibility therefore remain native editor behavior.
+4. **Replace blocks** — `editor.insert_blocks` with `BlockPlacement::Replace` for tables,
+   images, rules, frontmatter, mermaid, and other non-text widgets.
+
+**Reveal semantics.** Inline constructs and heading prefixes reveal their source when the
+selection *touches* them; search-origin selections keep heading prefixes concealed. Most
+blocks give way to their source when the selection reaches their lines. Formulas, PDF pages and
+slider diagrams stay drawn, with the source beside them or in the open row. Tables, images, SVG
+drawings and the properties stay drawn too (`stays_drawn_when_selected`): they are edited through
+their widgets and only reveal source via the `</>` button (`source_revealed`).
+
+**Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
+measures and resizes them during prepaint; doing it yourself fights the editor. This
+invalidates the obvious-looking fix for image-sizing bugs.
+
+## Leaving a table cell or a property
+
+A field has its own cursor and undo history. Each edit also reaches the note so that saving or
+closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
+last change, the field stays open. Escape gives up the visit, and an outside edit that removes
+the source leaves the note's old cursor unable to take letters.
+
+Use `begin` to open another field and `retire` for a command that needs a visible cursor in the
+note. A motion that chooses the destination itself uses `leave` and `put_cursor`. Once a cell's
+own undo history runs out, `cell_steps` can undo a note step only if this view owns the whole step.
+
+## Tests
+
+`crates/markdown_live_preview/src/tests.rs` uses `EditorTestContext` with `cx.set_state`
+markers (`ˇ` for the cursor) and `cx.executor().run_until_parked()`. `markdown_test_context`
+registers both the `Markdown` and hidden `Markdown-Inline` languages — live preview needs
+both trees, so a test that registers only one silently sees no inline markers.
+
+The `--- Contract tests ---` section in that file is load-bearing: those tests
+pin behavior this crate *borrows* from `editor` and `gpui`, so an upstream merge that changes
+those semantics fails loudly instead of silently degrading live preview. Put a new one
+directly under that heading, and only when Zed could change the behaviour without an error of the
+compiler and the test of one of our own rules would not notice.
+
+## Live preview
+
+Live preview (the feature)
+
+Files: `crates/markdown_live_preview/`
+
+## `<br>` in a note begins a new line, also in a list item or a box
+
+`<br>` in a note begins a new line, also in a list item or a box; the mark shows only on the line being edited, where its `>` ends the row (`FoldPlaceholder::breaks_line`, wrapped part by part)
+
+Files: `crates/markdown_live_preview/src/line_break.rs`, `crates/editor/src/broken_lines.rs`, `wrap_map.rs`, `fold_map.rs`
+
+## Diagrams with a slider in a note
+
+Diagrams with a slider in a note: a page that holds one finished SVG for each setting (`<script id="frames">`) is read, never run, and drawn as shapes, without a texture; the slider below it can play, at five speeds (`diagram_speed`, or `0.5x` in the line), and by itself where the line says `autoplay`. Named by an iframe, an embed or the picture beside it; an export gets the start setting as a picture
+
+Files: `crates/markdown_live_preview/src/frames_page.rs` and `frames_page/` (reading, drawing, the block, the slider, playing, the words in a line), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`BlockRenderKind::SliderPage`), `crates/markdown_export/src/preprocess.rs` (`place_drawing`)
+
+## On a page the keys go on by whole screens, the same ones in both directions
+
+On a page the keys go on by whole screens, the same ones in both directions, and while the page moves its right edge shows the chapters and what is in the window. Let go near a chapter the page comes to it, for which the Wayland client tells when the fingers leave the touchpad; a wheel never settles. What of the window belongs to another screen is covered, and a cursor that is put there uncovers it. What lies on the foot, like a question in a narrow window, covers and moves nothing (`test_a_question_at_the_foot_of_a_turned_page_moves_nothing`). `test_the_same_screens_forward_and_back`, `test_a_page_that_is_let_go_settles` and `test_the_edge_is_there_while_the_page_moves` fail if a merge drops it, but none sees the Wayland part
+
+Files: `crates/markdown_live_preview/src/reading/` (`screens.rs`: where the note is cut; `journey.rs`: the page on its way, and the covers; `edge.rs`, `names.rs`: what is drawn, and the mouse; `settling.rs`: the rule), `crates/editor/src/display_map/row_layout.rs` (`RowsId`), `crates/gpui_linux/src/linux/wayland/client.rs` (`scroll_has_ended`)
+
+## Derivations set like a page of a book, in reading view only
+
+Derivations set like a page of a book, in reading view only: the equals signs of all steps under each other, the reason beside its formula in quieter ink, a formula that is too wide cut at its signs, a boxed result larger and without its box. What counts as a step is written at the top of `book.rs`. A reason written over several lines stands in on each of them (`test_no_line_of_a_reason_is_under_its_formula`). The mark of a kept answer does not count there (`test_a_kept_answer_leaves_the_page_set_as_it_was`). `markdown_live_preview.reading.set_like_a_book` turns it off. A numbered formula keeps its number at the edge of the column in every form, a cut one beside its last row (`test_a_number_is_at_the_edge_whatever_the_form_is`). What the page draws is then not what the note says, so `FormulaOnPage` has both (`source`, `written`) and `redrawn` leads from a place of the note to those drawn; a cut formula has no `rows`, for it is one row of the note (`test_a_cut_formula_is_one_row_of_the_note`). The study finds its signs through it (`places_in` in `look.rs`; `names_are_those_of_the_note_where_the_page_cuts_a_row`). The reason stays text of the editor and the formula its block, so a merge must keep two things in the shared editor. Lines stand in without a space being written (`set_line_indents`, `test_a_line_stands_in_and_stays_as_it_is_written`), also when one of them is at the top of a page (`text_at_top`). And a page lays out a few rows below the window (`rows_below` in `element.rs`), or a formula is missing as long as only the first line of its reason is in view (`test_a_formula_is_drawn_when_its_reason_begins_at_the_bottom`)
+
+Files: `crates/markdown_live_preview/src/reading/book.rs`, `reading/place.rs` (`hold_page`), `heights.rs`, `crates/math_render/src/relations.rs`, `crates/editor/src/line_indents.rs`, `crates/editor/src/element.rs`, `crates/editor/src/scroll.rs`, `crates/editor/src/display_map/inlay_map.rs`, `crates/settings_content/`, `assets/settings/default.json`
+
+## Reading mode
+
+Reading mode (Ctrl+E, Cmd+E on the Mac): the notes of a window as finished pages, without source or cursor, and without gutter, toolbar and status bar around them. The page has measures of its own (Obsidian's), a column in the middle, the room of its parts instead of blank lines, and boxes for callouts. The text stays where it is on the screen when switching, but for what the cursor needs to be in view when writing goes on, the keys scroll (one that goes on never turns a page back, also where a sheet or a cover ends it: `test_a_key_that_goes_on_never_turns_back`), a click opens a link, and only the tick of a task can be changed. `test_every_note_of_the_window_follows`, `test_the_place_stays_when_switching` and `test_parts_stand_as_far_apart_as_they_should` fail if a merge drops it, and `test_a_page_is_read_not_written` and `test_a_page_is_in_the_middle_and_can_be_clicked` if one drops the editor's part. The tests in `tests/reading_slider.rs` hold it together with the diagrams: whatever gives the note the keys goes through `take_keys`, or a diagram takes them back. What lies under a pinned question counts as not seen: `test_nothing_is_missed_under_a_pinned_question` fails if a merge drops it. No cursor shows where a list of results has led, so that text is marked until the next key or click, and a callout around it is unfolded: `test_a_result_is_marked_until_the_next_key_or_click`, `test_a_result_in_a_callout_is_brought_into_view` and, in search, `test_a_page_is_told_what_was_found` fail if a merge drops it. A window that was reading reads again after a start, written down for each workspace in a table whose rows go with the workspace (`test_a_window_reads_again_after_a_start` and its neighbours in `tests/reading.rs` fail if a merge drops it)
+
+Files: `crates/markdown_live_preview/src/reading.rs` and `reading/` (state; `behaviour.rs`, `place.rs`, `links.rs`, `search.rs`: what it does; `measures.rs`; `page.rs`: `Look`, which everything drawn asks for its font, sizes and colours, and `Plan`, the room and the indentation; `marks.rs`, `callout.rs`, `table.rs`, `kept.rs`: which windows read, over a restart), `crates/markdown_live_preview/src/markdown_live_preview.rs` (`look`, `is_read`), `crates/editor/src/page.rs` (what an editor that is a page leaves out; `is_page` in the crates below asks it; `show_result`, called by `open_buffers_in_workspace` and `crates/search/src/text_finder/delegate.rs`) and `page_column.rs`, `crates/editor/src/element.rs` (`page_margin`, `text_origin`), `crates/editor/src/display_map/wrap_map.rs` (`is_indentation`), `crates/editor/src/editor.rs` (`hide_local_cursors`), `crates/workspace/src/` (`item.rs`, `pane.rs`, `toolbar.rs`, `workspace.rs`), `crates/title_bar/src/application_menu.rs` and `crates/zed/src/zed/app_menus/document_menu.rs` (the tick in the menu), `crates/settings_content/src/settings_content.rs`, `assets/settings/default.json`, `assets/keymaps/default-*.json`
+
+## The column of a note, while writing and reading
+
+A note is written in the column it is read in, and pictures, diagrams, formulas and tables stand in its middle, in both modes. `markdown_live_preview.column` turns the column off for writing. Anything shown in the gutter, line numbers for example, does so as well, and other files never have one. The menu of the mouse and the box for a question count from the text of the column. The rows of a column are wrapped to fit it, so the width the page can be scrolled sideways is at most the column: a paragraph of formulas that was never on the screen is measured much wider (a formula has its width only once it was drawn), and typing in the note slid the page by one sign. `test_a_note_is_written_where_it_is_read`, `test_figures_formulas_and_tables_stand_in_the_middle`, `test_the_centred_layout_adds_nothing_to_a_column` and `test_typing_never_moves_the_column_sideways` fail if a merge drops it
+
+Files: `crates/markdown_live_preview/src/column.rs` (who has a column; `TextRoom`, which every block asks where the text beside it begins and ends), `crates/markdown_live_preview/src/reading/measures.rs` (`column`), `crates/editor/src/page_column.rs` (`page_column`, `shows_gutter`), `crates/editor/src/mouse_context_menu.rs` and `element.rs` (`text_left`, and the tagged limit of the scroll range), `crates/workspace/src/item.rs` and `workspace.rs` (`is_in_column`), `crates/markdown/src/markdown.rs` and `mermaid.rs` (`centered_diagrams`), `crates/settings_content/src/settings_content.rs`, `assets/settings/default.json`
+
+## What the exam asks live preview
+
+What the exam asks live preview: to keep a part of a note off the page, also inside a callout, while the text and what is saved stay as they are, and how the question strip reads a note. `test_a_layer_can_keep_a_part_of_the_note_off_the_page` fails if a merge drops it. The reader's own sheet that an exam or the covers of a paper lift is put aside, stays remembered with the note and is laid again when they end (`put_sheet_aside`, `lay_sheet_again` in `sheet.rs`); `test_a_note_left_during_an_exam_keeps_the_readers_sheet` (suzuri_clock) fails if a merge drops it
+
+Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPage`), `markdown_live_preview.rs` (`question_text`; `apply_decorations` and `apply_heading_line_styles` ask `OffPage`), `reading/page.rs` (`Plan::new`), `sheet.rs` (`show_and_cover_below`), `ask_again.rs` (`LineMark`), `reading.rs` (`read`)
+
+## Text from elsewhere uncovers nothing
+
+Text from elsewhere uncovers nothing: when a file is read again, or another version is joined into the page, the reader's sheet stays at the same line (also one that is aside or remembered), and the covers of a paper and of an exam stay; where the text around a boundary was rewritten more is covered, not less. What the reader changes lifts the sheet as before. A text that is empty leaves the sheet as it was laid and remembered, all covered until text is there again (`test_a_note_emptied_for_a_moment_keeps_the_sheet`). The cursor is put back before the edit is heard of, and is no jump of the reader's until the sheet has been carried over (`is_behind`, `test_a_sheet_stays_when_the_note_is_emptied_and_written_again`). A reload is told by the buffer being as saved, a joining has to say so (`came_from_elsewhere`), which new code that writes other text into an open note does too. An exam finds its question again by what it asks itself, without its number and without what is given above it, and keeps all of the note covered while the questions cannot be told apart (`test_a_list_keeps_the_question_that_is_asked`, suzuri_clock). The stand is put away by any change. `test_text_from_elsewhere_leaves_the_sheet` and `a_sheet_stays_over_what_it_covers` fail if a merge drops it
+
+Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `boundary_in`), `crates/suzuri_disk_changes/src/suzuri_disk_changes.rs` (`put_on_page`), `crates/suzuri_paper/src/cover.rs` (`cover_anew`), `crates/suzuri_clock/src/exam.rs`
+
+## What the voice mode asks live preview
+
+What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first
+
+Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon, `page::placed_block` and `placed_ink` around drawn blocks)
+
+## The open row: a formula on lines of its own is edited where it is drawn
+
+The open row: a formula on lines of its own is edited where it is drawn. The row with the cursor stays drawn, with its source in small letters under it and one cursor through both; every key is an ordinary edit of the note. Up and Down go from row to row, Tab and Shift+Tab to the end of the next row or the one before (and out of the formula at its ends; they write nothing), Enter carries the row down into a new one, Esc closes. A row that Enter made and nobody wrote in is taken out again, but only when what Enter wrote stands there to the letter, so that no text of a person or of another program goes with it. What cannot be mapped for certain (matrices, `cases`, macros with arguments, `split`, `\tag`, nested environments, several cursors, Vim and Helix) opens as source, as before. `markdown_live_preview.open_row` turns it off. To the editor a drawn block is one place, at its top, so the hook `Addon::cursor_in_block` says where the cursor in it is: scrolling, the window of an input method and the list of completions follow it, and the list goes below the row as long as a short one has room. A merge must keep the hook and its three uses, or the page no longer follows the cursor through a long derivation and the list covers the formula; and `open_row::refresh` has to run before a pass places the blocks. The tests in `tests/open_row.rs` fail if a merge drops any of it, above all `test_only_what_enter_wrote_is_taken_back`, `test_the_text_is_that_of_an_ordinary_editor`, `test_the_page_follows_the_cursor_through_a_long_derivation` and `test_completions_are_shown_below_the_open_row`. Pictures of it: the example `open_row` of `markdown_live_preview`, with a folder to put them in
+
+Files: `crates/markdown_live_preview/src/open_row.rs` and `open_row/` (`keys.rs`, `picture.rs`), `crates/markdown_live_preview/examples/open_row.rs`, `crates/math_render/src/open_row.rs` (a row drawn by itself, and the place of the cursor at each sign); the hook in `crates/editor/src/editor.rs`, used in `scroll/autoscroll.rs`, `input.rs` and `element.rs` (`layout_cursor_popovers`)
+
+## Which row a key acts on (`row_meant`)
+
+The row that is meant: in the reading view a click chooses a row (a row of a formula, or a paragraph with one in it), and without a choice it is the row the pointer has come to since the last key. Space, Tab, `?`, F7, F9 and *cover* mean that row, and a thin line at its left shows it. Whatever acts on a row asks `row_meant` first and does not pick one by height itself; its answer is final, also when nothing is known of that row, and only without one a feature goes by its own rule. A layer tells with `PageLayer::row_line` whether the line is held or hidden while it is open. `crates/markdown_live_preview/src/tests/chosen_row.rs` and `crates/suzuri_study/src/tests/row.rs` fail if a merge drops it
+
+Files: `crates/markdown_live_preview/src/reading/chosen_row.rs` (owner), `crates/suzuri_study/src/look/row.rs`
