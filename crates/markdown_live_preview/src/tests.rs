@@ -91,6 +91,7 @@ mod edge;
 mod equation_numbers;
 mod formula_ink;
 mod frames_page;
+mod height_inputs;
 mod heights;
 mod lamp_cost;
 mod line_break;

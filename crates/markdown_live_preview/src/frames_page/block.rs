@@ -27,7 +27,6 @@ use text::Point;
 use ui::prelude::*;
 
 use super::{
-    diagram::Canvas,
     lines::{PageLine, PageSource},
     slider::ROW_HEIGHT,
     store::{DiagramState, DiagramStore, PageShape, ShownPage},
@@ -53,13 +52,9 @@ use crate::{
     recompute, reveal_source_on_mouse_down,
 };
 
-/// Close to most drawings, for a page that is still to be read.
-const UNKNOWN_CANVAS: Canvas = Canvas {
-    x: 0.,
-    y: 0.,
-    width: 680.,
-    height: 420.,
-};
+/// Keep the same number of rows from insertion until the shape arrives, even if the
+/// line height was unknown at insertion. A typical 420 px diagram and slider at 24 px.
+const LOADING_ROWS: f32 = 19.;
 
 /// A line of a note whose page is known, as a block shows it.
 #[derive(Clone)]
@@ -175,10 +170,8 @@ enum Neighbor {
 pub(crate) struct NoteDiagrams {
     fs: Option<Arc<dyn Fs>>,
     places: Vec<Place>,
-    editors: HashMap<WeakEntity<Editor>, TextMetrics>,
-    /// The editors with a diagram of which it is not known yet how large their
-    /// text is.
-    unmeasured_editors: HashSet<WeakEntity<Editor>>,
+    /// None until one of this editor's diagrams has been measured.
+    editors: HashMap<WeakEntity<Editor>, Option<TextMetrics>>,
     /// Hears of the shapes of pages.
     shapes: Option<Subscription>,
     /// The editors in which an SVG picture has been drawn.
@@ -188,7 +181,6 @@ pub(crate) struct NoteDiagrams {
     /// editors have been told to show them instead. Once is enough: one that
     /// goes on drawing the picture has a reason to.
     pages_for_pictures: HashMap<PathBuf, HashSet<WeakEntity<Editor>>>,
-    is_resize_scheduled: bool,
     pub(super) is_choosing_player: bool,
     /// How often the note had been edited when it was opened.
     first_edit_count: usize,
@@ -202,12 +194,10 @@ impl NoteDiagrams {
             fs,
             places: Vec::new(),
             editors: HashMap::default(),
-            unmeasured_editors: HashSet::default(),
             shapes: None,
             editors_with_pictures: HashSet::default(),
             neighbors: HashMap::default(),
             pages_for_pictures: HashMap::default(),
-            is_resize_scheduled: false,
             is_choosing_player: false,
             first_edit_count: edit_count,
             #[cfg(test)]
@@ -234,13 +224,11 @@ impl NoteDiagrams {
         }) = block
             && let Some(store) = self.store(cx)
         {
-            let is_measured = self.editors.contains_key(editor);
-            if !is_measured {
-                self.unmeasured_editors.insert(editor.clone());
-            }
-            if !is_measured || store.read(cx).shape(page).is_none() {
+            let metrics = self.editors.entry(editor.clone()).or_default();
+            if metrics.is_none() || store.read(cx).shape(page).is_none() {
                 self.shapes.get_or_insert_with(|| {
-                    cx.observe(&store, |this, _, cx| this.schedule_resize(cx))
+                    let diagrams = cx.weak_entity();
+                    App::observe(cx, &store, move |_, cx| Self::shapes_changed(&diagrams, cx))
                 });
                 store.update(cx, |store, cx| store.find_shape(page, cx));
             }
@@ -257,7 +245,12 @@ impl NoteDiagrams {
         above: f32,
         cx: &mut Context<Self>,
     ) -> u32 {
-        let metrics = self.editors.get(editor).copied().unwrap_or(UNKNOWN_METRICS);
+        let metrics = self
+            .editors
+            .get(editor)
+            .copied()
+            .flatten()
+            .unwrap_or(UNKNOWN_METRICS);
         block
             .and_then(|block| self.diagram_size(block, &metrics, cx))
             .map_or((1. + above).ceil() as u32, |size| {
@@ -275,20 +268,15 @@ impl NoteDiagrams {
         let PageTarget::File(path) = &block.target else {
             return None;
         };
+        let available =
+            (metrics.text_width - metrics.em_width * block.indent_columns as f32).max(1.);
+        let width = block.wish.width.unwrap_or(available).min(available);
         let (canvas, has_slider) = match self.store(cx)?.read(cx).shape(path) {
             Some(PageShape::Diagram { canvas, has_slider }) => (canvas, has_slider),
             Some(PageShape::Unusable) => return None,
-            None => (UNKNOWN_CANVAS, true),
+            None => return Some(size(px(width), px(metrics.line_height * LOADING_ROWS))),
         };
-        let available = metrics.text_width - metrics.em_width * block.indent_columns as f32;
-        let width = block
-            .wish
-            .width
-            .unwrap_or(canvas.width)
-            .min(canvas.width)
-            .min(available)
-            .round()
-            .max(1.);
+        let width = width.min(canvas.width).round().max(1.);
         let height = width * (canvas.height / canvas.width);
         let row = if has_slider { ROW_HEIGHT } else { 0. };
         Some(size(px(width), px((height + row).ceil())))
@@ -402,39 +390,26 @@ impl NoteDiagrams {
         Some(place)
     }
 
-    /// Has the blocks get the height they turned out to need, once whatever is
-    /// going on is over. Left to find out while laying out a frame, an editor
-    /// gives up when block after block shrinks, and lets the text move.
-    fn schedule_resize(&mut self, cx: &mut Context<Self>) {
-        if self.is_resize_scheduled {
+    /// A shape can arrive before any diagram is in sight. Give those blocks their rows
+    /// on the store notification, even when the editor has no reason to draw them yet.
+    fn shapes_changed(diagrams: &WeakEntity<Self>, cx: &mut App) {
+        let Ok(editors) = diagrams.update(cx, |diagrams, _| {
+            diagrams
+                .editors
+                .retain(|editor, _| editor.upgrade().is_some());
+            diagrams
+                .editors
+                .keys()
+                .filter_map(|editor| editor.upgrade())
+                .collect::<Vec<_>>()
+        }) else {
             return;
+        };
+        for editor in editors {
+            cx.with_window(editor.entity_id(), |window, cx| {
+                editor.update(cx, |editor, cx| apply_shapes(editor, window, cx));
+            });
         }
-        self.is_resize_scheduled = true;
-        let diagrams = cx.weak_entity();
-        cx.defer(move |cx| {
-            let Ok(editors) = diagrams.update(cx, |diagrams, _| {
-                diagrams.is_resize_scheduled = false;
-                diagrams
-                    .editors
-                    .retain(|editor, _| editor.upgrade().is_some());
-                diagrams
-                    .unmeasured_editors
-                    .retain(|editor| editor.upgrade().is_some());
-                diagrams
-                    .editors
-                    .keys()
-                    .chain(&diagrams.unmeasured_editors)
-                    .cloned()
-                    .collect::<Vec<_>>()
-            }) else {
-                return;
-            };
-            for editor in editors.iter().filter_map(|editor| editor.upgrade()) {
-                cx.with_window(editor.entity_id(), |window, cx| {
-                    editor.update(cx, |editor, cx| resize_blocks(editor, window, cx));
-                });
-            }
-        });
     }
 
     // --- Pages beside pictures ---
@@ -569,7 +544,7 @@ fn estimated_metrics(editor: &Editor, cx: &App) -> Option<TextMetrics> {
     })
 }
 
-fn resize_blocks(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+fn apply_shapes(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon::<LivePreviewAddon>() else {
         return;
     };
@@ -587,11 +562,11 @@ fn resize_blocks(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edit
     let snapshot = editor.display_snapshot(cx);
     let heights = diagrams.update(cx, |diagrams, cx| {
         if let Some(metrics) = estimated_metrics {
-            diagrams.unmeasured_editors.remove(&weak_editor);
             diagrams
                 .editors
                 .entry(weak_editor.clone())
-                .or_insert(metrics);
+                .or_default()
+                .get_or_insert(metrics);
         }
         blocks
             .into_iter()
@@ -792,7 +767,7 @@ pub(crate) fn render_page_block(
                     view.come_into_sight(in_sight.entity_id(), cx)
                 });
                 let diagram_size = diagrams.update(block_cx.app, |diagrams, cx| {
-                    diagrams.editors.insert(editor.clone(), metrics);
+                    diagrams.editors.insert(editor.clone(), Some(metrics));
                     diagrams.diagram_size(block, &metrics, cx)
                 });
                 let size = diagram_size.unwrap_or(size(room.width, line_height));
@@ -816,21 +791,15 @@ pub(crate) fn render_page_block(
             }
         };
         let content = page::placed_ink(&editor, content, block_cx.block_id, block_cx.app);
-        let is_page = Look::of_weak(&editor, block_cx.app).is_reading();
-        let rows = rows_for(height, 0., line_height);
-        if !is_page && rows != block_cx.height {
-            diagrams.update(block_cx.app, |diagrams, cx| diagrams.schedule_resize(cx));
-        }
-        // A page gives the block the height of what is in it, and room above. Elsewhere it takes
-        // whole rows, a pixel less, so that rounding cannot make it a row taller.
-        let whole_rows = |rows: u32| line_height * rows as f32 - px(1.);
-        div()
-            .when(!is_page, |this| this.h(whole_rows(block_cx.height)))
-            // In its own rows, so that it stays where it is when the block gets its height.
-            .child(
-                room.in_the_middle(content)
-                    .h(if is_page { height } else { whole_rows(rows) }),
-            )
+        // Writing rounds up to whole rows. Stay a pixel inside the last row so rounding
+        // cannot add another one. Reading uses the diagram's height and its own spacing.
+        let height = if Look::of_weak(&editor, block_cx.app).is_reading() {
+            height
+        } else {
+            line_height * rows_for(height, 0., line_height) as f32 - px(1.)
+        };
+        room.in_the_middle(content)
+            .h(height)
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), range.start),

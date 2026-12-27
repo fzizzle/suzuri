@@ -142,8 +142,7 @@ impl TextMetrics {
     }
 }
 
-/// For an editor that has not been drawn yet. Its blocks are given their real
-/// height right after its first frame.
+/// Only an estimate until the first block is measured in this editor.
 pub(crate) const UNKNOWN_METRICS: TextMetrics = TextMetrics {
     text_width: DEFAULT_PAGE_WIDTH,
     em_width: 0.,
@@ -226,9 +225,6 @@ pub(crate) struct PageStore {
     frame: usize,
     drawing: Option<Task<()>>,
     editors: HashMap<WeakEntity<Editor>, TextMetrics>,
-    /// The editors whose metrics the current frame found to have changed, and
-    /// what they were before it.
-    remeasured: HashMap<WeakEntity<Editor>, Option<TextMetrics>>,
     fs: Option<Arc<dyn Fs>>,
     /// One for each file with a page that has been on the screen.
     watches: HashMap<PathBuf, Task<()>>,
@@ -391,10 +387,7 @@ impl PageStore {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Size<Pixels> {
-        let previous = self.editors.insert(editor.clone(), metrics);
-        if previous != Some(metrics) {
-            self.remeasured.entry(editor.clone()).or_insert(previous);
-        }
+        self.editors.insert(editor.clone(), metrics);
         let size = self.page_size(editor, block);
         let pixel_width = (f32::from(size.width) * window.scale_factor())
             .ceil()
@@ -624,7 +617,7 @@ fn finish_frame(store: &WeakEntity<PageStore>, window: &mut Window, cx: &mut App
     let Some(store) = store.upgrade() else {
         return;
     };
-    let (remeasured, unused_images) = store.update(cx, |store, cx| {
+    let unused_images = store.update(cx, |store, cx| {
         store.on_screen = std::mem::take(&mut store.asked);
         store.frame += 1;
         for (key, _) in &store.on_screen {
@@ -633,19 +626,11 @@ fn finish_frame(store: &WeakEntity<PageStore>, window: &mut Window, cx: &mut App
         store.editors.retain(|editor, _| editor.upgrade().is_some());
         store.watch_files(cx);
         store.draw_next(cx);
-        // An editor that settles on the metrics it had, after trying others,
-        // must not be drawn again for it: the next frame would do the same.
-        let remeasured = std::mem::take(&mut store.remeasured)
-            .into_iter()
-            .filter(|(editor, previous)| store.editors.get(editor) != previous.as_ref())
-            .map(|(editor, _)| editor)
-            .collect::<Vec<_>>();
-        (remeasured, store.take_unused_images())
+        store.take_unused_images()
     });
     for image in unused_images {
         cx.drop_image(image, Some(window));
     }
-    resize_blocks(remeasured, cx);
 }
 
 fn finish_page(
@@ -655,18 +640,18 @@ fn finish_page(
     drawn: anyhow::Result<PageImage>,
     cx: &mut App,
 ) {
-    let (images, editors) = store.update(cx, |store, cx| {
+    let images = store.update(cx, |store, cx| {
         store.drawing = None;
         let mut images = store.take_unused_images();
         images.extend(store.place(key, pixel_width, drawn));
         store.draw_next(cx);
-        (images, store.editors.keys().cloned().collect::<Vec<_>>())
+        images
     });
     for image in images {
         cx.drop_image(image, None);
     }
     show_next_pages(store, cx);
-    resize_blocks(editors, cx);
+    redraw_pages(store, cx);
 }
 
 /// Turns the pages of a whole PDF. `note` is the editor of the note it is in.
@@ -683,8 +668,7 @@ fn turn_page(
         store.update(cx, |store, _| store.turn(&path, forward, note, window));
         show_next_pages(&store, cx);
         // Those that are not drawn yet are asked for by the next frame.
-        let editors = store.read(cx).editors.keys().cloned().collect::<Vec<_>>();
-        resize_blocks(editors, cx);
+        redraw_pages(&store, cx);
     });
 }
 
@@ -744,31 +728,11 @@ fn show_top(note: &mut Editor, path: &Path, window: &mut Window, cx: &mut Contex
     }
 }
 
-/// Gives the pages of `editors` the height they are now known to need, and
-/// draws them again. Left to find out while laying out a frame, an editor
-/// gives up when page after page turns out to be shorter than its block.
-fn resize_blocks(editors: impl IntoIterator<Item = WeakEntity<Editor>>, cx: &mut App) {
-    for editor in editors.into_iter().filter_map(|editor| editor.upgrade()) {
-        editor.update(cx, |editor, cx| {
-            let weak_editor = cx.weak_entity();
-            let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-                return;
-            };
-            let store = addon.pdf_pages.read(cx);
-            let heights = addon
-                .applied_blocks
-                .iter()
-                .filter_map(|block| {
-                    let page = PageBlock::new(
-                        &block.kind,
-                        block.image_file.as_ref(),
-                        block.indent_columns,
-                    )?;
-                    Some((block.block_id, store.rows(&weak_editor, Some(&page))))
-                })
-                .collect();
-            editor.resize_blocks(heights, None, cx);
-        });
+/// A new picture or page is ready. The editor measures it at the width of this view.
+fn redraw_pages(store: &Entity<PageStore>, cx: &mut App) {
+    let editors = store.read(cx).editors.keys().cloned().collect::<Vec<_>>();
+    for editor in editors {
+        editor.update(cx, |_, cx| cx.notify()).ok();
     }
 }
 
@@ -816,22 +780,8 @@ pub(crate) fn render_page_block(
                 note_files::render_absent_image(&file_name, is_missing, muted)
             }
         };
-        let is_remeasured = store.read(block_cx.app).remeasured.contains_key(&editor);
-        // A pixel less, so that rounding cannot make a block a row taller.
-        let whole_rows = |rows: u32| block_cx.line_height * rows as f32 - px(1.);
         let content = page::placed_ink(&editor, content, block_cx.block_id, block_cx.app);
-        let content = room.in_the_middle(content);
-        let content = if is_remeasured {
-            // Blocks that turn out shorter stay as they are until the frame is
-            // over, see `resize_blocks`.
-            let rows = store.read(block_cx.app).rows(&editor, block.as_ref());
-            div()
-                .min_h(whole_rows(block_cx.height))
-                .child(content.h(whole_rows(rows)))
-        } else {
-            content
-        };
-        content
+        room.in_the_middle(content)
             .on_mouse_down(
                 MouseButton::Left,
                 reveal_source_on_mouse_down(editor.clone(), range.start),
