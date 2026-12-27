@@ -2535,11 +2535,21 @@ impl Pane {
                 if keeps_both.is_some() {
                     answers.insert(0, "Keep both");
                 }
+                // Two saves can have waited for the same one, and one question is enough.
+                if !pane.update(cx, |pane, _| {
+                    pane.save_modals_spawned.insert(item.item_id())
+                }) {
+                    return Ok(false);
+                }
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
                     window.prompt(PromptLevel::Warning, CONFLICT_MESSAGE, None, &answers, cx)
                 })?;
-                let answer = match (answer.await, keeps_both) {
+                let answer = answer.await;
+                pane.update(cx, |pane, _| {
+                    pane.save_modals_spawned.remove(&item.item_id())
+                });
+                let answer = match (answer, keeps_both) {
                     (Ok(0), Some(keeps_both)) => {
                         return cx
                             .update(|window, cx| {

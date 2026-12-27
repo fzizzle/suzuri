@@ -863,7 +863,13 @@ async fn one_save_at_a_time_writes_into_a_file(cx: &mut TestAppContext) {
 
         // Another program writes while a save runs that takes long. One more letter, and the page
         // is saved or closed.
-        for then in ["ctrl-s", "ctrl-w", "without looking", "nothing"] {
+        for then in [
+            "ctrl-s",
+            "ctrl-s twice",
+            "ctrl-w",
+            "without looking",
+            "nothing",
+        ] {
             let row = format!("a long save, {how}, then {then}");
             let (mut desk, _) = open_text(BEAM, cx).await;
             desk.one_key("x");
@@ -878,6 +884,10 @@ async fn one_save_at_a_time_writes_into_a_file(cx: &mut TestAppContext) {
             let wanted = desk.look().text;
             match then {
                 "ctrl-s" | "ctrl-w" => desk.one_key(then),
+                "ctrl-s twice" => {
+                    desk.one_key("ctrl-s");
+                    desk.one_key("ctrl-s");
+                }
                 "without looking" => desk.save_without_looking().detach(),
                 _ => {}
             }
@@ -899,7 +909,7 @@ async fn one_save_at_a_time_writes_into_a_file(cx: &mut TestAppContext) {
             );
             wait(LONG, &desk.cx);
             desk.pause(500);
-            let is_asked = matches!(then, "ctrl-s" | "ctrl-w");
+            let is_asked = matches!(then, "ctrl-s" | "ctrl-s twice" | "ctrl-w");
             let asked = is_asked.then_some(true);
             faults.check(&row, "the question then", desk.asks_of_outside(), asked);
             faults.check(&row, "the file", on_disk(&desk, BEAM), theirs.clone());
@@ -911,6 +921,12 @@ async fn one_save_at_a_time_writes_into_a_file(cx: &mut TestAppContext) {
                 desk.cx.simulate_prompt_answer(answer);
             }
             settle(&mut desk);
+            faults.check(
+                &row,
+                "another question",
+                desk.cx.has_pending_prompt(),
+                false,
+            );
             faults.check(&row, "the file in the end", on_disk(&desk, BEAM), theirs);
             faults.check(&row, "unsaved", is_unsaved(&desk), true);
             faults.check(&row, "two versions", desk.has_conflict(), true);
