@@ -5,13 +5,16 @@ script/suzuri-check                  formatting, Clippy, tests
 script/suzuri-check crates           which crates would be tested, and nothing else
 script/suzuri-check lint             formatting and Clippy
 script/suzuri-check tests [NAME...]  the tests, or only those with these words in their name
+script/suzuri-check sizes            how large the files and the tests are
 
+  --crate NAME   this crate instead of what has changed; say it again for more
   --since REV    what has changed since then; else since the branch lane/next
   --all          what has changed since the fork began
   --part 2/6     one of several parts of the tests
   --timed        only the tests that measure time
 
-It takes the crates that were changed, and those of the fork that use them.
+It takes the crates that were changed, and those of the fork that use them; with --all every crate that
+uses them, also Zed's.
 CARGO names another program to run instead of cargo.
 """
 
@@ -36,6 +39,8 @@ OWN = re.compile(
     r"|pdf_viewer|typeset_preview"
 )
 SETTINGS = ROOT / "assets/settings/default.json"
+# A change in one of these can change what is asked before something closes.
+CLOSING = {"editor", "project", "project_panel", "settings", "workspace", "zed"}
 
 # These fail in the original too. One that passes again must leave the list.
 FAIL_ANYWAY = {
@@ -97,8 +102,8 @@ def changed_since(revision):
     return [file for file in files.split("\0") if file]
 
 
-def crates_to_test(files):
-    """The changed crates, and all to test: these and the crates of the fork that use them."""
+def crates_to_test(files, everyone):
+    """The changed crates, and all to test: these and the fork's own that use them, or everyone who does."""
     metadata = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"],
         cwd=ROOT, check=True, capture_output=True, text=True,
@@ -130,9 +135,13 @@ def crates_to_test(files):
     # What every crate of the fork reads.
     if any(re.match(r"assets/(settings|keymaps)/|Cargo\.(toml|lock)$|\.config/", file) for file in files):
         reached |= own
+    wanted = changed | (reached if everyone else reached & own)
+    # What a tab, a window and the app ask before they close is tested in three of Zed's crates.
+    if changed & CLOSING or any(file.startswith("assets/settings/") for file in files):
+        wanted |= {"project_panel", "workspace", "zed"}
     # The computer at home links the whole app only on GitHub.
     left_out = set() if IS_GITHUB else {"zed"}
-    return sorted(changed - left_out), sorted((changed | (reached & own)) - left_out)
+    return sorted(changed - left_out), sorted(wanted - left_out)
 
 
 def packages(names):
@@ -230,10 +239,25 @@ def lint(changed):
     return problems
 
 
+def sizes():
+    """How large the code of the fork's crates is: written down before and after each chunk."""
+    program, tests = [], []
+    for path in (ROOT / "crates").glob("*/**/*.rs"):
+        crate, *inside = path.relative_to(ROOT / "crates").parts
+        if OWN.fullmatch(crate):
+            is_test = re.search(r"(^|[/_])tests?(/|\.rs$)|_tests/", "/".join(inside))
+            (tests if is_test else program).append((path.read_text().count("\n"), path.name))
+    print("Largest program files:", *(f"{name} {lines}" for lines, name in sorted(program)[:-6:-1]))
+    for limit in (2000, 1000):
+        print(f"Program files over {limit} lines: {sum(lines > limit for lines, _ in program)} of {len(program)}")
+    print(f"Lines: {sum(lines for lines, _ in program)} of program, {sum(lines for lines, _ in tests)} of tests")
+
+
 def main():
     parser = argparse.ArgumentParser(usage=__doc__)
-    parser.add_argument("what", nargs="?", choices=["crates", "lint", "tests"])
+    parser.add_argument("what", nargs="?", choices=["crates", "lint", "sizes", "tests"])
     parser.add_argument("names", nargs="*")
+    parser.add_argument("--crate", action="append")
     parser.add_argument("--since")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--part")
@@ -244,13 +268,18 @@ def main():
     for stop in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(stop, lambda *_: sys.exit("Stopped."))
 
+    if args.what == "sizes":
+        return sizes()
     since = FORK_BEGAN if args.all else args.since
-    if not since:
-        known = git("branch", "--remotes", "--format=%(refname:short)").split()
-        since = next((branch for branch in JOINED_LINE if branch in known), None)
+    if args.crate:
+        changed = crates = args.crate
+    else:
         if not since:
-            sys.exit("lane/next is not known here. Say --since.")
-    changed, crates = crates_to_test(changed_since(since))
+            known = git("branch", "--remotes", "--format=%(refname:short)").split()
+            since = next((branch for branch in JOINED_LINE if branch in known), None)
+            if not since:
+                sys.exit("lane/next is not known here. Say --since.")
+        changed, crates = crates_to_test(changed_since(since), args.all)
     print("Changed:", *changed or ["nothing"])
     print("To test:", *crates or ["nothing"])
     if args.what == "crates":
