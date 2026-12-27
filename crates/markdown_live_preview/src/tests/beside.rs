@@ -241,6 +241,43 @@ async fn test_the_cursor_is_seen_beside_a_picture(cx: &mut TestAppContext) {
     assert_eq!(vault.cx.debug_bounds(CURSOR), None);
 }
 
+#[gpui::test]
+async fn test_a_selected_drawing_stays_selected_under_its_menu(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let note = format!("top\n\n{TABLE}\n\nend");
+    set_note(&mut vault, &note);
+    let start = note.find(TABLE).unwrap();
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections
+                .select_ranges([MultiBufferOffset(start)..MultiBufferOffset(start + TABLE.len())]);
+        });
+    });
+    draw(&mut vault);
+    for side in [Left, Right] {
+        let at = margin_beside(&mut vault, side, 0.9);
+        vault
+            .cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        vault
+            .cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        draw(&mut vault);
+        let copy = vault
+            .cx
+            .debug_bounds("MENU_ITEM-Copy")
+            .expect("Copy selection");
+        vault.cx.simulate_click(copy.center(), Modifiers::none());
+        draw(&mut vault);
+        let copied = vault
+            .cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(TABLE), "{side:?}");
+    }
+    type_text(&mut vault, "z");
+    assert_eq!(note_text(&mut vault), note.replace(TABLE, "z"));
+}
+
 /// Dragging from the margin still selects text, and opens no cell.
 #[gpui::test]
 async fn test_text_is_selected_from_beside_a_table(cx: &mut TestAppContext) {
@@ -453,6 +490,8 @@ enum Press {
     Margin(Side),
     /// Right beside what is drawn.
     Near(Side),
+    /// The right button in the margin of the page, and its menu closed again.
+    Menu(Side),
     On,
     Below,
     /// From on it, or from beside it, to the first line of the note.
@@ -463,11 +502,13 @@ enum Press {
     MiddleBeside,
 }
 
-const PRESSES: [Press; 11] = [
+const PRESSES: [Press; 13] = [
     Press::Margin(Left),
     Press::Margin(Right),
     Press::Near(Left),
     Press::Near(Right),
+    Press::Menu(Left),
+    Press::Menu(Right),
     Press::On,
     Press::Below,
     Press::DragOut,
@@ -579,8 +620,8 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             let y = ink.top() + ink.size.height * if is_table { 0.8 } else { 0.5 };
             let on = point(ink.center().x, y);
             let at = match press {
-                Press::Margin(Left) => point(page.left() + px(20.), y),
-                Press::Margin(Right) => point(page.right() - px(40.), y),
+                Press::Margin(Left) | Press::Menu(Left) => point(page.left() + px(20.), y),
+                Press::Margin(Right) | Press::Menu(Right) => point(page.right() - px(40.), y),
                 Press::Near(Left) => point(ink.left() - px(40.), y),
                 Press::Near(Right) | Press::MiddleBeside | Press::DragFromBeside => {
                     point(ink.right() + px(40.), y)
@@ -606,6 +647,20 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                     });
                     middle_click(&mut vault, at);
                 }
+                Press::Menu(_) => {
+                    let button = MouseButton::Right;
+                    vault.cx.simulate_mouse_down(at, button, Modifiers::none());
+                    vault.cx.simulate_mouse_up(at, button, Modifiers::none());
+                    draw(&mut vault);
+                    assert!(
+                        vault
+                            .editor
+                            .read_with(vault.cx, |editor, _| editor.has_mouse_context_menu()),
+                        "{press:?} of {note:?}"
+                    );
+                    vault.cx.dispatch_action(menu::Cancel);
+                    draw(&mut vault);
+                }
                 _ => {
                     vault.cx.simulate_click(at, Modifiers::none());
                     draw(&mut vault);
@@ -617,14 +672,14 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             let after = note_text(&mut vault);
 
             let side = match press {
-                Press::Margin(side) | Press::Near(side) => Some(side),
+                Press::Margin(side) | Press::Near(side) | Press::Menu(side) => Some(side),
                 _ => None,
             };
             let line_beside = match side {
                 None => None,
                 // Nothing is written in an embed: the letter stands beside its line in the note.
                 Some(side) if holder == Holder::Embed => Some(match (press, side) {
-                    (Press::Margin(Right), _) => format!("{widget}z"),
+                    (Press::Margin(Right) | Press::Menu(Right), _) => format!("{widget}z"),
                     _ => format!("z{widget}"),
                 }),
                 Some(side) if holder == Holder::Page => {
@@ -634,7 +689,7 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                 // itself, and goes to the start of the whole drawing, not to the line beside it.
                 // Until `place_beside` in `callout_block.rs` asks the page, these rows only say
                 // that the app lives and that the letter stands once.
-                Some(_) if matches!(press, Press::Margin(_)) => None,
+                Some(_) if matches!(press, Press::Margin(_) | Press::Menu(_)) => None,
                 Some(side) => drawing
                     .in_box
                     .map(|in_box| lines_in(holder, in_box[side as usize], index)),

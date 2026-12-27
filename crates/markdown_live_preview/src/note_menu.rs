@@ -21,6 +21,7 @@ use workspace::GoToItemBefore;
 use crate::{
     LivePreviewAddon, MARKDOWN, ToggleSheet,
     ask_again::{self, AskMeLater},
+    beside,
     callout_block::{callout_parent, note_editor, range_in_note, refocus_main_editor},
     cells::{
         TableStructuralChange, TableUnitSelection, add_and_edit, copy_selected_in_table,
@@ -93,11 +94,12 @@ pub(crate) fn build(
 
     let map = editor.display_snapshot(cx);
     // A press on what is drawn may know its place, as one on the title of a callout does.
-    let offset = match editor.take_aimed_place(window.mouse_position()) {
+    let aimed = editor.take_aimed_place(window.mouse_position());
+    let offset = match aimed {
         Some(place) => place.to_offset(map.buffer_snapshot()),
         None => point.to_offset(&map, Bias::Left),
     };
-    build_at(editor, offset, window, cx)
+    build_at(editor, offset, aimed, window, cx)
 }
 
 /// The menu for the place at `offset`, which is in the text of the editor. A display point inside
@@ -106,6 +108,7 @@ pub(crate) fn build(
 fn build_at(
     editor: &mut Editor,
     offset: MultiBufferOffset,
+    aimed: Option<Anchor>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Entity<ContextMenu>> {
@@ -115,13 +118,13 @@ fn build_at(
     let is_body = addon.callout.is_some();
 
     let map = editor.display_snapshot(cx);
-    let is_selected = is_selected(editor, offset, cx);
+    let is_selected = is_selected(editor, offset, aimed.is_some(), cx);
     let widget = editor
         .addon::<LivePreviewAddon>()
         .filter(|_| !is_selected)
         .and_then(|addon| widget_at(addon, offset, map.buffer_snapshot()));
     let thing = match (widget, &markers) {
-        (Some(start), _) => Thing::Widget(start),
+        (Some(block), _) => Thing::Widget(block.range.start),
         (None, Some(markers)) => thing_at(markers, offset, map.buffer_snapshot()),
         (None, None) => Thing::Line,
     };
@@ -158,6 +161,11 @@ fn build_at(
         open_in_note(map.buffer_snapshot().anchor_before(offset), window, cx);
         return None;
     }
+    // Keep the drawing under the menu until Escape. Choosing a command has
+    // its own destination, as does a click that closes the menu.
+    let beside =
+        aimed.filter(|_| !is_body && !is_selected && !is_read && (is_widget || is_drawn_formula));
+    let line = beside.and_then(|place| beside::line_at(editor, widget?, place, cx));
     if is_widget || is_drawn_formula {
         if !close_field(editor, window, cx)? {
             crate::leave_formula_cursor(editor, cx);
@@ -201,7 +209,7 @@ fn build_at(
     let ways_on = WaysOn::new(editor, cx);
     let weak_editor = cx.weak_entity();
     let focus_handle = editor.focus_handle(cx);
-    Some(ContextMenu::build(window, cx, move |menu, _, _| {
+    let menu = ContextMenu::build(window, cx, move |menu, _, _| {
         let menu = menu.context(focus_handle.clone());
         let menu = match formula.zip(formula_text) {
             Some((range, text)) => {
@@ -239,7 +247,21 @@ fn build_at(
                 .when(can_ask, |menu| menu.action(ASK, Box::new(AskMeLater))),
         };
         ways_on.lines(menu)
-    }))
+    });
+    if let Some(place) = beside {
+        on_escape(editor, &menu, cx, move |note, window, cx| {
+            note.update(cx, |editor, cx| {
+                keys::set(editor, KeysAt::Note, cx);
+                editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                    selections.select_ranges([place..place]);
+                });
+            });
+            if let Some(line) = line.clone() {
+                beside::open_field(note, line, window, cx);
+            }
+        });
+    }
+    Some(menu)
 }
 
 /// Whether a cursor stands in `range` or at an end of it, or a selection reaches into it.
@@ -348,7 +370,7 @@ fn open_in_note(place: Anchor, window: &mut Window, cx: &mut Context<Editor>) {
                 return;
             }
             let offset = range.start.to_offset(&note.buffer().read(cx).snapshot(cx));
-            if let Some(menu) = build_at(note, offset, window, cx) {
+            if let Some(menu) = build_at(note, offset, None, window, cx) {
                 note.deploy_mouse_context_menu(mouse, menu, window, cx);
                 cx.notify();
             }
@@ -411,7 +433,7 @@ pub(crate) fn open_for_cell(
             // Of a notebook, or selected along with the text around it, which the editor's menu
             // is for.
             if !is_body && !editor.mode().is_full()
-                || !is_read && is_selected(editor, cell.start.to_offset(&snapshot), cx)
+                || !is_read && is_selected(editor, cell.start.to_offset(&snapshot), false, cx)
             {
                 return;
             }
@@ -537,11 +559,7 @@ pub(crate) fn open_for_cell(
             });
             if let Some((cell, selection)) = resume {
                 on_escape(editor, &menu, cx, move |note, window, cx| {
-                    let weak = note.downgrade();
-                    if !table_is_current(&weak, edits, cx) {
-                        return;
-                    }
-                    crate::cells::start_cell_edit(weak, cell.clone(), None, window, cx);
+                    crate::cells::start_cell_edit(note.downgrade(), cell.clone(), None, window, cx);
                     if let Some(field) = crate::cells::active_cell_editor(note.read(cx)) {
                         field.update(cx, |field, cx| {
                             field.change_selections(Default::default(), window, cx, |selections| {
@@ -565,6 +583,7 @@ fn on_escape(
     cx: &mut Context<Editor>,
     resume: impl Fn(&Entity<Editor>, &mut Window, &mut App) + 'static,
 ) {
+    let edits = editor.buffer().read(cx).read(cx).edit_count();
     let focus = menu.focus_handle(cx);
     let resume = std::rc::Rc::new(resume);
     let listener = editor.register_action_renderer(move |_, window, cx| {
@@ -578,7 +597,9 @@ fn on_escape(
                     let resume = resume.clone();
                     let note = note.clone();
                     window.defer(cx, move |window, cx| {
-                        if let Some(note) = note.upgrade() {
+                        if note_is_current(&note, edits, cx)
+                            && let Some(note) = note.upgrade()
+                        {
                             resume(&note, window, cx);
                         }
                     });
@@ -745,7 +766,7 @@ impl TableLines {
 
 /// Rows and columns were counted when the menu opened. A change meanwhile
 /// can put another cell at the same place.
-fn table_is_current(editor: &WeakEntity<Editor>, edits: usize, cx: &App) -> bool {
+fn note_is_current(editor: &WeakEntity<Editor>, edits: usize, cx: &App) -> bool {
     editor
         .read_with(cx, |editor, cx| {
             editor.buffer().read(cx).read(cx).edit_count() == edits
@@ -762,7 +783,7 @@ fn change_table(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !table_is_current(editor, edits, cx) {
+    if !note_is_current(editor, edits, cx) {
         return;
     }
     if matches!(
@@ -790,7 +811,7 @@ fn lines_for_selected(
     menu.when(can_cut, |menu| {
         menu.entry("Cut", Some(Box::new(Cut)), move |window, cx| {
             // Cut copies first. A late lock must leave the clipboard alone too.
-            if table_is_current(&cut_editor, edits, cx)
+            if note_is_current(&cut_editor, edits, cx)
                 && cut_editor
                     .read_with(cx, |editor, cx| {
                         refusal(editor, Asks::Control, cx).is_none()
@@ -806,13 +827,21 @@ fn lines_for_selected(
     })
 }
 
-fn is_selected(editor: &Editor, offset: MultiBufferOffset, cx: &mut App) -> bool {
+fn is_selected(
+    editor: &Editor,
+    offset: MultiBufferOffset,
+    include_end: bool,
+    cx: &mut App,
+) -> bool {
     let map = editor.display_snapshot(cx);
     // A click beside a drawn table leaves an empty selection inside it.
     // Going through display points would expand it to the whole table.
     let snapshot = map.buffer_snapshot();
     editor.selections.all_anchors(&map).iter().any(|selection| {
-        (selection.start.to_offset(snapshot)..selection.end.to_offset(snapshot)).contains(&offset)
+        let start = selection.start.to_offset(snapshot);
+        let end = selection.end.to_offset(snapshot);
+        // The right margin of a selected drawing can aim exactly at its end.
+        (start..end).contains(&offset) || include_end && start < end && offset == end
     })
 }
 
@@ -866,12 +895,12 @@ fn cover_line(
     })
 }
 
-/// Where the table or the properties start that are drawn at `offset`.
-fn widget_at(
-    addon: &LivePreviewAddon,
+/// The table, properties or diagram drawn at `offset`.
+fn widget_at<'a>(
+    addon: &'a LivePreviewAddon,
     offset: MultiBufferOffset,
     snapshot: &MultiBufferSnapshot,
-) -> Option<Anchor> {
+) -> Option<&'a crate::blocks::AppliedBlock> {
     addon
         .applied_blocks
         .iter()
@@ -885,11 +914,10 @@ fn widget_at(
                     _ => false,
                 }
         })
-        .map(|block| &block.range)
-        .find(|range| {
+        .find(|block| {
+            let range = &block.range;
             (range.start.to_offset(snapshot)..=range.end.to_offset(snapshot)).contains(&offset)
         })
-        .map(|range| range.start)
 }
 
 fn thing_at(
