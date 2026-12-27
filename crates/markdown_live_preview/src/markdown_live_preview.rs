@@ -580,8 +580,18 @@ fn attach_live_preview(
     // asset cache is never evicted, and outlives the document. Owning the
     // cache lets a change on disk drop just that entry, and lets closing the
     // editor release every image it decoded.
-    let image_cache = RetainAllImageCache::new(cx);
-    let drawing_cache = suzuri_ink::DrawingCache::new(cx);
+    let drawn = callout
+        .is_none()
+        .then(|| other_views::Drawn::elsewhere(editor, cx))
+        .flatten();
+    let (image_cache, drawing_cache, diagrams_elsewhere) = match drawn {
+        Some(drawn) => (drawn.images, drawn.drawings, drawn.blocks),
+        None => (
+            RetainAllImageCache::new(cx),
+            suzuri_ink::DrawingCache::new(cx),
+            HashMap::default(),
+        ),
+    };
     if let Some(project) = editor.project().cloned() {
         let bibliography = Bibliography::global(cx);
         Bibliography::ensure_project(&bibliography, &project, cx);
@@ -852,6 +862,7 @@ fn attach_live_preview(
         #[cfg(test)]
         math_blocks_rendered: Rc::new(Cell::new(0)),
         markdown_blocks: HashMap::default(),
+        diagrams_elsewhere,
         callout_bodies: Vec::new(),
         heights: Default::default(),
         table_cells: Vec::new(),
@@ -919,6 +930,8 @@ struct LivePreviewAddon {
     /// Cache backing every local SVG drawing this editor renders, adapting
     /// colours for the current page theme and lamp state.
     drawing_cache: Entity<suzuri_ink::DrawingCache>,
+    /// Until the note is drawn for the first time. See [`other_views::Drawn`].
+    diagrams_elsewhere: HashMap<String, Entity<Markdown>>,
     image_files: note_files::ImageFiles,
     missing_links: MissingLinks,
     pdf_pages: Entity<pdf_page::PageStore>,

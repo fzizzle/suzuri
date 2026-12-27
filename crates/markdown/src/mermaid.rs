@@ -65,6 +65,17 @@ impl MermaidState {
         self.order.clear();
     }
 
+    /// SUZURI: Those that are on their way here are no longer waited for.
+    pub(crate) fn show_diagrams_of(&mut self, other: &Self) {
+        for (contents, drawn) in &other.cache {
+            if drawn.render_image.get().is_some()
+                && let Some(own) = self.cache.get_mut(contents)
+            {
+                *own = drawn.clone();
+            }
+        }
+    }
+
     // SUZURI: The theme may change with every frame, when the light of the page glides.
     /// Renders the diagrams again, for another theme. The old pictures are shown until then, so
     /// that nothing on the page moves.

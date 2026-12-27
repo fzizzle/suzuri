@@ -781,6 +781,11 @@ impl Markdown {
         this
     }
 
+    /// SUZURI: Has the diagrams that are drawn in `other`, which has the same text in another place.
+    pub fn show_diagrams_of(&mut self, other: &Self) {
+        self.mermaid_state.show_diagrams_of(&other.mermaid_state);
+    }
+
     pub fn new_text(source: SharedString, cx: &mut Context<Self>) -> Self {
         Self::new_with_options(
             source,
