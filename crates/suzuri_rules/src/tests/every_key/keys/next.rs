@@ -1,0 +1,421 @@
+//! A transition and the next input in a single update, or with a drawing between them.
+use super::super::{key_changes::Finish, *};
+use Next::*;
+use State::*;
+use gpui::{App, EntityInputHandler as _, MouseButton::Left, Pixels, Point, Window};
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum State {
+    Text,
+    Cell,
+    Value,
+    Name,
+    Cells,
+    Row,
+    Away,
+    Waiting,
+    AfterCell,
+    AfterRow,
+    AfterEscape,
+    AfterCancel,
+    AfterUndo,
+    AfterCut,
+    AfterClear,
+    AfterPaste,
+    AfterMenu,
+    AfterSecondClick,
+}
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Next {
+    Letter,
+    Accent,
+    Paste,
+    Enter,
+    Backspace,
+    Arrow,
+    Click,
+}
+
+const NOTE: &str = "---\ntitle: Rods\n---\n\nHere is the cursor.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nEnd.\n";
+const ROWS: &str = "| 1 | 2 |\n| 3 | 4 |";
+
+impl State {
+    fn has_cursor(self) -> bool {
+        !matches!(
+            self,
+            Row | Cells | Away | AfterClear | AfterCut | AfterPaste
+        )
+    }
+}
+
+pub(super) fn cursors(window: &Window, cx: &App) -> usize {
+    use theme::ActiveTheme as _;
+    let cursor = cx.theme().players().local().cursor;
+    window
+        .painted_quads()
+        .iter()
+        .filter(|quad| {
+            quad.background == cursor.into()
+                && quad.bounds.size.width.0 <= 3. * window.scale_factor()
+                && quad.bounds.size.height.0 > 6. * window.scale_factor()
+        })
+        .count()
+}
+
+fn focused(window: &Window, cx: &App) -> Entity<Editor> {
+    cx.global::<Editors>()
+        .0
+        .borrow()
+        .iter()
+        .filter_map(WeakEntity::upgrade)
+        .find(|e| e.focus_handle(cx).is_focused(window))
+        .expect("an editor has focus")
+}
+
+fn prepare(state: State, desk: &mut Desk, at: Point<Pixels>) -> Finish {
+    let click =
+        |desk: &mut Desk, name| Finish::Click(desk.cx.debug_bounds(name).expect(name).center());
+    match state {
+        Text => Finish::Click(at),
+        Cell => click(desk, "mdlp-cell-0-0"),
+        Value => click(desk, "mdlp-property-field-0"),
+        Name => click(desk, "mdlp-add-property"),
+        AfterMenu => {
+            let at = desk.cx.debug_bounds("mdlp-cell-0-0").unwrap().center();
+            desk.cx
+                .simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+            desk.cx
+                .simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+            desk.settle(200);
+            assert!(
+                desk.editor
+                    .read_with(&desk.cx, |e, _| e.has_mouse_context_menu())
+            );
+            Finish::Key("escape")
+        }
+        AfterSecondClick => {
+            desk.press_field("mdlp-row-handle-1");
+            click(desk, "mdlp-row-handle-1")
+        }
+        AfterCancel => {
+            desk.press_field("mdlp-cell-0-0");
+            Finish::Key("escape")
+        }
+        AfterCell => {
+            desk.press_field("mdlp-cell-0-0");
+            Finish::Key("enter")
+        }
+        Row => click(desk, "mdlp-row-handle-1"),
+        Cells | AfterEscape | AfterCut | AfterClear | AfterUndo | AfterPaste => {
+            let from = desk.cx.debug_bounds("mdlp-cell-0-0").unwrap().center();
+            let to = desk.cx.debug_bounds("mdlp-cell-1-1").unwrap().center();
+            desk.cx.simulate_mouse_down(from, Left, Default::default());
+            desk.cx.simulate_mouse_move(to, Left, Default::default());
+            if state == Cells {
+                Finish::Release(to)
+            } else {
+                desk.cx.simulate_mouse_up(to, Left, Default::default());
+                desk.settle(200);
+                match state {
+                    AfterCut => Finish::Key(if cfg!(target_os = "macos") {
+                        "cmd-x"
+                    } else {
+                        "ctrl-x"
+                    }),
+                    AfterClear => Finish::Key("backspace"),
+                    AfterUndo => {
+                        desk.one_key("backspace");
+                        assert!(desk.see().text.contains("|  |  |"));
+                        Finish::Key(if cfg!(target_os = "macos") {
+                            "cmd-z"
+                        } else {
+                            "ctrl-z"
+                        })
+                    }
+                    AfterPaste => {
+                        desk.cx.update(|_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string("5\t6\n7\t8".into()))
+                        });
+                        Finish::Key(if cfg!(target_os = "macos") {
+                            "cmd-v"
+                        } else {
+                            "ctrl-v"
+                        })
+                    }
+                    _ => Finish::Key("escape"),
+                }
+            }
+        }
+        AfterRow => {
+            desk.press_field("mdlp-row-handle-1");
+            Finish::Key("backspace")
+        }
+        Away => {
+            desk.press_field("mdlp-row-handle-1");
+            let start = MultiBufferOffset(NOTE.find("3 |").unwrap());
+            desk.editor.update(&mut desk.cx, |editor, cx| {
+                editor
+                    .buffer()
+                    .update(cx, |b, cx| b.edit([(start..start + 1usize, "9")], None, cx))
+            });
+            desk.settle(200);
+            Finish::Key("escape")
+        }
+        Waiting => {
+            desk.press_field("mdlp-cell-0-0");
+            let field = desk.focused_input().unwrap();
+            desk.cx.update(|window, cx| {
+                let start = MultiBufferOffset(NOTE.find("1 |").unwrap());
+                desk.editor.update(cx, |editor, cx| {
+                    editor
+                        .buffer()
+                        .update(cx, |b, cx| b.edit([(start..start + 1usize, "9")], None, cx))
+                });
+                field.update(cx, |e, cx| e.insert("w", window, cx));
+            });
+            desk.settle(200);
+            assert_eq!(field.read_with(&desk.cx, |e, cx| e.text(cx)), "1w");
+            Finish::Click(at)
+        }
+    }
+}
+
+fn expected(state: State, next: Next, old: usize) -> String {
+    let mut note = match state {
+        AfterClear | AfterCut => NOTE.replace(ROWS, "|  |  |\n|  |  |"),
+        AfterPaste => NOTE.replace(ROWS, "| 5 | 6 |\n| 7 | 8 |"),
+        Away => NOTE.replace("| 3 |", "| 9 |"),
+        Waiting => NOTE.replace("| 1 |", "| 9 |"),
+        AfterRow => NOTE.replace("| 3 | 4 |\n", ""),
+        _ => NOTE.into(),
+    };
+    let input = match next {
+        Letter | Click | Arrow => "z",
+        Accent => "é",
+        Paste => "pasted",
+        Enter => "\n",
+        Backspace => "",
+    };
+    if next == Click {
+        note.insert(old, 'z');
+        return note;
+    }
+    match state {
+        Text | Waiting => {
+            if next == Backspace {
+                note.remove(old - 1);
+            } else {
+                if next == Enter && note[old..].starts_with(' ') {
+                    note.remove(old);
+                }
+                note.insert_str(old + usize::from(next == Arrow), input);
+            }
+            note
+        }
+        AfterCell | AfterRow | AfterEscape | AfterMenu | AfterUndo | AfterSecondClick
+        | AfterCancel => match next {
+            Backspace => note.replace("\n\nEnd.", "\nEnd."),
+            Enter => note.replace("\n\nEnd.", "\n\n\nEnd."),
+            Arrow => note.replace("End.", "zEnd."),
+            _ => note.replace("\n\nEnd.", &format!("\n\n{input}\n\nEnd.")),
+        },
+        Row | Cells | Away | AfterClear | AfterCut | AfterPaste if next == Arrow => {
+            note.insert(old + 1, 'z');
+            note
+        }
+        Row if next == Backspace => note.replace("| 3 | 4 |\n", ""),
+        Cells | AfterClear | AfterCut | AfterPaste if next != Enter => {
+            let start = note.find("| --- | --- |\n").unwrap() + "| --- | --- |\n".len();
+            let end = note.find("\n\nEnd.").unwrap();
+            note.replace_range(start..end, &format!("| {input} |  |\n|  |  |"));
+            note
+        }
+        Row | Cells | Away | AfterClear | AfterCut | AfterPaste => note,
+        Cell | Value | Name if next == Enter => note,
+        Cell if next == Arrow => note.replace("| 2 |", "| z2 |"),
+        Cell => note.replace(
+            "| 1 |",
+            &format!("| {}{input} |", if next == Backspace { "" } else { "1" }),
+        ),
+        Value => note.replace(
+            "Rods",
+            &format!("{}{input}", if next == Backspace { "Rod" } else { "Rods" }),
+        ),
+        Name if next == Backspace => note,
+        Name => note.replace("Rods\n", &format!("Rods\n{input}: \n")),
+    }
+}
+
+async fn check(cx: &mut TestAppContext, states: &[State]) {
+    init(false, cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |s| s.editor.cursor_blink = Some(false))
+        })
+    });
+    let mut errors = vec![];
+    let mut previous: Option<Desk> = None;
+    for &state in states {
+        for wait in [false, true] {
+            for next in [Letter, Accent, Paste, Enter, Backspace, Arrow, Click] {
+                let case = format!("{state:?}-{next:?}-{wait}");
+                let mut desk = if let Some(mut desk) = previous.take() {
+                    desk.reset_field_note(NOTE);
+                    desk
+                } else {
+                    open_in(NOTE, &format!("{case}.md"), cx, Desk::settle).await
+                };
+                let at = on_words("Here", &mut desk);
+                desk.cx.simulate_click(at, Default::default());
+                let old = desk.see().selections[0].start;
+                assert!(
+                    (NOTE.find("Here").unwrap() + 1..NOTE.find("cursor.").unwrap() + 6)
+                        .contains(&old)
+                );
+                let event = prepare(state, &mut desk, at);
+                let waiting = desk.focused_input();
+                let note = desk.editor.clone();
+                let mut send = |window: &mut Window, cx: &mut App| {
+                    if wait && next == Letter {
+                        let count = cursors(window, cx);
+                        if count != usize::from(state.has_cursor()) {
+                            errors.push(format!("{case} {count} cursors"));
+                        }
+                    }
+                    let key =
+                        |key, window: &mut Window, cx: &mut App| Finish::Key(key).send(window, cx);
+                    if next == Paste {
+                        cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
+                    }
+                    match next {
+                        Letter => key("z", window, cx),
+                        Enter => key("enter", window, cx),
+                        Backspace => key("backspace", window, cx),
+                        Paste => key(
+                            if cfg!(target_os = "macos") {
+                                "cmd-v"
+                            } else {
+                                "ctrl-v"
+                            },
+                            window,
+                            cx,
+                        ),
+                        Arrow => {
+                            key("right", window, cx);
+                            key("z", window, cx);
+                        }
+                        Click => {
+                            Finish::Click(at).send(window, cx);
+                            key("z", window, cx);
+                        }
+                        Accent => {
+                            let input = focused(window, cx);
+                            let before = note.read(cx).text(cx);
+                            input.update(cx, |e, cx| {
+                                e.replace_and_mark_text_in_range(None, "e", None, window, cx)
+                            });
+                            if input != note || !state.has_cursor() {
+                                assert_eq!(note.read(cx).text(cx), before, "{case} composing");
+                            }
+                            if !wait {
+                                input.update(cx, |e, cx| {
+                                    e.replace_text_in_range(None, "é", window, cx)
+                                });
+                            }
+                        }
+                    }
+                };
+                // Leaving the update reports a new editor to observe_new
+                // and returns focus from a dismissed menu. No frame yet.
+                if wait
+                    || state == AfterMenu
+                    || next == Accent && matches!(state, Cell | Value | Name)
+                {
+                    desk.cx.update(|window, cx| event.send(window, cx));
+                    if wait {
+                        desk.settle(200);
+                    }
+                    desk.cx.update(send);
+                } else {
+                    desk.cx.update(|window, cx| {
+                        event.send(window, cx);
+                        send(window, cx)
+                    });
+                }
+                if wait && next == Accent {
+                    let composing = desk.see();
+                    if matches!(state, Cell | Value | Name) && composing.text != NOTE {
+                        errors.push(format!("{case} leaked marked text {:?}", composing.text));
+                    }
+                    desk.cx.update(|window, cx| {
+                        focused(window, cx)
+                            .update(cx, |e, cx| e.replace_text_in_range(None, "é", window, cx))
+                    });
+                }
+                let seen = desk.see();
+                let expected = expected(state, next, old);
+                if seen.text != expected {
+                    errors.push(format!("{case} got {:?}, wanted {:?}", seen.text, expected));
+                }
+                if !matches!(next, Click | Enter | Arrow) && matches!(state, Cell | Value | Name) {
+                    let before = match state {
+                        Cell => "1",
+                        Value => "Rods",
+                        Name => "",
+                        _ => unreachable!(),
+                    };
+                    let mut words = before.to_string();
+                    match next {
+                        Backspace => {
+                            words.pop();
+                        }
+                        Letter => words.push('z'),
+                        Accent => words.push('é'),
+                        Paste => words.push_str("pasted"),
+                        _ => unreachable!(),
+                    }
+                    assert_eq!(seen.field.as_ref().map(|(s, _)| s), Some(&words), "{case}");
+                }
+                if state == Waiting {
+                    assert_eq!(
+                        waiting.unwrap().read_with(&desk.cx, |e, cx| e.text(cx)),
+                        "1w",
+                        "{case}"
+                    );
+                    desk.cx.update(|window, _| window.remove_window());
+                } else {
+                    previous = Some(desk);
+                }
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+mod the_next_key_acts_where_the_keys_are {
+    use super::*;
+    #[gpui::test]
+    async fn in_the_note(cx: &mut TestAppContext) {
+        check(cx, &[Text, AfterCell, AfterRow, AfterEscape]).await;
+    }
+    #[gpui::test]
+    async fn after_leaving_a_table(cx: &mut TestAppContext) {
+        check(cx, &[AfterCancel, AfterSecondClick, AfterMenu, AfterUndo]).await;
+    }
+    #[gpui::test]
+    async fn after_changing_cells(cx: &mut TestAppContext) {
+        check(cx, &[AfterCut, AfterClear, AfterPaste]).await;
+    }
+    #[gpui::test]
+    async fn in_a_field(cx: &mut TestAppContext) {
+        check(cx, &[Cell, Value, Name]).await;
+    }
+    #[gpui::test]
+    async fn with_a_selection(cx: &mut TestAppContext) {
+        check(cx, &[Cells, Row, Away]).await;
+    }
+    #[gpui::test]
+    async fn while_a_field_waits(cx: &mut TestAppContext) {
+        check(cx, &[Waiting]).await;
+    }
+}

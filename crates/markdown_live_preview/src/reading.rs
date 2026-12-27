@@ -527,7 +527,7 @@ fn changed(editor: &mut Editor, reading: bool, cx: &mut Context<Editor>) {
         },
         cx,
     );
-    editor.set_show_local_cursors(!reading, cx);
+
     editor.page_changed(cx);
     if !reading {
         search::forget_result(editor, cx);

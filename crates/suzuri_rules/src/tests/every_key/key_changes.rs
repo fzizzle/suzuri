@@ -28,7 +28,7 @@ fn center(desk: &mut Desk, name: &'static str) -> Point<Pixels> {
         .center()
 }
 
-enum Finish {
+pub(super) enum Finish {
     Click(Point<Pixels>),
     Release(Point<Pixels>),
     Key(&'static str),
@@ -36,36 +36,7 @@ enum Finish {
 
 fn finish(desk: &mut Desk, event: Finish, next: &'static str, wait: bool) {
     desk.cx.update(|window, cx| {
-        match event {
-            Finish::Click(position) | Finish::Release(position) => {
-                if matches!(event, Finish::Click(_)) {
-                    window.dispatch_event(
-                        MouseDownEvent {
-                            position,
-                            button: Left,
-                            modifiers: Default::default(),
-                            click_count: 1,
-                            first_mouse: false,
-                        }
-                        .to_platform_input(),
-                        cx,
-                    );
-                }
-                window.dispatch_event(
-                    MouseUpEvent {
-                        position,
-                        button: Left,
-                        modifiers: Default::default(),
-                        click_count: 1,
-                    }
-                    .to_platform_input(),
-                    cx,
-                );
-            }
-            Finish::Key(key) => {
-                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-            }
-        }
+        event.send(window, cx);
         if !wait {
             window.dispatch_keystroke(Keystroke::parse(next).unwrap(), cx);
         }
@@ -255,4 +226,39 @@ async fn each_key_acts_in_sight_or_not_at_all_after_a_selection(cx: &mut TestApp
 #[gpui::test]
 async fn each_key_acts_in_sight_or_not_at_all_after_a_drag(cx: &mut TestAppContext) {
     check(cx, &[CancelDrag, SameDrop, Lock, InsertAbove, Move]).await;
+}
+
+impl Finish {
+    pub(super) fn send(self, window: &mut gpui::Window, cx: &mut gpui::App) {
+        match self {
+            Finish::Click(position) | Finish::Release(position) => {
+                if matches!(self, Finish::Click(_)) {
+                    window.dispatch_event(
+                        MouseDownEvent {
+                            position,
+                            button: Left,
+                            modifiers: Default::default(),
+                            click_count: 1,
+                            first_mouse: false,
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                }
+                window.dispatch_event(
+                    MouseUpEvent {
+                        position,
+                        button: Left,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            Finish::Key(key) => {
+                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+            }
+        }
+    }
 }

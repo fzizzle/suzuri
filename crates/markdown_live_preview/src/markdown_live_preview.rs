@@ -1316,7 +1316,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     quiet_letter::note_was_read(editor, cx);
 }
 
-fn leave_formula_cursor(editor: &mut Editor, cx: &App) {
+fn leave_formula_cursor(editor: &mut Editor, cx: &mut Context<Editor>) {
     if held_space::writes_in_formula(editor, cx) {
         keys::set(editor, KeysAt::Nowhere, cx);
     }

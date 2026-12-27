@@ -69,7 +69,7 @@ fn cells_on_clipboard(takes_text: bool, cx: &App) -> Option<Vec<Vec<String>>> {
 
 /// Cutting or clearing the rectangle changes its contents but leaves it
 /// in place for the next key. A later edit from elsewhere still invalidates it.
-pub(crate) fn keep_selection(editor: &mut Editor, cx: &App) {
+pub(crate) fn keep_selection(editor: &mut Editor, cx: &mut Context<Editor>) {
     let edits = editor.buffer().read(cx).read(cx).edit_count();
     if let Some(selected) = keys::selected_cells(editor).cloned() {
         keys::set(

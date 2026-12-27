@@ -595,6 +595,11 @@ impl Place {
 
 async fn check(place: Place, cx: &mut TestAppContext) {
     init(false, cx);
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| settings.editor.cursor_blink = Some(false))
+        })
+    });
     let note = place.note();
     let mut previous: Option<Desk> = None;
     let mut first = None;
@@ -621,6 +626,37 @@ async fn check(place: Place, cx: &mut TestAppContext) {
             assert!(desk.editor.read_with(&desk.cx, |editor, cx| {
                 workspace::Item::pixel_position_of_cursor(editor, cx).is_some()
             }));
+        }
+        if first.is_none()
+            && matches!(
+                place,
+                Reading
+                    | Cells
+                    | Row
+                    | Tick
+                    | Fold
+                    | FormulaGrip
+                    | Deleted
+                    | CellMenu
+                    | FormulaCell
+                    | FormulaValue
+                    | FormulaName
+            )
+        {
+            let count = desk.cx.update(|window, cx| next::cursors(window, cx));
+            let shown = matches!(
+                place,
+                Deleted | CellMenu | FormulaCell | FormulaValue | FormulaName
+            );
+            assert_eq!(count, usize::from(shown), "{place:?}");
+        }
+        // In the drawing a single cursor runs through both rows. Other
+        // narrow strokes of the same colour are part of the formula.
+        if first.is_none() && place.starts_in_formula() {
+            let drawing = desk.cx.debug_bounds("open-row-caret");
+            let source = desk.cx.debug_bounds("open-row-source-caret");
+            assert_eq!(drawing.is_some(), place == Formula, "{place:?}");
+            assert_eq!(source.is_some(), place == Formula, "{place:?}");
         }
         place.check_start(&note, &before);
         assert_eq!(
@@ -662,3 +698,5 @@ async fn check(place: Place, cx: &mut TestAppContext) {
     }
     assert!(faults.is_empty(), "{place:?}\n{}", faults.join("\n"));
 }
+
+mod next;

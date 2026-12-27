@@ -2,7 +2,7 @@
 //! refused it can still be waiting while the reader types in the note.
 
 use editor::Editor;
-use gpui::{App, Context, Window};
+use gpui::{Context, Window};
 use multi_buffer::{Anchor, ToPoint as _};
 use std::ops::Range;
 
@@ -49,7 +49,7 @@ pub(super) fn in_note(editor: &Editor) -> bool {
     matches!(at(editor), Note)
 }
 
-pub(super) fn set(editor: &mut Editor, to: KeysAt, _cx: &App) {
+pub(super) fn set(editor: &mut Editor, to: KeysAt, cx: &mut Context<Editor>) {
     let cursor = editor.selections.newest_anchor().clone();
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
@@ -68,9 +68,16 @@ pub(super) fn set(editor: &mut Editor, to: KeysAt, _cx: &App) {
         keys.beside = None;
     }
     keys.cursor = Some(cursor);
+    show_cursor(editor, cx);
 }
 
-pub(super) fn beside(editor: &mut Editor, places: Option<[Anchor; 2]>, cx: &App) {
+// The open formula and the editor both draw according to this flag. The
+// selection stays on the page even when its cursor cannot take a letter.
+fn show_cursor(editor: &mut Editor, cx: &mut Context<Editor>) {
+    editor.set_show_local_cursors(in_note(editor) && !crate::reading::is_reading(editor), cx);
+}
+
+pub(super) fn beside(editor: &mut Editor, places: Option<[Anchor; 2]>, cx: &mut Context<Editor>) {
     set(editor, Note, cx);
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
         && addon.keys.in_note()
@@ -89,7 +96,7 @@ pub(super) fn at_end(editor: &Editor) -> bool {
 // A selection report arrives after the step that moved the cursor. A field
 // or a menu may already have taken the keys in that same step. Anchors also
 // distinguish a new choice from text simply shifting under the cursor.
-pub(super) fn selection_changed(editor: &mut Editor, cx: &App) {
+pub(super) fn selection_changed(editor: &mut Editor, cx: &mut Context<Editor>) {
     if !editor.has_pending_selection()
         && editor.addon::<LivePreviewAddon>().is_some_and(|addon| {
             addon.keys.cursor.as_ref() == Some(editor.selections.newest_anchor())
@@ -103,14 +110,14 @@ pub(super) fn selection_changed(editor: &mut Editor, cx: &App) {
 pub(super) fn selected_cells(editor: &Editor) -> Option<&TableCellSelection> {
     match at(editor) {
         Cells(cells) => Some(cells),
-        _ => None,
+        Note | Field | Unit(_) | Nowhere => None,
     }
 }
 
 pub(super) fn selected_unit(editor: &Editor) -> Option<&TableUnitSelection> {
     match at(editor) {
         Unit(unit) => Some(unit),
-        _ => None,
+        Note | Field | Cells(_) | Nowhere => None,
     }
 }
 

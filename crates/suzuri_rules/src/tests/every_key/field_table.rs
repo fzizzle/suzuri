@@ -575,7 +575,7 @@ fn after(case: Case<'_>, expected: &str) -> String {
 }
 
 impl Desk {
-    fn reset_field_note(&mut self, note: &str) {
+    pub(super) fn reset_field_note(&mut self, note: &str) {
         self.editor.update_in(&mut self.cx, |editor, window, cx| {
             window.focus(&editor.focus_handle(cx), cx);
         });

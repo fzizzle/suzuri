@@ -10,7 +10,7 @@ use crate::{
     property_card::{ActivePropertyEdit, PropertyEditTarget, resolve_property_value_span},
     tables::parse_table_at,
 };
-use editor::{Editor, EditorEvent};
+use editor::{Editor, EditorEvent, display_map::HighlightKey};
 use gpui::{App, Context, Entity, Focusable as _, Subscription, Window};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
@@ -462,7 +462,14 @@ pub(super) fn watch(
                 }
                 match event {
                     EditorEvent::Focused => keys::set(editor, KeysAt::Field, cx),
-                    EditorEvent::BufferEdited => {
+                    // An input method marks provisional letters in the field's
+                    // own buffer. Only copy its committed spelling to the note.
+                    EditorEvent::BufferEdited
+                        if field
+                            .read(cx)
+                            .text_highlights(HighlightKey::InputComposition, cx)
+                            .is_none() =>
+                    {
                         write(editor, cx).ok();
                     }
                     EditorEvent::Blurred if window.is_window_active() => {
