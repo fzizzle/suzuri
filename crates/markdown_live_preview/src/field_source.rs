@@ -171,7 +171,7 @@ pub(super) fn retire(
             let at = at.to_offset(&snapshot);
             parse_table_at(&snapshot, at).map_or(at, |(table, _)| table.end)
         };
-        put_beside(editor, end.to_point(&snapshot).row, true, window, cx);
+        put_beside(editor, end.to_point(&snapshot).row, true, how, window, cx);
     }
     if focused {
         crate::refocus_main_editor(editor, window, cx);
@@ -179,26 +179,62 @@ pub(super) fn retire(
     Some(left)
 }
 
-/// Enter, Escape, an arrow leaving the table and a command all return
-/// the keys to a line in sight. The end of the note may have no next line.
+/// At an edge a motion can return to the cursor without changing the selection.
+pub(super) fn return_keys_to_cursor(editor: &mut Editor) {
+    let head = editor.selections.newest_anchor().head();
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = false;
+        if addon
+            .after_field
+            .is_some_and(|places| !places.contains(&head))
+        {
+            addon.after_field = None;
+        }
+    }
+}
+
+/// Leave a line already in use alone. At the end of the drawing, beside::Room
+/// will make a paragraph when the writer types, without an edit on leaving.
 pub(super) fn put_beside(
     editor: &mut Editor,
     row: u32,
     onward: bool,
+    how: Exit,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row)));
     let place = if onward {
-        Point::new(row + 1, 0).min(snapshot.max_point())
+        if row < snapshot.max_point().row && snapshot.line_len(MultiBufferRow(row + 1)) == 0 {
+            Point::new(row + 1, 0)
+        } else {
+            end
+        }
     } else if row == 0 {
         Point::zero()
     } else {
         Point::new(row - 1, snapshot.line_len(MultiBufferRow(row - 1)))
     };
-    put_cursor(editor, place, window, cx);
+    // A command or a change of focus has not asked to see the next line.
+    // The first letter typed there will bring it into view.
+    let effects = if how == Exit::Command {
+        editor::SelectionEffects::no_scroll()
+    } else {
+        editor::SelectionEffects::default()
+    };
+    editor.change_selections(effects, window, cx, |selections| {
+        selections.select_ranges([place..place]);
+    });
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.cursor_left_behind = false;
+        // A sheet may bring the cursor back from the empty line to the end of the table.
+        addon.after_field =
+            onward.then(|| [snapshot.anchor_after(end), snapshot.anchor_after(place)]);
+    }
 }
 
+/// Undo and a new paragraph always bring their destination into view.
 pub(super) fn put_cursor(
     editor: &mut Editor,
     place: impl multi_buffer::ToOffset + Copy,
@@ -208,7 +244,7 @@ pub(super) fn put_cursor(
     editor.change_selections(Default::default(), window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
-    crate::return_keys_to_cursor(editor);
+    return_keys_to_cursor(editor);
 }
 
 /// Both kinds of field have the same lifetime. A blur of the previous field
@@ -239,7 +275,11 @@ pub(super) fn watch(
                         write(editor, cx);
                     }
                     EditorEvent::Blurred if window.is_window_active() => {
-                        if editor.is_focused(window) || editor.selections.pending_anchor().is_some()
+                        // A right click has chosen its own place. Moving the cursor
+                        // again would dismiss the menu that just took focus.
+                        if editor.is_focused(window)
+                            || editor.mouse_menu_is_focused(window, cx)
+                            || editor.selections.pending_anchor().is_some()
                         {
                             leave(editor, Exit::Move, cx);
                         } else {

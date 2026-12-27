@@ -111,7 +111,7 @@ fn on<A: Action>(
                 .to_point(&snapshot)
                 .row;
             field_source::leave(editor, Exit::Move, cx)?;
-            field_source::put_beside(editor, row, onward, window, cx);
+            field_source::put_beside(editor, row, onward, Exit::Move, window, cx);
             refocus_main_editor(editor, window, cx);
             None
         });

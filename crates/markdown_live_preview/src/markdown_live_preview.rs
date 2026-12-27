@@ -63,6 +63,7 @@ use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
 pub use display_lines::unclosed_dollars;
 use display_lines::{DisplayLine, display_line, is_list_marks, pair_signs};
+use field_source::return_keys_to_cursor;
 use formula_ink::FormulaInk;
 pub use formula_ink::LitPart;
 pub use formula_text::{
@@ -478,8 +479,8 @@ fn attach_live_preview(
                     }
                     addon.selected_cells = None;
                     addon.selected_table_unit = None;
-                    addon.cursor_left_behind = false;
                 }
+                return_keys_to_cursor(editor);
                 let mouse_released = editor.selections.pending_anchor().is_none();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
                     && addon.focus_awaits_mouse_up
@@ -1127,6 +1128,7 @@ fn attach_live_preview(
         active_property: None,
         selected_table_unit: None,
         cursor_left_behind: false,
+        after_field: None,
         selected_cells: None,
         cell_press: None,
         drag_source: None,
@@ -1224,6 +1226,8 @@ struct LivePreviewAddon {
     selected_table_unit: Option<TableUnitSelection>,
     /// A control took the keys without moving the note's cursor. Wait for a new selection.
     cursor_left_behind: bool,
+    /// The end of a drawing and the place just below it chosen on leaving a field.
+    after_field: Option<[Anchor; 2]>,
     selected_cells: Option<TableCellSelection>,
     /// The table cell the left button went down on, so dragging out of it
     /// into another cell starts a cell selection. Cleared on mouse up.
@@ -1393,13 +1397,6 @@ impl Step {
             extends_selection: true,
             ..self
         }
-    }
-}
-
-/// At an edge a motion can return to the cursor without changing the selection.
-fn return_keys_to_cursor(editor: &mut Editor) {
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.cursor_left_behind = false;
     }
 }
 
@@ -2632,6 +2629,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     if !enabled || !renders {
         addon.cursor_left_behind = false;
+        addon.after_field = None;
         addon.sheet = None;
         addon.restoring_sheet = None;
     }
@@ -7083,7 +7081,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    field_source::retire(editor, field_source::Exit::Command, window, cx);
+                    field_source::retire(editor, field_source::Exit::Submit, window, cx);
                 })
                 .log_err();
             },
@@ -13122,7 +13120,7 @@ fn start_property_edit(
                 finish(field_source::Exit::Submit, window, cx);
             }),
             editor.register_action(move |_: &editor::actions::Backtab, window, cx| {
-                back(field_source::Exit::Command, window, cx);
+                back(field_source::Exit::Move, window, cx);
             }),
             editor.register_action(move |_: &editor::actions::Cancel, window, cx| {
                 cancel(field_source::Exit::Cancel, window, cx);

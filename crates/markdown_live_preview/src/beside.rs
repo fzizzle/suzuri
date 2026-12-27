@@ -392,7 +392,8 @@ pub(crate) fn type_beside_widget(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
-    if !text.is_some_and(goes_on)
+    if text != Some("")
+        && (!text.is_some_and(goes_on) || after_field(editor))
         && let Some(room) = room_at_cursor(editor, cx)
     {
         room.make(editor, window, cx);
@@ -402,6 +403,15 @@ pub(crate) fn type_beside_widget(
 
 pub(crate) fn goes_on(text: &str) -> bool {
     text.is_empty() || text.starts_with(|sign: char| sign.is_whitespace() || sign == '|')
+}
+
+// Even a space after leaving a field belongs to the paragraph, including when
+// the last row still has room for a cell.
+fn after_field(editor: &Editor) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.after_field)
+        .is_some_and(|[end, _]| editor.selections.newest_anchor().head() == end)
 }
 
 /// `None` where the cursor is not at an end of a drawn table or of the properties.
@@ -416,16 +426,18 @@ pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
     if selection.tail().to_point(&snapshot) != cursor {
         return None;
     }
+    let from_field = after_field(editor);
     addon
         .applied_blocks
         .iter()
         .filter(|applied| !applied.below)
-        .find_map(|applied| room_at(applied, cursor, &snapshot))
+        .find_map(|applied| room_at(applied, cursor, from_field, &snapshot))
 }
 
 fn room_at(
     applied: &AppliedBlock,
     cursor: TextPoint,
+    from_field: bool,
     snapshot: &MultiBufferSnapshot,
 ) -> Option<Room> {
     let start = applied.range.start.to_point(snapshot);
@@ -436,18 +448,24 @@ fn room_at(
         let end = TextPoint::new(row, snapshot.line_len(MultiBufferRow(row)));
         text_of(TextPoint::new(row, 0)..end).trim().is_empty()
     };
-    // Only an empty line ends a table. Other programs take words right under it for its next row.
+    // A table needs a blank line before the paragraph. Keep one after
+    // it too if the following line is already in use.
+    let after = |at: TextPoint, text_at: usize| {
+        let is_below = at.row > end.row;
+        let occupied =
+            (is_below || from_field) && at.row < snapshot.max_point().row && !is_blank(at.row + 1);
+        Room {
+            at,
+            lines: "\n".repeat(text_at + usize::from(occupied)),
+            text_at,
+            is_below,
+        }
+    };
     if matches!(applied.kind, BlockRenderKind::Table(_))
         && cursor.row == end.row + 1
         && is_blank(cursor.row)
     {
-        let is_apart = cursor.row >= snapshot.max_point().row || is_blank(cursor.row + 1);
-        return Some(Room {
-            at: cursor,
-            lines: if is_apart { "\n" } else { "\n\n" }.into(),
-            text_at: 1,
-            is_below: true,
-        });
+        return Some(after(cursor, 1));
     }
     if cursor.row != start.row && cursor.row != end.row {
         return None;
@@ -462,24 +480,15 @@ fn room_at(
             text_at: 0,
             is_below: false,
         }),
-        BlockRenderKind::Table(table) if is_at_end => is_full_row(&before, table.alignments.len())
-            .then(|| Room {
-                at: cursor,
-                lines: "\n\n".into(),
-                text_at: 2,
-                is_below: false,
-            }),
+        BlockRenderKind::Table(table) if is_at_end => {
+            (from_field || is_full_row(&before, table.alignments.len())).then(|| after(cursor, 2))
+        }
         // Nothing can be written above the properties. Until they are read again, the line that was
         // just begun below them counts as theirs.
         BlockRenderKind::Frontmatter
             if is_at_start || is_at_end && matches!(before.trim(), "---" | "+++") =>
         {
-            Some(Room {
-                at: end,
-                lines: "\n".into(),
-                text_at: 1,
-                is_below: false,
-            })
+            Some(after(end, 1))
         }
         _ => None,
     }
