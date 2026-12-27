@@ -2472,10 +2472,6 @@ impl PageLayer for AskedLayer {
             .unwrap_or_default()
     }
 
-    fn holds_foot(&self, _: &App) -> bool {
-        self.is_open.get()
-    }
-
     /// The question is about that row until it closes.
     fn row_line(&self, _: &App) -> RowLine {
         if self.is_open.get() {

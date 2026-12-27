@@ -219,7 +219,9 @@ impl TalkView {
         if !self.is_drawn_on(note) {
             self.hang_layer(note, true, cx);
         }
-        note.update(cx, |_, cx| cx.notify());
+        note.update(cx, |editor, cx| {
+            markdown_live_preview::bring_to_foot(editor, LayerOwner::Voice, cx);
+        });
     }
 
     pub(crate) fn close_field(&mut self, note: &Entity<Editor>, cx: &mut Context<Self>) {
@@ -817,6 +819,9 @@ impl TalkView {
                     by: StartedBy::Voice,
                 })
             }
+            Some(note) if self.is_covered => note.update(cx, |editor, cx| {
+                markdown_live_preview::bring_to_foot(editor, LayerOwner::Voice, cx);
+            }),
             _ if self.is_talking => cx.emit(UserRequest::End),
             _ => return false,
         }
@@ -1245,7 +1250,8 @@ impl PageLayer for TalkLayer {
     fn holds_foot(&self, cx: &App) -> bool {
         self.view.upgrade().is_some_and(|view| {
             let view = view.read(cx);
-            view.is_talking
+            // The notice that a resting talk ended waits its turn, too.
+            (view.is_talking || view.is_covered && view.notice.is_some())
                 && view
                     .note
                     .as_ref()
@@ -1273,11 +1279,13 @@ impl PageLayer for TalkLayer {
                     }
                 }
                 view.is_covered = covered;
-                cx.emit(if covered {
-                    UserRequest::Pause
-                } else {
-                    UserRequest::Resume
-                });
+                if view.is_talking {
+                    cx.emit(if covered {
+                        UserRequest::Pause
+                    } else {
+                        UserRequest::Resume
+                    });
+                }
                 view.redraw(cx);
             })
             .ok();

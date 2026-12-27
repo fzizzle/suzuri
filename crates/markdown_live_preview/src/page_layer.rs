@@ -76,7 +76,15 @@ pub(crate) struct PageLayers {
     hung: Vec<LayerOwner>,
     /// A layer can stay on the page between uses of its foot. Remember when
     /// the foot appeared, independently of the order of painting the page.
-    foot: Rc<RefCell<Vec<LayerOwner>>>,
+    foot: Rc<RefCell<Foot>>,
+}
+
+#[derive(Default)]
+struct Foot {
+    order: Vec<LayerOwner>,
+    // A tool can stop asking for the foot while it rests. It still
+    // needs to hear that its wait has ended.
+    resting: [bool; LayerOwner::COUNT],
 }
 
 impl PageLayers {
@@ -94,9 +102,7 @@ impl PageLayers {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<LayerOwner> {
-        let mut order = self.foot.borrow_mut();
-        let mut covered_before = order.clone();
-        covered_before.pop();
+        let Foot { order, resting } = &mut *self.foot.borrow_mut();
         order.retain(|owner| wanted.contains(owner));
         for &owner in &self.hung {
             if wanted.contains(&owner) && !order.contains(&owner) {
@@ -109,9 +115,9 @@ impl PageLayers {
             }
         }
         let now = order.last().copied();
-        for &owner in order.iter() {
-            let covered = Some(owner) != now;
-            if covered == covered_before.contains(&owner) {
+        for owner in LayerOwner::iter() {
+            let covered = Some(owner) != now && order.contains(&owner);
+            if covered == std::mem::replace(&mut resting[owner as usize], covered) {
                 continue;
             }
             let Some(layer) = self.by_owner[owner as usize].clone() else {
@@ -129,7 +135,7 @@ impl PageLayers {
     }
 
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
-        let order = self.foot.borrow().clone();
+        let order = self.foot.borrow().order.clone();
         if let Some(owner) = order.last()
             && let Some(layer) = &self.by_owner[*owner as usize]
             && layer.dismiss(window, cx)
@@ -289,6 +295,9 @@ pub fn set_page_layer(
     let slot = &mut layers.by_owner[owner as usize];
     if layer.is_none() {
         layers.hung.retain(|other| *other != owner);
+        let mut foot = layers.foot.borrow_mut();
+        foot.order.retain(|other| *other != owner);
+        foot.resting[owner as usize] = false;
     } else if slot.is_none() {
         layers.hung.push(owner);
     }
@@ -433,7 +442,19 @@ pub fn margin_below(editor: &Editor, owner: LayerOwner, cx: &App) -> Vec<Bounds<
 /// The tool that has the foot, including during a change of focus.
 pub fn layer_at_foot(editor: &Editor) -> Option<LayerOwner> {
     let addon = editor.addon::<LivePreviewAddon>()?;
-    addon.page_layer.foot.borrow().last().copied()
+    addon.page_layer.foot.borrow().order.last().copied()
+}
+
+/// Opening a resting tool again gives it the same turn as a newly opened one.
+pub fn bring_to_foot(editor: &Editor, owner: LayerOwner, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon::<LivePreviewAddon>() {
+        let mut foot = addon.page_layer.foot.borrow_mut();
+        if let Some(index) = foot.order.iter().position(|other| *other == owner) {
+            foot.order.remove(index);
+            foot.order.push(owner);
+        }
+        cx.notify();
+    }
 }
 
 /// A tool with its own Escape binding lets the one over it hear Escape first.

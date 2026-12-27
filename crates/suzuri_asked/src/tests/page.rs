@@ -1953,8 +1953,30 @@ async fn the_voice_yields_the_foot_back_to_a_draft_but_not_to_an_answer(cx: &mut
     }
 
     let mut desk = Desk::open(cx, NOTE).await;
+    let offer = |desk: &mut Desk| {
+        let offer = std::rc::Rc::new(Offer(desk.note.downgrade()));
+        desk.note.update(desk.cx, |editor, cx| {
+            set_page_layer(editor, LayerOwner::Voice, Some(offer), cx)
+        });
+        desk.draw();
+    };
+    let top = |desk: &mut Desk| {
+        desk.note.read_with(desk.cx, |note, _| {
+            markdown_live_preview::layer_at_foot(note)
+        })
+    };
+    offer(&mut desk);
+    let formula = desk.formula();
+    desk.point_at(formula.center());
+    desk.keys("?");
+    assert!(desk.is_shown("asked"));
+    assert_eq!(top(&mut desk), Some(LayerOwner::Voice));
     desk.cx.simulate_resize(size(px(640.), px(480.)));
     desk.draw();
+    assert_eq!(top(&mut desk), Some(LayerOwner::Asked));
+    desk.keys("escape");
+    assert_eq!(top(&mut desk), Some(LayerOwner::Voice));
+    desk.keys("escape");
     for draft in [false, true] {
         let formula = desk.formula();
         desk.point_at(formula.center());
@@ -1967,11 +1989,7 @@ async fn the_voice_yields_the_foot_back_to_a_draft_but_not_to_an_answer(cx: &mut
             assert!(desk.is_shown("asked-answer"));
         }
         assert!(desk.is_shown("asked"));
-        let offer = std::rc::Rc::new(Offer(desk.note.downgrade()));
-        desk.note.update(desk.cx, |editor, cx| {
-            set_page_layer(editor, LayerOwner::Voice, Some(offer), cx)
-        });
-        desk.draw();
+        offer(&mut desk);
         assert!(!desk.is_shown("asked"));
         desk.keys("escape");
         assert_eq!(desk.is_shown("asked"), draft);

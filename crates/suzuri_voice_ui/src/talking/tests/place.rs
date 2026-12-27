@@ -1363,12 +1363,11 @@ async fn test_without_ai_nothing_is_open(cx: &mut TestAppContext) {
     assert_eq!(desk.devices().openings(), 1);
 }
 
-#[gpui::test]
-async fn the_microphone_rests_while_another_tool_has_the_foot(cx: &mut TestAppContext) {
+fn stand(desk: &mut Desk<'_>, open: bool) {
     use gpui::{IntoElement as _, Styled as _, div, px};
     use markdown_live_preview::{LayerElements, LayerOwner, PageLayer, set_page_layer};
-    struct Question;
-    impl PageLayer for Question {
+    struct Stand;
+    impl PageLayer for Stand {
         fn draw(
             &self,
             _: &editor::TextOverlayContext,
@@ -1385,29 +1384,96 @@ async fn the_microphone_rests_while_another_tool_has_the_foot(cx: &mut TestAppCo
             false
         }
     }
-    let question = |desk: &mut Desk<'_>, open: bool| {
-        desk.note.update(desk.cx, |editor, cx| {
-            let layer = open.then(|| Rc::new(Question) as Rc<dyn PageLayer>);
-            set_page_layer(editor, LayerOwner::Asked, layer, cx);
-        });
-        draw(desk.cx);
-    };
+    desk.note.update(desk.cx, |editor, cx| {
+        let layer = open.then(|| Rc::new(Stand) as Rc<dyn PageLayer>);
+        set_page_layer(editor, LayerOwner::Stand, layer, cx);
+    });
+    draw(desk.cx);
+}
+
+#[gpui::test]
+async fn the_microphone_rests_while_another_tool_has_the_foot(cx: &mut TestAppContext) {
     let mut desk = Desk::aloud(cx).await;
     desk.start_aloud();
     desk.is_listening();
 
-    question(&mut desk, true);
+    stand(&mut desk, true);
     desk.is_paused();
     desk.cx.deactivate_window();
     desk.cx.update(|window, _| window.activate_window());
     desk.is_paused();
-    question(&mut desk, false);
+    stand(&mut desk, false);
     desk.is_listening();
 
-    question(&mut desk, true);
+    stand(&mut desk, true);
     desk.cx.deactivate_window();
-    question(&mut desk, false);
+    stand(&mut desk, false);
     desk.is_paused();
     desk.cx.update(|window, _| window.activate_window());
     desk.is_listening();
+}
+
+#[gpui::test]
+async fn writing_a_question_brings_back_the_resting_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.is_listening();
+    stand(&mut desk, true);
+    desk.is_paused();
+    desk.cx.dispatch_action(crate::WriteQuestion);
+    draw(desk.cx);
+    draw(desk.cx);
+    desk.cx.simulate_input("why");
+    draw(desk.cx);
+    assert_eq!(
+        desk.note.read_with(desk.cx, |note, cx| note.text(cx)),
+        super::NOTE
+    );
+    assert_eq!(desk.draft(), "why");
+    assert!(desk.cx.debug_bounds(FIELD).is_some());
+}
+
+#[gpui::test]
+async fn shift_twice_brings_back_the_resting_talk(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.is_listening();
+    stand(&mut desk, true);
+    desk.is_paused();
+    desk.cx.dispatch_action(ToggleTalking);
+    draw(desk.cx);
+    desk.wait_a_moment();
+    desk.is_listening();
+}
+
+#[gpui::test]
+async fn a_resting_talk_that_ends_says_so_when_the_stand_closes(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.is_listening();
+    stand(&mut desk, true);
+    desk.is_paused();
+    desk.wait(601);
+    assert!(desk.cx.debug_bounds(crate::words::NOTICE).is_none());
+    stand(&mut desk, false);
+    draw(desk.cx);
+    assert!(desk.cx.debug_bounds(crate::words::NOTICE).is_some());
+}
+
+#[gpui::test]
+async fn good_night_closes_the_microphone(cx: &mut TestAppContext) {
+    let mut desk = Desk::aloud(cx).await;
+    desk.start_aloud();
+    desk.is_listening();
+    desk.cx.dispatch_action(suzuri_evening::GoodNight);
+    draw(desk.cx);
+    desk.cx.simulate_input("done");
+    desk.cx.simulate_keystrokes("enter");
+    for _ in 0..12 {
+        desk.wait(1);
+    }
+    assert!(desk.note.read_with(desk.cx, |note, _| {
+        markdown_live_preview::has_page_layer(note, markdown_live_preview::LayerOwner::Evening)
+    }));
+    assert!(desk.devices().are_closed());
 }

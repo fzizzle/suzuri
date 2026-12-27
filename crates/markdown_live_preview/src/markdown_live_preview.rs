@@ -85,8 +85,8 @@ pub use page::{
 };
 pub use page_layer::{
     FootHeight, LayerElements, LayerOwner, LitFormula, PageLayer, RowLine, SheetToast, TextColumn,
-    dismiss_above, dismiss_page_layer, drawn_beside, drawn_column, empty_column, foot_below_line,
-    formula_em, has_page_layer, hide_on_page, hint_words, is_note_partly_off_page,
+    bring_to_foot, dismiss_above, dismiss_page_layer, drawn_beside, drawn_column, empty_column,
+    foot_below_line, formula_em, has_page_layer, hide_on_page, hint_words, is_note_partly_off_page,
     is_partly_off_page, is_wholly_off_page, layer_at_foot, layer_takes_click, light_formulas,
     margin_below, note_editors, prepare_for_study, ranges_kept_from_view, set_page_layer,
     text_column, text_font,

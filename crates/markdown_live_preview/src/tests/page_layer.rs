@@ -800,6 +800,7 @@ async fn test_a_tall_piece_is_not_uncovered_under_the_question(cx: &mut TestAppC
 struct Marked {
     name: &'static str,
     foot_height: Pixels,
+    rests: Cell<bool>,
     to_dismiss: Cell<usize>,
     painted: Rc<RefCell<Vec<&'static str>>>,
     asked: Rc<RefCell<Vec<&'static str>>>,
@@ -832,6 +833,10 @@ impl PageLayer for Marked {
                     .into_any_element(),
             ),
         }
+    }
+
+    fn foot_changed(&self, covered: bool, _: &mut Window, _: &mut App) {
+        self.rests.set(covered);
     }
 
     fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
@@ -869,6 +874,7 @@ fn attach_both(to_dismiss: usize, cx: &mut EditorTestContext) -> Both {
         Rc::new(Marked {
             name,
             foot_height,
+            rests: Cell::new(false),
             to_dismiss: Cell::new(to_dismiss),
             painted: painted.clone(),
             asked: asked.clone(),
@@ -1096,8 +1102,18 @@ async fn test_a_kept_formula_is_as_wide_as_its_picture(cx: &mut TestAppContext) 
 /// tool the reader opened. Otherwise the most recent one has the foot.
 #[gpui::test]
 async fn only_one_thing_at_the_foot_and_one_escape(cx: &mut TestAppContext) {
-    use LayerOwner::{Asked, Exam, Paper, Stand, Study, TwoVersions, Voice};
-    let owners = [Study, Asked, Exam, Paper, Stand, Voice, TwoVersions].map(Some);
+    use LayerOwner::{Asked, Evening, Exam, Paper, Stand, Study, TwoVersions, Voice};
+    let owners = [
+        Study,
+        Asked,
+        Exam,
+        Paper,
+        Stand,
+        Voice,
+        TwoVersions,
+        Evening,
+    ]
+    .map(Some);
     let owners = || owners.into_iter().chain([None]);
     let mut cx = open(NOTE, cx).await;
     let mut faults = vec![];
@@ -1107,6 +1123,7 @@ async fn only_one_thing_at_the_foot_and_one_escape(cx: &mut TestAppContext) {
                 continue;
             }
             let asked = Rc::new(RefCell::new(Vec::new()));
+            let painted = Rc::new(RefCell::new(Vec::new()));
             let mut open = |owner, name, height| {
                 let Some(owner) = owner else {
                     ask_again(FLUX_ROW, &mut cx);
@@ -1115,14 +1132,16 @@ async fn only_one_thing_at_the_foot_and_one_escape(cx: &mut TestAppContext) {
                 let layer = Rc::new(Marked {
                     name,
                     foot_height: px(height),
+                    rests: Cell::new(false),
                     to_dismiss: Cell::new(1),
-                    painted: Default::default(),
+                    painted: painted.clone(),
                     asked: asked.clone(),
                 });
                 hang(owner, Some(layer), &mut cx);
                 name
             };
             let one = open(first, "first", 30.);
+            painted.borrow_mut().clear();
             let two = open(second, "second", 50.);
             let visible = |cx: &mut EditorTestContext| {
                 let bottom = page(cx).bottom();
@@ -1143,6 +1162,11 @@ async fn only_one_thing_at_the_foot_and_one_escape(cx: &mut TestAppContext) {
                 } else {
                     (two, (!matches!(first, Some(Study | Asked))).then_some(one))
                 };
+            if below.is_none() && painted.borrow().contains(&one) {
+                faults.push(format!(
+                    "{first:?} then {second:?}: covered words still painted"
+                ));
+            }
             let before = visible(&mut cx);
             asked.borrow_mut().clear();
             press(&mut cx, Cancel);
@@ -1164,4 +1188,37 @@ async fn only_one_thing_at_the_foot_and_one_escape(cx: &mut TestAppContext) {
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn the_foot_returns_to_a_new_tool_even_without_a_drawing_between(cx: &mut TestAppContext) {
+    let mut cx = open(NOTE, cx).await;
+    let layer = |name| {
+        Rc::new(Marked {
+            name,
+            foot_height: px(32.),
+            rests: Cell::new(false),
+            to_dismiss: Cell::new(1),
+            painted: Default::default(),
+            asked: Default::default(),
+        })
+    };
+    let first = layer("first talk");
+    hang(LayerOwner::Voice, Some(first.clone()), &mut cx);
+    let stand = layer("stand");
+    hang(LayerOwner::Stand, Some(stand.clone()), &mut cx);
+    assert!(first.rests.get());
+    cx.update_editor(|editor, _, cx| {
+        set_page_layer(editor, LayerOwner::Voice, None, cx);
+        set_page_layer(editor, LayerOwner::Voice, Some(layer("new talk")), cx);
+    });
+    draw(&mut cx);
+    assert!(cx.cx.debug_bounds("new talk").is_some());
+    assert!(cx.cx.debug_bounds("stand").is_none());
+    assert!(stand.rests.get());
+
+    // A tool can stay attached to the note when it has finished.
+    stand.to_dismiss.set(0);
+    draw(&mut cx);
+    assert!(!stand.rests.get());
 }
