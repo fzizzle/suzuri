@@ -156,32 +156,27 @@ enum Joined {
     NotAtAll,
 }
 
-/// What is to be said of a note now.
-#[derive(Default)]
-pub(crate) struct Settled {
-    /// Something is asked about it.
-    pub(crate) is_asking: bool,
-    /// Another version that came while it was being written, and that nobody was told of yet.
-    pub(crate) kept: Option<Kept>,
-}
-
 /// Joins the versions that git has put into the file of a note, or leaves marks where they differ.
 /// Any other file stays as it is. `written` is when the other side was written.
+///
+/// Resolves to whether something is asked about the note now. Versions that came while it was being
+/// written go into `kept`, also if it fails after that: nobody was told of them yet.
 pub(crate) async fn settle(
     fs: &dyn Fs,
     executor: &BackgroundExecutor,
     store: &Store,
     note: &Path,
     written: Option<SystemTime>,
-) -> Result<Settled> {
+    kept: &mut Vec<Kept>,
+) -> Result<bool> {
     if !suzuri_kept::is_note(note) || !fs.is_file(note).await {
-        return Ok(Settled::default());
+        return Ok(false);
     }
     let there = fs.load(note).await?;
     let has_windows_ends = there.contains("\r\n");
     let there = there.replace("\r\n", "\n");
     let Some(versions) = Versions::in_file(&there) else {
-        return Ok(Settled::default());
+        return Ok(false);
     };
     let mut asked = None;
     let text = match versions.joined() {
@@ -222,11 +217,10 @@ pub(crate) async fn settle(
         format,
         expected: Expected::Text(there),
     };
-    match suzuri_kept::save(fs, executor, store, note, new).await {
-        Ok(saved) => Ok(Settled {
-            is_asking: asked.is_some(),
-            kept: saved.kept,
-        }),
+    let saved = suzuri_kept::save(fs, executor, store, note, new).await;
+    kept.extend(saved.kept);
+    match saved.mtime {
+        Ok(_) => Ok(asked.is_some()),
         Err(error) => {
             if let Some(before) = &asked {
                 store.did_not_ask(fs, note, before).await?;
@@ -396,7 +390,8 @@ mod tests {
             .await;
         let note = Path::new("/notes/note.md");
         let store = Store::new("/kept".into());
-        settle(fs.as_ref(), &cx.executor(), &store, note, None)
+        let (executor, mut kept) = (cx.executor(), Vec::new());
+        settle(fs.as_ref(), &executor, &store, note, None, &mut kept)
             .await
             .unwrap();
         assert_eq!(

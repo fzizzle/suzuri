@@ -855,15 +855,15 @@ async fn settle_notes(
     let executor = cx.background_executor().clone();
     for note in notes {
         let note = note.as_ref();
-        match notes::settle(fs.as_ref(), &executor, &store, note, written).await {
-            Ok(settled) => cx.update(|cx| {
-                if let Some(kept) = settled.kept {
-                    KeptVersions::tell(kept, cx);
-                }
-                if settled.is_asking {
-                    KeptVersions::tell_asked(note.to_path_buf(), cx);
-                }
-            }),
+        let mut kept = Vec::new();
+        let settle = notes::settle(fs.as_ref(), &executor, &store, note, written, &mut kept);
+        let settled = settle.await;
+        for kept in kept {
+            cx.update(|cx| KeptVersions::tell(kept, cx));
+        }
+        match settled {
+            Ok(true) => cx.update(|cx| KeptVersions::tell_asked(note.to_path_buf(), cx)),
+            Ok(false) => {}
             Err(error) => log::error!("two versions of a note stay in its file: {error:#}"),
         }
     }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{left_behind::clean, store::hash};
 use encoding_rs::UTF_8;
-use fs::{FakeFs, Fs};
+use fs::{FakeFs, Fs, MTime};
 use futures::FutureExt as _;
 use gpui::{BackgroundExecutor, TestAppContext};
 use serde_json::json;
@@ -37,20 +37,27 @@ async fn disk(cx: &TestAppContext, text: &str) -> Arc<FakeFs> {
     fs
 }
 
+/// What came of a save that wrote the note, and that came upon at most one other version.
+struct Done {
+    mtime: MTime,
+    kept: Option<Kept>,
+}
+
+fn done(mut saved: Saved) -> anyhow::Result<Done> {
+    let kept = saved.kept.pop();
+    assert_eq!(saved.kept, []);
+    let mtime = saved.mtime?;
+    Ok(Done { mtime, kept })
+}
+
 async fn save_page(
     fs: &FakeFs,
     executor: &BackgroundExecutor,
     expected: Option<&str>,
-) -> anyhow::Result<Saved> {
+) -> anyhow::Result<Done> {
     let store = Store::new(STORE.into());
-    save(
-        fs,
-        executor,
-        &store,
-        Path::new(NOTE),
-        new_text(OURS, expected),
-    )
-    .await
+    let new = new_text(OURS, expected);
+    done(save(fs, executor, &store, Path::new(NOTE), new).await)
 }
 
 fn text_of(fs: &FakeFs, path: &Path) -> String {
@@ -172,6 +179,7 @@ async fn a_note_gets_another_encoding(cx: &mut TestAppContext) {
         let mut new = new_text("La clé.\n", Some(&there));
         new.format.encoding = encoding_rs::WINDOWS_1252;
         let saved = save(fs.as_ref(), &cx.executor(), &store, NOTE.as_ref(), new).await;
+        let saved = done(saved);
         saved.unwrap();
         assert_eq!(fs.read_file_sync(NOTE).unwrap(), b"La cl\xe9.\n");
         assert!(
@@ -576,6 +584,53 @@ async fn what_cannot_be_kept_stays_in_the_file(cx: &mut TestAppContext) {
     }
 }
 
+/// Another program writes one version after the other while a page is saved, where two files cannot
+/// change places. The student hears now of every version that is kept, whatever becomes of the save.
+#[gpui::test]
+async fn a_save_tells_of_all_that_it_kept(cx: &mut TestAppContext) {
+    let (mut has_failed, mut most) = (false, 0);
+    for every in 1..60 {
+        for gets_full in [false, true] {
+            let fs = disk(cx, THEIRS).await;
+            fs.set_cannot_change_places(true);
+            let (executor, store) = (cx.executor(), Store::new(STORE.into()));
+            let new = new_text(OURS, Some(OLD));
+            let mut saving = save(fs.as_ref(), &executor, &store, NOTE.as_ref(), new).boxed_local();
+            let mut steps = 0;
+            let saved = loop {
+                if let std::task::Poll::Ready(saved) = futures::poll!(saving.as_mut()) {
+                    break saved;
+                }
+                steps += 1;
+                if steps % every == 0 {
+                    if gets_full {
+                        fs.set_full(true);
+                    } else {
+                        let theirs = format!("{OLD}\nTheirs {steps}.\n");
+                        fs.write(NOTE.as_ref(), theirs.as_bytes()).await.unwrap();
+                    }
+                }
+            };
+            fs.set_full(false);
+            let paths = |kept: Vec<Kept>| {
+                let mut paths = kept.into_iter().map(|kept| kept.path).collect::<Vec<_>>();
+                paths.sort();
+                paths
+            };
+            let (is_saved, told) = (saved.mtime.is_ok(), paths(saved.kept));
+            has_failed |= !is_saved && !told.is_empty();
+            most = most.max(told.len());
+            let untold = store.all_untold(fs.as_ref()).await.unwrap();
+            assert_eq!(
+                told,
+                paths(untold),
+                "{every} steps, full: {gets_full}, saved: {is_saved}"
+            );
+        }
+    }
+    assert!(has_failed && most > 1, "{has_failed}, {most} at once");
+}
+
 /// The text that a page took to be in the file, when its note is gone from the folder.
 #[gpui::test]
 async fn the_last_text_of_a_note_is_never_removed(cx: &mut TestAppContext) {
@@ -765,9 +820,9 @@ mod on_disk {
             self.folder.path().join("notes/note.md")
         }
 
-        async fn save(&self, note: &Path, text: &str, old: &str) -> anyhow::Result<Saved> {
+        async fn save(&self, note: &Path, text: &str, old: &str) -> anyhow::Result<Done> {
             let new = new_text(text, Some(old));
-            save(self.fs.as_ref(), &self.executor, &self.store, note, new).await
+            done(save(self.fs.as_ref(), &self.executor, &self.store, note, new).await)
         }
 
         /// All files with a text of the note, also those that only the program knows of.
@@ -1165,6 +1220,7 @@ async fn last_look_keep_the_last_handwritten_paragraph_before_an_agent_continues
         new_text(mine, Some(OLD)),
     )
     .await
+    .mtime
     .unwrap();
     let mut before = mine.to_string();
     for word in [" open", " until", " noon"] {

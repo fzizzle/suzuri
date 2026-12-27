@@ -47,9 +47,9 @@ async fn save_text(
     store: &Store,
     text: &str,
     expected: &str,
-) -> anyhow::Result<Saved> {
+) -> anyhow::Result<Done> {
     let new = new_text(text, Some(expected));
-    save(fs, executor, store, Path::new(NOTE), new).await
+    done(save(fs, executor, store, Path::new(NOTE), new).await)
 }
 
 async fn asked(cx: &TestAppContext) -> (Arc<FakeFs>, Store) {

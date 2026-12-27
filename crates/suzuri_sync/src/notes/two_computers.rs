@@ -141,6 +141,7 @@ impl World {
         let Computer { fs, store, .. } = &self.computers[computer];
         suzuri_kept::save(fs.as_ref(), &self.executor, store, Path::new(NOTE), new)
             .await
+            .mtime
             .unwrap();
         self.computers[computer].page = Some(text);
     }
@@ -282,8 +283,9 @@ impl World {
         } = &self.computers[computer];
         let (fs, note) = (fs.as_ref(), Path::new(NOTE));
         if *has_questions {
-            let settled = settle(fs, &self.executor, store, note, None).await;
-            return settled.unwrap().is_asking;
+            let mut kept = Vec::new();
+            let settled = settle(fs, &self.executor, store, note, None, &mut kept).await;
+            return settled.unwrap();
         }
         // An older version of the app, which had no questions.
         let file = fs.load(note).await.unwrap();
