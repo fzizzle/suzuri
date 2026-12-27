@@ -542,7 +542,7 @@ fn close_cell(
 ) -> Option<(Option<String>, bool)> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let addon = editor.addon::<LivePreviewAddon>()?;
-    let active = addon.active_cell.as_ref().map(|active| {
+    let active = addon.open_cell().map(|active| {
         let start = active.cell_range.start.to_offset(&snapshot);
         (active.editor.clone(), start)
     });

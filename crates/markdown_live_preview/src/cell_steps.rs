@@ -149,7 +149,7 @@ fn step(
     let buffer = editor.buffer().clone();
     let last = buffer.read(cx).last_transaction_id(cx);
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let active = addon.active_cell.as_ref()?;
+    let active = addon.open_cell()?;
     let next = next_step(buffer.read(cx), is_back, cx)?;
     // What another view or program has written since the cell was opened stays.
     if last != active.opened_after

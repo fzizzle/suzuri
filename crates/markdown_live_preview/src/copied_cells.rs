@@ -112,7 +112,7 @@ pub(crate) fn paste_at_open_cell(
     };
     let place = editor
         .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_cell.as_ref())
+        .and_then(LivePreviewAddon::open_cell)
         .and_then(|active| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             active.source.place(&snapshot)?;

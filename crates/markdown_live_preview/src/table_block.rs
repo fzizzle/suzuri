@@ -726,7 +726,7 @@ pub(super) fn render_table_block(
                     .snapshot(block_cx.app);
                 editor_ref
                     .addon::<LivePreviewAddon>()
-                    .and_then(|addon| addon.active_cell.as_ref())
+                    .and_then(LivePreviewAddon::open_cell)
                     .map(|cell| {
                         (
                             Some(

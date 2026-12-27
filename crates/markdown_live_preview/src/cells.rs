@@ -226,7 +226,7 @@ pub(super) fn start_cell_edit(
                 if matches!(event, EditorEvent::BufferEdited) {
                     let Some(cell) = editor
                         .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.active_cell.as_ref())
+                        .and_then(LivePreviewAddon::open_cell)
                         .filter(|cell| cell.editor == *blurred)
                     else {
                         return;
@@ -326,7 +326,7 @@ pub(super) fn start_cell_edit(
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.selected_table_unit = None;
             addon.selected_cells = None;
-            addon.active_cell = Some(ActiveTableCell {
+            addon.open = Some(field_source::OpenField::Cell(ActiveTableCell {
                 bars,
                 cell_range,
                 source: field_source::FieldSource::new(&snapshot, start..end),
@@ -335,7 +335,7 @@ pub(super) fn start_cell_edit(
                 opened_after,
                 came_from: None,
                 _subscriptions: subscriptions,
-            });
+            }));
         }
         cx.notify();
     });
@@ -370,7 +370,7 @@ pub(super) fn fill_field(
 }
 
 pub(super) fn active_cell_editor(editor: &Editor) -> Option<Entity<Editor>> {
-    let active = editor.addon::<LivePreviewAddon>()?.active_cell.as_ref()?;
+    let active = editor.addon::<LivePreviewAddon>()?.open_cell()?;
     Some(active.editor.clone())
 }
 

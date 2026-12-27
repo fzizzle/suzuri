@@ -311,7 +311,7 @@ async fn test_a_click_on_a_sign_in_a_table_cell(cx: &mut TestAppContext) {
     let mut cx = open(&format!("ˇtop\n\n{table}"), cx).await;
     click("v-u", MathStyle::Inline, 1, Right, &mut cx);
     let cell = cx.update_editor(|editor, _, _| {
-        let cell = editor.addon::<LivePreviewAddon>()?.active_cell.as_ref()?;
+        let cell = editor.addon::<LivePreviewAddon>()?.open_cell()?;
         Some(cell.editor.clone())
     });
     let cell = cell.expect("the cell is being edited");

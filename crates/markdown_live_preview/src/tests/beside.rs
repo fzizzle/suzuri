@@ -265,7 +265,7 @@ async fn test_text_is_selected_from_beside_a_table(cx: &mut TestAppContext) {
     draw(&mut vault);
     vault.editor.read_with(vault.cx, |editor, _| {
         let addon = editor.addon::<LivePreviewAddon>().expect("it is a note");
-        assert!(addon.active_cell.is_none());
+        assert!(addon.open_cell().is_none());
         let selection = editor.selections.newest_anchor();
         assert_ne!(selection.start, selection.end, "text is selected");
     });

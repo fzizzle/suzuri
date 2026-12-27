@@ -88,7 +88,7 @@ fn on<A: Action>(
             return;
         }
         let next = note.update(cx, |editor, cx| {
-            let active = editor.addon::<LivePreviewAddon>()?.active_cell.as_ref()?;
+            let active = editor.addon::<LivePreviewAddon>()?.open_cell()?;
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let start = active.cell_range.start.to_offset(&snapshot);
             let (table, structure) = parse_table_at(&snapshot, start)?;
@@ -131,8 +131,7 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
         }
         let previous = editor
             .addon::<LivePreviewAddon>()?
-            .active_cell
-            .as_ref()?
+            .open_cell()?
             .cell_range
             .clone();
         field_source::leave(editor, Exit::Move, cx)?;
@@ -158,10 +157,7 @@ pub(crate) fn append_row(note: &WeakEntity<Editor>, window: &mut Window, cx: &mu
 
     // Undo goes back to where Tab was pressed.
     note.update(cx, |editor, _| {
-        let active = editor
-            .addon_mut::<LivePreviewAddon>()?
-            .active_cell
-            .as_mut()?;
+        let active = editor.addon_mut::<LivePreviewAddon>()?.open_cell_mut()?;
         active.came_from = active.opened_after.map(|added| (added, previous));
         Some(())
     })

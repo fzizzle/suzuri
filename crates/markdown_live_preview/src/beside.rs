@@ -282,7 +282,7 @@ fn open_field(editor: &Entity<Editor>, line: WrittenLine, window: &mut Window, c
             start_property_edit(editor.downgrade(), line.range, Some(key), window, cx);
             let addon = editor.read(cx).addon::<LivePreviewAddon>();
             addon
-                .and_then(|addon| addon.active_property.as_ref())
+                .and_then(LivePreviewAddon::open_property)
                 .map(|active| active.editor.clone())
         }
         Field::Source => {

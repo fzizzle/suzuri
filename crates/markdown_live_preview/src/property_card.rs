@@ -365,13 +365,13 @@ pub(super) fn start_property_edit(
     main_editor.update(cx, |editor, cx| {
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.cursor_left_behind = true;
-            addon.active_property = Some(ActivePropertyEdit {
+            addon.open = Some(field_source::OpenField::Property(ActivePropertyEdit {
                 frontmatter_range,
                 target,
                 source,
                 editor: property_editor,
                 _subscriptions: subscriptions,
-            });
+            }));
         }
         cx.notify();
     });
@@ -453,7 +453,7 @@ pub(super) fn render_frontmatter_block(
                 .snapshot(block_cx.app);
             editor_ref
                 .addon::<LivePreviewAddon>()
-                .and_then(|addon| addon.active_property.as_ref())
+                .and_then(LivePreviewAddon::open_property)
                 .filter(|active| {
                     active.frontmatter_range.start.to_offset(&snapshot)
                         == range.start.to_offset(&snapshot)
