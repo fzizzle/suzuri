@@ -1588,8 +1588,8 @@ impl NoteStudy {
                 self.unknown_held += usize::from(silence == Silence::Unknown);
             }
             match silence {
-                Silence::Unknown => self.held_on_unknown(&row, cx),
-                Silence::Unshown => self.held_on_unshown(&row, cx),
+                Silence::Unknown => self.offer_to_ask(&row, unknown::NOTHING, cx),
+                Silence::Unshown => self.offer_to_ask(&row, unknown::UNSHOWN, cx),
                 Silence::Covered => self.say_nothing(&row, crate::UNDER_SHEET, false, cx),
                 Silence::AboveIsOff => self.held_without_above(&row, cx),
             }

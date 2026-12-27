@@ -11,13 +11,13 @@ use project::DisableAiSettings;
 
 use super::*;
 
-const NOTHING: &str = "Nothing is noted about this row.";
+pub(super) const NOTHING: &str = "Nothing is noted about this row.";
 const ENTER_ASKS: &str = "Enter asks Claude.";
 /// How long the offer to ask Claude has to stand before Enter says yes to it. One that comes sooner
 /// was pressed for something else.
 pub const BEFORE_YES: Duration = Duration::from_millis(400);
 const ABOVE_IS_OFF: &str = "The row above is off the page.";
-const UNSHOWN: &str = "What is noted about this row cannot be shown.";
+pub(super) const UNSHOWN: &str = "What is noted about this row cannot be shown.";
 
 /// As a question about a sign stands, which comes in the same place.
 const BESIDE: Pixels = px(34.);
@@ -51,7 +51,8 @@ pub(super) enum Silence {
     Covered,
     /// Something is noted, but not without the row above.
     AboveIsOff,
-    /// Something is noted, but it cannot be told where on the page it belongs.
+    /// Something is noted, but it cannot be told where on the page it belongs, or the row is not
+    /// all in sight, as one that the lower edge of the window cuts.
     Unshown,
 }
 
@@ -76,18 +77,13 @@ impl Nothing {
 }
 
 impl NoteStudy {
-    /// Space has been held on a row of which nothing is known. Called once for each time.
-    pub(super) fn held_on_unknown(&mut self, row: &Thing, cx: &mut Context<Self>) {
-        self.offer_to_ask(row, NOTHING, cx);
-    }
-
-    /// Space has been held on a row whose note has no place on the page.
-    pub(super) fn held_on_unshown(&mut self, row: &Thing, cx: &mut Context<Self>) {
-        self.offer_to_ask(row, UNSHOWN, cx);
-    }
-
     /// The offer to ask about a formula, and where that cannot be done, `otherwise`.
-    fn offer_to_ask(&mut self, row: &Thing, otherwise: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn offer_to_ask(
+        &mut self,
+        row: &Thing,
+        otherwise: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         let editor = self.editor.upgrade();
         let can_ask = matches!(row.kind, ThingKind::Formula | ThingKind::FormulaRow { .. })
             && editor.is_some_and(|editor| asks_row(editor.read(cx), cx).is_some());
