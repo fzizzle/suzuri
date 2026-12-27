@@ -49,21 +49,8 @@ struct Line<'a> {
 impl<'a> Note<'a> {
     /// `text` is the note without its frontmatter.
     pub fn new(text: &'a str) -> Self {
-        let mut start = 0;
-        let mut lines = text
-            .split_inclusive('\n')
-            .map(|line| {
-                let note_line = Line {
-                    start,
-                    text: line,
-                    shown: Cow::Borrowed(line),
-                    region: None,
-                };
-                start += line.len();
-                note_line
-            })
-            .collect::<Vec<_>>();
-        let literal = find_literal(text, &mut lines);
+        let mut lines = lines_of(text);
+        let literal = find_literal(text, &mut lines, false);
 
         let comments = find_comments(&lines, &literal);
         leave_out_comments(&mut lines, &comments);
@@ -274,6 +261,28 @@ impl<'a> Note<'a> {
     }
 }
 
+fn lines_of(text: &str) -> Vec<Line<'_>> {
+    let mut start = 0;
+    text.split_inclusive('\n')
+        .map(|line| {
+            let note_line = Line {
+                start,
+                text: line,
+                shown: Cow::Borrowed(line),
+                region: None,
+            };
+            start += line.len();
+            note_line
+        })
+        .collect()
+}
+
+/// The code and formulas of `text` that are passed on as they are written. Between HTML tags
+/// Pandoc reads markdown and the page does not, so there those lines are read one by one too.
+pub(crate) fn literal_ranges(text: &str) -> Vec<Range<usize>> {
+    find_literal(text, &mut lines_of(text), true)
+}
+
 impl Line<'_> {
     fn end(&self) -> usize {
         self.start + self.text.trim_end().len()
@@ -308,26 +317,40 @@ impl Line<'_> {
 
 /// The code and formulas of the note, where `%%` and `^` are text, sorted and
 /// disjoint. The lines of the ones that are blocks are marked as a region.
-fn find_literal(text: &str, lines: &mut [Line]) -> Vec<Range<usize>> {
+fn find_literal(text: &str, lines: &mut [Line], reads_html: bool) -> Vec<Range<usize>> {
     let mut literal = Vec::new();
     let mut blocks = Vec::new();
     // Without footnotes the later paragraphs of one, which are indented, would
     // be code.
     let options = Options::ENABLE_MATH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
-        match event {
-            Event::Start(Tag::CodeBlock(_)) => blocks.push(range),
-            Event::Code(_) => literal.push(range),
-            Event::DisplayMath(source) if !source.trim().is_empty() => literal.push(range),
-            Event::InlineMath(source)
-                if !source.starts_with(char::is_whitespace)
-                    && !source.ends_with(char::is_whitespace)
-                    // Two prices, as in "$5 or US$6".
-                    && !text[range.end..].starts_with(|next: char| next.is_ascii_digit()) =>
-            {
-                literal.push(range)
+    let mut parts = vec![0..text.len()];
+    while let Some(part) = parts.pop() {
+        for (event, range) in Parser::new_ext(&text[part.clone()], options).into_offset_iter() {
+            let range = part.start + range.start..part.start + range.end;
+            match event {
+                Event::Start(Tag::CodeBlock(_)) => blocks.push(range),
+                Event::Code(_) => literal.push(range),
+                Event::DisplayMath(source) if !source.trim().is_empty() => literal.push(range),
+                Event::InlineMath(source)
+                    if !source.starts_with(char::is_whitespace)
+                        && !source.ends_with(char::is_whitespace)
+                        // Two prices, as in "$5 or US$6".
+                        && !text[range.end..].starts_with(|next: char| next.is_ascii_digit()) =>
+                {
+                    literal.push(range)
+                }
+                Event::Start(Tag::HtmlBlock) if reads_html => {
+                    let mut start = range.start;
+                    for line in text[range].split_inclusive('\n') {
+                        let line = start..start + line.len();
+                        start = line.end;
+                        if line != part {
+                            parts.push(line);
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
     for (formula, is_display) in bracket_math(text) {

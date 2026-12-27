@@ -21,6 +21,7 @@ use github_releases::AssetKind;
 use gpui::SvgRenderer;
 use typeset_preview::Downloader;
 
+use crate::output;
 use crate::preprocess::{Drawing, Picture, escape_text, split_destination};
 
 /// Same ceiling as GPUI's local image reader (128 MiB).
@@ -313,13 +314,23 @@ pub(crate) const READER: &str = "markdown+mark+hard_line_breaks+autolink_bare_ur
     -subscript-superscript-line_blocks-definition_lists-example_lists\
     -header_attributes-bracketed_spans";
 
-/// Runs one conversion. The rewritten markdown and the CSL style are staged in
-/// a temporary directory rather than beside the note, so an export never adds
-/// files to the user's vault, not even briefly. Only the drawings that a LaTeX
-/// document names are put beside that document, once it is written. Says which
-/// files it wrote.
-pub async fn convert(conversion: Conversion, tools: Tools) -> Result<Vec<PathBuf>> {
+/// Runs one conversion. Everything is made in a temporary directory, so a failed
+/// export leaves the user's folder as it was. Only a finished document, with the
+/// drawings that a LaTeX one names, is put at its place, where `may_write` is
+/// asked first (see [`output::put`]). Says which files it wrote.
+pub async fn convert(
+    conversion: Conversion,
+    tools: Tools,
+    may_write: impl Fn(&Path) -> bool,
+) -> Result<Vec<PathBuf>> {
     let staging = tempfile::tempdir().context("creating a temporary directory for the export")?;
+    let made = staging.path().join("made");
+    std::fs::create_dir(&made).context("making a folder for the document")?;
+    let name = conversion
+        .output
+        .file_name()
+        .context("the document has no name")?;
+    let document = made.join(name);
     let input = staging.path().join("document.md");
     let drawing_folder = drawing_folder(conversion.format, &conversion.output);
     let source = stage_drawings(
@@ -329,17 +340,16 @@ pub async fn convert(conversion: Conversion, tools: Tools) -> Result<Vec<PathBuf
         staging.path(),
         drawing_folder.as_deref(),
     )?;
-    let (source, has_staged_pictures) = if conversion.format.fits_pictures() {
-        stage_pictures(
-            &source,
-            &conversion.pictures,
-            &conversion.resource_directory,
-            staging.path(),
-            &conversion.svg_renderer,
-        )?
-    } else {
-        (source, false)
-    };
+    let (source, has_staged_pictures) = stage_pictures(
+        &source,
+        &conversion.pictures,
+        &conversion.resource_directory,
+        staging.path(),
+        conversion
+            .format
+            .fits_pictures()
+            .then_some(&conversion.svg_renderer),
+    )?;
     std::fs::write(&input, source).context("writing the document to convert")?;
     let resource_path = if conversion.drawings.is_empty() && !has_staged_pictures {
         conversion.resource_directory.clone().into_os_string()
@@ -365,7 +375,7 @@ pub async fn convert(conversion: Conversion, tools: Tools) -> Result<Vec<PathBuf
         .arg("--from")
         .arg(READER)
         .arg("--output")
-        .arg(&conversion.output)
+        .arg(&document)
         .arg("--resource-path")
         .arg(resource_path)
         .current_dir(&conversion.resource_directory);
@@ -419,15 +429,17 @@ pub async fn convert(conversion: Conversion, tools: Tools) -> Result<Vec<PathBuf
         .await
         .with_context(|| format!("running {}", tools.pandoc.display()))?;
     if output.status.success() {
-        let mut written = Vec::new();
+        let mut finished = Vec::new();
         if let Some(folder) = drawing_folder {
-            written = keep_drawings(
-                &staging.path().join(&folder),
-                &conversion.output.with_file_name(&folder),
-            )?;
+            let kept = conversion.output.with_file_name(&folder);
+            finished = drawings_made(&staging.path().join(&folder), &kept)?;
         }
-        written.push(conversion.output);
-        return Ok(written);
+        let beside = conversion
+            .output
+            .parent()
+            .context("the document has no folder")?;
+        finished.push((document, conversion.output.clone()));
+        return output::put(&finished, beside, may_write);
     }
     bail!("{}", failure_message(&output.stderr, &output.stdout));
 }
@@ -452,21 +464,19 @@ pub fn drawing_folder(format: Format, output: &Path) -> Option<String> {
     Some(format!("{name}-drawings"))
 }
 
-/// Copies the drawings out of the staging folder, if there are any.
-fn keep_drawings(staged: &Path, folder: &Path) -> Result<Vec<PathBuf>> {
-    let mut kept = Vec::new();
+/// The drawings in the staging folder, if there are any, each with its place in `folder`.
+fn drawings_made(staged: &Path, folder: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     if !staged.exists() {
-        return Ok(kept);
+        return Ok(Vec::new());
     }
-    let writing = || format!("writing the drawings to {}", folder.display());
-    std::fs::create_dir_all(folder).with_context(writing)?;
-    for drawing in std::fs::read_dir(staged).with_context(writing)? {
-        let drawing = drawing.with_context(writing)?;
-        let file = folder.join(drawing.file_name());
-        std::fs::copy(drawing.path(), &file).with_context(writing)?;
-        kept.push(file);
-    }
-    Ok(kept)
+    let reading = || format!("reading the drawings for {}", folder.display());
+    std::fs::read_dir(staged)
+        .with_context(reading)?
+        .map(|drawing| {
+            let drawing = drawing.with_context(reading)?;
+            Ok((drawing.path(), folder.join(drawing.file_name())))
+        })
+        .collect()
 }
 
 /// Writes the drawings the document shows to the staging folder, or to `folder`
@@ -510,32 +520,23 @@ pub(crate) fn stage_drawings(
     Ok(source)
 }
 
-/// Adapts local SVG pictures for white paper and stages only those whose bytes
-/// changed into `staging` as `suzuri-picture-N.svg`. Missing or unreadable
+/// Puts each picture's name where the text has its stand-in. With a `renderer`,
+/// local SVG pictures are adapted for white paper, and those whose bytes changed
+/// are staged into `staging` as `suzuri-picture-N.svg`. Missing or unreadable
 /// files stay as written, and the note's folder is never modified.
 pub(crate) fn stage_pictures(
     source: &str,
     pictures: &[Picture],
     note_directory: &Path,
     staging: &Path,
-    renderer: &SvgRenderer,
+    renderer: Option<&SvgRenderer>,
 ) -> Result<(String, bool)> {
-    if pictures.is_empty() {
-        return Ok((source.to_string(), false));
-    }
-
     let paper = suzuri_ink::PageColors::white_paper();
     let mut staged_by_path: HashMap<PathBuf, Option<String>> = HashMap::new();
     let mut staged_count = 0usize;
-    let mut output = String::with_capacity(source.len());
-    let mut rest = source;
+    let mut output = source.to_string();
 
     for picture in pictures {
-        let Some(pos) = rest.find(&picture.image) else {
-            continue;
-        };
-        output.push_str(&rest[..pos]);
-
         let directory = picture.directory.as_deref().unwrap_or(note_directory);
         let (raw_path, title_suffix) = split_destination(&picture.destination);
         let clean_path = raw_path
@@ -555,8 +556,8 @@ pub(crate) fn stage_pictures(
         let staged_name = if let Some(cached) = staged_by_path.get(&file_path) {
             cached.clone()
         } else {
-            let entry = match read_regular_svg(&file_path, MAX_LOCAL_SVG_BYTES) {
-                Some(bytes) => {
+            let entry = match renderer.zip(read_regular_svg(&file_path, MAX_LOCAL_SVG_BYTES)) {
+                Some((renderer, bytes)) => {
                     let fitted = suzuri_ink::fit(&bytes, &paper, renderer);
                     if fitted.svg != bytes {
                         staged_count += 1;
@@ -574,18 +575,13 @@ pub(crate) fn stage_pictures(
             entry
         };
 
-        match staged_name {
-            Some(name) => {
-                let marker = format!("]({})", picture.destination);
-                let replacement = format!("]({name}{title_suffix})");
-                output.push_str(&picture.image.replacen(&marker, &replacement, 1));
-            }
-            None => output.push_str(&picture.image),
-        }
-        rest = &rest[pos + picture.image.len()..];
+        let destination = match staged_name {
+            Some(name) => format!("{name}{title_suffix}"),
+            None => picture.destination.clone(),
+        };
+        output = output.replacen(&picture.stands_in, &destination, 1);
     }
 
-    output.push_str(rest);
     Ok((output, staged_count > 0))
 }
 
@@ -815,7 +811,7 @@ mod tests {
                 pandoc: pandoc.clone(),
                 pdf_engine: None,
             };
-            smol::block_on(convert(conversion, tools)).expect("Pandoc converts the note");
+            smol::block_on(convert(conversion, tools, |_| true)).expect("Pandoc converts the note");
             std::fs::read_to_string(&output).expect("reading the exported document")
         };
 
@@ -969,7 +965,7 @@ mod tests {
             pdf_engine: None,
         };
 
-        smol::block_on(convert(conversion, tools)).expect("Pandoc converts the document");
+        smol::block_on(convert(conversion, tools, |_| true)).expect("Pandoc converts the document");
         let rendered = std::fs::read_to_string(&output).expect("reading the exported document");
         assert!(
             rendered.contains("Vaswani"),
@@ -1051,6 +1047,7 @@ mod tests {
                 pandoc,
                 pdf_engine: None,
             },
+            |_| true,
         ))
         .expect("Pandoc converts the note");
         let rendered = std::fs::read_to_string(&output).expect("reading the exported document");
@@ -1157,6 +1154,7 @@ mod tests {
                 pandoc,
                 pdf_engine: None,
             },
+            |_| true,
         ))
         .expect("Pandoc converts the rewritten note");
 
@@ -1249,6 +1247,7 @@ mod tests {
                 pandoc,
                 pdf_engine: Some(typst),
             },
+            |_| true,
         ))
         .expect("Pandoc typesets the PDF");
 
@@ -1317,7 +1316,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             &processed.pictures,
             dir.path(),
             staging.path(),
-            &renderer,
+            Some(&renderer),
         )
         .expect("stage pictures");
 
@@ -1367,7 +1366,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             &processed.pictures,
             dir.path(),
             staging.path(),
-            &renderer,
+            Some(&renderer),
         )
         .expect("stage pictures");
         assert!(staged);
@@ -1468,6 +1467,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
                 pandoc,
                 pdf_engine: None,
             },
+            |_| true,
         ))
         .expect("html export");
         let html = std::fs::read_to_string(&output).expect("read html");
@@ -1491,7 +1491,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
             &processed.pictures,
             dir.path(),
             staging.path(),
-            &test_svg_renderer(),
+            Some(&test_svg_renderer()),
         )
         .expect("stage pictures");
         assert!(staged);
@@ -1528,6 +1528,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
                     pandoc,
                     pdf_engine: None,
                 },
+                |_| true,
             ))
             .expect("docx export");
             assert_eq!(list_names(dir.path()), ["cart.svg"]);
@@ -1575,6 +1576,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
                 pandoc,
                 pdf_engine: Some(typst),
             },
+            |_| true,
         ))
         .expect("PDF typeset");
 

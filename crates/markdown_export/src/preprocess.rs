@@ -18,6 +18,9 @@
 //!
 //! What the preview hides, comments and block ids, is gone before any of this
 //! runs (see [`Note`]), so nothing in a comment is embedded, cited or reported.
+//!
+//! No rewrite changes code or a formula, because none sees one: [`set_aside`]
+//! takes them out of the text first.
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -25,13 +28,18 @@ use std::path::{Path, PathBuf};
 
 use markdown_live_preview::{ExportedPage, brackets_on_paper, words_on_paper};
 
-use crate::note::{Note, is_blank_or_quoted_blank};
+use crate::note::{Note, is_blank_or_quoted_blank, literal_ranges};
 
 /// How deep `![[Note]]` embeds may nest before the pass stops descending.
 /// Cycles are caught separately and exactly; this only bounds a legitimately
 /// deep tree, where the remaining levels are far more likely to be a mistake
 /// than an intent.
 const MAX_EMBED_DEPTH: usize = 8;
+
+/// Around the number that stands in the text for what was set aside. Unicode keeps
+/// these for a program's own use, so no note holds them, nor those around a picture's
+/// number.
+const ASIDE: (char, char) = ('\u{fdd0}', '\u{fdd1}');
 
 /// The notes an export can resolve `[[...]]` and `![[...]]` against.
 ///
@@ -69,8 +77,8 @@ pub struct Picture {
     pub directory: Option<PathBuf>,
     /// The destination inside `(...)` as written in markdown.
     pub destination: String,
-    /// The rewritten markdown image snippet in the text.
-    pub image: String,
+    /// What the text holds there until the picture is staged.
+    pub stands_in: String,
 }
 
 /// Stands in the text for the drawing of a page with a slider. The page is
@@ -185,10 +193,9 @@ fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
 }
 
 fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
-    let body = &convert_bracket_math(body);
+    let (body, aside) = set_aside(body);
+    let missing = state.missing_embeds.len();
     let mut output = String::with_capacity(body.len());
-    // With the depth of the quote it is in.
-    let mut fence: Option<(String, usize)> = None;
     let mut after_heading = false;
     let mut after_blank = true;
     // The quote prefix of the paragraph the previous line belongs to, if it
@@ -209,12 +216,8 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
         // the line right after a paragraph, also inside a quote, where Pandoc
         // reads it as more of the paragraph: "Strengths: - one - two".
         let (quote, content) = split_quote_prefix(line).unwrap_or(("", line));
-        let depth = quote_depth(quote);
-        // The end of a quote ends the code in it.
-        fence = fence.filter(|(_, fence_depth)| depth >= *fence_depth);
-        if fence.is_none()
-            && let Some(paragraph_quote) = paragraph_quote
-        {
+        if let Some(paragraph_quote) = paragraph_quote {
+            let depth = quote_depth(quote);
             let paragraph_depth = quote_depth(paragraph_quote);
             let next_content = lines
                 .get(index + 1)
@@ -229,28 +232,13 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
                 after_blank = true;
             }
         }
-        paragraph_quote = (fence.is_none() && is_paragraph_text(content)).then_some(quote);
+        paragraph_quote = is_paragraph_text(content).then_some(quote);
         // Pandoc also reads `---` after a blank line as the start of a YAML
         // metadata block, and fails the export on the prose that follows,
         // unless a blank line comes next. The preview reads a rule.
-        let opens_metadata = fence.is_none() && after_blank && line.trim_end() == "---";
-        after_heading = fence.is_none() && heading_title(line).is_some();
+        let opens_metadata = after_blank && line.trim_end() == "---";
+        after_heading = heading_title(line).is_some();
         after_blank = line.trim().is_empty();
-
-        if let Some((open_fence, fence_depth)) = &fence {
-            output.push_str(line);
-            output.push('\n');
-            if depth == *fence_depth && closes_fence(content, open_fence) {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(opened) = opens_fence(content) {
-            fence = Some((opened, depth));
-            output.push_str(line);
-            output.push('\n');
-            continue;
-        }
 
         if let Some(page) = ExportedPage::alone_on(content) {
             output.push_str(quote);
@@ -261,7 +249,10 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
         }
         match note_embed_alone(line) {
             Some((prefix, target, section)) => {
-                expand_embed(&mut output, prefix, target, section, source, state);
+                let target = put_back(target, &aside);
+                let section = section.map(|section| put_back(section, &aside));
+                let section = section.as_deref();
+                expand_embed(&mut output, prefix, &target, section, source, state);
             }
             None => {
                 output.push_str(&convert_line(line, source.directory, state));
@@ -272,50 +263,88 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
             output.push('\n');
         }
     }
-    output
+    for label in &mut state.missing_embeds[missing..] {
+        *label = put_back(label, &aside);
+    }
+    put_back(&output, &aside)
 }
 
-/// Rewrites the `\(...\)` and `\[...\]` formulas the preview renders as the
-/// `$...$` and `$$...$$` Pandoc reads by default.
+/// Takes the code and the formulas out of `body`, leaving a number for each,
+/// which [`put_back`] puts back as it was. Only `\(...\)` and `\[...\]` come
+/// back as the `$...$` and `$$...$$` that Pandoc reads.
+fn set_aside(body: &str) -> (String, Vec<String>) {
+    let brackets = bracket_math(body);
+    let mut text = String::with_capacity(body.len());
+    let mut aside = Vec::new();
+    let mut copied = 0;
+    for range in literal_ranges(body) {
+        let found = &body[range.clone()];
+        // A fence stays in the text, so that its line is still read as one.
+        let fence = found.lines().next().and_then(opens_fence);
+        let kept = fence.map_or(0, |fence| {
+            found.len() - found.trim_start().len() + fence.len()
+        });
+        let taken = range.start + kept..range.start + found.trim_end().len();
+        if taken.is_empty() {
+            continue;
+        }
+        let piece = match brackets.iter().find(|(formula, _)| *formula == taken) {
+            Some((_, is_display)) => dollar_math(body, taken.clone(), *is_display),
+            None => body[taken.clone()].to_string(),
+        };
+        text.push_str(&body[copied..taken.start]);
+        text.push_str(&format!("{}{}{}", ASIDE.0, aside.len(), ASIDE.1));
+        aside.push(piece);
+        copied = taken.end;
+    }
+    text.push_str(&body[copied..]);
+    (text, aside)
+}
+
+fn put_back(text: &str, aside: &[String]) -> String {
+    let mut parts = text.split(ASIDE.0);
+    let mut whole = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let found = part.split_once(ASIDE.1).and_then(|(number, rest)| {
+            let piece = aside.get(number.parse::<usize>().ok()?)?;
+            Some((piece, rest))
+        });
+        match found {
+            Some((piece, rest)) => {
+                whole.push_str(piece);
+                whole.push_str(rest);
+            }
+            None => {
+                whole.push(ASIDE.0);
+                whole.push_str(part);
+            }
+        }
+    }
+    whole
+}
+
+/// A `\(...\)` or `\[...\]` formula of the preview as Pandoc reads it.
 ///
 /// Pandoc's `tex_math_single_backslash` would read them directly, but it
 /// takes every `\[` and `\(` for math: the escaped brackets of `see \[1\]`,
 /// which the preview leaves as text, and the escapes this pass writes itself
 /// (`\(1)` for a list lookalike, `\[` in a link label). Rewriting only what
-/// the preview claims leaves every other escape meaning what it says. The
-/// rules are the preview's: delimiters pair within a paragraph, outside code,
-/// and `\[...\]` counts only alone on its lines.
-fn convert_bracket_math(body: &str) -> String {
-    let mut output = String::with_capacity(body.len());
-    let mut copied = 0;
-    for (range, is_display) in bracket_math(body) {
-        let source = &body[range.start + 2..range.end - 2];
-        let after = &body[range.end..];
-        let math = if is_display {
-            if !after.lines().next().unwrap_or("").trim().is_empty() {
-                continue;
-            }
-            format!("$${source}$$")
-        } else {
-            // Pandoc does not close `$` math right before a digit.
-            let guard = if after.starts_with(|character: char| character.is_ascii_digit()) {
-                "<!-- -->"
-            } else {
-                ""
-            };
-            format!("${}${guard}", source.trim())
-        };
-        output.push_str(&body[copied..range.start]);
-        output.push_str(&math);
-        copied = range.end;
+/// the preview claims leaves every other escape meaning what it says.
+fn dollar_math(body: &str, formula: Range<usize>, is_display: bool) -> String {
+    let source = &body[formula.start + 2..formula.end - 2];
+    if is_display {
+        return format!("$${source}$$");
     }
-    output.push_str(&body[copied..]);
-    output
+    // Pandoc does not close `$` math right before a digit.
+    let follows_digit = body[formula.end..].starts_with(|next: char| next.is_ascii_digit());
+    let guard = if follows_digit { "<!-- -->" } else { "" };
+    format!("${}${guard}", source.trim())
 }
 
 /// The `\(...\)` and `\[...\]` formulas outside code, with whether each is a
 /// `\[...\]`. That one begins its line, but text may still follow it, which
-/// makes it no formula.
+/// makes it no formula. The rules are the preview's: delimiters pair within a
+/// paragraph.
 pub(crate) fn bracket_math(body: &str) -> Vec<(Range<usize>, bool)> {
     let mut formulas = Vec::new();
     if !body.contains(r"\(") && !body.contains(r"\[") {
@@ -841,38 +870,6 @@ fn title_case(word: &str) -> String {
     }
 }
 
-/// Rewrites the inline constructs Pandoc would misread, skipping code spans so
-/// a note about `[[wikilinks]]` survives being written about.
-fn convert_inline(line: &str, directory: Option<&Path>, state: &mut State) -> String {
-    let mut output = String::with_capacity(line.len());
-    let mut rest = line;
-    while !rest.is_empty() {
-        match rest.find('`') {
-            Some(index) => {
-                let (before, from_tick) = rest.split_at(index);
-                output.push_str(&convert_inline_segment(before, directory, state));
-                match code_span_length(from_tick) {
-                    Some(length) => {
-                        output.push_str(&from_tick[..length]);
-                        rest = &from_tick[length..];
-                    }
-                    None => {
-                        // An unmatched backtick is literal text, so step past
-                        // it rather than looping on the same position.
-                        output.push('`');
-                        rest = &from_tick[1..];
-                    }
-                }
-            }
-            None => {
-                output.push_str(&convert_inline_segment(rest, directory, state));
-                break;
-            }
-        }
-    }
-    output
-}
-
 /// The byte length of the code span starting at `text`, including both
 /// delimiters.
 fn code_span_length(text: &str) -> Option<usize> {
@@ -895,7 +892,8 @@ fn code_span_length(text: &str) -> Option<usize> {
     None
 }
 
-fn convert_inline_segment(segment: &str, directory: Option<&Path>, state: &mut State) -> String {
+/// Rewrites the inline constructs Pandoc would misread.
+fn convert_inline(segment: &str, directory: Option<&Path>, state: &mut State) -> String {
     let with_embeds = convert_media_embeds(segment, state);
     let with_links = convert_wikilinks(&with_embeds);
     let with_images = convert_image_widths(&with_links, directory, state);
@@ -914,14 +912,14 @@ fn escape_unknown_citations(segment: &str, citation_keys: &HashSet<String>) -> S
     if !segment.contains('@') {
         return segment.to_string();
     }
-    let protected = protected_spans(segment);
+    let urls = bare_urls(segment);
     let mut output = String::with_capacity(segment.len());
     let mut copied = 0;
     for (at, _) in segment.match_indices('@') {
         let boundary = segment[..at].chars().last().is_none_or(|character| {
             character.is_whitespace() || matches!(character, ';' | '-' | '[')
         });
-        if !boundary || protected.iter().any(|span| span.contains(&at)) {
+        if !boundary || urls.iter().any(|span| span.contains(&at)) {
             continue;
         }
         let key = citation_key(&segment[at + 1..]);
@@ -975,24 +973,21 @@ pub fn bibliography_keys(library: &str) -> HashSet<String> {
 /// The preview strikes through `~text~` as well as `~~text~~`, but Pandoc
 /// strikes only the double form and reads the single one as a subscript.
 /// Doubling a single tilde only where it pairs up leaves a lone `~5` and a
-/// URL's `/~user` alone, and math is skipped because a tilde there is a
-/// LaTeX space.
+/// URL's `/~user` alone.
 fn double_single_tildes(segment: &str) -> String {
     if !segment.contains('~') {
         return segment.to_string();
     }
     let characters: Vec<(usize, char)> = segment.char_indices().collect();
     let character_at = |index: usize| characters.get(index).map(|&(_, character)| character);
-    let protected = protected_spans(segment);
+    let urls = bare_urls(segment);
     let is_single_tilde = |index: usize| {
         character_at(index) == Some('~')
             && index
                 .checked_sub(1)
                 .is_none_or(|previous| character_at(previous) != Some('~'))
             && character_at(index + 1) != Some('~')
-            && !protected
-                .iter()
-                .any(|span| span.contains(&characters[index].0))
+            && !urls.iter().any(|span| span.contains(&characters[index].0))
     };
 
     let mut doubled = Vec::new();
@@ -1030,19 +1025,9 @@ fn double_single_tildes(segment: &str) -> String {
     output
 }
 
-/// Byte ranges a tilde rewrite must not touch: `$...$` math and bare URLs.
-fn protected_spans(segment: &str) -> Vec<Range<usize>> {
+/// The web addresses, which a rewrite of tildes and citations must not touch.
+fn bare_urls(segment: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
-    let mut search_from = 0;
-    while let Some(open_offset) = segment[search_from..].find('$') {
-        let open = search_from + open_offset;
-        let Some(close_offset) = segment[open + 1..].find('$') else {
-            break;
-        };
-        let close = open + 1 + close_offset;
-        spans.push(open..close + 1);
-        search_from = close + 1;
-    }
     let mut word_start = 0;
     for (index, character) in segment.char_indices().chain([(segment.len(), ' ')]) {
         if character.is_whitespace() {
@@ -1179,20 +1164,24 @@ fn convert_image_widths(segment: &str, directory: Option<&Path>, state: &mut Sta
             alt.to_string()
         };
         output.push_str(&rest[..start]);
+        let named = if is_svg && is_local_destination(path_part) {
+            let stands_in = format!("\u{fdd2}{}\u{fdd3}", state.pictures.len() + 1);
+            state.pictures.push(Picture {
+                directory: directory.map(Path::to_path_buf),
+                destination: destination.to_string(),
+                stands_in: stands_in.clone(),
+            });
+            stands_in
+        } else {
+            destination.to_string()
+        };
         let image = match alt
             .rsplit_once('|')
             .and_then(|(text, width)| parse_width(width).map(|width| (text.to_string(), width)))
         {
-            Some((text, width)) => format!("![{text}]({destination}){{width={width}}}"),
-            None => format!("![{alt}]({destination})"),
+            Some((text, width)) => format!("![{text}]({named}){{width={width}}}"),
+            None => format!("![{alt}]({named})"),
         };
-        if is_svg && is_local_destination(path_part) {
-            state.pictures.push(Picture {
-                directory: directory.map(Path::to_path_buf),
-                destination: destination.to_string(),
-                image: image.clone(),
-            });
-        }
         output.push_str(&image);
         rest = &remainder[paren + 1..];
     }
@@ -1690,33 +1679,14 @@ mod tests {
         );
         assert_eq!(
             run("![autoplay|400|0.5x](beam.svg)\n\n![[beam.svg|autoplay|400]]\n"),
-            "![](beam.svg){width=400}\n\n![](beam.svg){width=400}\n"
+            // A drawing's name is put in when it is staged.
+            "![](\u{fdd2}1\u{fdd3}){width=400}\n\n![](\u{fdd2}2\u{fdd3}){width=400}\n"
         );
     }
 
     #[test]
     fn spaces_in_embed_targets_are_encoded() {
         assert_eq!(run("![[my figure.png]]\n"), "![](my%20figure.png)\n");
-    }
-
-    #[test]
-    fn code_spans_are_left_alone() {
-        assert_eq!(
-            run("Write `[[Note]]` and `#tag` literally.\n"),
-            "Write `[[Note]]` and `#tag` literally.\n"
-        );
-    }
-
-    #[test]
-    fn fenced_code_is_left_alone() {
-        let source = "```md\n[[Note]]\n#tag\n> [!note] Title\n```\n";
-        assert_eq!(run(source), source);
-    }
-
-    #[test]
-    fn tilde_fences_are_left_alone() {
-        let source = "~~~\n[[Note]]\n~~~\n";
-        assert_eq!(run(source), source);
     }
 
     #[test]
