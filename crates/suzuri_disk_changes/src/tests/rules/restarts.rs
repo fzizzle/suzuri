@@ -1510,9 +1510,9 @@ const IN_A_FIELD: &[Left] = &[
     },
 ];
 
-fn left(cx: &TestAppContext, start: Start, rows: &[Left]) {
+fn left(cx: &TestAppContext, start: Start, parts: &[&[Left]]) {
     let mut table = Table::new(cx, KNOWN);
-    for row in rows {
+    for row in parts.iter().copied().flatten() {
         for &saves in row.saves {
             for &drafts in row.drafts {
                 for &leaving in row.leaving {
@@ -1559,34 +1559,32 @@ macro_rules! after_each_start {
 
                 #[gpui::test]
                 fn of_what_is_saved(cx: &mut TestAppContext) {
-                    left(cx, Start::$start, SAVED);
+                    left(cx, Start::$start, &[SAVED]);
                 }
 
                 #[gpui::test]
                 fn of_what_is_not_saved(cx: &mut TestAppContext) {
-                    left(cx, Start::$start, UNSAVED);
+                    left(cx, Start::$start, &[UNSAVED]);
                 }
 
                 #[gpui::test]
                 fn of_a_question_that_waits(cx: &mut TestAppContext) {
-                    left(cx, Start::$start, WAITING);
+                    left(cx, Start::$start, &[WAITING]);
                 }
 
                 #[gpui::test]
                 fn of_a_file_changed_while_closed(cx: &mut TestAppContext) {
-                    left(cx, Start::$start, CHANGED);
+                    left(cx, Start::$start, &[CHANGED]);
                 }
 
                 #[gpui::test]
                 fn of_a_file_deleted(cx: &mut TestAppContext) {
-                    left(cx, Start::$start, DELETED);
+                    left(cx, Start::$start, &[DELETED]);
                 }
 
                 #[gpui::test]
                 fn of_pages_without_a_file_tabs_and_fields(cx: &mut TestAppContext) {
-                    left(cx, Start::$start, NO_FILE);
-                    left(cx, Start::$start, TABS);
-                    left(cx, Start::$start, IN_A_FIELD);
+                    left(cx, Start::$start, &[NO_FILE, TABS, IN_A_FIELD]);
                 }
             }
         )*
