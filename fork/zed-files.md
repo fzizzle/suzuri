@@ -177,6 +177,12 @@ The right-click menu of a note: cut, copy, paste, and what fits the thing under 
 
 Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src/mouse_context_menu.rs` (one tagged branch); the menu itself is `crates/markdown_live_preview/src/note_menu.rs`
 
+### A note is shown only once its layout is right
+
+How high a widget is, and with it where a text is on the screen, is known after a layout. Put right in the next frame, that is seen as a page that jumps. So a note is laid out up to eight times before it is shown, until nothing has moved any more: no other height, no other place of the page, no page past its end. A layout that found new heights is asked for the same autoscroll again, which Zed drops. All of ours that moves the page for something drawn does it in `Addon::after_layout`, by `reading::arrive` in `crates/markdown_live_preview/src/reading/arrival.rs`, and never by `on_next_frame` or `cx.defer`. Only an editor with such an addon is laid out again. What is new is waited for in the same frame, ten milliseconds in all (`frame_wait.rs`). The text at the top of a page that begins in the middle of a callout or an embedded note is held by `reading/stays.rs`, since such a widget is one line to the editor. After ten frames that did not settle it stops, in case two heights take turns
+
+Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`keep_opening_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
+
 ### Many widgets on a page that get their real height at once
 
 Widgets that get their real height on a page need more passes than one frame has when many are lower than was thought, each pass bringing up more of them. The rest goes to the next frame, with the exact heights of a page; Zed drops it, and panics in a debug build on opening such a note in a tall window. `test_a_page_of_widgets_lower_than_thought` crashes if a merge drops it
@@ -315,6 +321,12 @@ Optional plain block quote geometry
 
 Files: `crates/markdown/src/markdown.rs` (style overrides preserve shared renderer defaults)
 
+### The first frame of a text has its words, and the diagrams that another view has
+
+A text that is new on a page is parsed before that page is shown, if it is done within the milliseconds that `crates/markdown_live_preview/src/frame_wait.rs` has for a frame. Zed parses in the background, so a table is first drawn with empty cells and grows. A second view of a note takes over the diagrams that the first one shows
+
+Files: `crates/markdown/src/markdown.rs` (`first_parse_timeout`, `take_parsed`, `show_diagrams_of`), `crates/markdown/src/mermaid.rs` (`show_diagrams_of`)
+
 ### A Mermaid diagram keeps its picture until the one for the new theme is ready
 
 A Mermaid diagram keeps its picture until the one for the new theme is ready, and is drawn again only once the theme has settled. Zed throws it away first, so the page jumps. `test_mermaid_keeps_its_picture_while_the_theme_changes` fails if a merge drops either
@@ -425,11 +437,25 @@ Files: `crates/vim/src/visual.rs` (`visual_block_motion`)
 
 ## workspace
 
+### A discard covers only the words in the question
+
+“Discard all” applies to the buffers in the question, at the versions shown. When its turn comes, a changed or unlisted note follows the usual close path. The last tab asks if needed. “Don't Save” leaves the tab open if more words arrived while the question was open. A command such as Vim's `:qa!` skips the question. “Close Without Saving” after a failed write still closes. A group of texts that can all be saved automatically on close needs no question.
+
+`TextsThen` remembers versions by buffer, so two tabs can share an answer. The window also checks for new edits after waiting for saves. `nothing_is_closed_unasked_and_nothing_asked_twice` and `refused_words_after_a_question_survive_discarding_the_note` guard these choices.
+
+Files: `crates/workspace/src/texts_then.rs`, `crates/workspace/src/pane.rs` (`close_items`, `save_item`), `crates/workspace/src/workspace.rs` (`save_all_internal`)
+
 ### A note is written at the latest five seconds after its first unsaved letter
 
 A note is written at the latest five seconds after its first unsaved letter, also while the typing goes on: autosave after a delay starts its wait anew with every key, so nothing was written until a pause, and a kill lost all of it. Only Markdown and `.study` files. `a_note_is_written_while_typing_goes_on` (suzuri_disk_changes) fails if a merge drops it
 
 Files: `crates/workspace/src/item.rs` (`NOTE_UNSAVED_AT_MOST`, `is_note`, tagged)
+
+### Quitting waits for no task of the main thread
+
+While quitting, the main thread waits for what was registered for it and runs nothing else. Two tasks that write the windows down were its own, so every quit with a window open took all the time there is ("timed out waiting on app_will_quit"), and in that time what the window's sidebar was like was never written again (the Quit command had written it just before). They run beside it now, and dropping a writing still stops it, so that an older one never lands after a newer one. `test_quitting_writes_the_windows_down_in_time_and_last` fails if a merge drops either
+
+Files: `crates/workspace/src/multi_workspace.rs` (`flush_serialization`), `workspace.rs` (`serialize_workspace_internal`)
 
 ## worktree
 

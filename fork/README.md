@@ -57,6 +57,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - editor: Selected text that is pressed and let go elsewhere
 - editor: A press on a sign of a drawn formula puts the cursor at that sign in the source
 - editor: The right-click menu of a note
+- editor: A note is shown only once its layout is right
 - editor: Many widgets on a page that get their real height at once
 - editor: Lines selected with the mouse stay as they are when the button is let go
 - editor: Toggle Comments and Toggle Block Comments beside a character of several bytes
@@ -77,6 +78,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - language: What is taken back while a note is being saved stays taken back
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
+- markdown: The first frame of a text has its words, and the diagrams that another view has
 - markdown: A Mermaid diagram keeps its picture until the one for the new theme is ready
 - mermaid_render: Mermaid's `layered` layout, the stand-in for ELK
 - other: The speech program with its real engines
@@ -92,7 +94,9 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - settings_content: Settings of the voice mode
 - settings_content: Settings plumbing, including Zed's telemetry turned off by default
 - vim: A visual block in Vim goes on past a replaced block, whose lines are all on one row
+- workspace: A discard covers only the words in the question
 - workspace: A note is written at the latest five seconds after its first unsaved letter
+- workspace: Quitting waits for no task of the main thread
 - worktree: A new file never empties one that is there
 - zed: The words of the Mac when it asks for the microphone, which name Suzuri and not Zed
 - zed: Preview button for `.typ`/`.tex`
@@ -111,6 +115,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 
 - How it works: marks, hidden source, tables and their cells, blocks
 - Which file holds what
+- Where the next key goes
 - Leaving a table cell or a property
 - Tests
 - Live preview

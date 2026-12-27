@@ -190,12 +190,7 @@ pub(crate) fn follow_layout(
     if setting.is_none() || setting == known {
         return;
     }
-    let editor = editor.downgrade();
-    cx.defer(move |cx| {
-        editor
-            .update(cx, |editor, cx| set(editor, setting, cx))
-            .ok();
-    });
+    editor.update(cx, |editor, cx| set(editor, setting, cx));
 }
 
 /// The same for the body of a callout in `outer`, before it is laid out.
@@ -254,7 +249,8 @@ pub(crate) fn batch_was_typeset(editor: &mut Editor, is_last: bool, cx: &mut Con
     }
 }
 
-fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
+/// The same once formulas were typeset, which a derivation is set by.
+pub(crate) fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A pass over the note ends with the heights.
     if !book::refresh(editor, cx) {
         refresh(editor, cx);

@@ -1,20 +1,13 @@
 //! The program is started in the ways there are, after tabs were left with something unsaved. The
 //! start goes the way of the app, through `open_paths`, and the database is the one of before.
 
+pub(super) use super::rules::program::Start;
 use super::*;
 use workspace::{AppState, OpenOptions, OpenResult};
 
 const MINE: &str = "Mine, and nowhere else.";
 const OTHER: &str = "A second tab with something unsaved.";
 const PAGE: &str = "A page without a file.";
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Start {
-    Nothing,
-    Folder,
-    File,
-    Both,
-}
 
 pub(super) struct Program {
     app_state: Arc<AppState>,

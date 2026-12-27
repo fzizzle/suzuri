@@ -81,7 +81,9 @@ pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Sub
         on::<Delete>(editor, cx, delete_onward),
         on::<Cancel>(editor, cx, |editor, window, cx| {
             // A list of completions is over the row, and closed first.
-            !editor.context_menu_visible() && leave(editor, window, cx)
+            crate::keys::table(editor).is_none()
+                && !editor.context_menu_visible()
+                && leave(editor, window, cx)
         }),
     ]
 }

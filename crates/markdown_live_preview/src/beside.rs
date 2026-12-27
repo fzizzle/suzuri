@@ -388,9 +388,7 @@ impl Room {
             crate::field_source::put_cursor(editor, cursor, window, cx);
             // The drawing can still reach this cursor until the note is parsed again.
             // Only the first letter needs a paragraph.
-            if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                addon.after_field = None;
-            }
+            crate::keys::beside(editor, None, cx);
         });
     }
 }
@@ -404,7 +402,7 @@ pub(crate) fn type_beside_widget(
     cx: &mut Context<Editor>,
 ) -> bool {
     if text != Some("")
-        && (!text.is_some_and(goes_on) || after_field(editor))
+        && (!text.is_some_and(goes_on) || crate::keys::at_end(editor))
         && let Some(room) = room_at_cursor(editor, cx)
     {
         room.make(editor, window, cx);
@@ -414,15 +412,6 @@ pub(crate) fn type_beside_widget(
 
 pub(crate) fn goes_on(text: &str) -> bool {
     text.is_empty() || text.starts_with(|sign: char| sign.is_whitespace() || sign == '|')
-}
-
-// Even a space after leaving a field belongs to the paragraph, including when
-// the last row still has room for a cell.
-fn after_field(editor: &Editor) -> bool {
-    editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.after_field)
-        .is_some_and(|[end, _]| editor.selections.newest_anchor().head() == end)
 }
 
 /// `None` where the cursor is not at an end of a drawn table or of the properties.
@@ -437,7 +426,7 @@ pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
     if selection.tail().to_point(&snapshot) != cursor {
         return None;
     }
-    let from_field = after_field(editor);
+    let from_field = crate::keys::at_end(editor);
     addon
         .applied_blocks
         .iter()

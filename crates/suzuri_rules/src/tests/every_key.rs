@@ -21,7 +21,7 @@ use workspace::CloseIntent;
 
 use super::desk::{Desk, SETTLED, file, page, prepare_to_close, wait, write};
 
-const KEYS: &[&str] = &[
+pub(super) const KEYS: &[&str] = &[
     "tab",
     "shift-tab",
     "enter",
@@ -49,7 +49,8 @@ const KEYS: &[&str] = &[
 ];
 
 /// These change the line of the cursor.
-const LINE_KEYS: &[&str] = &["alt-up", "alt-down", "ctrl-[", "ctrl-]", "alt-b", "ctrl-i"];
+pub(super) const LINE_KEYS: &[&str] =
+    &["alt-up", "alt-down", "ctrl-[", "ctrl-]", "alt-b", "ctrl-i"];
 
 /// All editors, also those of a cell or of a field.
 #[derive(Clone, Default)]
@@ -58,7 +59,7 @@ struct Editors(Rc<RefCell<Vec<WeakEntity<Editor>>>>);
 impl Global for Editors {}
 
 /// In the order of the app, or only what a note is without us.
-fn init(is_plain: bool, cx: &mut TestAppContext) {
+pub(super) fn init(is_plain: bool, cx: &mut TestAppContext) {
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
@@ -112,10 +113,20 @@ async fn open(note: &str, cx: &mut TestAppContext) -> Desk {
 }
 
 async fn open_note(note: &str, cx: &mut TestAppContext, pause: fn(&mut Desk, u64)) -> Desk {
+    open_in(note, "note.md", cx, pause).await
+}
+
+async fn open_in(
+    note: &str,
+    name: &str,
+    cx: &mut TestAppContext,
+    pause: fn(&mut Desk, u64),
+) -> Desk {
     let fs = FakeFs::new(cx.executor());
-    let files = json!({ "note.md": note, "note.study": r#"{"study": 1}"# });
+    let study = name.replace(".md", ".study");
+    let files = json!({ (name): note, (study): r#"{"study": 1}"# });
     fs.insert_tree(path!("/notes"), files).await;
-    let mut desk = Desk::undrawn(fs, path!("/notes"), "note.md", cx).await;
+    let mut desk = Desk::undrawn(fs, path!("/notes"), name, cx).await;
     pause(&mut desk, 100);
     desk.workspace
         .update_in(&mut desk.cx, |workspace, window, cx| {
@@ -231,7 +242,7 @@ impl<F: project::Fs + 'static> Desk<F> {
     }
 
     /// By its name on Linux and Windows. A Mac gets the key that does the same there.
-    fn one_key(&mut self, key: &'static str) {
+    pub(super) fn one_key(&mut self, key: &'static str) {
         let is_mac = cfg!(target_os = "macos");
         let mut keystroke = Keystroke::parse(match key {
             "ctrl-y" if is_mac => "cmd-shift-z",
@@ -274,7 +285,7 @@ impl<F: project::Fs + 'static> Desk<F> {
     }
 
     /// Fewer frames than a screen has, since there are many keys.
-    fn pause(&mut self, milliseconds: u64) {
+    pub(super) fn pause(&mut self, milliseconds: u64) {
         for _ in 0..milliseconds / 50 {
             self.frame();
             self.cx.executor().advance_clock(Duration::from_millis(50));
@@ -454,45 +465,6 @@ async fn each_key_writes_while_two_versions_wait(
 const FIELDS: &str =
     "---\ntitle: Rods\n---\n\n- one\n  - two\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nAfter it.\n";
 
-/// What a field in the note has no use for does not change the note behind it, where the cursor
-/// is out of sight.
-async fn keys_stay_in(enter: fn(&mut Desk), cx: &mut TestAppContext) {
-    init(false, cx);
-    let place = FIELDS.find("two").unwrap();
-    let mut changed = Vec::new();
-    for key in KEYS.iter().chain(LINE_KEYS) {
-        let mut desk = open(FIELDS, cx).await;
-        desk.select(&[place..place]);
-        enter(&mut desk);
-        let opened = desk.look().field.expect("open field").0;
-        desk.one_key(key);
-        let after = desk.look();
-        // These keys edit the field itself. Only that part of the note may change.
-        let expected = if matches!(*key, "backspace" | "ctrl-x" | "ctrl-v") {
-            let field = after.field.expect("still editing").0;
-            if opened == "1" {
-                FIELDS.replace("| 1 |", &format!("| {} |", field.trim()))
-            } else if field.trim().is_empty() {
-                FIELDS.replace("title: Rods", "title:")
-            } else {
-                FIELDS.replace("Rods", field.trim())
-            }
-        } else {
-            FIELDS.to_owned()
-        };
-        if after.text != expected {
-            changed.push(*key);
-        }
-        desk.cx.update(|window, _| window.remove_window());
-    }
-    assert!(changed.is_empty(), "{changed:?}");
-}
-
-#[gpui::test]
-async fn keys_stay_in_a_cell(cx: &mut TestAppContext) {
-    keys_stay_in(|desk| desk.click("mdlp-cell-0-0"), cx).await;
-}
-
 fn property(desk: &mut Desk) {
     desk.click("mdlp-property-field-0");
 }
@@ -565,11 +537,6 @@ async fn the_note_has_its_keys_again(cx: &mut TestAppContext) {
             desk.cx.update(|window, _| window.remove_window());
         }
     }
-}
-
-#[gpui::test]
-async fn keys_stay_in_a_property(cx: &mut TestAppContext) {
-    keys_stay_in(property, cx).await;
 }
 
 #[gpui::test]
@@ -679,186 +646,9 @@ async fn undo_in_a_question_keeps_what_was_asked(cx: &mut TestAppContext) {
     assert_eq!(desk.look().field.unwrap().0, "why");
 }
 
-const NOTE: &str = r"---
-title: Rods
----
-
-# Rods
-
-A rod is long.
-
-$$
-\begin{aligned}
-q &= k T \\
-  &= 4
-\end{aligned}
-$$
-
-| a | b |
-| --- | --- |
-| 1 | 2 |
-
-## Question 1
-
-State the law.
-
-### Answer
-
-It is $q = k T$ of course.
-
-### Step 1: The strain
-
-Each part stretches alike:
-
-$$
-\varepsilon = \frac{u}{L}
-$$
-
-### Step 2: The force
-
-The law gives it:
-
-$$
-N = E A \varepsilon
-$$
-
-";
-
-/// Fails where other keys than those of `nothing` do nothing after `enter`.
-async fn check(enter: fn(&mut Desk), nothing: &[&str], cx: &mut TestAppContext) {
-    init(false, cx);
-    let note = format!("{NOTE}{}", many_lines());
-    let place = note.find("rod is").unwrap();
-    let mut found = Vec::new();
-    for key in KEYS {
-        let mut desk = open(&note, cx).await;
-        desk.select(&[place..place]);
-        let before = desk.look();
-        enter(&mut desk);
-        let there = desk.look();
-        assert_ne!(before, there);
-        desk.one_key(key);
-        if desk.look() == there {
-            found.push(*key);
-        }
-        desk.cx.update(|window, _| window.remove_window());
-    }
-    assert_eq!(found, nothing);
-}
-
-/// Each way to be in a note, with the keys that have nothing to do there.
-macro_rules! nothing_is_done_by {
-    ($($(#[$why:meta])* $name:ident($enter:expr): [$($key:literal)*];)*) => {
-        $($(#[$why])*
-        #[gpui::test]
-        async fn $name(cx: &mut TestAppContext) {
-            check($enter, &[$($key),*], cx).await;
-        })*
-    };
-}
-
-fn covered(desk: &mut Desk) {
-    desk.does(ToggleReadingMode);
-    desk.one_key("f7");
-    desk.pause(500);
-}
-
-nothing_is_done_by! {
-    /// Nothing is written here, no row can be looked at, and the note is at its start.
-    reading(|desk| desk.does(ToggleReadingMode)): [
-        "tab" "shift-tab" "enter" "escape" "backspace" "delete" "left" "right" "up" "home"
-        "pageup" "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
-    ];
-    covered_writing(|desk| desk.one_key("f7")): [];
-    /// What shows of the note is less than a page. Down uncovers more, and Escape all.
-    covered_reading(covered): [
-        "tab" "shift-tab" "enter" "space" "backspace" "delete" "left" "right" "up" "home" "end"
-        "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
-    ];
-    /// Tab stays on the paper. The cursor is at the end of the line.
-    a_worked_line(|desk| { covered(desk); desk.one_key("q"); }): [
-        "tab" "shift-tab" "delete" "right" "end" "ctrl-y"
-    ];
-    a_worked_line_while_writing(|desk| {
-        desk.one_key("f7");
-        desk.pause(300);
-        desk.one_key("q");
-    }): ["tab" "shift-tab" "delete" "right" "end" "ctrl-y"];
-    /// As in reading, but Tab lays the sheet again.
-    a_lifted_sheet(|desk| {
-        covered(desk);
-        desk.one_key("q");
-        desk.pause(300);
-        desk.one_key("escape");
-    }): [
-        "shift-tab" "enter" "escape" "backspace" "delete" "left" "right" "up" "home" "pageup"
-        "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
-    ];
-    /// Space, Backspace, Up and Tab are keys of the stand, which shows its steps by itself.
-    the_stand(|desk| {
-        desk.does(ToggleReadingMode);
-        desk.one_key("f9");
-        desk.pause(300);
-    }): [
-        "tab" "shift-tab" "enter" "space" "backspace" "delete" "left" "right" "up" "home"
-        "pageup" "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
-    ];
-    /// Its one question fits the page. What Space and Tab do shows only over the note.
-    an_exam(|desk| {
-        desk.does(ToggleReadingMode);
-        desk.does(suzuri_clock::AnExam);
-        desk.one_key("enter");
-        desk.pause(1000);
-    }): [
-        "tab" "shift-tab" "enter" "space" "escape" "backspace" "delete" "left" "right" "up"
-        "down" "home" "end" "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-z" "ctrl-y"
-        "ctrl-c" "ctrl-x" "ctrl-v"
-    ];
-    /// Tab and the arrows choose another sign, and there is one.
-    a_question(|desk| {
-        desk.does(ToggleReadingMode);
-        desk.one_key("?");
-        desk.pause(100);
-        desk.one_key("b");
-    }): ["tab" "shift-tab" "space" "left" "right" "ctrl-y" "ctrl-c"];
-    /// One line of text, with the cursor at its end.
-    a_question_for_later(|desk| {
-        desk.one_key("shift-f7");
-        desk.pause(300);
-        desk.cx.simulate_input("why");
-    }): [
-        "delete" "right" "up" "down" "end" "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-y"
-        "ctrl-f"
-    ];
-    /// Nothing is typed in it, and it has one row.
-    the_line(|desk| {
-        desk.one_key("ctrl-p");
-        desk.pause(1000);
-    }): [
-        "tab" "shift-tab" "enter" "backspace" "delete" "left" "right" "up" "down" "home" "end"
-        "pageup" "pagedown" "ctrl-home" "ctrl-end" "ctrl-z" "ctrl-y" "ctrl-a" "ctrl-f"
-    ];
-    /// The cursor is at the end of the only line, and nothing was typed yet.
-    a_cell(|desk| desk.click("mdlp-cell-0-0")): [
-        "delete" "end" "pagedown" "ctrl-end" "ctrl-z" "ctrl-y"
-    ];
-    a_property(property): ["delete" "right" "end" "ctrl-z" "ctrl-y"];
-    /// Nothing was written yet.
-    an_open_row(|desk| {
-        let at = page(&desk.editor, &desk.cx).find("&= k").unwrap() + 4;
-        desk.select(&[at..at]);
-    }): ["ctrl-z" "ctrl-y"];
-    /// As in reading, but Escape takes the paper away.
-    a_step_under_paper(|desk| {
-        desk.does(ToggleReadingMode);
-        desk.does(suzuri_paper::CoverThisStep);
-    }): [
-        "tab" "shift-tab" "enter" "backspace" "delete" "left" "right" "up" "home" "pageup"
-        "ctrl-home" "ctrl-z" "ctrl-y" "ctrl-c" "ctrl-x" "ctrl-v"
-    ];
-}
-
 mod controls;
 mod field_table;
 mod fields;
+mod key_changes;
+mod keys;
 mod taken_back;

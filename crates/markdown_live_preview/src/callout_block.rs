@@ -6,7 +6,7 @@ use crate::{
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
     formulas::awaits_formulas,
-    frames_page, heights, leave_formula_cursor,
+    frame_wait, frames_page, heights, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
     reading::{self, page::Look},
@@ -571,11 +571,6 @@ impl CalloutParent {
     }
 }
 
-/// How long parsing a callout's body may hold up the frame that first shows
-/// it. Past this the body appears as source and is rendered when the parse
-/// finishes.
-const CALLOUT_SYNC_PARSE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
-
 impl CalloutBodyEditor {
     pub(super) fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
         let (editor, muted, look) = {
@@ -651,7 +646,7 @@ impl CalloutBodyEditor {
             if let Some(language_registry) = self.language_registry.clone() {
                 buffer.set_language_registry(language_registry);
             }
-            buffer.set_sync_parse_timeout(Some(CALLOUT_SYNC_PARSE_TIMEOUT));
+            buffer.set_sync_parse_timeout(Some(frame_wait::PER_FRAME));
             buffer.set_language(self.language.clone(), cx);
             buffer.set_capability(Capability::ReadOnly, cx);
             buffer
@@ -754,10 +749,10 @@ impl CalloutBodyEditor {
     }
 }
 
-/// Draws a callout's body, and asks for another frame when drawing it changed
-/// its height. The body's own widgets are measured while it is prepainted, by
-/// which time the block around it has been given the height they were
-/// estimated to need.
+/// Draws a callout's body, and has the note laid out again when drawing it
+/// changed its height. The body's own widgets are measured while it is
+/// prepainted, by which time the block around it has been given the height they
+/// were estimated to need.
 pub(super) struct CalloutBodyElement {
     editor: Entity<Editor>,
     child: AnyElement,
@@ -767,9 +762,11 @@ pub(super) struct CalloutBodyElement {
 }
 
 impl CalloutBodyElement {
-    fn last_row(&self, cx: &mut App) -> editor::display_map::DisplayRow {
+    /// In rows, of which some are higher than others.
+    fn height(&self, cx: &mut App) -> f64 {
         self.editor.update(cx, |editor, cx| {
-            editor.display_snapshot(cx).max_point().row()
+            let map = editor.display_snapshot(cx);
+            map.visual_y_for_row(f64::from(map.max_point().row().0) + 1.)
         })
     }
 }
@@ -806,10 +803,12 @@ impl gpui::Element for CalloutBodyElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         page::record_body(&self.places, self.outer, &self.editor);
-        let measured = self.last_row(cx);
+        let measured = self.height(cx);
         self.child.prepaint(window, cx);
-        if self.last_row(cx) != measured {
-            window.request_animation_frame();
+        if self.height(cx) != measured {
+            note_editor(&self.editor.downgrade(), cx)
+                .update(cx, |note, _| note.height_changed_in_layout())
+                .log_err();
         }
     }
 

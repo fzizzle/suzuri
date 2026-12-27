@@ -95,6 +95,8 @@ jobs:
         run: |
           echo "REAL_PENS_RUNS=100" >> "$GITHUB_ENV"
           echo "REAL_PENS_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
+          echo "ANY_NOTE_RUNS=300" >> "$GITHUB_ENV"
+          echo "ANY_NOTE_SEED=$(( $(date +%-j) * 1000 ))" >> "$GITHUB_ENV"
       - run: script/suzuri-check tests $SINCE --part ${{ matrix.part }}/6
       - uses: actions/upload-artifact@v6
         if: ${{ !cancelled() }}

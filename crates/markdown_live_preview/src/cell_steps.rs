@@ -10,7 +10,7 @@ use gpui::{Action, App, Context, Subscription, WeakEntity, Window, px};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 use crate::{
     LivePreviewAddon, beside,
@@ -18,14 +18,12 @@ use crate::{
     callout_block::refocus_main_editor,
     cells::table_cell_source,
     field_source::{self, Asks, Refusal, refusal},
+    keys,
     markers::BlockRenderKind,
     page::page_in_sight,
     reading, table_arrows,
     tables::{TableCellPosition, TableStructure, parse_table_at},
 };
-
-/// The frames in which a step is looked for. A table is drawn again only once it is read.
-const FRAMES: usize = 4;
 
 pub(crate) fn register(
     note: &WeakEntity<Editor>,
@@ -62,10 +60,10 @@ fn go_on_with<A: Action>(
             Some(Shown::Cell(cell)) => {
                 let place = cell.start;
                 table_arrows::enter(&note, cell, false, window, cx);
-                bring_into_sight(note.clone(), place, None, FRAMES, window);
+                show(&note, place, window, cx);
             }
             Some(Shown::Text(Some(place))) => {
-                bring_into_sight(note.clone(), place, None, FRAMES, window);
+                show(&note, place, window, cx);
             }
             Some(Shown::Text(None)) => {}
             None => cx.propagate(),
@@ -384,26 +382,25 @@ fn unfold_at(editor: &mut Editor, at: MultiBufferOffset, cx: &mut Context<Editor
     }
 }
 
+fn show(note: &WeakEntity<Editor>, place: Anchor, window: &Window, cx: &mut App) {
+    note.update(cx, |note, cx| bring_into_sight(note, place, window, cx))
+        .ok();
+}
+
 /// Scrolls as little as it takes to show the line or the row of a table that `place` is in. Where
 /// a row is in its table is known only once it was drawn.
-fn bring_into_sight(
-    note: WeakEntity<Editor>,
-    place: Anchor,
-    seen_with: Option<Anchor>,
-    frames: usize,
-    window: &Window,
-) {
-    window.on_next_frame(move |window, cx| {
-        let Some(editor) = note.upgrade() else {
-            return;
-        };
+fn bring_into_sight(editor: &mut Editor, place: Anchor, window: &Window, cx: &mut Context<Editor>) {
+    let seen_with = Cell::new(None);
+    reading::arrive(editor, window, cx, move |note, window, cx| {
         // The next key can have moved the cursor already, and the page with it.
-        let cursor = editor.read(cx).selections.newest_anchor().head();
-        if seen_with.is_some_and(|before| before != cursor) {
+        let cursor = note.read(cx).selections.newest_anchor().head();
+        let first = seen_with.get().unwrap_or(cursor);
+        seen_with.set(Some(first));
+        if first != cursor {
             return;
         }
-        let page = page_in_sight(&editor, cx);
-        editor.update(cx, |editor, cx| {
+        let page = page_in_sight(note, cx);
+        note.update(cx, |editor, cx| {
             let line = reading::screen_y(editor, place, window, cx);
             if let Some((page, line)) = page.zip(line) {
                 let air = reading::line_height(editor, window, cx);
@@ -414,14 +411,11 @@ fn bring_into_sight(
                 } else {
                     below.max(px(0.)).min(above)
                 };
-                if distance != px(0.) {
+                if distance.abs() > px(1.) {
                     reading::scroll_by(editor, distance, window, cx);
                 }
             }
         });
-        if frames > 1 {
-            bring_into_sight(note, place, Some(cursor), frames - 1, window);
-        }
     });
 }
 
@@ -429,24 +423,54 @@ fn bring_into_sight(
 /// can be far from the cursor, where the editor scrolls to.
 pub(crate) fn register_note(editor: &mut Editor, cx: &mut Context<Editor>) -> [Subscription; 2] {
     [
-        show_step_on::<Undo>(editor, cx),
-        show_step_on::<Redo>(editor, cx),
+        show_step_on(editor, Editor::undo, cx),
+        show_step_on(editor, Editor::redo, cx),
     ]
 }
 
-fn show_step_on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>) -> Subscription {
+fn show_step_on<A: Action>(
+    editor: &mut Editor,
+    step: fn(&mut Editor, &A, &mut Window, &mut Context<Editor>),
+    cx: &mut Context<Editor>,
+) -> Subscription {
     let weak = cx.weak_entity();
-    editor.register_action::<A>(move |_, window, cx| {
-        cx.propagate();
-        let Ok(before) = weak.read_with(cx, |editor, cx| editor.buffer().read(cx).snapshot(cx))
-        else {
+    editor.register_action::<A>(move |action, window, cx| {
+        let Ok((before, selected)) = weak.read_with(cx, |editor, cx| {
+            (
+                editor.buffer().read(cx).snapshot(cx),
+                keys::table(editor).map(|(range, _)| range.clone()),
+            )
+        }) else {
+            cx.propagate();
             return;
         };
+        if let Some(range) = selected {
+            // The next letter can arrive before Edited. Finish the step here so
+            // that it already has a cursor, even when Undo restored none.
+            weak.update(cx, |editor, cx| {
+                if refusal(editor, Asks::Control, cx).is_some() {
+                    return;
+                }
+                let cursor = editor.selections.newest_anchor().head();
+                step(editor, action, window, cx);
+                if editor.buffer().read(cx).read(cx).edit_count() == before.edit_count() {
+                    return;
+                }
+                if editor.selections.newest_anchor().head() == cursor {
+                    keys::beside_table(editor, &range, window, cx);
+                } else {
+                    keys::set(editor, keys::KeysAt::Note, cx);
+                }
+            })
+            .ok();
+        } else {
+            cx.propagate();
+        }
         let weak = weak.clone();
         window.defer(cx, move |window, cx| {
             let place = weak.update(cx, |editor, cx| place_to_show(editor, &before, cx));
             if let Ok(Some(place)) = place {
-                bring_into_sight(weak, place, None, FRAMES, window);
+                show(&weak, place, window, cx);
             }
         });
     })

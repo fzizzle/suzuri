@@ -149,7 +149,7 @@ pub struct ScrollManager {
     /// The second element indicates whether the autoscroll request is local
     /// (true) or remote (false). Local requests are initiated by user actions,
     /// while remote requests come from external sources.
-    autoscroll_request: Option<(Autoscroll, bool)>,
+    pub(crate) autoscroll_request: Option<(Autoscroll, bool)>, // SUZURI: see `settled_layout`
     last_autoscroll: Option<(
         gpui::Point<ScrollOffset>,
         ScrollOffset,

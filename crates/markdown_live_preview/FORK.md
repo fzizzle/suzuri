@@ -8,29 +8,13 @@ The live preview is an **`Editor` addon** that drives existing editor primitives
 is registered and the order of the steps are in `src/markdown_live_preview.rs`; each subject has a
 file of its own beside it (see "Which file holds what"). A program file
 takes a name from the file that has it, never through the root: it names that file at its head, or in
-a path written out where the name is used. The root's block of `pub use` is for other crates. In this
-one the root's own code uses some of it, and the tests get it with `use super::*`. Beyond that block
-the root imports only what its own code uses; what the tests take besides is named in `src/tests.rs`
-or in the test file.
+a path written out where the name is used. The root's block of `pub use` is for other crates and
+for the tests. Beyond it the root imports only what its own code uses.
 
 **Registration.** `init(cx)` calls `cx.observe_new(register_editor)`, so every `Editor`
 gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected image,
 open field, drag state, explicitly source-revealed block) lives on that addon and
 is reached with `editor.addon_mut::<LivePreviewAddon>()`.
-
-**The cycle.** Three events determine where the next key goes.
-
-- On an edit, `cells::text_changed` ends a selection of cells, a row or a column if its edit count
-  is out of date. A step at this view's cursor gives it the keys, including Undo and Redo. An
-  outside edit under a selection leaves the keys with nobody. Clearing cells records the new
-  count to keep them selected. Pasting cells selects the rectangle just written.
-- Moving the note's cursor ends the selection and gives the cursor the keys. It can start a drawing
-  with the previous marks while the parser is still reading the note.
-- At the end of `apply_decorations`, only `cells::page_drawn` checks the drawn blocks to decide
-  where keys go. It returns them to the cursor if the selected table now shows as source and both
-  the marks and the selection belong to the current text. With no marks (preview off or a diff
-  hunk open) it clears the selection and returns the keys too. A gap while blocks are being
-  replaced changes nothing.
 
 On a new reading, `recompute` calls `extract_markers` to turn the Markdown and Markdown-Inline
 trees into a `MarkerSet` of `InlineMarker`s and `BlockMarker`s. It calls `apply_emphasis_highlights`,
@@ -68,6 +52,9 @@ returns, also in a macro, after `g v` or a search, and for `.` (`SourceForComman
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
 
+**Move the page only through `reading::arrive`.** It runs in each layout of a frame before the frame
+is shown. What `on_next_frame` or `cx.defer` puts right afterwards is seen as a jump.
+
 ## Which file holds what
 
 All in `src/`, where a folder with the name of a file belongs to that file. Every file there but
@@ -85,6 +72,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `beside.rs`, `before_edit.rs`, `still_page.rs`, `held_space.rs` | A press beside a drawing; source back on the page while a command edits or copies; the page stays still as the cursor moves; Space held in a formula's source |
 | `note_menu.rs`, `title_press.rs` | The right-click menu; a press on the title of a callout |
 | `table_block.rs`, `tables.rs`, `table_scroll.rs`, `cell_text.rs` | A table as drawn, with what is dragged in it; the text of a table; its sideways scrolling; the text of a cell around its formulas |
+| `keys.rs` | Who has the keys, and where the first letter makes room after a drawing |
 | `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |
 | `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open cell |
 | `property_card.rs` | The properties of a note: reading, drawing, changing |
@@ -97,10 +85,44 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `pdf_page.rs`, `diagram_tab.rs`, `frames_page.rs` | Pages of PDF files; a Mermaid diagram in a tab of its own; diagrams with a slider (the width and other words of a line: `frames_page/wish.rs`) |
 | `links.rs`, `missing_links.rs`, `note_files.rs` | Links and what they name; links that lead nowhere; the files a note names |
 | `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
-| `reading.rs` | Reading mode |
+| `reading.rs` | Reading mode. The page goes to its place through `reading/arrival.rs`, also while writing; `reading/stays.rs` holds a page that begins inside a widget |
+| `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
-| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share |
+| `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share, and the pictures a second view takes over |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
+
+## Where the next key goes
+
+Only `keys::set` changes the answer from `keys::at`. The open
+field is separate. If the note refused a write, that field can wait with its words while the
+reader writes elsewhere.
+
+| What happened | Where the keys go |
+|---|---|
+| A motion, even at an edge, or a press in the text | The note. A late report of the cursor already seen by `set` changes nothing |
+| Reading ends | The note |
+| A field gets focus | The field |
+| A field gives up focus without a new choice in the note | Beside the table or card, if writing is allowed |
+| Cells are selected or pasted, or a grip is chosen | The rectangle, row or column |
+| A row or column is added | Its first cell |
+| A grip is dragged | The previous choice until a drop succeeds, then the moved row or column |
+| A cell menu with no field or selection, a deleted row or column, Escape on a selection, or a second click on a selected grip | Beside the table, or nobody when writing is refused |
+| Undo or Redo ends a table selection | The restored cursor if it moved, otherwise beside the table |
+| A tick or fold from a formula, a removed field, or reading begins | Nobody |
+
+**Edits and drawings.**
+
+- On an edit, `cells::text_changed` ends a selection of cells, a row or a column if its edit count
+  is out of date. A step at this view's cursor gives it the keys, including Undo and Redo. An
+  outside edit under a selection leaves the keys with nobody. Clearing cells records the new
+  count to keep them selected. Pasting cells selects the rectangle just written.
+- Moving the note's cursor ends the selection and gives the cursor the keys. It can start a drawing
+  with the previous marks while the parser is still reading the note.
+- At the end of `apply_decorations`, only `cells::page_drawn` checks the drawn blocks to decide
+  where keys go. It returns them to the cursor if the selected table now shows as source and both
+  the marks and the selection belong to the current text. With no marks (preview off or a diff
+  hunk open) it clears the selection and returns the keys too. A gap while blocks are being
+  replaced changes nothing.
 
 ## Leaving a table cell or a property
 

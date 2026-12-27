@@ -168,14 +168,7 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
     let table = addon
         .open_cell()
         .map(|cell| &cell.cell_range)
-        .or(addon
-            .selected_cells
-            .as_ref()
-            .map(|cells| &cells.table_range))
-        .or(addon
-            .selected_table_unit
-            .as_ref()
-            .map(|unit| &unit.table_range));
+        .or_else(|| crate::keys::table(editor.read(cx)).map(|(range, _)| range));
     let selection = match selected {
         Some(range) => {
             page.snapshot.anchor_after(range.start)..page.snapshot.anchor_before(range.end)
@@ -634,6 +627,14 @@ pub(crate) fn record_body(places: &Mutex<Places>, outer: EntityId, body: &Entity
     let mut places = places.lock();
     let bodies = places.drawing.bodies.entry(outer).or_default();
     bodies.push(body.downgrade());
+}
+
+/// The editors that drew the text of callouts, quotes and embedded notes last, by the editor that
+/// each was drawn in.
+pub(crate) fn drawn_bodies(note: &Editor) -> HashMap<EntityId, Vec<WeakEntity<Editor>>> {
+    note.addon::<LivePreviewAddon>()
+        .map(|addon| addon.places.lock().drawn.bodies.clone())
+        .unwrap_or_default()
 }
 
 /// Records where the formula, picture or table of a block is drawn, which can

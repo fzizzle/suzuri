@@ -197,6 +197,9 @@ async fn test_a_click_on_a_sign_from_another_part_of_the_window(cx: &mut TestApp
 async fn test_a_click_on_a_sign_of_a_formula_on_its_own(cx: &mut TestAppContext) {
     let note = format!("ˇtop\n\n$${ALIGNED}$$\n\nend\n");
     let mut cx = open(&note, cx).await;
+    // Plain source distinguishes the halves of a minus. In the drawn row both
+    // can lead behind it (see open_row::click_every_sign).
+    source_rows(&mut cx);
     for (index, half) in [(0, Left), (0, Right), (1, Left), (1, Right), (2, Left)] {
         let sign = nth(ALIGNED, "-", index);
         click(ALIGNED, MathStyle::Display, sign, half, &mut cx);
@@ -238,6 +241,8 @@ async fn test_a_click_on_a_sign_in_a_callout(cx: &mut TestAppContext) {
         "top\n\n> [!note] Beam\n> So $M(x) = -ˇP(L-x)$ holds.\n>\n> $${quoted}$$\n"
     ));
 
+    // Check the exact source position of the left half, as above.
+    source_rows(&mut cx);
     cx.set_state(&note);
     only_callout_body(&mut cx);
     let sign = nth(ALIGNED, "-", 2);
@@ -425,6 +430,8 @@ async fn test_a_click_on_a_sign_in_the_column(cx: &mut TestAppContext) {
     ];
     let sign = nth(IN_A_FONT, "-", 0);
     let mut cx = open("ˇtop\n", cx).await;
+    // Both halves of the minus have distinct positions in plain source.
+    source_rows(&mut cx);
     cx.update_editor(|editor, _, cx| editor.set_show_gutter(false, cx));
     cx.cx
         .simulate_resize(gpui::size(gpui::px(1100.), gpui::px(900.)));
@@ -760,8 +767,13 @@ async fn deleting_a_table_row_does_not_send_keys_to_the_formula(cx: &mut TestApp
         vault.cx.simulate_input("QQ");
         column::draw(&mut vault);
         let note = super::beside::finished_note(&mut vault);
-        assert!(!note.contains("| 1 |"), "{action}: {note}");
-        assert!(!note.contains("QQ"), "{action}: {note}");
+        assert_eq!(
+            note,
+            ABOVE_TABLE
+                .replace("| 1 | $2$ |\n", "")
+                .replace("## End", "QQ\n\n## End"),
+            "{action}"
+        );
     }
 }
 
@@ -956,7 +968,10 @@ async fn a_cell_menu_does_not_send_keys_to_an_open_formula(cx: &mut TestAppConte
     vault.cx.simulate_click(copy, Modifiers::none());
     column::draw(&mut vault);
     vault.cx.simulate_input("QQ");
-    assert_eq!(super::beside::finished_note(&mut vault), ABOVE_TABLE);
+    assert_eq!(
+        super::beside::finished_note(&mut vault),
+        ABOVE_TABLE.replace("## End", "QQ\n\n## End")
+    );
 }
 
 #[gpui::test]
@@ -1003,7 +1018,7 @@ async fn undo_in_a_new_cell_takes_its_own_text_back_first(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn deleting_a_column_waits_for_a_new_cursor(cx: &mut TestAppContext) {
+async fn deleting_a_column_leaves_the_cursor_below_the_table(cx: &mut TestAppContext) {
     let mut vault = column::open(cx, ABOVE_TABLE).await;
     open_six(&mut vault);
     click_control(&mut vault, "mdlp-column-handle-1");
@@ -1021,7 +1036,10 @@ async fn deleting_a_column_waits_for_a_new_cursor(cx: &mut TestAppContext) {
     column::draw(&mut vault);
     vault.cx.simulate_input("Z");
     let note = super::beside::finished_note(&mut vault);
-    assert!(note.contains("Force $F = 6Z$"), "{note}");
+    assert!(
+        note.contains("Force $F = 6$") && note.contains("QQ\nZ\n## End"),
+        "{note}"
+    );
 }
 
 #[gpui::test]
@@ -1117,12 +1135,14 @@ async fn returning_to_the_same_cursor_after_a_table_command(cx: &mut TestAppCont
         column::draw(&mut vault);
         vault.cx.simulate_input("QQ");
         let note = super::beside::finished_note(&mut vault);
-        let expected = if action == "end" {
-            "ReadingsQQ"
-        } else {
-            "QQReadings"
+        let deleted = ABOVE_TABLE.replace("| 1 | $2$ |\n", "");
+        let expected = match action {
+            "click" => format!("QQ{ABOVE_TABLE}"),
+            "left" => deleted.replace("| 3 | 4 |", "| 3 | 4QQ |"),
+            "undo" => ABOVE_TABLE.replace("## End", "QQ\n\n## End"),
+            _ => deleted.replace("## End", "QQ\n\n## End"),
         };
-        if !note.starts_with(expected) {
+        if note != expected {
             errors.push((action, note));
         }
     }

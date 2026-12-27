@@ -10,9 +10,25 @@ The crate has tests only, each with the whole app put together: `script/suzuri-c
 kept versions, never those of the app; `src/tests/every_key.rs` and `every_key/` press the keys. Its tests may
 name any crate, so `suzuri_disk_changes` needs no study tool for its own.
 
+What takes a new start, a crash or a quit is tried with the program of
+`sdc/tests/rules/program.rs` instead: each start is a new program with only the disk and the
+database of the one before.
+
 `notes/everyday/` has eight made-up notes to try each version with: a long one with many formulas,
 tables, properties in every form, pictures with a drawing and an embed, callouts and quotes in one
 another, Windows line ends, one very long line, an empty one.
+
+`src/tests/any_note.rs` takes forty random steps on each of them and on notes made of awkward pieces
+(`any_note/notes.rs`). After each step it asks that the app is alive, that the frame a person sees
+first and two after it show the page at one place, that the file says what the page says after five
+seconds without a question, and that a letter typed in plain text stands where the cursor is; a run
+that only types and moves must undo to the beginning. A find is shortened to the fewest steps and
+lines that show it. `any_note/known.rs` holds what is found and not mended, each with the piece of the
+note, the kind of step and the widgets or the move that its find shows: a mend takes its entry out, or
+the test fails. A move of the page that is mended becomes a row of `any_note/mended.rs`. A push takes one seed for each note and one more, and lets no move of the page
+through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
+there, so that what comes after it is tried too.
+It is not compiled on a Mac, whose keys are others.
 
 In the four tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
 `crates/suzuri_rules/src/tests/` and `sdc/` is `crates/suzuri_disk_changes/src/`. "None yet" under
@@ -24,18 +40,18 @@ the rule; "in part" names tests that try some of it.
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
 | 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/field_table.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, the `refused_words_` cases in `rules/every_key/field_table/refused.rs`, `saving_an_open_field_before_leaving_the_note` in `rules/every_key/fields.rs`; `what_is_taken_back_during_a_save_stays_taken_back` and `a_save_that_stops_halfway_leaves_the_page_whole` in `rules/every_key/taken_back.rs` |
-| 2 | A key acts where I see the cursor, or it changes nothing | none yet | none yet; in part: `keys_stay_in_a_cell`, `keys_stay_in_a_property`, `the_note_has_its_keys_again` |
+| 2 | A key acts where I see the cursor, or it changes nothing | `mlp/keys.rs` | `each_key_acts_in_sight_or_not_at_all` in `rules/every_key/keys.rs` and `rules/every_key/key_changes.rs`, `the_note_has_its_keys_again` |
 | 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
 | 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | for controls, `change_note` in `mlp/cell_steps.rs` | `every_control_changes_the_note_or_says_why` in `rules/every_key/controls.rs` and the tests of boxes and embeds in `mlp/tests` |
-| 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
-| 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | none yet; in part: `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
+| 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `a_change_elsewhere_is_joined_or_asked` in `sdc/tests/rules/versions.rs`, begun; `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
+| 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | `what_is_typed_is_in_the_file` in `sdc/tests/rules/written.rs`, begun; also `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
 
 ## Rules 8 to 12: closing, restarting and files
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace` | none yet; in part: `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing`, `closing_during_a_save_asks_only_what_is_true`, `one_save_at_a_time_writes_into_a_file` |
+| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace`, with `src/texts_then.rs` | `nothing_is_closed_unasked_and_nothing_asked_twice` in `sdc/tests/closing.rs`, `refused_words_after_a_question_survive_discarding_the_note`, `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing`, `closing_during_a_save_asks_only_what_is_true`, `one_save_at_a_time_writes_into_a_file` |
 | 9 | After a restart all is as I left it | restoring in `crates/workspace` and `crates/editor` | none yet; in part: `sdc/tests/starts.rs` |
 | 10 | A message about a note is true while it shows | `crates/suzuri_disk_changes` | none yet; in part: `a_returned_note_is_no_longer_reported_as_deleted`, `a_note_deleted_for_a_moment_is_not_told` |
 | 11 | Escape cancels what I tried. Confirming does it once. In a field, Escape stops at my last Ctrl+S and Undo brings back what it took. | `mlp/field_source.rs` for fields, the control that offers it elsewhere | in part: `escape_in_a_field_stops_at_the_last_manual_save_and_can_be_undone` |
@@ -58,8 +74,8 @@ the rule; "in part" names tests that try some of it.
 | --- | --- | --- | --- |
 | 19 | A menu offers what applies to the thing I clicked | the menu's one list, `mlp/note_menu.rs` | the tests in `mlp/tests/note_menu.rs` |
 | 20 | The page shows the whole note, cuts no line, and labels can be read | drawing in `crates/markdown_live_preview` | the tests of drawing in `mlp/tests` |
-| 21 | The page stays where I was | `crates/editor/src/note_place`, the page places of the live preview | none yet; in part: `mlp/tests/note_place.rs` |
+| 21 | The page stays where I was | `crates/editor/src/settled_layout.rs` and `mlp/reading/arrival.rs` within a frame, `crates/editor/src/note_place` from one day to the next | `what_i_open_and_type_in_moves_nothing_around_it`, `any_note_and_any_key`; the tests in `mlp/tests/note_place.rs` |
 | 22 | At rest nothing is drawn or read again | none yet | none yet; in part: `test_nothing_is_drawn_again_for_nothing`, `test_no_frame_is_asked_for_at_rest` |
 | 23 | Only an intended gesture starts a talk; an interruption keeps exactly what was said and shown | `crates/suzuri_voice/src/talk.rs` | the tests in that file |
 | 24 | An export writes no file I did not agree to, keeps the last good one when it fails, and changes no formula and no code | `crates/markdown_export` (`output.rs`) | none yet; in part: `an_export_replaces_only_what_the_note_was_exported_to` |
-| 25 | Any note opens and any key works without a crash or a hang | all of it | none yet; in part: `each_key_writes_in_the_drawn_note`, `each_key_writes_in_the_source` |
+| 25 | Any note opens and any key works without a crash or a hang | all of it | `any_note_and_any_key` |

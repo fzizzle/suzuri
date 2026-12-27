@@ -10,11 +10,15 @@ use editor::{
     DisplayPoint, Editor,
     display_map::{BlockId, DisplayRow, DisplaySnapshot},
 };
-use gpui::{App, Context, Entity, EntityId, Pixels, Window, WindowId, px};
+use gpui::{App, Context, Entity, EntityId, Pixels, WeakEntity, Window, WindowId, px};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use super::{book, is_reading, page::Look};
+use super::{
+    arrival::{after_frames, arrive_with},
+    book, is_reading,
+    page::Look,
+};
 use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
@@ -26,9 +30,8 @@ use crate::{
     page_layer, question_strip,
 };
 
-/// Widgets are measured while they are drawn, so where a text ends up is only known after a frame
-/// or two.
-const FRAMES_TO_SETTLE: usize = 5;
+/// How long the place is kept that a page is held at.
+const FRAMES_HELD: usize = 5;
 
 /// A note that is being opened has to be parsed first, and the pictures in it are read from the
 /// disk, which can take a while after everything else has come to rest. It is looked after for
@@ -145,10 +148,8 @@ fn hold(place: Place, editor: &mut Editor, window: &Window, cx: &mut Context<Edi
     };
     let movement = addon.reading.movements;
     addon.reading.held = Some((movement, place));
-    after_frame(FRAMES_TO_SETTLE, window, cx, move |left, editor, _, _| {
-        if left <= 1
-            && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-        {
+    after_frames(FRAMES_HELD, window, cx, move |editor| {
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.reading.held.take_if(|(held, _)| *held == movement);
         }
     });
@@ -173,7 +174,7 @@ pub(super) fn keep(
     window: &Window,
     cx: &mut Context<Editor>,
 ) {
-    over_frames(editor, window, cx, move |editor, window, cx| {
+    arrive_with(editor, window, cx, move |editor, window, cx| {
         // Text has come in meanwhile, and the editor sees to the page.
         if editor.holds_line() {
             return;
@@ -200,55 +201,6 @@ pub(super) fn keep(
         if distance.abs() > px(1.) {
             scroll_by(editor, distance, window, cx);
         }
-    });
-}
-
-/// Calls `act` after each of the next frames that are drawn, unless the reader moves the page
-/// meanwhile or it is to be somewhere else.
-pub(super) fn over_frames(
-    editor: &mut Editor,
-    window: &Window,
-    cx: &mut Context<Editor>,
-    act: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
-) {
-    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
-        return;
-    };
-    addon.reading.movements += 1;
-    let movement = addon.reading.movements;
-    editor.leave_opened_place();
-    after_frame(
-        FRAMES_TO_SETTLE,
-        window,
-        cx,
-        move |left, editor, window, cx| {
-            let is_current = editor
-                .addon::<LivePreviewAddon>()
-                .is_some_and(|addon| addon.reading.movements == movement);
-            // The callbacks of a frame run before it is drawn, so the first one finds nothing new.
-            if is_current && left < FRAMES_TO_SETTLE {
-                act(editor, window, cx);
-            }
-        },
-    );
-}
-
-fn after_frame(
-    left: usize,
-    window: &Window,
-    cx: &mut Context<Editor>,
-    act: impl Fn(usize, &mut Editor, &mut Window, &mut Context<Editor>) + 'static,
-) {
-    let editor = cx.weak_entity();
-    window.on_next_frame(move |window, cx| {
-        editor
-            .update(cx, |editor, cx| {
-                act(left, editor, window, cx);
-                if left > 1 {
-                    after_frame(left - 1, window, cx, act);
-                }
-            })
-            .ok();
     });
 }
 
@@ -311,6 +263,31 @@ pub(crate) fn screen_y(
         y.end = y.end.min(y.start + line_height(editor, window, cx));
     }
     Some(y)
+}
+
+/// The same for the text of a widget, by the editor that draws it: where its line starts.
+pub(super) fn screen_y_in(
+    body: &WeakEntity<Editor>,
+    position: Anchor,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Pixels> {
+    let y = body.update(cx, |body, cx| screen_y(body, position, window, cx));
+    Some(y.ok()??.start)
+}
+
+/// The first line below `top` that `body` draws.
+pub(super) fn first_text_in(
+    body: &WeakEntity<Editor>,
+    top: Pixels,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Anchor> {
+    let screen = top - px(1.)..window.viewport_size().height;
+    let place = body.update(cx, |body, cx| {
+        first_text_within(body, &screen, Wanted::Anything, window, cx)
+    });
+    Some(place.ok()??.text)
 }
 
 /// Where the row of a table or a formula or the line of code is that has the text at `position`. `None` for the
@@ -439,7 +416,7 @@ pub(super) fn bring_into_view(
 ) {
     super::uncover(editor, position..position, cx);
     super::chosen_row::moved_otherwise(editor);
-    over_frames(editor, window, cx, move |editor, window, cx| {
+    arrive_with(editor, window, cx, move |editor, window, cx| {
         let Some(bounds) = editor.last_bounds().copied() else {
             return;
         };
@@ -483,28 +460,46 @@ pub(crate) fn first_text_on_screen(
     (place.widget_top.is_some() || is_reading(editor)).then_some((place.text, place.y))
 }
 
-/// Shows the text a note is opened at where it was on the screen. The editor sees to that for its
-/// own lines, not for those that a callout draws.
-pub(crate) fn settle_opened_place(_: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    let opened = cx.background_executor().now();
-    settle_opened_over_frames(opened, None, window, cx);
+/// A note that was opened at a place in it, until that is found.
+pub(super) struct Opening {
+    since: Instant,
+    /// As it was in the last layout.
+    cursor: Option<Range<Anchor>>,
 }
 
-fn settle_opened_over_frames(
-    opened: Instant,
-    cursor: Option<Range<Anchor>>,
-    window: &Window,
-    cx: &mut Context<Editor>,
-) {
-    // A note that is closed meanwhile is let go.
-    after_frame(1, window, cx, move |_, editor, window, cx| {
+/// Shows the text a note is opened at where it was on the screen. The editor sees to that for its
+/// own lines, not for those that a callout draws.
+pub(crate) fn settle_opened_place(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.reading.opening = Some(Opening {
+            since: cx.background_executor().now(),
+            cursor: None,
+        });
+    }
+}
+
+pub(super) fn go_on_opening(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+    let is_opening = editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.reading.opening.is_some());
+    if !is_opening {
+        return;
+    }
+    editor.update(cx, |editor, cx| {
+        let opening = editor
+            .addon_mut::<LivePreviewAddon>()
+            .and_then(|addon| addon.reading.opening.take());
+        let Some(Opening { since, cursor }) = opening else {
+            return;
+        };
         let elapsed = cx
             .background_executor()
             .now()
-            .saturating_duration_since(opened);
+            .saturating_duration_since(since);
         let cursor_now = editor.selections.newest_anchor().range();
         // What a click opens is not to move away from the pointer.
-        let is_moved = cursor.as_ref().is_some_and(|cursor| *cursor != cursor_now);
+        let is_moved = cursor.is_some_and(|cursor| cursor != cursor_now);
         if elapsed >= TIME_TO_OPEN || (is_moved && elapsed >= TIME_TO_PUT_CURSOR) {
             return;
         }
@@ -516,7 +511,12 @@ fn settle_opened_over_frames(
             OpenedText::OffBy(_) | OpenedText::NotDrawn => {}
             OpenedText::Settled => return,
         }
-        settle_opened_over_frames(opened, Some(cursor_now), window, cx);
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.reading.opening = Some(Opening {
+                since,
+                cursor: Some(cursor_now),
+            });
+        }
     });
 }
 

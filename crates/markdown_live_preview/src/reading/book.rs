@@ -1578,12 +1578,14 @@ pub(crate) fn refresh(editor: &mut Editor, cx: &mut Context<Editor>) -> bool {
     else {
         return false;
     };
-    let book = work_out(editor, &markers, cx);
+    let mut book = work_out(editor, &markers, cx);
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return false;
     };
-    let before = &addon.reading.book;
+    let before = &mut addon.reading.book;
     let is_same = before.steps == book.steps && (book.steps.is_empty() || before.room == book.room);
+    // The page may not have been drawn since that was set.
+    book.rows_before = before.rows_before.take();
     addon.reading.book = book;
     if !is_same {
         addon.reading.book.is_new_for = Some(markers);

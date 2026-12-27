@@ -133,19 +133,16 @@ mod writing_pages;
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
-        let mut settings = SettingsStore::test(cx);
-        // What a formula shows without it. `tests/open_row.rs` turns it on.
-        settings.update_user_settings(cx, |settings| {
-            settings
-                .markdown_live_preview
-                .get_or_insert_default()
-                .open_row = Some(false);
-        });
+        let settings = SettingsStore::test(cx);
         cx.set_global(settings);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
         crate::init(cx);
     });
+}
+
+fn source_rows(cx: &mut EditorTestContext) {
+    open_row::turn(false, cx);
 }
 
 fn markdown_inline_lang() -> Arc<Language> {
@@ -3041,10 +3038,7 @@ async fn test_copy_and_cut_selected_table_unit(cx: &mut TestAppContext) {
     let select = |cx: &mut EditorTestContext, unit: TableUnit| {
         cx.update_editor(|editor, _, cx| {
             let selection = TableUnitSelection::new(editor, range.clone(), unit, cx);
-            editor
-                .addon_mut::<LivePreviewAddon>()
-                .unwrap()
-                .selected_table_unit = Some(selection);
+            keys::set(editor, KeysAt::Unit(selection), cx);
         });
     };
     let clipboard = |cx: &mut EditorTestContext| {
@@ -3096,7 +3090,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     cx.update_editor(|editor, _, _| {
         let addon = editor.addon::<LivePreviewAddon>().unwrap();
         assert!(addon.open_cell().is_some(), "click should edit the cell");
-        assert!(addon.selected_cells.is_none());
+        assert!(keys::selected_cells(editor).is_none());
     });
 
     let from = bounds(&mut cx, "mdlp-cell-h-0").center();
@@ -3112,8 +3106,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
         .simulate_mouse_move(shrink_to, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.executor().run_until_parked();
     cx.update_editor(|editor, _, _| {
-        let addon = editor.addon::<LivePreviewAddon>().unwrap();
-        let selection = addon.selected_cells.as_ref().expect("cells selected");
+        let selection = keys::selected_cells(editor).expect("cells selected");
         assert_eq!(selection.head, (0, 1));
     });
     cx.cx
@@ -3127,7 +3120,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
             addon.open_cell().is_none(),
             "dragging out should end editing"
         );
-        let selection = addon.selected_cells.as_ref().expect("cells selected");
+        let selection = keys::selected_cells(editor).expect("cells selected");
         assert_eq!((selection.anchor, selection.head), ((0, 0), (1, 1)));
     });
 
@@ -3157,7 +3150,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     cx.executor().run_until_parked();
     cx.update_editor(|editor, _, _| {
         let addon = editor.addon::<LivePreviewAddon>().unwrap();
-        assert!(addon.selected_cells.is_none());
+        assert!(keys::selected_cells(editor).is_none());
         assert!(addon.cell_press.is_none(), "mouse up clears the press");
     });
 }
@@ -8657,6 +8650,8 @@ async fn test_quote_waits_for_parse_and_reuses_renderer(cx: &mut TestAppContext)
     let mut cx = markdown_test_context(cx).await;
     // Markdown-rendered blocks (such as fenced code blocks) wait for their
     // background parse and reuse the same Markdown entity across reveal/leave.
+    // This one takes longer than a frame waits for it.
+    cx.executor().set_block_on_ticks(0..=0);
     cx.set_state("Before\n```rust\nˇfn main() {}\n```\n\nAfter");
     cx.executor().run_until_parked();
     cx.update_editor(|editor, window, cx| {
