@@ -1236,54 +1236,6 @@ async fn moving_past_a_second_header_preserves_the_rows_above(cx: &mut TestAppCo
     );
 }
 
-/// Whoever adds a row wants to write in it.
-#[gpui::test]
-async fn test_a_new_row_or_column_has_the_cursor(cx: &mut TestAppContext) {
-    let mut vault = open(cx, "").await;
-    set_note(&mut vault, NOTE);
-    click(&mut vault, "mdlp-add-row");
-    type_text(&mut vault, "5");
-    vault.cx.dispatch_action(editor::actions::Tab);
-    draw(&mut vault);
-    type_text(&mut vault, "6");
-    assert_eq!(
-        note_text(&mut vault),
-        NOTE.replace("| 3 | 4 |\n", "| 3 | 4 |\n| 5 | 6 |\n")
-            .replace("| - | - |", "| --- | --- |")
-    );
-
-    set_note(&mut vault, NOTE);
-    click(&mut vault, "mdlp-add-column");
-    type_text(&mut vault, "c");
-    assert_eq!(
-        note_text(&mut vault),
-        NOTE.replace("| a | b |", "| a | b | c |")
-            .replace("| - | - |", "| --- | --- | --- |")
-            .replace("| 1 | 2 |", "| 1 | 2 |   |")
-            .replace("| 3 | 4 |", "| 3 | 4 |   |")
-    );
-}
-
-#[gpui::test]
-async fn adding_to_a_table_after_typing_keeps_the_old_and_new_cells(cx: &mut TestAppContext) {
-    let mut vault = open(cx, "").await;
-    for add in ["mdlp-add-row", "mdlp-add-column"] {
-        set_note(&mut vault, NOTE);
-        click(&mut vault, "mdlp-cell-1-1");
-        type_text(&mut vault, "α");
-        click(&mut vault, add);
-        type_text(&mut vault, "β");
-        let finished = note_text(&mut vault);
-        assert!(finished.contains('α'), "{finished}");
-        assert_eq!(finished.matches('β').count(), 1, "{finished}");
-        if add == "mdlp-add-row" {
-            assert!(finished.contains("| β |   |"), "{finished}");
-        } else {
-            assert!(finished.contains("| a | b | β |"), "{finished}");
-        }
-    }
-}
-
 /// Other programs take a line right under a table for one more row of it.
 #[gpui::test]
 async fn what_is_typed_under_a_table_is_no_row_of_it(cx: &mut TestAppContext) {

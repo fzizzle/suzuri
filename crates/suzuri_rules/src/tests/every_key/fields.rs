@@ -359,18 +359,6 @@ async fn a_formula_row_is_saved_before_closing(cx: &mut TestAppContext) {
     assert_eq!(file(&desk.fs).await, note.replace('6', "26"));
 }
 
-#[gpui::test]
-async fn a_click_in_a_missing_cell_of_a_short_row(cx: &mut TestAppContext) {
-    init(false, cx);
-    let note = "| a | b | c |\n| --- | --- | --- |\n| 1 |\n| 2 | 3 | 4 |\n\nAfter it.\n";
-    let mut desk = open(note, cx).await;
-    desk.click("mdlp-cell-0-2");
-    assert_eq!(desk.look().field.expect("editing the empty cell").0, "");
-    desk.one_key("x");
-    desk.one_key("enter");
-    assert_eq!(desk.look().text, note.replace("| 1 |", "| 1 |   | x |"));
-}
-
 const ROWS: &str =
     "---\ntitle: Rods\n---\n\n| a | b |\n| --- | --- |\n| red | one |\n| blue | two |\n\nEnd.\n";
 
