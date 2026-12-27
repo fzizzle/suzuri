@@ -1056,12 +1056,15 @@ fn disk_full(table: &mut Table) {
         table.row(
             format!("disk full, {way:?}, Close Without Saving, then a restart"),
             |cx| {
-                let mut app = two_notes(after_a_delay(), cx);
+                let mut app = two_notes(AutosaveSetting::Off, cx);
                 type_mine(&mut app)?;
-                // A draft is written, and saving is not yet due.
-                app.wait(Duration::from_millis(500));
+                // Long enough for a draft to be written.
+                app.wait(Duration::from_secs(3));
                 app.disk_full(true);
                 way.go(&mut app);
+                app.wait(SETTLED);
+                asked(&mut app, "note.md")?;
+                app.answer("Save");
                 app.wait(SETTLED);
                 asked(&mut app, "could not be saved")?;
                 app.answer("Close Without Saving");
