@@ -1202,6 +1202,15 @@ fn it_goes_and_comes_back(cx: &TestAppContext, is_typed: bool) {
     table.done();
 }
 
+const CLOSED_AND_DELETED: &[Step] = &[
+    Top("Alpha:"),
+    Wait(AT_REST),
+    Press(keys::TAB),
+    GivesUp("Alpha:"),
+    Deletes(N),
+    Wait(AT_REST),
+];
+
 const RENAMED: &[Row] = &[
     Row {
         says: "renamed elsewhere with something unsaved, and written on",
@@ -1388,6 +1397,70 @@ const RENAMED: &[Row] = &[
             &[Deletes(N), Wait(AT_REST), SaveAs(NEW), Wait(4000)],
             &[File(NEW, NOTE), NoFile(N), Saved(NEW)],
             &[PutAside(NEW, Why::GaveWay, "Alpha:")],
+        ],
+    },
+    Row {
+        says: "closed, deleted elsewhere, and a new page is saved under its name",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            OPEN,
+            CLOSED_AND_DELETED,
+            &[Press(keys::NEW_PAGE), Type("The road is wet."), SaveAs(N)],
+            &[Wait(AT_REST), LeftAside(N, Why::WhileClosed, "Alpha:")],
+            &[Saved(N), Press(keys::TAB), Open(N), Wait(30_000)],
+            &[ShowsNot(LINE), Press(keys::LAST), Tabs(&["note.md"])],
+            // The list says whose it is, and finds it by that.
+            &[Press("e a r l i e r enter"), Wait(AT_REST), Front(MINE)],
+        ],
+    },
+    Row {
+        says: "closed, deleted elsewhere, and another note is saved under its name",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            &[Writes(ASIDE, THIRD_NOTE)],
+            OPEN,
+            CLOSED_AND_DELETED,
+            &[Open(ASIDE), Wait(AT_REST), SaveAs(N), Wait(AT_REST)],
+            &[File(N, THIRD_NOTE)],
+            &[LeftAside(N, Why::WhileClosed, "Alpha:")],
+        ],
+    },
+    Row {
+        says: "closed, deleted elsewhere, and a page is opened at its name",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            OPEN,
+            CLOSED_AND_DELETED,
+            &[Open(N), Type("The road is wet."), Press(keys::SAVE)],
+            &[Wait(AT_REST), File(N, "The road is wet.")],
+            &[LeftAside(N, Why::WhileClosed, "Alpha:")],
+        ],
+    },
+    Row {
+        says: "renamed elsewhere, and at once a new page is saved under the old name",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            OPEN,
+            &[Top("Alpha:"), Wait(AT_REST), Writes(N, NOTE)],
+            &[Wait(AT_REST), Renames(N, NEW), Wait(300)],
+            &[Press(keys::NEW_PAGE), Type("The road is wet."), SaveAs(N)],
+            &[Wait(4000), File(N, "The road is wet."), File(NEW, NOTE)],
+        ],
+    },
+    Row {
+        says: "deleted elsewhere, and saved again under its own name",
+        note: NOTE,
+        saves: BY_ITSELF,
+        steps: &[
+            OPEN,
+            &[Top("Alpha:"), Wait(AT_REST), Writes(N, NOTE)],
+            &[Wait(AT_REST), Deletes(N), Wait(AT_REST), SaveAs(N)],
+            &[Wait(AT_REST), Saved(N)],
+            &[PutAside(N, Why::GaveWay, "Alpha:")],
         ],
     },
 ];

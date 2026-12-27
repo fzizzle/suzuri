@@ -815,6 +815,42 @@ async fn the_newest_is_the_first_whatever_the_name(cx: &mut TestAppContext) {
     }
 }
 
+/// What is kept of a deleted note stays its own when another one gets the name, also twice.
+#[gpui::test]
+async fn a_new_note_has_nothing_of_an_earlier_one(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+    let store = Store::new(STORE.into());
+    let texts = [OLD, "Steel.\n", "Wood.\n"];
+    store.remember(fs, note, OLD).await.unwrap();
+    for (index, new) in texts.iter().enumerate().skip(1) {
+        // A page of the same note leaves all as it is as long as the file is there.
+        assert_eq!(store.make_way(fs, note, new).await.unwrap(), []);
+        crate::store::remove(fs, note).await.unwrap();
+        store.make_way(fs, note, new).await.unwrap();
+        let kept = store.versions(fs, note).await.unwrap();
+        assert!(kept.iter().all(|kept| kept.is_left), "{kept:?}");
+        let mut there = kept_texts(fs);
+        there.sort();
+        let mut before = texts[..index].to_vec();
+        before.sort();
+        assert_eq!(there, before);
+
+        let page = NewText {
+            page: index as u64,
+            ..new_text(new, None)
+        };
+        let saved = save(fs, &cx.executor(), &store, note, page).await;
+        done(saved).unwrap();
+    }
+    let why = Why::GaveWay;
+    let own = store.keep(fs, note, b"Stone.", None, why).await.unwrap();
+    let versions = store.versions(fs, note).await.unwrap();
+    assert_eq!(versions.len(), 3);
+    let of_note = versions.into_iter().filter(|kept| !kept.is_left);
+    assert_eq!(of_note.collect::<Vec<_>>(), [own]);
+}
+
 /// Real files, as a fake disk knows nothing of rights, links and attributes.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod on_disk {

@@ -32,6 +32,8 @@ pub(super) mod keys {
     pub const READ: &str = "secondary-e";
     pub const UNDO: &str = "secondary-z";
     pub const REDO: &str = "secondary-shift-z";
+    /// The last kept version.
+    pub const LAST: &str = "secondary-alt-v";
     #[cfg(not(target_os = "macos"))]
     pub const TOP: &str = "ctrl-home";
     #[cfg(target_os = "macos")]
@@ -127,6 +129,8 @@ pub(super) enum Step {
     File(&'static str, &'static str),
     NoFile(&'static str),
     PutAside(&'static str, Why, &'static str),
+    /// The same, but of an earlier note with this name.
+    LeftAside(&'static str, Why, &'static str),
     NothingPutAside(&'static str),
     /// Every page of this file is as the file.
     Saved(&'static str),
@@ -194,7 +198,7 @@ impl Look {
             let is_kept = self
                 .names
                 .iter()
-                .any(|name| app.put_aside(name).iter().any(|(_, text)| has(text)));
+                .any(|name| app.put_aside(name).iter().any(|(.., text)| has(text)));
             ensure!(
                 is_kept,
                 "\"{word}\" is on no page, in no file and in no kept version"
@@ -381,14 +385,8 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             ensure!(file == text, "{name} has {file:?}, not {text:?}");
         }
         NoFile(name) => ensure!(!app.has_file(name), "{name} is there: {:?}", app.file(name)),
-        PutAside(name, why, words) => {
-            let kept = app.put_aside(name);
-            ensure!(
-                kept.iter()
-                    .any(|kept| kept.0 == Some(why) && kept.1.contains(words)),
-                "of {name} no version with {words:?} is kept as {why:?}, only {kept:?}"
-            );
-        }
+        PutAside(name, why, words) => has_version(app, name, false, why, words)?,
+        LeftAside(name, why, words) => has_version(app, name, true, why, words)?,
         NothingPutAside(name) => {
             let kept = app.put_aside(name);
             ensure!(kept.is_empty(), "kept of {name}: {kept:?}");
@@ -459,6 +457,16 @@ fn in_time(act: impl FnOnce()) -> Result<()> {
         std::panic::resume_unwind(panic);
     }
     bail!("{NOT_IN_TIME}")
+}
+
+fn has_version(app: &App, name: &str, is_left: bool, why: Why, words: &str) -> Result<()> {
+    let kept = app.put_aside(name);
+    let mut wanted = kept.iter().filter(|kept| kept.0 == is_left);
+    ensure!(
+        wanted.any(|kept| kept.1 == Some(why) && kept.2.contains(words)),
+        "of {name} no version with {words:?} is kept as {why:?} (left: {is_left}), only {kept:?}"
+    );
+    Ok(())
 }
 
 fn asks(app: &mut App, words: &str) -> Result<()> {

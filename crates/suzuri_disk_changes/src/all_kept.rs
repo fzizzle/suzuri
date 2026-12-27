@@ -59,7 +59,7 @@ struct Versions {
 }
 
 /// The day and the time, and why it was kept.
-fn words(kept: &Kept) -> (String, &'static str) {
+fn words(kept: &Kept) -> (String, String) {
     let when = match kept.when() {
         Some(when) => when.format("%A %-d %B %Y, %H:%M:%S").to_string(),
         // Somebody gave the file another name.
@@ -68,7 +68,9 @@ fn words(kept: &Kept) -> (String, &'static str) {
             name.to_string_lossy().into_owned()
         }
     };
-    (when, kept.why().map_or("", Why::words))
+    let whose = if kept.is_left { "earlier note, " } else { "" };
+    let why = kept.why().map_or("", Why::words);
+    (when, format!("{whose}{why}"))
 }
 
 impl PickerDelegate for Versions {

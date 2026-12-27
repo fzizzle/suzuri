@@ -12,7 +12,7 @@ use std::{
 };
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
 use text::BufferId;
-use util::{paths::SanitizedPath, rel_path::RelPath};
+use util::{ResultExt as _, paths::SanitizedPath, rel_path::RelPath};
 use worktree::{Entry, File, ProjectEntryId, Snapshot, Worktree};
 
 /// The study list beside a Markdown note, whether or not it exists yet.
@@ -61,6 +61,10 @@ pub(crate) fn save(
     let buffer = buffer.read(cx);
     let text = buffer.text_snapshot();
     let has_file = !is_saved_as && matches!(buffer.file()?.disk_state(), DiskState::Present { .. });
+    let is_new_note = File::from_dyn(buffer.file()).is_none_or(|file| {
+        let has_name = file.path == path && file.worktree == *worktree;
+        !has_name || file.disk_state == DiskState::New
+    });
     let saved_version = has_file.then(|| buffer.saved_version().clone());
     let format = Format {
         line_ending: buffer.line_ending(),
@@ -83,9 +87,16 @@ pub(crate) fn save(
                 text: text.text(),
                 format,
             };
+            let mut kept = Vec::new();
+            if is_new_note {
+                // That it fails is no reason not to save.
+                let left = store.make_way(fs.as_ref(), &note, &new.text).await;
+                kept.extend(left.log_err().into_iter().flatten());
+            }
             let saved = suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await;
             // Nobody waits for it if the page has gone. It is told of at the next start then.
-            tell.send(saved.kept).ok();
+            kept.extend(saved.kept);
+            tell.send(kept).ok();
             saved.mtime
         });
         Some(worktree.write_with(path, write, cx))

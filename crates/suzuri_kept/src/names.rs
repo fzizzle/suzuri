@@ -247,6 +247,30 @@ impl Store {
         Ok(Some(PathBuf::from(renamed.new)))
     }
 
+    /// A new note is about to be saved under this name, with this text. What an earlier one had whose
+    /// file is gone is kept, and stays in its home. Gives what has to be told of it.
+    pub async fn make_way(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<Vec<Kept>> {
+        let _change = self.change_names(fs).await?;
+        let (name, names) = (name_of(note), self.names(fs).await?);
+        let left = names.homes_of(&name).swap_remove(0);
+        // For a moment a renamed note can still come back to the name.
+        let is_open = names.renamed.iter().any(|renamed| renamed.old == name);
+        if is_open || fs.is_file(note).await || !self.has_anything(fs, &left).await {
+            return Ok(Vec::new());
+        }
+        let kept = self.keep_what_went(fs, note, &left, [text; 2]).await?;
+        let homes = (1..).map(|earlier| Home::of(&name, earlier));
+        let mut free = homes.filter(|home| *home != left && names.note_of(home).is_none());
+        let new_note = Renamed {
+            old: name.clone(),
+            homes: free.next().into_iter().collect(),
+            new: name.clone(),
+        };
+        self.settle_all(fs, names, &[new_note]).await?;
+        self.forget_seen(fs, &left).await?;
+        Ok(kept)
+    }
+
     /// Those that were not certain when the program ended.
     pub(crate) async fn settle_those_before(&self, fs: &dyn Fs) -> Result<()> {
         if !fs.is_file(&self.folder().join(NAMES)).await {

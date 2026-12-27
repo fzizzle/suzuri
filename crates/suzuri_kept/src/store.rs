@@ -126,6 +126,8 @@ impl Why {
 pub struct Kept {
     pub note: PathBuf,
     pub path: PathBuf,
+    /// Of another note, which had the name before.
+    pub is_left: bool,
 }
 
 impl Kept {
@@ -395,6 +397,7 @@ impl Store {
         let kept = Kept {
             note: note.to_path_buf(),
             path,
+            is_left: false,
         };
         // First, so that none is there that nobody is ever told of.
         if is_told {
@@ -418,14 +421,15 @@ impl Store {
     /// The newest first, also of what another note has left under this name.
     pub async fn versions(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Kept>> {
         let mut versions = Vec::new();
-        for home in self.homes(fs, note).await? {
-            let folder = self.folder_of(&home);
+        for (index, home) in self.homes(fs, note).await?.iter().enumerate() {
+            let folder = self.folder_of(home);
             let mut names = names_in(fs, &folder).await?;
             names.retain(|name| !name.starts_with('.'));
             versions.extend(names.into_iter().map(|name| {
                 let kept = Kept {
                     note: note.to_path_buf(),
                     path: folder.join(&name),
+                    is_left: index > 0,
                 };
                 (time_in(&name), name, kept)
             }));
@@ -621,7 +625,7 @@ impl Store {
     }
 
     /// Of a note that is no more, once it is kept.
-    async fn forget_seen(&self, fs: &dyn Fs, home: &Home) -> Result<()> {
+    pub(crate) async fn forget_seen(&self, fs: &dyn Fs, home: &Home) -> Result<()> {
         for extension in SEEN_OF_A_NOTE {
             remove(fs, &self.seen_path(home, extension)).await?;
         }
@@ -629,7 +633,7 @@ impl Store {
     }
 
     /// What the file had when it was seen last, and what was asked about, can be gone by now.
-    async fn keep_what_went(
+    pub(crate) async fn keep_what_went(
         &self,
         fs: &dyn Fs,
         note: &Path,

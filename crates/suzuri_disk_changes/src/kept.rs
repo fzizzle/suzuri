@@ -607,8 +607,9 @@ impl Keeper {
             return;
         }
         self.with_versions(window, cx, |keeper, versions, window, cx| {
-            if let Some(kept) = versions.into_iter().next() {
-                keeper.open_kept(kept, window, cx);
+            match versions.into_iter().find(|kept| !kept.is_left) {
+                Some(kept) => keeper.open_kept(kept, window, cx),
+                None => keeper.show_all(window, cx),
             }
         });
     }

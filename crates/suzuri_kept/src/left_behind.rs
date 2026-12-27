@@ -54,7 +54,11 @@ pub(crate) async fn clean(
         if let Err(error) = recover.await {
             // On a full disk the copy itself can still be read. Leave it for the next start.
             log::error!("could not keep the copy at {aside:?}: {error:#}");
-            pending.push(Kept { note, path: aside });
+            pending.push(Kept {
+                note,
+                path: aside,
+                is_left: false,
+            });
             continue;
         }
         if let Err(error) = remove(fs, &aside).await {

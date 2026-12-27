@@ -909,8 +909,8 @@ impl App {
         files
     }
 
-    /// Why and what was put aside of this file, running or not.
-    pub(super) fn put_aside(&self, name: &str) -> Vec<(Option<suzuri_kept::Why>, String)> {
+    /// What was put aside of this file, running or not: whether of an earlier note, why, and what.
+    pub(super) fn put_aside(&self, name: &str) -> Vec<(bool, Option<suzuri_kept::Why>, String)> {
         let store = suzuri_kept::Store::new(path!("/kept").into());
         let note = Path::new(NOTES).join(name);
         self.disk.foreground_executor.block_test(async {
@@ -918,7 +918,7 @@ impl App {
             let mut put_aside = Vec::new();
             for kept in versions.expect("the kept versions can be read") {
                 let text = self.fs.load(&kept.path).await.expect("a kept version");
-                put_aside.push((kept.why(), text));
+                put_aside.push((kept.is_left, kept.why(), text));
             }
             put_aside
         })
