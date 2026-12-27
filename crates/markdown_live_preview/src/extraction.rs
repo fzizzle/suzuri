@@ -22,7 +22,7 @@ use crate::{
 };
 use editor::Editor;
 use gpui::{App, SharedString};
-use language::LanguageName;
+use language::{LanguageName, ParseStatus};
 use math_render::MathStyle;
 use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
@@ -261,6 +261,8 @@ pub(super) fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     );
 
     Some(MarkerSet {
+        edits: (*buffer.parse_status().borrow() == ParseStatus::Idle)
+            .then_some(multibuffer_snapshot.edit_count()),
         read_again,
         inline,
         blocks,

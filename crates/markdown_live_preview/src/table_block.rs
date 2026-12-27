@@ -1354,6 +1354,8 @@ pub(super) fn render_table_block(
                     // The table swallows mouse downs, so nothing else gives
                     // the main editor focus for Copy/Cut/Delete to reach it.
                     refocus_main_editor(editor, window, cx);
+                    let selection =
+                        TableUnitSelection::new(editor, unit_table_range.clone(), unit, cx);
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.selected_cells = None;
                         let already = addon
@@ -1362,10 +1364,7 @@ pub(super) fn render_table_block(
                             .is_some_and(|selection| selection.unit == unit);
                         // The first click of two has selected it.
                         let is_selected = !already || event.click_count > 1;
-                        addon.selected_table_unit = is_selected.then(|| TableUnitSelection {
-                            table_range: unit_table_range.clone(),
-                            unit,
-                        });
+                        addon.selected_table_unit = is_selected.then_some(selection);
                     }
                     cx.notify();
                 })
@@ -1671,12 +1670,16 @@ pub(super) fn render_table_block(
                                         change,
                                         cx,
                                     );
+                                    let selection = new_unit.map(|unit| {
+                                        TableUnitSelection::new(
+                                            editor,
+                                            action_range.clone(),
+                                            unit,
+                                            cx,
+                                        )
+                                    });
                                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                                        addon.selected_table_unit =
-                                            new_unit.map(|unit| TableUnitSelection {
-                                                table_range: action_range.clone(),
-                                                unit,
-                                            });
+                                        addon.selected_table_unit = selection;
                                     }
                                     cx.notify();
                                 })
@@ -1749,13 +1752,12 @@ pub(super) fn render_table_block(
                         _ => return,
                     };
                     apply_table_structural_change(editor, &container_table_range, change, cx);
+                    let selection =
+                        TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.drag_source = None;
                         addon.drop_boundary = None;
-                        addon.selected_table_unit = Some(TableUnitSelection {
-                            table_range: container_table_range.clone(),
-                            unit,
-                        });
+                        addon.selected_table_unit = Some(selection);
                     }
                     cx.notify();
                 })

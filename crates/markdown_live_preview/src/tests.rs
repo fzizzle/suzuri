@@ -124,6 +124,7 @@ mod still_page;
 mod svg_block;
 mod table_keys;
 mod table_rewrites;
+mod tables;
 mod turns;
 mod typing_cost;
 mod wide_table;
@@ -3038,12 +3039,12 @@ async fn test_copy_and_cut_selected_table_unit(cx: &mut TestAppContext) {
             .expect("table")
     });
     let select = |cx: &mut EditorTestContext, unit: TableUnit| {
-        let table_range = range.clone();
-        cx.update_editor(|editor, _, _| {
+        cx.update_editor(|editor, _, cx| {
+            let selection = TableUnitSelection::new(editor, range.clone(), unit, cx);
             editor
                 .addon_mut::<LivePreviewAddon>()
                 .unwrap()
-                .selected_table_unit = Some(TableUnitSelection { table_range, unit });
+                .selected_table_unit = Some(selection);
         });
     };
     let clipboard = |cx: &mut EditorTestContext| {
