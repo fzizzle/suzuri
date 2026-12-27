@@ -18948,6 +18948,7 @@ dependencies = [
  "picker",
  "project",
  "serde_json",
+ "session",
  "settings",
  "suzuri_kept",
  "suzuri_line",
