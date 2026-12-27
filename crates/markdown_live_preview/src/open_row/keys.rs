@@ -508,6 +508,7 @@ fn enter_from_text(
 fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) -> bool {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(formula) = open(editor) else {
+        leave_auto_closed_formula(editor, &snapshot, window, cx);
         return false;
     };
     let selection = editor.selections.newest_anchor();
@@ -595,6 +596,60 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
         scroll,
     });
     true
+}
+
+/// Before the second `$$` there is no drawn row yet. Start the ordinary
+/// newline after the closing brackets supplied by the editor itself.
+fn leave_auto_closed_formula(
+    editor: &mut Editor,
+    snapshot: &MultiBufferSnapshot,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let selection = editor.selections.newest_anchor();
+    let cursor = selection.head().to_offset(snapshot);
+    if selection.tail().to_offset(snapshot) != cursor
+        || editor
+            .auto_close_start(selection.id, cursor, snapshot)
+            .is_none()
+        || selected(editor, snapshot, cx).is_none()
+    {
+        return;
+    }
+    let mut node = snapshot
+        .syntax_ancestor(cursor..cursor)
+        .map(|(node, _)| node);
+    while let Some(here) = node {
+        if matches!(
+            here.kind(),
+            "fenced_code_block" | "indented_code_block" | "html_block" | "code_span"
+        ) {
+            return;
+        }
+        node = here.parent();
+    }
+    let row = cursor.to_point(snapshot).row;
+    let end = Point::new(row, snapshot.line_len(MultiBufferRow(row))).to_offset(snapshot);
+    let closers: String = snapshot.text_for_range(cursor..end).collect();
+    if !closers.char_indices().all(|(index, sign)| {
+        matches!(sign, '}' | ')' | ']')
+            && editor
+                .auto_close_start(selection.id, cursor + index, snapshot)
+                .is_some()
+    }) {
+        return;
+    }
+    let mut first = row;
+    while first > 0 && snapshot.line_len(MultiBufferRow(first - 1)) > 0 {
+        first -= 1;
+    }
+    let lines: String = snapshot
+        .text_for_range(Point::new(first, 0)..end.to_point(snapshot))
+        .collect();
+    if !crate::unclosed_dollars(&lines).is_empty() {
+        editor.finalize_last_transaction(cx);
+        move_selection(editor, end, end, Default::default(), window, cx);
+    }
 }
 
 /// Lets what Enter wrote give way to `typed`, if that has to stand in its place.

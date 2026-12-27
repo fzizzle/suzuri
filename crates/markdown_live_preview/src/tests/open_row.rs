@@ -675,6 +675,46 @@ async fn enter_parts_a_row_only_where_it_may(cx: &mut TestAppContext) {
             ));
         }
     }
+
+    for (keys, closed) in [
+        (r"a = \frac{V}{I b", r"a = \frac{V}{I b}"),
+        ("a = (b", "a = (b)"),
+        ("a = (", "a = ()"),
+    ] {
+        let mut cx = show("ˇ", super::markdown_editor(cx).await);
+        write_lines(&format!("$$\n{keys}"), &mut cx);
+        let before = text(&mut cx);
+        assert_eq!(before, format!("$$\n{closed}"));
+        assert_eq!(head(&mut cx), before.len() - 1);
+        act(Newline, &mut cx);
+        if text(&mut cx) != format!("{before}\n") {
+            faults.push(format!("{keys}: the closer left the formula"));
+        }
+        act(Undo, &mut cx);
+        if text(&mut cx) != before {
+            faults.push(format!("{keys}: one undo gave {:?}", text(&mut cx)));
+        }
+        act(Redo, &mut cx);
+        write_lines("$$\n\nBelow.", &mut cx);
+        if text(&mut cx) != format!("$$\n{closed}\n$$\n\nBelow.") {
+            faults.push(format!("{keys}: got {:?}", text(&mut cx)));
+        }
+    }
+    for (place, keys, expected) in [
+        ("$$\na = {bˇ}", "", "$$\na = {b\n}"),
+        ("words ˇ", "(b", "words (b\n)"),
+        ("```\n$$\na = ˇ\n```", "(b", "```\n$$\na = (b\n)\n```"),
+    ] {
+        let mut cx = show(place, super::markdown_editor(cx).await);
+        write_lines(keys, &mut cx);
+        act(Newline, &mut cx);
+        if text(&mut cx) != expected {
+            faults.push(format!(
+                "{place:?}: ordinary Enter gave {:?}",
+                text(&mut cx)
+            ));
+        }
+    }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
