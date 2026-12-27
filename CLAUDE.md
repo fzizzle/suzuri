@@ -42,33 +42,32 @@ file it stands in. For one of Zed's files, search its name:
 6. **Commit after each finished part** and push it to the remote `fork`. Never push or open a pull
    request to `origin` (the original Suzuri) or `upstream` (Zed) unless the owner asks for it. Never
    rewrite a branch that was pushed. Join into the branch that your order names soon, in small
-   pieces, when no test fails that did not fail before.
+   pieces, when no test fails that did not fail before. What it means that a chunk is finished:
+   `fork/how-to.md`, "From a branch to the owner".
 
 Three differences from `AGENTS.md`:
 
 - It prefers existing files. Here a part with a job of its own gets its own file. Do not make
   `markdown_live_preview.rs` (about 17,000 lines) longer.
 - It asks for `./script/clippy`. That builds everything again in release mode. For daily work use
-  the Clippy command below, which is the one that GitHub uses.
+  `script/suzuri-check`, as GitHub does.
 - What it says about pull requests and about new rules is for work offered to Zed.
 
 ## Commands
 
 ```sh
-cargo nextest run -p <crate> [part of a test's name]               # not `cargo test`
-cargo clippy --locked -p <crate> --all-targets -- -D warnings      # before every push
-cargo fmt --all -- --check
-script/check-rules                                                 # after a change in these files
-cargo run ~/path/to/a/folder                                       # not this repository itself
+script/suzuri-check tests <part of a test's name>   # while you work
+script/suzuri-check                                 # before every push: formatting, Clippy, tests
+script/check-rules                                  # after a change in these files
+cargo run ~/path/to/a/folder                        # not this repository itself
 ```
 
-Also test the fork's crates that use the one you changed: `grep -l '^<crate>\b' crates/*/Cargo.toml`.
-For `editor`, `gpui` and others that nearly all use, test `markdown_live_preview` and the crate your
-change is for, and leave the rest to GitHub.
-
-`suzuri-checks.yml` runs on GitHub for the branch `checks`: tests and Clippy of every crate changed
-since the commit `BASE` in that file. Green means that nothing fails but the tests listed there,
-which fail for known reasons (`fork/merging.md`).
+The script finds the crates that you changed and those of the fork that use them. At home it leaves
+out `zed`. It can take longer than a tool call waits, so start it in the background. Clippy stops it
+only for what is an error; mend its other remarks in the lines you wrote, and leave the rest. GitHub
+runs the same script for each branch `lane/c<number>-<word>` that is pushed. Green means that nothing
+fails but the tests listed in the script, which fail for known reasons (`fork/merging.md`). Push when
+a step is done: a new push stops the run before it.
 
 Reuse the working copy and build folder that you were given. Each new one costs tens of gigabytes
 and a build from nothing.

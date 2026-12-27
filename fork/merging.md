@@ -31,8 +31,8 @@ with a `SUZURI:` tag so the next merge keeps it. Order the checks so drift surfa
 3. `cargo nextest run` for the same crates — the contract tests of `markdown_live_preview` catch
    semantic drift a clean compile hides.
 4. `cargo nextest run -p project_panel -p languages`.
-5. Set `BASE` in `suzuri-checks.yml` to the Zed commit you merged, or GitHub tests every crate that
-   Zed changed, and push to `checks`.
+5. Set `FORK_BEGAN` in `script/suzuri-check` to the Zed commit you merged, or a run of everything
+   takes every crate that Zed changed. Push a branch `lane/c<number>-<word>`, for GitHub to run.
 6. Look at it. Run the programs that save pictures (`fork/how-to.md`) before and after the merge and
    compare; then open the app: live preview, a PDF, a Typst preview, the panel's refresh button. On a
    Mac, `VisualTestAppContext` (see `crates/zed/src/visual_test_runner.rs`) also renders offscreen
@@ -43,9 +43,13 @@ with a `SUZURI:` tag so the next merge keeps it. Order the checks so drift surfa
 A full `cargo nextest run --workspace` fails in the same places on every merge. (GitHub does not
 run it for the fork: see "Commands" in `CLAUDE.md`.) None of
 them mean the merge is broken, and those in this table are the fork's own doing, so do not spend a
-merge chasing them. The list that counts on GitHub is `known.txt` in `suzuri-checks.yml`; it also
-holds one test of `agent_ui`, two of `git_ui` and two of `language`, which fail in the original too.
-Change both places together:
+merge chasing them.
+
+The lists that count are in `script/suzuri-check`. `FAIL_ANYWAY` holds one test of `agent_ui`, two
+of `git_ui` and two of `language`, which fail in the original too. A test there that passes again
+must leave the list: the script ends red until it does. `WITH_ZED_DEFAULTS` holds the 13 tests of the
+first two rows below. The script runs them with those two settings as Zed has them, so they have to
+pass. Change the script and this table together:
 
 | Tests | Why |
 | --- | --- |
