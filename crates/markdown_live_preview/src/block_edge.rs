@@ -1,8 +1,12 @@
 //! What an arrow key, Backspace or Delete does at the edge of a drawn block.
 
 use crate::{
-    LivePreviewAddon, blocks::selection_offset_ranges, cell_steps,
-    field_source::return_keys_to_cursor, markers::BlockRenderKind, table_arrows,
+    LivePreviewAddon,
+    blocks::selection_offset_ranges,
+    cell_steps,
+    field_source::{Asks, return_keys_to_cursor},
+    markers::BlockRenderKind,
+    table_arrows,
     tables::parse_table_at,
 };
 use collections::HashSet;
@@ -532,18 +536,15 @@ pub(super) fn delete_adjacent_to_block(
         if !borders_decoration || deletions.is_empty() {
             return false;
         }
-        cell_steps::edit(editor, cx, |multibuffer, cx| {
-            multibuffer.edit(
-                deletions.into_iter().map(|deletion| {
-                    (
-                        MultiBufferOffset(deletion.start)..MultiBufferOffset(deletion.end),
-                        "",
-                    )
-                }),
-                None,
-                cx,
-            );
-        });
+        cell_steps::change_note(editor, Asks::Control, cx, |note| {
+            note.replace(deletions.into_iter().map(|deletion| {
+                (
+                    MultiBufferOffset(deletion.start)..MultiBufferOffset(deletion.end),
+                    "",
+                )
+            }));
+        })
+        .ok();
         true
     })
 }
@@ -597,9 +598,10 @@ pub(super) fn delete_adjacent_citation(
             return false;
         };
         let deletion = MultiBufferOffset(group.start)..MultiBufferOffset(group.end);
-        cell_steps::edit(editor, cx, |multibuffer, cx| {
-            multibuffer.edit([(deletion, "")], None, cx);
-        });
+        cell_steps::change_note(editor, Asks::Control, cx, |note| {
+            note.replace([(deletion, "")]);
+        })
+        .ok();
         true
     })
 }

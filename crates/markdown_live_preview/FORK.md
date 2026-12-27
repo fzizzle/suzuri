@@ -15,7 +15,7 @@ or in the test file.
 
 **Registration.** `init(cx)` calls `cx.observe_new(register_editor)`, so every `Editor`
 gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected image,
-active table cell, drag state, explicitly source-revealed block) lives on that addon and
+open field, drag state, explicitly source-revealed block) lives on that addon and
 is reached with `editor.addon_mut::<LivePreviewAddon>()`.
 
 **The cycle.** Three events determine where the next key goes.
@@ -100,10 +100,17 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 
 ## Leaving a table cell or a property
 
-A field has its own cursor and undo history. Each edit also reaches the note so that saving or
+At most one field is open in a view. `OpenField` holds either a cell or a property, with its own
+cursor and undo history. Each edit also reaches the note so that saving or
 closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
 last change, the field stays open. An outside edit that removes the source leaves the note's old
 cursor unable to take letters.
+
+`field_source::refusal` checks whether a field or control can write now. A lock, an exam or a
+paper cover prevents both. On a page being read only a task can be ticked. A reader's sheet
+keeps fields closed in its own view. Controls use `cell_steps::change_note`, which checks again
+when the change is made, leaves the current field and records one undo step. Growing a table
+and pasting into it share that step, as do the movements of a picture's resize handle.
 
 Escape restores the words from when the field opened or from the last manual save in that field.
 A save command starts a new visit without moving the cursor. Autosave leaves the visit open.

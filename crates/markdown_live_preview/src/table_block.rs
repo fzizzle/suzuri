@@ -11,7 +11,7 @@ use crate::{
         set_drop_boundary, start_cell_edit, write_in_cell,
     },
     column::{self, TextRoom},
-    field_source,
+    field_source::{self, Asks, refusal},
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
     },
@@ -21,7 +21,6 @@ use crate::{
     note_style::block_markdown_style,
     number_check, page,
     pictures::{EmptyDragPreview, resolve_image_source},
-    property_card::is_locked,
     reading::{
         self,
         measures::{Measures, TABLE_HEADER_WEIGHT},
@@ -660,7 +659,10 @@ pub(super) fn render_table_block(
         // blocks never extend the editor's own scroll range, so content past
         // the viewport would be unreachable.
         let room = TextRoom::of(&editor, indent_columns, block_cx);
-        let editable = !look.is_reading() && !is_locked(&editor, block_cx.app);
+        let editable = !look.is_reading()
+            && editor.upgrade().is_some_and(|editor| {
+                refusal(editor.read(block_cx.app), Asks::Control, block_cx.app).is_none()
+            });
         let colors = block_cx.app.theme().colors().clone();
         let style_of_rows = style;
         let text_pressed = Rc::new(std::cell::Cell::new(false));
@@ -1190,9 +1192,6 @@ pub(super) fn render_table_block(
                         }
                         let missing = weak
                             .update(cx, |editor, cx| {
-                                if !field_source::can_write(editor, cx) {
-                                    return None;
-                                }
                                 let (_, table) = fresh_table_at(editor, &normalize_range, cx)?;
                                 if *table.cell_at(position)? != (Anchor::Min..Anchor::Min) {
                                     return None;
@@ -1202,7 +1201,8 @@ pub(super) fn render_table_block(
                                     &normalize_range,
                                     TableStructuralChange::Normalize,
                                     cx,
-                                );
+                                )
+                                .then_some(())?;
                                 let (_, table) = fresh_table_at(editor, &normalize_range, cx)?;
                                 table.cell_at(position).cloned()
                             })
@@ -1664,12 +1664,14 @@ pub(super) fn render_table_block(
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 cx.stop_propagation();
                                 weak.update(cx, |editor, cx| {
-                                    apply_table_structural_change(
+                                    if !apply_table_structural_change(
                                         editor,
                                         &action_range,
                                         change,
                                         cx,
-                                    );
+                                    ) {
+                                        return;
+                                    }
                                     let selection = new_unit.map(|unit| {
                                         TableUnitSelection::new(
                                             editor,
@@ -1751,7 +1753,9 @@ pub(super) fn render_table_block(
                         }
                         _ => return,
                     };
-                    apply_table_structural_change(editor, &container_table_range, change, cx);
+                    if !apply_table_structural_change(editor, &container_table_range, change, cx) {
+                        return;
+                    }
                     let selection =
                         TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {

@@ -5,7 +5,9 @@ use crate::{
     callout_block::refocus_main_editor,
     cell_steps,
     column::{self, TextRoom},
-    comments, frames_page, note_files, note_menu,
+    comments,
+    field_source::{Asks, refusal},
+    frames_page, note_files, note_menu,
     note_style::block_markdown_style,
     page,
     reading::{self, page::Look},
@@ -21,13 +23,14 @@ use markdown::{Markdown, MarkdownElement};
 use multi_buffer::{Anchor, MultiBufferRow, ToOffset as _, ToPoint as _};
 use pdf_viewer::lamp_pictures;
 use project::Project;
-use std::{borrow::Cow, ops::Range, path::Path, path::PathBuf, rc::Rc, sync::Arc};
+use std::{borrow::Cow, cell::Cell, ops::Range, path::Path, path::PathBuf, rc::Rc, sync::Arc};
 use text::Point;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use util::ResultExt as _;
 
 /// Drag payload for the image resize handle; renders no preview.
 struct ImageResizeDrag {
+    step: Rc<Cell<Option<text::TransactionId>>>,
     range: Range<Anchor>,
     /// The middle of the image, from the left of its block.
     middle: gpui::Pixels,
@@ -117,7 +120,7 @@ fn select_image(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    if !editor.read_only(cx) {
+    if refusal(editor, Asks::Control, cx).is_none() {
         refocus_main_editor(editor, window, cx);
         let place = range.end.to_offset(&editor.buffer().read(cx).snapshot(cx));
         let effects = editor::SelectionEffects::no_scroll();
@@ -230,9 +233,9 @@ pub(super) fn render_image_block(
 
         // In a callout's body, moving or resizing would edit a copy.
         let editable = !look.is_reading()
-            && editor
-                .upgrade()
-                .is_some_and(|editor| !editor.read(block_cx.app).read_only(block_cx.app));
+            && editor.upgrade().is_some_and(|editor| {
+                refusal(editor.read(block_cx.app), Asks::Control, block_cx.app).is_none()
+            });
         let selected = !look.is_reading()
             && editor
                 .upgrade()
@@ -438,6 +441,7 @@ pub(super) fn render_image_block(
                         // Resize handle, bottom right.
                         div()
                             .id("mdlp-resize-handle")
+                            .debug_selector(|| "mdlp-resize-handle".into())
                             .absolute()
                             .bottom_neg_1()
                             .right_neg_1()
@@ -452,6 +456,7 @@ pub(super) fn render_image_block(
                             })
                             .on_drag(
                                 ImageResizeDrag {
+                                    step: Rc::new(Cell::new(None)),
                                     range: drag_range,
                                     middle: room.left + room.width / 2.,
                                 },
@@ -521,9 +526,10 @@ pub(super) fn render_image_block(
                 let width = (from_middle * 2.).min(max_width).max(gpui::px(64.));
                 let width = (f32::from(width) / 4.).round() * 4.;
                 let drag_range = drag.range.clone();
+                let step = drag.step.clone();
                 drag_editor
                     .update(cx, |editor, cx| {
-                        resize_image_to_width(editor, &drag_range, width as u32, cx);
+                        resize_image_to_width(editor, &drag_range, width as u32, &step, cx);
                     })
                     .log_err();
             })
@@ -580,6 +586,7 @@ pub(super) fn resize_image_to_width(
     editor: &mut Editor,
     range: &Range<Anchor>,
     width: u32,
+    step: &Cell<Option<text::TransactionId>>,
     cx: &mut Context<Editor>,
 ) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -607,14 +614,18 @@ pub(super) fn resize_image_to_width(
         return;
     }
     let old_width = start + old_width.start..start + old_width.end;
+    let Ok(written) = cell_steps::change_note(editor, Asks::Control, cx, |note| {
+        note.group_with = step.get();
+        note.replace([(old_width, new_width)]);
+    }) else {
+        return;
+    };
+    step.set(Some(written));
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.last_resize_at = Some(std::time::Instant::now());
         // Keep the widget selected across the rewrite.
         addon.selected_image = Some(range.clone());
     }
-    cell_steps::edit(editor, cx, |multibuffer, cx| {
-        multibuffer.edit([(old_width, new_width)], None, cx);
-    });
 }
 
 /// Records the boundary a dragged image would land at and shows it two ways:
@@ -717,9 +728,6 @@ pub(super) fn move_image_to_row(
     target_row: u32,
     cx: &mut Context<Editor>,
 ) {
-    if editor.read_only(cx) {
-        return;
-    }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let row = range.start.to_point(&snapshot).row;
     let max_row = snapshot.max_point().row;
@@ -787,14 +795,14 @@ pub(super) fn move_image_to_row(
     let mut edits = vec![(cut, String::new()), (insert_at..insert_at, insert_text)];
     edits.sort_by_key(|(range, _)| range.start);
 
+    if cell_steps::change_note(editor, Asks::Control, cx, |note| note.replace(edits)).is_err() {
+        return;
+    }
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         // The edit refreshes selections, which would otherwise deselect the
         // widget the reader just dropped.
         addon.last_resize_at = Some(std::time::Instant::now());
     }
-    cell_steps::edit(editor, cx, |multibuffer, cx| {
-        multibuffer.edit(edits, None, cx);
-    });
 
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let landed_row = landed_offset.to_point(&snapshot).row;

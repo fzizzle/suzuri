@@ -1,0 +1,327 @@
+use super::*;
+use gpui::{App, Context, EntityInputHandler as _, InputEvent as _, MouseButton, Window, point};
+use markdown_live_preview::{LayerOwner, PageLayer, hide_on_page, reading, set_page_layer};
+use multi_buffer::Anchor;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    Free,
+    Locked,
+    Exam,
+    Paper,
+    Reading,
+}
+
+// Use the two ways study tools keep words off a page. Starting a whole exam
+// here would take the keys away before the control could hear the press.
+struct PaperCover(Range<Anchor>);
+
+impl PageLayer for PaperCover {
+    fn keeps_from_view(&self, _: &Editor) -> bool {
+        true
+    }
+
+    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
+        vec![self.0.clone()]
+    }
+
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> markdown_live_preview::LayerElements {
+        Default::default()
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+}
+
+impl State {
+    fn lay(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+        match self {
+            Self::Free => {}
+            Self::Locked => editor.set_read_only(true),
+            Self::Reading => reading::read(editor, window, cx),
+            Self::Exam | Self::Paper => {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let end = snapshot
+                    .anchor_before(MultiBufferOffset(snapshot.text().find("End.").unwrap()))
+                    ..Anchor::Max;
+                if self == Self::Exam {
+                    hide_on_page(editor, vec![end], window, cx);
+                } else {
+                    set_page_layer(
+                        editor,
+                        LayerOwner::Paper,
+                        Some(Rc::new(PaperCover(end))),
+                        cx,
+                    );
+                }
+            }
+        }
+    }
+
+    fn still_there(self, editor: &Editor, cx: &App) -> bool {
+        match self {
+            Self::Free => !editor.read_only(cx),
+            Self::Locked => !editor.capability(cx).editable(),
+            Self::Reading => reading::is_reading(editor),
+            Self::Exam | Self::Paper => {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                markdown_live_preview::ranges_kept_from_view(editor)
+                    .iter()
+                    .any(|range| {
+                        snapshot.text_for_range(range.clone()).collect::<String>() == "End."
+                    })
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Control {
+    Task,
+    Property,
+    RowMenu,
+    Plus,
+    Missing,
+    Clear,
+    Letter,
+    Paste,
+    Resize,
+    Move,
+    Heading,
+    Citation,
+}
+
+const TABLE: &str = "Top.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n\nEnd.";
+const EMPTY: &str = "Top.\n\n| a | b |\n| --- | --- |\n|  |  |\n|  |  |\n\nEnd.";
+const IMAGE: &str = "Top.\n\n![Plot](a.png)\n\nEnd.";
+
+fn press(desk: &mut Desk, control: Control, state: State) {
+    use Control::*;
+    use MouseButton::{Left, Right};
+    let center = |desk: &mut Desk, selector| {
+        desk.cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{control:?} {state:?} missing {selector}"))
+            .center()
+    };
+    let lay = |desk: &mut Desk| {
+        desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+            state.lay(editor, window, cx);
+        })
+    };
+    match control {
+        Task | Property | Plus | Missing | RowMenu => {
+            let at = match control {
+                Task => center(desk, "mdlp-task-open"),
+                Property => {
+                    let field = desk.cx.debug_bounds("mdlp-property-field-0").unwrap();
+                    point(field.left() + px(10.), field.center().y)
+                }
+                Plus => center(desk, "mdlp-add-row"),
+                Missing => center(desk, "mdlp-cell-0-1"),
+                RowMenu => {
+                    let cell = center(desk, "mdlp-cell-0-0");
+                    desk.cx.simulate_mouse_down(cell, Right, Default::default());
+                    desk.cx.simulate_mouse_up(cell, Right, Default::default());
+                    desk.pause(200);
+                    let row = center(desk, "MENU_ITEM-Row");
+                    desk.cx.simulate_mouse_move(row, None, Default::default());
+                    desk.pause(250);
+                    center(desk, "MENU_ITEM-Delete")
+                }
+                _ => unreachable!(),
+            };
+            // The button is still on the frame that was drawn before the lock.
+            desk.cx.update(|window, cx| {
+                desk.editor
+                    .update(cx, |editor, cx| state.lay(editor, window, cx));
+                window.dispatch_event(
+                    gpui::MouseDownEvent {
+                        position: at,
+                        button: Left,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    gpui::MouseUpEvent {
+                        position: at,
+                        button: Left,
+                        modifiers: Default::default(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            });
+        }
+        Clear | Paste | Letter => {
+            let from = center(desk, "mdlp-cell-0-0");
+            let to = center(desk, "mdlp-cell-1-1");
+            desk.cx.simulate_mouse_down(from, Left, Default::default());
+            desk.pause(150);
+            desk.cx.simulate_mouse_move(to, Left, Default::default());
+            desk.cx.simulate_mouse_up(to, Left, Default::default());
+            desk.pause(150);
+            desk.one_key("ctrl-c");
+            assert_eq!(desk.look().clipboard.as_deref(), Some("1\t2\n3\t4"));
+            if control == Letter {
+                desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                    editor.replace_text_in_range(None, "z", window, cx);
+                    state.lay(editor, window, cx);
+                });
+            } else {
+                desk.cx.update(|_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string("u\tv\tw".into()))
+                });
+                lay(desk);
+                desk.one_key(if control == Paste {
+                    "ctrl-v"
+                } else {
+                    "backspace"
+                });
+            }
+        }
+        Resize | Move => {
+            let image = center(desk, "MDLP-IMAGE-a.png");
+            let from = if control == Resize {
+                desk.click("MDLP-IMAGE-a.png");
+                center(desk, "mdlp-resize-handle")
+            } else {
+                image
+            };
+            let to = if control == Resize {
+                image // The minimum width, regardless of font or window size.
+            } else {
+                desk.editor.read_with(&desk.cx, |editor, _| {
+                    point(image.x, editor.last_bounds().unwrap().top() + px(2.))
+                })
+            };
+            desk.cx.simulate_mouse_down(from, Left, Default::default());
+            desk.cx
+                .simulate_mouse_move(from + point(px(0.), px(8.)), Left, Default::default());
+            assert!(desk.cx.update(|_, cx| cx.has_active_drag()));
+            if control == Move {
+                desk.cx.simulate_mouse_move(to, Left, Default::default());
+            }
+            lay(desk);
+            if control == Resize {
+                desk.cx
+                    .simulate_mouse_move(to + point(px(88.), px(0.)), Left, Default::default());
+                desk.cx.simulate_mouse_move(to, Left, Default::default());
+            }
+            desk.cx.simulate_mouse_up(to, Left, Default::default());
+        }
+        Heading | Citation => {
+            let at = if control == Heading {
+                1
+            } else {
+                "See [@ref]".len()
+            };
+            desk.select(&[at..at]);
+            assert_eq!(desk.look().selections, [at..at]);
+            lay(desk);
+            desk.one_key("backspace");
+        }
+    }
+}
+
+#[gpui::test]
+async fn every_control_changes_the_note_or_says_why(cx: &mut TestAppContext) {
+    use Control::*;
+    init(false, cx);
+    let mut faults = vec![];
+    for (control, note, changed) in [
+        (
+            Task,
+            "Top.\n\n- [ ] do it\n\nEnd.",
+            "Top.\n\n- [x] do it\n\nEnd.",
+        ),
+        (
+            Property,
+            "---\ndone: false\n---\n\nEnd.",
+            "---\ndone: true\n---\n\nEnd.",
+        ),
+        (
+            RowMenu,
+            TABLE,
+            "Top.\n\n| a | b |\n| --- | --- |\n| 3 | 4 |\n\nEnd.",
+        ),
+        (
+            Plus,
+            TABLE,
+            "Top.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n|   |   |\n\nEnd.",
+        ),
+        (
+            Missing,
+            "Top.\n\n| a | b |\n| --- | --- |\n| 1 |\n| 3 | 4 |\n\nEnd.",
+            "Top.\n\n| a | b |\n| --- | --- |\n| 1 |   |\n| 3 | 4 |\n\nEnd.",
+        ),
+        (Clear, TABLE, EMPTY),
+        (
+            Letter,
+            TABLE,
+            "Top.\n\n| a | b |\n| --- | --- |\n| z |  |\n|  |  |\n\nEnd.",
+        ),
+        (
+            Paste,
+            TABLE,
+            "Top.\n\n| a | b |   |\n| --- | --- | --- |\n| u | v | w |\n| 3 | 4 |   |\n\nEnd.",
+        ),
+        (Resize, IMAGE, "Top.\n\n![Plot|64](a.png)\n\nEnd."),
+        (Move, IMAGE, "![Plot](a.png)\n\nTop.\n\nEnd."),
+        (Heading, "\n# Heading\n\nEnd.", "# Heading\n\nEnd."),
+        (Citation, "See [@ref] here.\n\nEnd.", "See  here.\n\nEnd."),
+    ] {
+        for state in [
+            State::Free,
+            State::Locked,
+            State::Exam,
+            State::Paper,
+            State::Reading,
+        ] {
+            let mut desk = open(note, cx).await;
+            if control == Task && state == State::Reading {
+                desk.does(ToggleReadingMode);
+            }
+            press(&mut desk, control, state);
+            let seen = desk.look();
+            let writes = state == State::Free || (state == State::Reading && control == Task);
+            let expected = if writes { changed } else { note };
+            let kept = desk
+                .editor
+                .read_with(&desk.cx, |editor, cx| state.still_there(editor, cx));
+            if seen.text != expected || !kept {
+                faults.push(format!("{control:?} {state:?} kept={kept} {:?}", seen.text));
+            }
+            if writes {
+                if state == State::Reading {
+                    desk.does(ToggleReadingMode);
+                }
+                desk.one_key("ctrl-z");
+                if control == Letter {
+                    // The field's own letter, then the control that cleared the cells.
+                    assert_eq!(desk.look().text, EMPTY);
+                    desk.one_key("ctrl-z");
+                }
+                let undone = desk.look().text;
+                if undone != note {
+                    faults.push(format!("{control:?} {state:?} undo {undone:?}"));
+                }
+            }
+            // All the windows use the same path. Leave no cover for the next one.
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

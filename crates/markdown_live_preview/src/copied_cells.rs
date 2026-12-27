@@ -11,12 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     LivePreviewAddon,
     callout_block::refocus_main_editor,
-    cell_bars,
-    cells::{TableCellSelection, TableStructuralChange, apply_table_structural_change},
-    field_source,
-    tables::{
-        TableCellPosition, TableStructure, bar_before_empty_cell, fresh_table_at, parse_table_at,
-    },
+    cell_bars, cell_steps,
+    cells::{TableCellSelection, TableStructuralChange, rewrite_table},
+    field_source::Asks,
+    tables::{TableCellPosition, TableStructure, bar_before_empty_cell, parse_table_at, table_in},
 };
 
 /// Goes along with the text on the clipboard, so that cells are not taken for words with tabs.
@@ -96,8 +94,12 @@ pub(crate) fn paste_over_selected(
     let Some((table, first)) = selected else {
         return false;
     };
-    cells_on_clipboard(true, cx)
-        .is_some_and(|cells| write_cells(editor, &table, first, cells, window, cx))
+    let Some(cells) = cells_on_clipboard(true, cx) else {
+        return false;
+    };
+    // A refused rectangle must not fall through to a paste as plain text.
+    write_cells(editor, &table, first, cells, window, cx);
+    true
 }
 
 /// Pastes copied cells from the open cell on. Returns false when the clipboard has none, as words
@@ -158,17 +160,7 @@ fn write_cells(
     cells: Vec<Vec<String>>,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> bool {
-    if !field_source::can_write(editor, cx) {
-        return false;
-    }
-    if field_source::leave(editor, field_source::Exit::Move, cx).is_none() {
-        // A rectangle must not fall through to a paste as plain text.
-        return true;
-    }
-    let Some((_, structure)) = fresh_table_at(editor, table, cx) else {
-        return false;
-    };
+) {
     let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
     let last = (
         first.0 + cells.len().saturating_sub(1),
@@ -183,22 +175,26 @@ fn write_cells(
         })
         .collect::<Vec<_>>();
 
-    editor.buffer().clone().update(cx, |buffer, cx| {
-        buffer.finalize_last_transaction(cx);
-        buffer.start_transaction(cx);
-    });
-    if places
-        .iter()
-        .any(|(place, _)| !structure.has_cell_at(*place))
-    {
-        let grow = TableStructuralChange::Grow {
-            rows: last.0,
-            columns: last.1 + 1,
+    let written = cell_steps::change_note(editor, Asks::Control, cx, |note| {
+        let mut snapshot = note.snapshot();
+        let Some((_, mut structure)) = table_in(&snapshot, table) else {
+            return;
         };
-        apply_table_structural_change(editor, table, grow, cx);
-    }
-    if let Some((_, structure)) = fresh_table_at(editor, table, cx) {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        if places
+            .iter()
+            .any(|(place, _)| !structure.has_cell_at(*place))
+        {
+            let grow = TableStructuralChange::Grow {
+                rows: last.0,
+                columns: last.1 + 1,
+            };
+            rewrite_table(note, table, grow);
+            snapshot = note.snapshot();
+            let Some((_, grown)) = table_in(&snapshot, table) else {
+                return;
+            };
+            structure = grown;
+        }
         let edits = places
             .iter()
             .filter_map(|(place, cell)| {
@@ -208,17 +204,11 @@ fn write_cells(
                 Some((range, format!("{bar} {cell} ")))
             })
             .collect::<Vec<_>>();
-        editor
-            .buffer()
-            .update(cx, |buffer, cx| buffer.edit(edits, None, cx));
-    }
-    let step = editor.buffer().update(cx, |buffer, cx| {
-        let step = buffer.end_transaction(cx);
-        buffer.finalize_last_transaction(cx);
-        step
+        note.replace(edits);
     });
-    crate::cell_steps::remember(editor, step, cx);
-
+    if written.is_err() {
+        return;
+    }
     refocus_main_editor(editor, window, cx);
     let edits = editor.buffer().read(cx).read(cx).edit_count();
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -231,5 +221,4 @@ fn write_cells(
         });
     }
     cx.notify();
-    true
 }

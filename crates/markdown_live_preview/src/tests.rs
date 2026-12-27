@@ -1933,7 +1933,7 @@ async fn test_resizing_an_image_leaves_a_comment_before_it_alone(cx: &mut TestAp
         cx.update_editor(|editor, _, cx| {
             let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
             let image = addon.applied_blocks[0].range.clone();
-            resize_image_to_width(editor, &image, 321, cx);
+            resize_image_to_width(editor, &image, 321, &Cell::new(None), cx);
         });
         cx.executor().run_until_parked();
         assert_eq!(cx.buffer_text(), resized);

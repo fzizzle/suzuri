@@ -17,13 +17,33 @@ use std::ops::Range;
 use text::Point;
 use workspace::{FormatAndSave, Save, SaveAll, SaveAs, SaveIntent, SaveWithoutFormat};
 
-pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
-    !editor.read_only(cx)
-        && editor
-            .addon::<LivePreviewAddon>()
-            .is_some_and(|addon| addon.sheet.is_none())
-        && !crate::page_layer::is_partly_off_page(editor)
-        && !crate::other_views::note_is_covered(editor, cx)
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Asks {
+    Field,
+    Control,
+    Tick,
+}
+
+pub(super) enum Refusal {
+    Locked,
+    Covered,
+    Changed,
+}
+
+pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return Some(Refusal::Locked);
+    };
+    // Exams and paper covers follow the note. A reader's sheet belongs to this view alone.
+    if crate::page_layer::is_partly_off_page(editor)
+        || (asks == Asks::Field && addon.sheet.is_some())
+    {
+        return Some(Refusal::Covered);
+    }
+    // Reading itself makes the editor read-only. A task may still be ticked
+    // there, but neither an editor lock nor a file lock may be bypassed.
+    let tick_on_page = asks == Asks::Tick && addon.reading.on && editor.capability(cx).editable();
+    (editor.read_only(cx) && !tick_on_page).then_some(Refusal::Locked)
 }
 
 /// A click or a motion chooses the next place. A command has no such place.
@@ -127,7 +147,7 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
     if matches!(how, Exit::Command | Exit::Removed) {
         addon.cursor_left_behind = true;
     }
-    if cancel && can_write(editor, cx) {
+    if cancel {
         source.restore(editor, cx);
     }
     editor.forget_focused_descendant();
@@ -147,7 +167,7 @@ pub(super) enum Written {
 
 fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
     let buffer = editor.buffer().clone();
-    let writable = can_write(editor, cx);
+    let writable = refusal(editor, Asks::Field, cx).is_none();
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
     let written = match addon.open.as_mut()? {
         OpenField::Cell(cell) => crate::cells::write_active_cell(cell, &buffer, writable, cx),
@@ -165,14 +185,14 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
 /// A click in another field must also finish the previous one.
 pub(super) fn begin(note: &Entity<Editor>, cx: &mut App) -> bool {
     note.update(cx, |editor, cx| {
-        can_write(editor, cx) && leave(editor, Exit::Move, cx).is_some()
+        refusal(editor, Asks::Field, cx).is_none() && leave(editor, Exit::Move, cx).is_some()
     })
 }
 
 /// A lock or another view's cover can arrive without a change of focus.
 /// Give up the keys only if this field still has them.
 fn check(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    if !can_write(editor, cx) {
+    if refusal(editor, Asks::Field, cx).is_some() {
         retire(editor, Exit::Command, window, cx);
     }
 }
@@ -192,8 +212,7 @@ pub(super) fn retire(
     let left = leave(editor, how, cx)?;
     if let Some(at) = left.at
         && how != Exit::Removed
-        && !editor.read_only(cx)
-        && !crate::page_layer::is_partly_off_page(editor)
+        && refusal(editor, Asks::Control, cx).is_none()
     {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let end = if let Some(end) = card {
@@ -462,11 +481,10 @@ impl FieldSource {
         let Some(span) = self.place(&editor.buffer().read(cx).snapshot(cx)) else {
             return;
         };
-        editor.finalize_last_transaction(cx);
-        crate::cell_steps::edit(editor, cx, |buffer, cx| {
-            buffer.edit([(span, self.original.as_str())], None, cx);
-        });
-        editor.finalize_last_transaction(cx);
+        crate::cell_steps::change_note(editor, Asks::Field, cx, |note| {
+            note.replace([(span, self.original.as_str())]);
+        })
+        .ok();
     }
 }
 

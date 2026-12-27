@@ -27,7 +27,7 @@ the rule; "in part" names tests that try some of it.
 | 2 | A key acts where I see the cursor, or it changes nothing | none yet | none yet; in part: `keys_stay_in_a_cell`, `keys_stay_in_a_property`, `the_note_has_its_keys_again` |
 | 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
-| 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | none yet | none yet; in part: the tests of boxes and embeds in `mlp/tests` |
+| 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | for controls, `change_note` in `mlp/cell_steps.rs` | `every_control_changes_the_note_or_says_why` in `rules/every_key/controls.rs` and the tests of boxes and embeds in `mlp/tests` |
 | 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
 | 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | none yet; in part: `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
 

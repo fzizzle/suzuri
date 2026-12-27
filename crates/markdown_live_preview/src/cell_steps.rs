@@ -17,7 +17,7 @@ use crate::{
     blocks::apply_decorations,
     callout_block::refocus_main_editor,
     cells::table_cell_source,
-    field_source,
+    field_source::{self, Asks, Refusal, refusal},
     markers::BlockRenderKind,
     page::page_in_sight,
     reading, table_arrows,
@@ -109,24 +109,61 @@ pub(super) fn remember(editor: &mut Editor, step: Option<text::TransactionId>, c
     }
 }
 
-/// A change made directly in the buffer, without an editor transaction.
-pub(super) fn edit(
+pub(super) struct Change<'a, 'cx> {
+    buffer: &'a mut MultiBuffer,
+    cx: &'a mut Context<'cx, MultiBuffer>,
+    pub(super) group_with: Option<text::TransactionId>,
+}
+
+impl Change<'_, '_> {
+    pub(super) fn snapshot(&self) -> MultiBufferSnapshot {
+        self.buffer.snapshot(self.cx)
+    }
+
+    pub(super) fn replace<S: Into<std::sync::Arc<str>>>(
+        &mut self,
+        edits: impl IntoIterator<Item = (Range<MultiBufferOffset>, S)>,
+    ) {
+        self.buffer.edit(edits, None, self.cx);
+    }
+}
+
+/// A menu or drag can outlive permission to write. Resolve the edit only
+/// after the last letter in the open field has reached the note.
+pub(super) fn change_note(
     editor: &mut Editor,
+    asks: Asks,
     cx: &mut Context<Editor>,
-    change: impl FnOnce(&mut MultiBuffer, &mut Context<MultiBuffer>),
-) {
+    change: impl FnOnce(&mut Change),
+) -> Result<text::TransactionId, Refusal> {
+    if let Some(reason) = refusal(editor, asks, cx) {
+        return Err(reason);
+    }
+    field_source::leave(editor, field_source::Exit::Move, cx).ok_or(Refusal::Changed)?;
     let step = editor.buffer().update(cx, |buffer, cx| {
-        if let Some(last) = buffer.last_transaction_id(cx)
-            && let Some(addon) = editor.addon::<LivePreviewAddon>()
-            && addon.own_steps.get(&last).copied() != size(buffer, last, cx)
-        {
-            buffer.finalize_last_transaction(cx);
-        }
+        let previous = buffer.last_transaction_id(cx);
+        buffer.finalize_last_transaction(cx);
         buffer.start_transaction(cx);
-        change(buffer, cx);
-        buffer.end_transaction(cx)
+        let mut note = Change {
+            buffer,
+            cx,
+            group_with: None,
+        };
+        change(&mut note);
+        let group_with = note.group_with;
+        buffer.end_transaction(cx)?;
+        // Each movement in a resize belongs to the same drag, unless
+        // another writer has taken a step in between.
+        if let Some(first) = group_with
+            && previous == Some(first)
+        {
+            buffer.group_until_transaction(first, cx);
+        }
+        buffer.finalize_last_transaction(cx);
+        buffer.last_transaction_id(cx)
     });
     remember(editor, step, cx);
+    step.ok_or(Refusal::Changed)
 }
 
 /// Where a step of the note is to be seen.
@@ -143,7 +180,7 @@ fn step(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Shown> {
-    if !crate::field_source::can_write(editor, cx) {
+    if refusal(editor, Asks::Field, cx).is_some() {
         return None;
     }
     let buffer = editor.buffer().clone();
