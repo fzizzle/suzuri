@@ -1,6 +1,6 @@
 //! The text of a callout: its kind, title and body, also in Quarto's way.
 
-use crate::indent_bytes;
+use crate::markdown_block::indent_bytes;
 use gpui::{App, Hsla};
 use std::ops::Range;
 use ui::prelude::*;

@@ -2,7 +2,7 @@
 
 use crate::{
     BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LivePreviewAddon, LivePreviewFoldTag,
-    QUARTO_EXTENSION, atx_heading_marker_offsets, before_edit,
+    QUARTO_EXTENSION, before_edit,
     beside::Beside,
     callout_block::{
         BodyMapping, CalloutBody, CalloutBodyEditor, CalloutBodyState, CalloutParent,
@@ -16,7 +16,7 @@ use crate::{
     callout_title::CalloutTitle,
     cell_text,
     cell_text::{CellSegment, split_cell_math},
-    comments, dedent_block_source, diagram_tab,
+    comments, diagram_tab,
     embeds::{EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_state, render_embed_block},
     folds::{
         SOFT_BREAK_CONTENT_KEY, fold_placeholder, hidden_placeholder, marker_content_key,
@@ -27,7 +27,11 @@ use crate::{
     highlights::QUOTE_PARAGRAPH_GAP,
     image_destination, is_quarto_editor, line_break, line_pictures,
     links::{buffer_base_directory, wikilink_link_text},
-    list_hang, math_rows, note_files,
+    list_hang,
+    markdown_block::{
+        atx_heading_marker_offsets, dedent_block_source, render_markdown_block, render_rule_block,
+    },
+    math_rows, note_files,
     note_style::MarkdownLivePreviewSettings,
     open_row, other_views,
     other_views::note_is_covered,
@@ -35,8 +39,7 @@ use crate::{
     property_card::render_frontmatter_block,
     reading,
     reading::page::Look,
-    render_image_block, render_markdown_block, render_references_block, render_rule_block,
-    sections, still_page,
+    render_image_block, render_references_block, sections, still_page,
     still_page::reveal_signature,
     svg_block,
     table_block::{CellPiece, RemovedTable, TableCells, render_table_block},

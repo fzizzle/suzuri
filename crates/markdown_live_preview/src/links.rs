@@ -3,7 +3,8 @@
 use crate::{
     LinkDestination, LivePreviewAddon,
     callout_block::{callout_parent, editor_source_note, note_editor},
-    code_span_ranges, is_note_extension,
+    is_note_extension,
+    markdown_block::code_span_ranges,
     missing_links::say_missing,
     note_files,
     note_files::OpenIn,
