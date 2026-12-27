@@ -46,6 +46,21 @@ jobs:
       - uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:
           tool: nextest
+      # As in suzuri-check.yml: without them the export tests would pass untried.
+      - name: Pandoc, Typst and pdftotext
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pandoc="$(sed -nE 's/^const PANDOC_TAG: &str = "(.+)";/\1/p' crates/markdown_export/src/pandoc.rs)"
+          typst="$(sed -nE 's/^const TYPST_TAG: &str = "(.+)";/\1/p' crates/typeset_preview/src/typeset_preview.rs)"
+          mkdir "$RUNNER_TEMP/export" && cd "$RUNNER_TEMP/export"
+          gh release download "$pandoc" -R jgm/pandoc -p '*-linux-amd64.tar.gz'
+          gh release download "$typst" -R typst/typst -p 'typst-x86_64-unknown-linux-musl.tar.xz'
+          for archive in ./*.tar.*; do tar -xf "$archive"; done
+          sudo install ./*/bin/pandoc ./typst-*/typst /usr/local/bin/
+          sudo apt-get install -y poppler-utils
+          pandoc --version && typst --version && pdftotext -v
+          echo "SUZURI_NEEDS_TOOLS=1" >> "$GITHUB_ENV"
       - name: Tests
         env:
           CRATES: ${{ inputs.crates }}
