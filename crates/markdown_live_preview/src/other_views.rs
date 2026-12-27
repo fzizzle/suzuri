@@ -1,7 +1,19 @@
 //! A new view takes a sheet of its own. Paper and exams, on the other hand, move together
 //! in all views, including ones already open when the reader starts an exam.
 
-use super::*;
+use std::{
+    any::TypeId,
+    ops::Range,
+    path::{Path, PathBuf},
+};
+
+use crate::{LivePreviewAddon, folds::hidden_placeholder, is_enabled, page_layer, reading, sheet};
+use collections::HashMap;
+use editor::{Editor, EditorEvent, display_map::Concealment};
+use gpui::{App, Context, Entity, Subscription, WeakEntity, Window};
+use language::Buffer;
+use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
+use project::Project;
 
 #[derive(Default)]
 pub(crate) struct OtherViews {

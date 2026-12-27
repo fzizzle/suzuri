@@ -1,4 +1,14 @@
-use super::*;
+use std::{borrow::Cow, ops::Range, path::PathBuf};
+
+use crate::{
+    comments,
+    embeds::{EmbedState, MAX_EMBED_DEPTH, heading_slug, heading_title, without_properties},
+    markdown_block::dedent_block_source,
+    tables::table_alignments,
+};
+use collections::{HashMap, HashSet};
+use editor::Editor;
+use gpui::{Context, SharedString};
 
 /// A section of the note an embed is written in (`![[#Heading]]`).
 pub(super) struct OwnSection {

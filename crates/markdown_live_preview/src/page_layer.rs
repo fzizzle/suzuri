@@ -2,16 +2,34 @@
 //! editor has room for one overlay, and Escape has to reach the topmost thing
 //! first, so all of them go through here.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::Cell, ops::Range, rc::Rc};
 
-use editor::{SoftWrap, TextOverlayContext, display_map::ToDisplayPoint as _};
-use gpui::{Bounds, canvas, px, size};
+use crate::{
+    LivePreviewAddon, ToggleSheet,
+    blocks::apply_decorations,
+    callout_block::{note_editor, range_in_note},
+    comments,
+    folds::hidden_placeholder,
+    formula_ink::LitPart,
+    highlights::apply_heading_line_styles,
+    markers::MarkerSet,
+    math_rows::InlineMath,
+    question_strip::DrawnStrip,
+    reading,
+    reading::{measures::Measures, page::Look},
+    sheet,
+};
+use editor::{
+    Editor, SoftWrap, TextOverlayContext,
+    display_map::{Concealment, ToDisplayPoint as _},
+};
+use gpui::{
+    App, Bounds, Context, ElementId, Entity, Focusable as _, Font, Hsla, IntoElement, MouseButton,
+    SharedString, Subscription, WeakEntity, Window, canvas, px, size,
+};
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use strum::EnumCount as _;
-
-use super::*;
-use math_rows::InlineMath;
-use question_strip::DrawnStrip;
-use reading::{measures::Measures, page::Look};
+use ui::prelude::*;
 
 /// Whose layer it is. Each owner has one place on a note, and the layers lie
 /// over each other in this order, the lowest first.

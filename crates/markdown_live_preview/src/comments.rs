@@ -1,4 +1,15 @@
-use super::*;
+use std::{borrow::Cow, ops::Range};
+
+use crate::{
+    callout_text::{CalloutSyntax, parse_callout_header, quarto_heading_title},
+    extraction::Extraction,
+    markdown_block::code_span_ranges,
+    markers::{BlockRenderKind, MarkerSet},
+    sections,
+    tables::cell_math_ranges,
+};
+use collections::HashMap;
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 
 const COMMENT_MARK: &str = "%%";
 

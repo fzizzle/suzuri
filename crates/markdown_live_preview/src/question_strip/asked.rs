@@ -1,9 +1,16 @@
 //! What a question asks, taken out of its text: "Find the force", and not the
 //! beam that is given for it. Its parts keep what each of them asks.
 
-use unicode_normalization::UnicodeNormalization as _;
+use std::{borrow::Cow, ops::Range};
 
-use super::*;
+use crate::{
+    callout_text::parse_callout_header,
+    comments,
+    markdown_block::code_span_ranges,
+    question_strip::{ends_formula, fence_marker, heading, open_formula_end, unquoted},
+    tables::cell_math_ranges,
+};
+use unicode_normalization::UnicodeNormalization as _;
 
 /// The names of a part, from the outermost in: `2(a)` is `["2", "a"]`.
 pub type PartPath = Vec<String>;

@@ -1,9 +1,21 @@
 //! Words and formulas for a [`PageLayer`](crate::PageLayer), drawn as the note
 //! draws its own.
 
-use super::*;
-use question_strip::{Piece, PieceStyle, Word, WordWriter, draw_words};
-use still_page::FormulaDrawing;
+use crate::{
+    LivePreviewAddon,
+    formula_ink::FormulaInk,
+    formulas::{
+        InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, update_math_requests,
+    },
+    page_layer::{LayerOwner, TextColumn},
+    question_strip,
+    question_strip::{Piece, PieceStyle, Word, WordWriter, draw_words},
+    still_page::FormulaDrawing,
+};
+use editor::Editor;
+use gpui::{App, Context, Empty, Font, Hsla, SharedString, Window};
+use math_render::MathStyle;
+use ui::prelude::*;
 
 /// A piece of what is said about a note, with the formulas already told apart
 /// from the words.

@@ -1,7 +1,10 @@
 //! The faint line under a rendered formula whose two sides are numbers that
 //! disagree. `math_render` works out whether they do.
 
-use super::*;
+use crate::note_style::MarkdownLivePreviewSettings;
+use gpui::{App, ElementId, SharedString};
+use settings::Settings as _;
+use ui::prelude::*;
 
 const LINE_OPACITY: f32 = 0.6;
 const LINE_GAP: Pixels = px(1.);
