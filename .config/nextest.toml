@@ -6,6 +6,10 @@ slow-timeout = { period = "60s", terminate-after = 1 }
 path = "junit.xml"
 [profile.github.junit]
 path = "junit.xml"
+# A night has many random runs on each note.
+[[profile.github.overrides]]
+filter = 'package(suzuri_rules) and test(any_note)'
+slow-timeout = { period = "3600s", terminate-after = 1 }
 [[profile.github.overrides]]
 filter = 'all()'
 slow-timeout = { period = "600s", terminate-after = 1 }
@@ -65,4 +69,9 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 # SUZURI: Each goes through all keys in a drawn note.
 [[profile.default.overrides]]
 filter = 'package(suzuri_rules) and test(every_key)'
+slow-timeout = { period = "300s", terminate-after = 1 }
+
+# SUZURI: Each takes random steps on one note.
+[[profile.default.overrides]]
+filter = 'package(suzuri_rules) and test(any_note)'
 slow-timeout = { period = "300s", terminate-after = 1 }

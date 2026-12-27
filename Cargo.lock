@@ -19282,6 +19282,7 @@ dependencies = [
  "markdown_writing",
  "multi_buffer",
  "project",
+ "rand 0.9.4",
  "search",
  "serde_json",
  "settings",
