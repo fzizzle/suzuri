@@ -54,6 +54,8 @@ const ALPHA_THEIR_WALL: &str = note!(
 const SHORT: &str = "The beam holds.\n\nThe wall stands.\n";
 const SHORT_ALPHA: &str = "Alpha:The beam holds.\n\nThe wall stands.\n";
 const SHORT_THEIRS: &str = "The long beam holds.\n\nThe wall stands.\n";
+const SHORT_BRAVO: &str = "Bravo:The beam holds.\n\nThe wall stands.\n";
+const SHORT_TWICE: &str = "Bravo:The beam holds.\n\nAlpha:The beam holds.\n\nThe wall stands.\n";
 const SHORT_BOTH: &str = "Alpha:The beam holds.\n\nThe long beam holds.\n\nThe wall stands.\n";
 const OTHER: &str = "The road is wet.\n";
 const BRAVO_OTHER: &str = "Bravo:The road is wet.\n";
@@ -624,6 +626,32 @@ const IN_TWO_WINDOWS: &[Twice] = &[
                 Front(ALPHA),
             ],
             &[NoFile("note.md")],
+        ],
+    },
+    Twice {
+        says: "saved in one window while the other has words: told, and both follow the answer",
+        saves: Saves::ByHand,
+        steps: &[
+            &[
+                Start(Start::Folder),
+                Open("short.md"),
+                NewWindow("short.md"),
+                Top("Bravo:"),
+            ],
+            &[
+                Window(0),
+                Top("Alpha:"),
+                Press(keys::SAVE),
+                Window(1),
+                Wait(AT_REST),
+            ],
+            &[
+                Shows(KEEP_BOTH),
+                Front(SHORT_BRAVO),
+                File("short.md", SHORT_ALPHA),
+            ],
+            &[Button("Keep both"), Wait(AT_REST), Front(SHORT_TWICE)],
+            &[Window(0), Front(SHORT_TWICE), ShowsNot(STRIP)],
         ],
     },
 ];
@@ -1333,6 +1361,26 @@ const DELETED: &[Left] = &[
         ],
     },
     Left {
+        says: "saved, and put back with other words while closed",
+        saves: BOTH,
+        drafts: KEPT,
+        leaving: &[QUIT, CRASH],
+        starts: &STARTS,
+        before: &[SAVED_ALPHA],
+        meanwhile: &[Deletes("note.md"), Writes("note.md", "New words.\n")],
+        after: &[&[
+            Wait(AT_REST),
+            Open("note.md"),
+            Front("New words.\n"),
+            File("note.md", "New words.\n"),
+            PutAside("note.md", Why::WhileClosed, "Alpha"),
+            Shows(LINE),
+        ]],
+    },
+];
+
+const DELETED_BEFORE_LEAVING: &[Left] = &[
+    Left {
         says: "deleted elsewhere before leaving, then written in",
         saves: BOTH,
         drafts: KEPT,
@@ -1359,21 +1407,34 @@ const DELETED: &[Left] = &[
         ],
     },
     Left {
-        says: "saved, and put back with other words while closed",
+        says: "deleted elsewhere before leaving, with no drafts",
+        saves: BOTH,
+        drafts: NOT_KEPT,
+        leaving: &[QUIT, CRASH, CLOSE],
+        starts: &STARTS,
+        before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
+        meanwhile: &[NoFile("note.md")],
+        after: &[STILL_THERE],
+    },
+    Left {
+        says: "deleted elsewhere before leaving, and put back after the start",
         saves: BOTH,
         drafts: KEPT,
         leaving: &[QUIT, CRASH],
         starts: &STARTS,
-        before: &[SAVED_ALPHA],
-        meanwhile: &[Deletes("note.md"), Writes("note.md", "New words.\n")],
-        after: &[&[
-            Wait(AT_REST),
-            Open("note.md"),
-            Front("New words.\n"),
-            File("note.md", "New words.\n"),
-            PutAside("note.md", Why::WhileClosed, "Alpha"),
-            Shows(LINE),
-        ]],
+        before: &[SAVED_ALPHA, &[Deletes("note.md"), Wait(AT_REST)]],
+        meanwhile: &[],
+        after: &[
+            STILL_THERE,
+            &[
+                Writes("note.md", "Returned.\n"),
+                Wait(AT_REST),
+                Open("note.md"),
+                Front("Returned.\n"),
+                File("note.md", "Returned.\n"),
+                PutAside("note.md", Why::Deleted, "Alpha"),
+            ],
+        ],
     },
 ];
 
@@ -1580,6 +1641,11 @@ macro_rules! after_each_start {
                 #[gpui::test]
                 fn of_a_file_deleted(cx: &mut TestAppContext) {
                     left(cx, Start::$start, &[DELETED]);
+                }
+
+                #[gpui::test]
+                fn of_a_file_deleted_before_leaving(cx: &mut TestAppContext) {
+                    left(cx, Start::$start, &[DELETED_BEFORE_LEAVING]);
                 }
 
                 #[gpui::test]
