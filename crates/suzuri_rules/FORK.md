@@ -23,19 +23,19 @@ the rule; "in part" names tests that try some of it.
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note` |
+| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note`; `what_is_taken_back_during_a_save_stays_taken_back` and `a_save_that_stops_halfway_leaves_the_page_whole` in `rules/every_key/taken_back.rs` |
 | 2 | A key acts where I see the cursor, or it changes nothing | none yet | none yet; in part: `keys_stay_in_a_cell`, `keys_stay_in_a_property`, `the_note_has_its_keys_again` |
-| 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave` |
+| 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
 | 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | none yet | none yet; in part: the tests of boxes and embeds in `mlp/tests` |
-| 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing` |
+| 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
 | 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | none yet; in part: `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
 
 ## Rules 8 to 12: closing, restarting and files
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace` | none yet; in part: `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing` |
+| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace` | none yet; in part: `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing`, `closing_during_a_save_asks_only_what_is_true`, `one_save_at_a_time_writes_into_a_file` |
 | 9 | After a restart all is as I left it | restoring in `crates/workspace` and `crates/editor` | none yet; in part: `sdc/tests/starts.rs` |
 | 10 | A message about a note is true while it shows | `crates/suzuri_disk_changes` | none yet; in part: `a_returned_note_is_no_longer_reported_as_deleted`, `a_note_deleted_for_a_moment_is_not_told` |
 | 11 | Escape cancels what I tried. Confirming does it once. In a field, Escape stops at my last Ctrl+S and Undo brings back what it took. | `mlp/field_source.rs` for fields, the control that offers it elsewhere | in part: `escape_in_a_field_stops_at_the_last_manual_save_and_can_be_undone` |

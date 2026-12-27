@@ -157,7 +157,18 @@ pub trait Fs: Send + Sync {
     }
     async fn load_bytes(&self, path: &Path) -> Result<Vec<u8>>;
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()>;
-    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()>;
+    // SUZURI: begin. One body for both, which can say when it wrote.
+    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
+        let parts = text::chunks_with_line_ending(text, line_ending)
+            .map(str::as_bytes)
+            .collect::<Vec<_>>();
+        self.write_into(path, &parts).await.map(drop)
+    }
+    /// Empties the file, or makes it, and writes `parts` into it. Resolves to the time at which
+    /// that was done, by the file that was written into: a moment later another program's time can
+    /// be there. An error that comes after the file was opened is a [`HalfWritten`].
+    async fn write_into(&self, path: &Path, parts: &[&[u8]]) -> Result<MTime>;
+    // SUZURI: end
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()>;
     // SUZURI: begin. See `change_places.rs`.
     /// Makes a folder, and those above it, that nobody else can look into. One that is there stays
@@ -425,6 +436,18 @@ pub struct Metadata {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct MTime(SystemTime);
+
+// SUZURI: begin
+/// A write into a file itself that failed after the file was opened, so the file can have only a
+/// part of the text. It says what the error says.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub struct HalfWritten {
+    /// When it was written into, if the file could still say it.
+    pub at: Option<MTime>,
+    pub error: anyhow::Error,
+}
+// SUZURI: end
 
 pub type JobId = usize;
 
@@ -1174,23 +1197,41 @@ impl Fs for RealFs {
         Ok(())
     }
 
-    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
-        let buffer_size = text.summary().len.min(10 * 1024);
+    // SUZURI: begin. The body of `save`, which the trait has for both.
+    async fn write_into(&self, path: &Path, parts: &[&[u8]]) -> Result<MTime> {
+        let length = parts.iter().map(|part| part.len()).sum::<usize>();
         if let Some(path) = path.parent() {
             self.create_dir(path)
                 .await
                 .with_context(|| format!("Failed to create directory at {:?}", path))?;
         }
-        let file = smol::fs::File::create(path)
+        let mut file = smol::fs::File::create(path)
             .await
             .with_context(|| format!("Failed to create file at {:?}", path))?;
-        let mut writer = smol::io::BufWriter::with_capacity(buffer_size, file);
-        for chunk in text::chunks_with_line_ending(text, line_ending) {
-            writer.write_all(chunk.as_bytes()).await?;
+        let mut writer = smol::io::BufWriter::with_capacity(length.min(10 * 1024), &mut file);
+        let written = async {
+            for part in parts {
+                writer.write_all(part).await?;
+            }
+            writer.flush().await
         }
-        writer.flush().await?;
-        Ok(())
+        .await;
+        drop(writer);
+        let at = file
+            .metadata()
+            .await
+            .and_then(|metadata| metadata.modified());
+        let at = at.map(MTime);
+        match written.err() {
+            None if at.is_ok() => Ok(at?),
+            error => Err(HalfWritten {
+                error: error.map_or_else(|| anyhow::anyhow!("its time cannot be read"), Into::into),
+                at: at.ok(),
+            }
+            .into()),
+        }
     }
+    // SUZURI: end
 
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
         if let Some(path) = path.parent() {
@@ -3747,16 +3788,36 @@ impl Fs for FakeFs {
         Ok(())
     }
 
-    async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()> {
+    // SUZURI: begin. The file is emptied and written into, so it can be left with a part, and the
+    // save can go on for a while after the text is there.
+    async fn write_into(&self, path: &Path, parts: &[&[u8]]) -> Result<MTime> {
         self.simulate_random_delay().await;
         let path = normalize_path(path);
-        let content = text::chunks_with_line_ending(text, line_ending).collect::<String>();
+        let content = parts.concat();
         if let Some(path) = path.parent() {
             self.create_dir(path).await?;
         }
-        self.write_file_internal(path, content.into_bytes(), false)?;
-        Ok(())
+        let is_there = self.path_exists(&path);
+        let stops_halfway = is_there && std::mem::take(&mut self.state.lock().stops_halfway);
+        let length = match stops_halfway {
+            true => content.len() / 2,
+            false => content.len(),
+        };
+        self.write_unless_full(&path, &content[..length])?;
+        let at = self.mtime_of(&path)?;
+        let flushing_takes = self.state.lock().flushing_takes;
+        self.executor.timer(flushing_takes).await;
+        if stops_halfway {
+            let error = anyhow::anyhow!("the disk is gone");
+            return Err(HalfWritten {
+                at: Some(at),
+                error,
+            }
+            .into());
+        }
+        Ok(at)
     }
+    // SUZURI: end
 
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()> {
         self.simulate_random_delay().await;

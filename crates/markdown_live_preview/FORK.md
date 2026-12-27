@@ -18,11 +18,23 @@ gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected 
 active table cell, drag state, explicitly source-revealed block) lives on that addon and
 is reached with `editor.addon_mut::<LivePreviewAddon>()`.
 
-**The cycle.** On buffer edit / selection change:
-`extract_markers` walks the tree-sitter tree (`Markdown` + `Markdown-Inline` grammars) into
-a `MarkerSet` of `InlineMarker`s and `BlockMarker`s → `recompute` →
-`apply_emphasis_highlights` + `apply_heading_line_styles` + `apply_decorations`.
-`apply_decorations` writes four kinds of decoration:
+**The cycle.** Three events determine where the next key goes.
+
+- On an edit, `cells::text_changed` ends a selection of cells, a row or a column if its edit count
+  is out of date. A step at this view's cursor gives it the keys, including Undo and Redo. An
+  outside edit under a selection leaves the keys with nobody. Clearing cells records the new
+  count to keep them selected. Pasting cells selects the rectangle just written.
+- Moving the note's cursor ends the selection and gives the cursor the keys. It can start a drawing
+  with the previous marks while the parser is still reading the note.
+- At the end of `apply_decorations`, only `cells::page_drawn` checks the drawn blocks to decide
+  where keys go. It returns them to the cursor if the selected table now shows as source and both
+  the marks and the selection belong to the current text. With no marks (preview off or a diff
+  hunk open) it clears the selection and returns the keys too. A gap while blocks are being
+  replaced changes nothing.
+
+On a new reading, `recompute` calls `extract_markers` to turn the Markdown and Markdown-Inline
+trees into a `MarkerSet` of `InlineMarker`s and `BlockMarker`s. It calls `apply_emphasis_highlights`,
+`apply_heading_line_styles` and then `apply_decorations`, which writes four kinds of decoration.
 
 1. **Concealments** — `editor.set_concealments(owner, ..)` hides syntax markers (`**`, `` ` ``,
    link targets, list bullets, heading prefixes). This is a *rendering-only* mechanism added

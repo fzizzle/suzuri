@@ -404,7 +404,25 @@ async fn until(desk: &mut Desk<RealFs>, ready: impl Fn(&Desk<RealFs>) -> bool) {
             .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
             .await;
     }
-    panic!("file and page did not agree: {:?}", desk.look());
+    // Looking at the desk draws another frame. Capture both texts before that can change them.
+    desk.editor.read_with(&desk.cx, |editor, cx| {
+        let handle = editor.buffer().read(cx).as_singleton().unwrap();
+        let buffer = handle.read(cx);
+        let file = buffer.file().unwrap();
+        let path = file.as_local().unwrap().abs_path(cx);
+        panic!(
+            "file and page did not agree. File {:?}, page {:?}, last saved {:?}, \
+             unsaved {}, saving {}, conflict {}, file state {:?}, saved time {:?}",
+            fs::read_to_string(path),
+            buffer.text(),
+            buffer.rope_for_version(buffer.saved_version()).to_string(),
+            buffer.is_dirty(),
+            buffer.is_being_saved(),
+            buffer.has_conflict(),
+            file.disk_state(),
+            buffer.saved_mtime(),
+        );
+    });
 }
 
 #[gpui::test]

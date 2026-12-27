@@ -287,6 +287,18 @@ It reads the colors at once, and a buffer of a test waits only 10 ms for its par
 
 Files: `crates/language/src/buffer_tests.rs`
 
+### What is taken back while a note is being saved stays taken back
+
+**One write at a time to the same file.** `Buffer::begin_save` records the version going to disk in `SaveState`. Until `did_save` or `save_failed`, the page counts as unsaved if it differs from either that version or the last saved one. This includes a new note emptied during its first save. A file time alone cannot tell us about a conflict while we are writing. At the end, `end_save` compares the file with the outcome and wakes anyone waiting.
+
+**What waits.** Ctrl+S and autosave wait for a running save and look at the file again. A close waits up to five seconds before asking about unsaved text. “Save” waits for the write to finish, while “Don’t Save” can close even on a hung disk. “Save as” can write to a different name even when the old file hangs. The buffer tracks both versions until the new write succeeds or fails. A late reply for the old file cannot switch the page back.
+
+**What can replace the page.** A reload waits for a running save. It cannot undo a later key or read back a failed write. A fresh request can still reload the file. A save reports the time of its own write, even if the file has changed again. If a failed write may have changed the file, `fs::HalfWritten` keeps the page unsaved until it is saved or reloaded.
+
+The rows in `crates/suzuri_rules/src/tests/every_key/taken_back.rs` use `FakeFs` to delay or refuse writes and to stop them halfway. Remote saves (`save_remote_buffer`) do not report when they start. Two windows have separate buffers. Only notes share a lock across windows, in `suzuri_kept`.
+
+Files: `crates/language/src/buffer.rs` (`SaveState`, `reload_impl`), `crates/project/src/buffer_store.rs` (`save_after`, `save_local_buffer`, `reload_buffers`), `crates/editor/src/items.rs` (`wait_for_saves`, `look_at_files`, `save`), `crates/workspace/src/pane.rs` (`save_item`, `reload_on_discard`), `crates/workspace/src/item.rs` (`look_at_files`), `crates/fs/src/fs.rs` (`Fs::write_into`, `HalfWritten`), `crates/worktree/src/worktree.rs` (`write_file_timed`)
+
 ## languages
 
 ### Built-in markdown-oxide language server
