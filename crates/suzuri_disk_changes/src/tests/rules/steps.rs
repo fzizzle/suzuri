@@ -173,7 +173,9 @@ impl Look {
         }
 
         let differs = pages.iter().any(|(name, text)| {
+            // Only a note has to be written soon.
             name != UNTITLED
+                && suzuri_kept::is_note(Path::new(name))
                 && files
                     .iter()
                     .find(|file| &file.0 == name)
@@ -453,7 +455,19 @@ impl<'a> Table<'a> {
         saves: Saves,
         steps: &[Step],
     ) {
-        let mut app = App::new(notes, autosave(saves), self.cx);
+        self.row_set(name, notes, autosave(saves), saves, steps);
+    }
+
+    /// A row in which saving is set in another way than `autosave` sets it.
+    pub(super) fn row_set(
+        &mut self,
+        name: String,
+        notes: serde_json::Value,
+        setting: AutosaveSetting,
+        saves: Saves,
+        steps: &[Step],
+    ) {
+        let mut app = App::new(notes, setting, self.cx);
         let known = self.known.iter().find(|known| name.starts_with(known.0));
         match (go(&mut app, saves, steps), known) {
             (Ok(()), None) => {}
