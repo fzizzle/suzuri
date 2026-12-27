@@ -2,22 +2,25 @@
 //!
 //! Each start is a new program with tasks and a clock of its own: once it is gone, nothing of it
 //! runs again, and nothing that it had in memory comes back. Only the disk and the database stay.
-//! It starts as `main.rs` does and quits as `quit` in `zed.rs` does. Nothing here saves, closes a
-//! field, moves the cursor or writes to the database for a test.
+//! It starts as `main.rs` does and quits as `quit` in `zed.rs` does, neither of which a test can
+//! call: a change there is made here too. Nothing here saves, closes a field, moves the cursor or
+//! writes to the database for a test.
 //!
 //! A test holds no part of the program, so what it holds means the same after a new start.
 //!
 //! Not as in the program: closing the last window does not quit, a window does not get its old
-//! size back, and of the fork's other crates only the live preview is there.
+//! size back, which window was in front is noted on quitting only and not every half second, no
+//! folder is taken for a git repository, and of the fork's other crates only the live preview is
+//! there.
 
 use super::super::*;
 use db::{kvp::KeyValueStore, sqlez::thread_safe_connection::ThreadSafeConnection};
 use futures::FutureExt as _;
-use gpui::{BackgroundExecutor, TestDispatcher};
+use gpui::TestDispatcher;
 use language::{Language, LanguageRegistry};
 use session::{AppSession, Session};
 use std::rc::Rc;
-use workspace::{AppState, OpenOptions, WorkspaceDb};
+use workspace::{AppState, OpenOptions, WorkspaceDb, WorkspaceMatching};
 
 const NOTES: &str = path!("/notes");
 
@@ -59,11 +62,12 @@ pub(super) struct App {
     autosave: AutosaveSetting,
     starts: usize,
     running: Option<Running>,
-    window: usize,
 }
 
 struct Running {
     cx: TestAppContext,
+    /// The program's own tasks and clock.
+    dispatcher: TestDispatcher,
     /// From when it is asked to quit until it has quit, or somebody cancels.
     quitting: Option<Task<bool>>,
 }
@@ -86,20 +90,24 @@ impl App {
             autosave,
             starts: 0,
             running: None,
-            window: 0,
         }
     }
 
     pub(super) fn start(&mut self, start: Start) {
         assert!(self.running.is_none(), "the program is running");
         self.starts += 1;
-        let cx = TestAppContext::build(TestDispatcher::new(0), None);
-        // Quitting waits this many steps of the tasks for what was registered for it, so that it
-        // is long enough for any write and the same in every run.
+        // The order of its tasks follows the test's seed.
+        let dispatcher = TestDispatcher::new(self.disk.executor().rng().random());
+        let cx = TestAppContext::build(dispatcher.clone(), None);
+        // How many steps of its tasks quitting may take, the same in each run. How much time it
+        // takes, `shut_down` looks at.
         cx.executor().set_block_on_ticks(100_000..=100_000);
         cx.foreground_executor.block_test(self.come_up(start, &cx));
-        self.running = Some(Running { cx, quitting: None });
-        self.window = 0;
+        self.running = Some(Running {
+            cx,
+            dispatcher,
+            quitting: None,
+        });
         self.settle();
     }
 
@@ -114,22 +122,28 @@ impl App {
 
         let asked = start.paths();
         let last = cx.read(|cx| state.session.read(cx).last_session_id().map(String::from));
+        let db = cx.update(|cx| WorkspaceDb::global(cx));
+        // As `RequestedProject::new` has it, before anything is opened: only a note that no window
+        // had by itself goes into a window that comes back. Else it gets a window of its own.
+        let joins = start == Start::File && !db.has_workspace_for_roots(&asked);
         restore(&state, &asked, last.as_deref(), cx).await;
         if !asked.is_empty() {
-            cx.update(|cx| {
-                workspace::open_paths(&asked, state.clone(), OpenOptions::default(), cx)
-            })
-            .await
-            .expect("what was asked for opens");
+            let mut options = OpenOptions::default();
+            if !joins {
+                // What `open_options_for_behavior` makes of `AlwaysNew`.
+                options.workspace_matching = WorkspaceMatching::None;
+                options.add_dirs_to_sidebar = false;
+            }
+            cx.update(|cx| workspace::open_paths(&asked, state.clone(), options, cx))
+                .await
+                .expect("what was asked for opens");
         }
-        let db = cx.update(|cx| WorkspaceDb::global(cx));
         db.garbage_collect_workspaces(self.fs.as_ref(), &id, last.as_deref())
             .await
             .expect("old windows are cleared away");
     }
 
     /// As the Quit command does. It can stop at a question, and goes on once that is answered.
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn quit(&mut self) {
         let running = self.running.as_mut().expect("the program is running");
         assert!(running.quitting.is_none(), "it is quitting already");
@@ -149,30 +163,50 @@ impl App {
         assert!(program.upgrade().is_none(), "the program is still there");
     }
 
-    /// What follows is done in this window. They are counted in the order in which they opened.
-    #[expect(dead_code, reason = "for the rows that are still to come")]
+    /// Goes to this window, as a person does. They are counted in the order in which they opened.
     pub(super) fn window(&mut self, window: usize) {
-        self.window = window;
-        self.front();
-    }
-
-    pub(super) fn wait(&mut self, time: Duration) {
-        self.disk.executor().advance_clock(time);
-        if let Some(running) = &self.running {
-            running.cx.executor().advance_clock(time);
-        }
+        let running = self.running.as_mut().expect("the program is running");
+        let window = running.cx.read(windows)[window];
+        window
+            .update(&mut running.cx, |_, window, _| window.activate_window())
+            .expect("an open window");
         self.settle();
     }
 
+    pub(super) fn wait(&mut self, time: Duration) {
+        let disk = self.disk.executor();
+        let end = disk.now() + time;
+        // The program's clock goes from one of its timers to the next, so that it can quit at any
+        // of them, and the disk's goes with it. This timer of its own stops it at the end.
+        let _end = self
+            .running
+            .as_ref()
+            .map(|running| running.cx.executor().timer(time));
+        self.settle();
+        while disk.now() < end {
+            let step = match &self.running {
+                Some(running) => {
+                    let program = running.cx.executor();
+                    let before = program.now();
+                    running.dispatcher.advance_clock_to_next_timer();
+                    program.now() - before
+                }
+                None => end - disk.now(),
+            };
+            disk.advance_clock(step);
+            self.settle();
+        }
+    }
+
     pub(super) fn type_text(&mut self, words: &str) {
-        self.front().simulate_input(words);
+        self.for_input().simulate_input(words);
         self.settle();
     }
 
     /// Keys as in the keymap, such as `ctrl-s` or `ctrl-end`.
     #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn press(&mut self, keys: &str) {
-        self.front().simulate_keystrokes(keys);
+        self.for_input().simulate_keystrokes(keys);
         self.settle();
     }
 
@@ -180,7 +214,7 @@ impl App {
     pub(super) fn press_answer(&mut self, label: &str) {
         // A selector is looked up by a text that lasts as long as the test.
         let selector = format!("suzuri-answer-{label}").leak();
-        let mut cx = self.front();
+        let mut cx = self.for_input();
         let button = cx.debug_bounds(selector);
         let button = button.unwrap_or_else(|| panic!("no answer \"{label}\" is offered"));
         cx.simulate_click(button.center(), Default::default());
@@ -269,50 +303,85 @@ impl App {
         self.fs.set_next_mtime(then);
     }
 
-    /// The window that things are done in.
+    /// The window that is in front, which keys and clicks go to. When that one has closed, the
+    /// system puts another in front: which one is not known here, so the test says it with `window`.
     fn front(&mut self) -> VisualTestContext {
         let cx = &self.running.as_ref().expect("the program is running").cx;
-        let windows = cx.read(windows);
-        let window = windows.get(self.window).expect("there is such a window");
-        VisualTestContext::from_window((*window).into(), cx)
+        let front = cx.read(|cx| {
+            let active = cx.active_window()?.downcast::<MultiWorkspace>()?;
+            windows(cx).contains(&active).then_some(active)
+        });
+        let window = front.expect("a window is in front");
+        VisualTestContext::from_window(window.into(), cx)
     }
 
-    /// Lets the program and the disk do all they can without time passing, gives the windows their
-    /// next frame, and ends the program if it has got ready to quit.
+    /// `front`, for keys and clicks. GPUI's test calls run all that there is to run after them, so
+    /// a program that is quitting would get further than it does.
+    fn for_input(&mut self) -> VisualTestContext {
+        let running = self.running.as_ref().expect("the program is running");
+        assert!(running.quitting.is_none(), "answer what quitting asks");
+        self.front()
+    }
+
+    /// Lets the program and the disk do all they can without time passing, and gives the windows
+    /// their next frame.
     fn settle(&mut self) {
+        self.run();
+        if let Some(running) = &mut self.running {
+            // What waits for the next frame. A window is drawn anew only if something in it
+            // changed, as in the program.
+            running.cx.update(|cx| {
+                for window in cx.windows() {
+                    let next = window.update(cx, |_, window, cx| window.simulate_next_frame(cx));
+                    next.expect("an open window");
+                }
+            });
+        }
+        self.run();
+    }
+
+    /// Runs tasks until none is left that can run. A program that gets ready to quit on the way
+    /// quits after that very step, so that what nothing waited for stays undone.
+    fn run(&mut self) {
         let disk = self.disk.executor();
-        let Some(running) = &mut self.running else {
-            disk.run_until_parked();
-            return;
-        };
-        let program = running.cx.executor();
-        run_both(&program, &disk);
-        if let Some(quitting) = &mut running.quitting
-            && let Some(is_ready) = quitting.now_or_never()
-        {
-            running.quitting = None;
-            if is_ready {
-                running.cx.quit();
-                run_both(&program, &disk);
-                self.crash();
-                return;
+        loop {
+            if let Some(running) = &mut self.running
+                && let Some(quitting) = &mut running.quitting
+                && let Some(is_ready) = quitting.now_or_never()
+            {
+                running.quitting = None;
+                if is_ready {
+                    self.shut_down();
+                }
+            }
+            let program_ran = self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.cx.executor().tick());
+            // Both are asked each time: what one does can wake the other.
+            if !(program_ran | disk.tick()) {
+                break;
             }
         }
-        // What waits for the next frame. A window is drawn anew only if something in it changed,
-        // as in the program.
-        running.cx.update(|cx| {
-            for window in cx.windows() {
-                let next = window.update(cx, |_, window, cx| window.simulate_next_frame(cx));
-                next.expect("an open window");
-            }
-        });
-        run_both(&program, &disk);
     }
-}
 
-fn run_both(program: &BackgroundExecutor, disk: &BackgroundExecutor) {
-    // Both are asked each time: what one does can wake the other.
-    while program.tick() | disk.tick() {}
+    /// What `cx.quit()` leads to: what was registered for quitting has `SHUTDOWN_TIMEOUT`, no other
+    /// task of the main thread runs, and the program is gone.
+    fn shut_down(&mut self) {
+        let running = self.running.as_ref().expect("the program is running");
+        let program = running.cx.executor();
+        let asked = program.now();
+        // What waits for something that never comes moves no clock. This timer does, to just
+        // after the time that quitting has.
+        let _too_late = program.timer(gpui::SHUTDOWN_TIMEOUT + Duration::from_millis(1));
+        running.cx.quit();
+        let took = program.now() - asked;
+        assert!(
+            took <= gpui::SHUTDOWN_TIMEOUT,
+            "quitting took {took:?}: what it waits for does not end in time"
+        );
+        self.crash();
+    }
 }
 
 fn windows(cx: &gpui::App) -> Vec<gpui::WindowHandle<MultiWorkspace>> {
@@ -346,8 +415,8 @@ fn boot(
     let keymap = settings::DEFAULT_KEYMAP_PATH;
     let keys = settings::KeymapFile::load_asset_allow_partial_failure(keymap, cx);
     cx.bind_keys(keys.expect("the keymap of the program"));
-    workspace::init(state.clone(), cx);
     editor::init(cx);
+    workspace::init(state.clone(), cx);
     markdown_live_preview::init(cx);
     remember_keepers(cx);
     init_keeping_in(path!("/kept").into(), cx);
@@ -412,6 +481,9 @@ async fn restore(
                 &mut cx.to_async(),
             )
             .await;
+            opened
+                .update(&mut cx.to_async(), |_, window, _| window.activate_window())
+                .expect("an open window");
         }
     }
     if asked.is_empty() && cx.windows().is_empty() {
@@ -446,4 +518,60 @@ impl Random {
 /// The number in the environment variable `name`, for long runs.
 pub(crate) fn number_from(name: &str, otherwise: u64) -> u64 {
     std::env::var(name).map_or(otherwise, |value| value.parse().unwrap())
+}
+
+/// A helper that is kinder than the program makes every row of the rules worthless.
+#[gpui::test]
+fn the_program_of_the_rules_does_as_the_program_does(cx: &mut TestAppContext) {
+    let mut app = App::new(json!({ "note.md": "Kept.\n" }), AutosaveSetting::Off, cx);
+    let open = |app: &App| app.running.as_ref().expect("it runs").cx.read(windows);
+    app.start(Start::File);
+    app.quit();
+    // A window with a note and no folder does not come back by itself.
+    app.start(Start::Nothing);
+    app.type_text("A new page.");
+    app.quit();
+    // The new page's window comes back, and the folder gets one of its own beside it.
+    app.start(Start::Folder);
+    assert_eq!(open(&app).len(), 2);
+    app.quit();
+    // So does a note that had a window by itself before, and that window is in front.
+    app.start(Start::File);
+    assert_eq!(open(&app).len(), 3);
+    assert_eq!(app.page(), "Kept.\n");
+
+    // What is typed goes into the window that is in front.
+    app.window(0);
+    let first = open(&app)[0].into();
+    let running = app.running.as_ref().expect("it runs");
+    assert_eq!(running.cx.read(|cx| cx.active_window()), Some(first));
+
+    // What is under way and nothing waits for is not done once the program has quit.
+    let fs = app.fs.clone();
+    let executor = running.cx.executor();
+    let tasks = executor.clone();
+    let under_way = async move {
+        for _ in 0..10_000 {
+            tasks.spawn(async {}).await;
+        }
+        let note = Path::new(NOTES).join("note.md");
+        fs.write(&note, b"Too late.\n").await.expect("written");
+    };
+    executor.spawn(under_way).detach();
+    app.quit();
+    app.wait(SETTLED);
+    assert!(app.running.is_none());
+    assert_eq!(app.file("note.md"), "Kept.\n");
+}
+
+#[gpui::test]
+#[should_panic(expected = "does not end in time")]
+fn quitting_that_waits_for_the_main_thread_fails_the_test(cx: &mut TestAppContext) {
+    let mut app = App::new(json!({}), AutosaveSetting::Off, cx);
+    app.start(Start::Folder);
+    let running = app.running.as_ref().expect("it runs");
+    running.cx.update(|cx| {
+        cx.on_app_quit(|cx| cx.spawn(async |_| {})).detach();
+    });
+    app.quit();
 }
