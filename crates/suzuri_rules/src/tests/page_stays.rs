@@ -36,7 +36,7 @@ const ROWS: &[Row] = &[
         what: "a property",
         note: "---\ntitle: abc\nauthor: z\n---",
         place: "mdlp-property-field-0",
-        holder: "mdlp-property-field-1",
+        holder: "mdlp-property-words-0",
     },
 ];
 

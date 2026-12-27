@@ -543,11 +543,17 @@ pub(super) fn render_frontmatter_block(
                 _ => None,
             };
 
+            // Both drawn and being written.
+            let words = |words: AnyElement| {
+                div()
+                    .debug_selector(move || format!("mdlp-property-words-{index}"))
+                    .child(words)
+            };
             let value_element: AnyElement = if let Some(active_editor) = active_value_editor {
                 div()
                     .w_full()
                     .px_1()
-                    .child(active_editor)
+                    .child(words(active_editor.into_any_element()))
                     .into_any_element()
             } else {
                 match &property.value {
@@ -615,7 +621,8 @@ pub(super) fn render_frontmatter_block(
                                 if text.is_empty() {
                                     this.text_color(colors.text_muted).child("Empty")
                                 } else {
-                                    this.child(SharedString::from(display_scalar_property(text)))
+                                    let text = SharedString::from(display_scalar_property(text));
+                                    this.child(words(text.into_any_element()))
                                 }
                             })
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
