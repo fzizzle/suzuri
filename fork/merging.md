@@ -31,8 +31,8 @@ with a `SUZURI:` tag so the next merge keeps it. Order the checks so drift surfa
 3. `cargo nextest run` for the same crates — the contract tests of `markdown_live_preview` catch
    semantic drift a clean compile hides.
 4. `cargo nextest run -p project_panel -p languages`.
-5. Set `BASE` in `suzuri-checks.yml` to the Zed commit you merged, or GitHub tests every crate that
-   Zed changed, and push to `checks`.
+5. Set `FORK_BEGAN` in `script/suzuri-check` to the Zed commit you merged, or a run of everything
+   takes every crate that Zed changed. Push a branch `lane/zed-<version>`, for GitHub to run.
 6. Look at it. Run the programs that save pictures (`fork/how-to.md`) before and after the merge and
    compare; then open the app: live preview, a PDF, a Typst preview, the panel's refresh button. On a
    Mac, `VisualTestAppContext` (see `crates/zed/src/visual_test_runner.rs`) also renders offscreen
@@ -43,14 +43,19 @@ with a `SUZURI:` tag so the next merge keeps it. Order the checks so drift surfa
 A full `cargo nextest run --workspace` fails in the same places on every merge. (GitHub does not
 run it for the fork: see "Commands" in `CLAUDE.md`.) None of
 them mean the merge is broken, and those in this table are the fork's own doing, so do not spend a
-merge chasing them. The list that counts on GitHub is `known.txt` in `suzuri-checks.yml`; it also
-holds one test of `agent_ui`, two of `git_ui` and two of `language`, which fail in the original too.
-Change both places together:
+merge chasing them.
+
+The lists that count are in `script/suzuri-check`. `FAIL_ANYWAY` holds one test of `agent_ui`, two
+of `git_ui` and two of `language`, which fail in the original too, and one of `workspace` (the third
+row below). A test there that passes again must leave the list: the script ends red until it does.
+`WITH_ZED_DEFAULTS` holds the 12 tests of the first two rows. The script runs them with those two
+settings as Zed has them, so they have to pass. Change the script and this table together:
 
 | Tests | Why |
 | --- | --- |
-| 11 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all twelve pass. |
+| 10 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all eleven pass. |
 | `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` | The fork docks the project panel left (`project_panel.dock` in `assets/settings/default.json`, #146). The first test hovers where the right dock would be, and the second asserts the right dock is open. Setting that default back to `"right"` makes both pass (the second also needs `"autosave": "off"`). |
+| `workspace tests::test_failed_close_window_resets_removing` | When a save fails while a window closes, the fork asks whether to close all the same (`ask_to_lose` in `crates/workspace/src/pane.rs`). The test does not answer that question, so the window is still closing when it looks. |
 | `client telemetry::tests::test_telemetry_flush_on_flush_interval`, `test_telemetry_flush_on_max_queue_size`, `test_report_remote_event_tags_origin` | The fork turns Zed's telemetry off (`telemetry.metrics` and `telemetry.diagnostics` in `assets/settings/default.json`), and these tests load the shipped defaults, so no event is ever queued. Setting `"metrics": true` there makes all three pass. |
 | `collab db_tests::*_postgres` (14) | Need a local Postgres; CI provisions one. |
 
