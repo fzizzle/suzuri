@@ -402,7 +402,7 @@ pub(super) fn middle_click_text(cx: &App) -> Option<String> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-fn middle_click_text(_: &App) -> Option<String> {
+pub(super) fn middle_click_text(_: &App) -> Option<String> {
     None
 }
 

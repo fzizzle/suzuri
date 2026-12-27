@@ -118,6 +118,22 @@ jobs:
       - *compared
       - run: script/suzuri-check lint $SINCE
 
+  # Some lines are compiled for the Mac only, and the jobs above never see them.
+  mac:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - name: Select Xcode 26
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-mac
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --locked -p zed
+      - run: cargo check --locked -p suzuri_rules --tests
+
   # The tests that measure time, only when called at night.
   time:
     if: github.repository == 'fzizzle/suzuri' && inputs.ref
