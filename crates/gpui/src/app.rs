@@ -2579,22 +2579,29 @@ impl App {
         // Seed the entity's current window from its creation context so
         // `with_window` resolves correctly before the entity has ever been
         // rendered.
-        if let Some(id) = window {
+        if let Some(id) = window.filter(|id| self.windows.contains_key(*id)) {
             self.current_window_by_entity.insert(entity.entity_id(), id);
         }
 
         self.new_entity_observers.clone().retain(&tid, |observer| {
-            if let Some(id) = window {
-                self.update_window_id(id, {
-                    let entity = entity.clone();
-                    |_, window, cx| (observer)(entity, &mut Some(window), cx)
-                })
-                .expect("All windows should be off the stack when flushing effects");
-            } else {
-                (observer)(entity.clone(), &mut None, self)
-            }
+            self.with_creation_window(window, |mut window, cx| {
+                observer(entity.clone(), &mut window, cx)
+            });
             true
         });
+    }
+
+    /// Creation can outlive its window, including between insertion and observer delivery.
+    fn with_creation_window<R>(
+        &mut self,
+        window: Option<WindowId>,
+        update: impl FnOnce(Option<&mut Window>, &mut App) -> R,
+    ) -> R {
+        let Some(id) = window.filter(|id| self.windows.contains_key(*id)) else {
+            return update(None, self);
+        };
+        self.update_window_id(id, |_, window, cx| update(Some(window), cx))
+            .expect("creation window is already being updated")
     }
 
     /// Run `f` against the entity's *current* window — the most recently
@@ -3987,6 +3994,59 @@ mod test {
         SystemWindowTab, SystemWindowTabController, TestAppContext, Window, WindowId,
         WindowOptions,
     };
+
+    #[gpui::test]
+    fn entity_creation_survives_window_close_before_delivery(cx: &mut TestAppContext) {
+        struct Created;
+        // Stays open, so that the app does not end with its last window.
+        let other = cx.add_window(|_, _| Empty);
+        let had_window = Rc::new(RefCell::new(Vec::new()));
+        let _subscriptions = cx.read(|app| {
+            let first = had_window.clone();
+            let second = had_window.clone();
+            [
+                app.observe_new::<Created>(move |_, window, _| {
+                    first.borrow_mut().push(window.is_some());
+                    if let Some(window) = window {
+                        window.remove_window();
+                    }
+                }),
+                app.observe_new::<Created>(move |_, window, _| {
+                    second.borrow_mut().push(window.is_some());
+                }),
+            ]
+        });
+
+        // The window closes in the update that made the entity.
+        let window = cx.add_window(|_, _| Empty);
+        let entity = window
+            .update(cx, |_, window, cx| {
+                let entity = cx.new(|_| Created);
+                window.remove_window();
+                entity
+            })
+            .unwrap();
+        assert_eq!(had_window.take(), [false, false]);
+
+        // The entity is not left tied to the window that is gone.
+        other
+            .update(cx, |_, window, cx| {
+                let watched = cx.new(|_| Empty);
+                entity.update(cx, |_, cx| {
+                    cx.observe_in(&watched, window, |_, _, _, _| {}).detach();
+                });
+            })
+            .unwrap();
+        assert_eq!(
+            cx.with_window(entity.entity_id(), |window, _| window.window_handle()),
+            Some(other.into())
+        );
+
+        // An observer closes the window before the next one is told.
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, _, cx| cx.new(|_| Created)).unwrap();
+        assert_eq!(had_window.take(), [true, false]);
+    }
 
     #[gpui::test]
     fn test_sync_tab_group_follows_platform_grouping(cx: &mut TestAppContext) {
