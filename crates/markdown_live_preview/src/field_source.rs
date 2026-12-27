@@ -63,6 +63,24 @@ pub(super) struct Left {
     pub key: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, strum::EnumIter)]
+pub enum FieldKind {
+    Cell,
+    Value,
+    Name,
+}
+
+/// The note's own cursor, including in a formula, is not a separate field.
+pub fn open_kind(editor: &Editor) -> Option<FieldKind> {
+    Some(match editor.addon::<LivePreviewAddon>()?.open.as_ref()? {
+        OpenField::Cell(_) => FieldKind::Cell,
+        OpenField::Property(property) => match &property.target {
+            PropertyEditTarget::Value { .. } => FieldKind::Value,
+            PropertyEditTarget::NewKey => FieldKind::Name,
+        },
+    })
+}
+
 pub(super) enum OpenField {
     Cell(ActiveTableCell),
     Property(ActivePropertyEdit),

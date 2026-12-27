@@ -19285,6 +19285,7 @@ dependencies = [
  "search",
  "serde_json",
  "settings",
+ "strum 0.28.0",
  "suzuri_asked",
  "suzuri_clock",
  "suzuri_disk_changes",

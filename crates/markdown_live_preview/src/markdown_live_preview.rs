@@ -63,6 +63,7 @@ pub use book_picture::only_picture;
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 pub use display_lines::unclosed_dollars;
+pub use field_source::{FieldKind, open_kind};
 pub use formula_ink::LitPart;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,

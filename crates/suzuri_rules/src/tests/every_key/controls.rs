@@ -4,7 +4,7 @@ use markdown_live_preview::{LayerOwner, PageLayer, hide_on_page, reading, set_pa
 use multi_buffer::Anchor;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum State {
+pub(super) enum State {
     Free,
     Locked,
     Exam,
@@ -41,16 +41,16 @@ impl PageLayer for PaperCover {
 }
 
 impl State {
-    fn lay(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    pub(super) fn lay(self, editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
         match self {
             Self::Free => {}
             Self::Locked => editor.set_read_only(true),
             Self::Reading => reading::read(editor, window, cx),
             Self::Exam | Self::Paper => {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let end = snapshot
-                    .anchor_before(MultiBufferOffset(snapshot.text().find("End.").unwrap()))
-                    ..Anchor::Max;
+                let end = snapshot.anchor_before(MultiBufferOffset(
+                    snapshot.text().rfind("\n\n").unwrap() + 2,
+                ))..Anchor::Max;
                 if self == Self::Exam {
                     hide_on_page(editor, vec![end], window, cx);
                 } else {
