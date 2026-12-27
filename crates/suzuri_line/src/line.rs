@@ -215,6 +215,7 @@ pub struct TheLine {
     /// The height that the page was given last.
     applied: f32,
     is_ticking: bool,
+    is_over_reading: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -368,6 +369,7 @@ impl TheLine {
         for note in note_editors(cx) {
             cx.observe_in(&note, window, |this, _, window, cx| {
                 if matches!(this.phase, Phase::Open) {
+                    this.stay_under_row(window, cx);
                     this.ask_anew_if_kept_off_changed(window, cx);
                 }
             })
@@ -417,6 +419,7 @@ impl TheLine {
             settles_until: now,
             applied: 0.,
             is_ticking: false,
+            is_over_reading: page.as_ref().is_some_and(|page| page.is_read(cx)),
             _subscriptions: subscriptions,
             page,
         };
@@ -1706,6 +1709,39 @@ impl TheLine {
     }
 
     // --- Motion ---
+
+    /// The note can begin to be read under the line, and has other letters then. The line is drawn
+    /// after the note, so it sees to its place while the note is laid out.
+    fn stay_under_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+        let is_read = page.is_read(cx);
+        if std::mem::replace(&mut self.is_over_reading, is_read) == is_read {
+            return;
+        }
+        let this = cx.weak_entity();
+        page.follow(window, cx, move |window, cx| {
+            // It may be closed by now.
+            this.update(cx, |this, cx| this.follow_page(window, cx))
+                .ok();
+        });
+    }
+
+    fn follow_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.phase, Phase::Open) {
+            return;
+        }
+        // Its rows have the size of the letters on the page. This says how high they are now.
+        self.draw(window, cx);
+        let now = cx.background_executor().now();
+        self.height = Glide::at(self.height.goal(), now);
+        self.y = Glide::at(self.y.goal(), now);
+        self.applied = self.height.goal();
+        if let Some(page) = &self.page {
+            page.keep_open(px(self.applied), px(self.y.goal()), window, cx);
+        }
+    }
 
     fn tick_soon(&mut self, window: &Window, cx: &Context<Self>) {
         if self.is_ticking {

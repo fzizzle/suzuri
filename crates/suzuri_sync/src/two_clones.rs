@@ -90,7 +90,10 @@ impl Clones {
         this.wait(cx, "both are synced", |this, cx| {
             this.syncs.iter().all(|sync| {
                 sync.read_with(cx, |sync, _| {
-                    sync.repositories.values().any(|state| state.enabled)
+                    let is_done = |state: &RepositorySync| {
+                        state.enabled && state.pending.is_none() && state.running.is_none()
+                    };
+                    sync.repositories.values().any(is_done)
                 })
             })
         });
@@ -162,8 +165,30 @@ impl Clones {
         what: &str,
         is_done: impl Fn(&Self, &mut TestAppContext) -> bool,
     ) {
+        self.wait_by(Duration::from_secs(1), cx, what, is_done);
+    }
+
+    /// In all this lets less time go by than a sync waits after a change, so that none begins.
+    #[track_caller]
+    fn wait_before_a_sync(
+        &self,
+        cx: &mut TestAppContext,
+        what: &str,
+        is_done: impl Fn(&Self, &mut TestAppContext) -> bool,
+    ) {
+        self.wait_by(Duration::from_millis(10), cx, what, is_done);
+    }
+
+    #[track_caller]
+    fn wait_by(
+        &self,
+        step: Duration,
+        cx: &mut TestAppContext,
+        what: &str,
+        is_done: impl Fn(&Self, &mut TestAppContext) -> bool,
+    ) {
         for _ in 0..400 {
-            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.executor().advance_clock(step);
             cx.run_until_parked();
             if is_done(self, cx) {
                 return;
@@ -285,6 +310,25 @@ async fn both_clones_sync_at_the_same_moment(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_page_that_is_open_shows_nothing_of_the_marks(cx: &mut TestAppContext) {
     let clones = Clones::new(cx).await;
+    join_with_an_open_page(&clones, None, cx).await;
+}
+
+/// Git writes the note with both versions, and then the other files. One that is large, or that it
+/// has to fetch first, can take minutes.
+#[gpui::test]
+async fn a_page_shows_nothing_of_the_marks_however_long_git_takes(cx: &mut TestAppContext) {
+    let clones = Clones::new(cx).await;
+    let (folder, hold) = (clones.folder(1), clones.root.join("hold"));
+    let slowly = "while [ -e ../hold ]; do sleep 0.01; done; cat";
+    assert!(git(&folder, &["config", "filter.slow.smudge", slowly]).0);
+    std::fs::write(folder.join(".git/info/attributes"), "*.bin filter=slow\n").expect("write");
+    std::fs::write(&hold, "").expect("write");
+    std::fs::write(clones.folder(0).join("figure.bin"), "A figure.").expect("write");
+    join_with_an_open_page(&clones, Some(&hold), cx).await;
+}
+
+/// Git stops after the note as long as there is a file at `hold`.
+async fn join_with_an_open_page(clones: &Clones, hold: Option<&Path>, cx: &mut TestAppContext) {
     let (first, second) = (
         changed("Warm it for a day."),
         changed("Warm it until noon."),
@@ -314,6 +358,24 @@ async fn a_page_that_is_open_shows_nothing_of_the_marks(cx: &mut TestAppContext)
     clones.write(0, &first);
     clones.wait(cx, "the first is pushed", |this, _| this.remote() == first);
     clones.write(1, &second);
+    // The change that this test makes in the file is not one of the page. Unless the page has it
+    // first, it is told of after the join.
+    clones.wait_before_a_sync(cx, "the page has followed", |_, cx| {
+        page.read_with(cx, |page, _| page.text() == second)
+    });
+    if let Some(hold) = hold {
+        clones.wait(cx, "git has stopped after the note", |this, _| {
+            join::is_between_versions(&this.file(1))
+        });
+        for _ in 0..60 {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(join::is_between_versions(&clones.file(1)));
+        page.read_with(cx, |page, _| assert_eq!(page.text(), second));
+        std::fs::remove_file(hold).expect("remove");
+    }
     clones.wait(cx, "the second is pushed", |this, _| {
         this.remote() == second
     });
@@ -322,8 +384,7 @@ async fn a_page_that_is_open_shows_nothing_of_the_marks(cx: &mut TestAppContext)
     page.read_with(cx, |page, _| assert_eq!(page.text(), second));
     assert!(seen.borrow().contains(&second));
     assert!(!seen.borrow().iter().any(|text| join::has_marks(text)));
-    // The change that this test makes in the file is not one of the page. Of the join there is
-    // nothing to tell but the question.
+    // Of the join there is nothing to tell but the question.
     assert_eq!(*told.borrow(), ["kept Some(GaveWay)", "asked"]);
 }
 

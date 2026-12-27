@@ -7,15 +7,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{
-    LivePreviewAddon, diagram_tab, folds::hidden_placeholder, is_enabled, page_layer, reading,
-    sheet,
-};
+use crate::{LivePreviewAddon, folds::hidden_placeholder, is_enabled, page_layer, reading, sheet};
 use collections::HashMap;
 use editor::{Editor, EditorEvent, display_map::Concealment};
 use gpui::{App, Context, Entity, RetainAllImageCache, Subscription, WeakEntity, Window};
 use language::Buffer;
-use markdown::Markdown;
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::Project;
 use suzuri_ink::DrawingCache;
@@ -341,13 +337,11 @@ fn is_same_note(editor: &Editor, other: &Editor, cx: &App) -> bool {
         || path(editor, cx).is_some_and(|own| Some(own) == path(other, cx))
 }
 
-/// The pictures and diagrams that another view of the same note shows. A new view has them at once:
+/// The pictures and drawings that another view of the same note shows. A new view has them at once:
 /// loaded again, they would take their height after the first frame and move the page.
 pub(crate) struct Drawn {
     pub(crate) images: Entity<RetainAllImageCache>,
     pub(crate) drawings: Entity<DrawingCache>,
-    /// The diagrams are in these, by their source.
-    pub(crate) blocks: HashMap<String, Entity<Markdown>>,
 }
 
 impl Drawn {
@@ -358,17 +352,11 @@ impl Drawn {
             .into_iter()
             .find(|view| view != &this && is_same_note(editor, view.read(cx), cx))?;
         let addon = view.read(cx).addon::<LivePreviewAddon>()?;
-        let blocks = addon.markdown_blocks.values();
-        let blocks = blocks
-            .filter(|(source, _, _)| diagram_tab::mermaid_diagram_source(source).is_some())
-            .map(|(source, block, _)| (source.clone(), block.clone()))
-            .collect();
         let images = addon.image_cache.clone();
         let drawings = addon.drawing_cache.clone();
         Some(Self {
             images,
             drawings: DrawingCache::with_those_of(&drawings, cx),
-            blocks,
         })
     }
 }

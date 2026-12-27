@@ -58,8 +58,11 @@ default. Its own registrations in `Vim::action` bypass the command check.
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
 
-**Move the page only through `reading::arrive`.** It runs in each layout of a frame before the frame
-is shown. What `on_next_frame` or `cx.defer` puts right afterwards is seen as a jump.
+## Moving the page
+
+Only through `reading::arrive`, which runs in each layout of a frame before the frame is shown. What
+`on_next_frame` or `cx.defer` puts right afterwards is seen as a jump. A callout that is out of sight
+still says where it was drawn last, so ask `page::is_drawn` before its place.
 
 ## Which file holds what
 
@@ -228,7 +231,7 @@ Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPag
 
 Text from elsewhere uncovers nothing: when a file is read again, or another version is joined into the page, the reader's sheet stays at the same line (also one that is aside or remembered), and the covers of a paper and of an exam stay; where the text around a boundary was rewritten more is covered, not less. What the reader changes lifts the sheet as before. A text that is empty leaves the sheet as it was laid and remembered, all covered until text is there again (`test_a_note_emptied_for_a_moment_keeps_the_sheet`). The cursor is put back before the edit is heard of, and is no jump of the reader's until the sheet has been carried over (`is_behind`, `test_a_sheet_stays_when_the_note_is_emptied_and_written_again`). A reload is told by the buffer being as saved, a joining has to say so (`came_from_elsewhere`), which new code that writes other text into an open note does too. An exam finds its question again by what it asks itself, without its number and without what is given above it, and keeps all of the note covered while the questions cannot be told apart (`test_a_list_keeps_the_question_that_is_asked`, suzuri_clock). The stand is put away by any change. `test_text_from_elsewhere_leaves_the_sheet` and `a_sheet_stays_over_what_it_covers` fail if a merge drops it
 
-Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `boundary_in`), `crates/suzuri_disk_changes/src/suzuri_disk_changes.rs` (`put_on_page`), `crates/suzuri_paper/src/cover.rs` (`cover_anew`), `crates/suzuri_clock/src/exam.rs`
+Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `boundary_in`), `crates/suzuri_disk_changes/src/put_together.rs` (`put_on_page`), `crates/suzuri_paper/src/cover.rs` (`cover_anew`), `crates/suzuri_clock/src/exam.rs`
 
 ## What the voice mode asks live preview
 

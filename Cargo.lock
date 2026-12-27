@@ -19039,6 +19039,8 @@ dependencies = [
  "tempfile",
  "text",
  "util",
+ "uuid",
+ "watch",
 ]
 
 [[package]]

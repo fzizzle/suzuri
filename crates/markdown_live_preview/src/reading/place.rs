@@ -755,24 +755,22 @@ fn replaced_by(editor: &Editor, id: BlockId) -> Option<Range<Anchor>> {
         .map(|block| block.range.clone())
 }
 
-/// The editor that draws the text of the widget that starts at `start`. An embedded note is
-/// another file's text.
+/// The editor that draws the text of the widget that starts at `start`, if that is on the page. An
+/// embedded note is another file's text.
 fn body_at(
     editor: &Editor,
     start: MultiBufferOffset,
     snapshot: &MultiBufferSnapshot,
 ) -> Option<(CalloutParent, Entity<Editor>)> {
-    editor
-        .addon::<LivePreviewAddon>()?
-        .callout_bodies
-        .iter()
-        .find_map(|body| {
-            let state = body.state.lock();
-            (state.parent.range.start.to_offset(snapshot) == start
-                && !matches!(state.parent.mapping, BodyMapping::Embed))
-            .then(|| Some((state.parent.clone(), state.editor.clone()?)))
-            .flatten()
-        })
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    let (parent, body) = addon.callout_bodies.iter().find_map(|body| {
+        let state = body.state.lock();
+        (state.parent.range.start.to_offset(snapshot) == start
+            && !matches!(state.parent.mapping, BodyMapping::Embed))
+        .then(|| Some((state.parent.clone(), state.editor.clone()?)))
+        .flatten()
+    })?;
+    page::is_drawn(addon, &body).then_some((parent, body))
 }
 
 /// The widget that is drawn in place of the line at `position`.

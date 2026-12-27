@@ -83,16 +83,18 @@ pub(crate) fn settled<T>(
     cx: &mut App,
     mut lay_out: impl FnMut(&mut Window, &mut App) -> T,
 ) -> T {
+    let lays_out_again = editor.read(cx).lays_out_again();
     let mut attempt = |window: &mut Window, cx: &mut App| {
         let asked = editor.read(cx).scroll_manager.autoscroll_request;
         let layout = lay_out(window, cx);
-        if let Some(act) = editor.read(cx).after_layout() {
+        // Past the limit nothing moves the page any more, or it would go on for ever.
+        if lays_out_again && let Some(act) = editor.read(cx).after_layout() {
             act(editor, window, cx);
         }
         let is_settled = editor.update(cx, |editor, cx| editor.is_settled(asked, cx));
         (layout, is_settled)
     };
-    if editor.read(cx).lays_out_again() {
+    if lays_out_again {
         editor.update(cx, |editor, cx| editor.keep_opening_height(window, cx));
         for _ in 1..LAYOUTS_PER_FRAME {
             let layout = window.transact(|window| match attempt(window, cx) {
@@ -115,4 +117,94 @@ pub(crate) fn settled<T>(
         window.request_animation_frame();
     }
     layout
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{any::Any, cell::Cell, rc::Rc};
+
+    use gpui::{TestAppContext, point};
+
+    use super::*;
+    use crate::{Addon, editor_tests::init_test, test::editor_test_context::EditorTestContext};
+
+    /// More than any frame may take, over all the frames that are tried.
+    const ENDLESS: usize = 2 * LAYOUTS_PER_FRAME * (MAX_FRAMES_UNSETTLED + 1);
+
+    /// Is never content with a layout.
+    struct Restless {
+        act: AfterLayout,
+        layouts: Rc<Cell<usize>>,
+    }
+
+    impl Addon for Restless {
+        fn after_layout(&self) -> Option<AfterLayout> {
+            Some(self.act)
+        }
+
+        fn to_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    fn count(editor: &Entity<Editor>, cx: &App) {
+        let layouts = &editor
+            .read(cx)
+            .addon::<Restless>()
+            .expect("it acts")
+            .layouts;
+        layouts.set(layouts.get() + 1);
+        assert!(layouts.get() < ENDLESS, "the page is drawn for ever");
+    }
+
+    fn moves_the_page(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
+        count(editor, cx);
+        editor.update(cx, |editor, cx| {
+            let y = if editor.scroll_position(cx).y > 0. {
+                0.
+            } else {
+                3.
+            };
+            editor.set_scroll_position(point(0., y), window, cx);
+        });
+    }
+
+    fn finds_another_height(editor: &Entity<Editor>, _: &mut Window, cx: &mut App) {
+        count(editor, cx);
+        editor.update(cx, |editor, _| editor.height_changed_in_layout());
+    }
+
+    /// Whatever goes on in the layouts of a page, it comes to rest. After the next key it is laid out
+    /// until it is right once more, and does not stay given up.
+    #[gpui::test]
+    async fn test_a_page_comes_to_rest(cx: &mut TestAppContext) {
+        init_test(cx, |_| {});
+        let mut cx = EditorTestContext::new(cx).await;
+        cx.set_state(&format!("ˇ{}", "a line\n".repeat(200)));
+        for act in [moves_the_page as AfterLayout, finds_another_height] {
+            let layouts = Rc::new(Cell::new(0));
+            cx.update_editor(|editor, _, _| {
+                editor.register_addon(Restless {
+                    act,
+                    layouts: layouts.clone(),
+                });
+            });
+            for _ in 0..3 {
+                layouts.set(0);
+                cx.simulate_input("x");
+                for _ in 0..3 * MAX_FRAMES_UNSETTLED {
+                    cx.cx.update(|window, cx| window.simulate_next_frame(cx));
+                    cx.run_until_parked();
+                }
+                let at_rest = layouts.replace(0);
+                assert!(
+                    at_rest > LAYOUTS_PER_FRAME,
+                    "given up after {at_rest} layouts"
+                );
+                cx.cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+                assert_eq!(layouts.get(), 0, "it goes on");
+            }
+        }
+    }
 }

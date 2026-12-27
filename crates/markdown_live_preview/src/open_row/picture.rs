@@ -444,7 +444,7 @@ pub(crate) fn draw(
             }
         })
         .into_any_element();
-    let content = page::placed_ink(editor, content, block_id, cx);
+    let content = page::placed_open_row(editor, content, block_id, cx);
     Some(
         div()
             .w(room.left + text_width)

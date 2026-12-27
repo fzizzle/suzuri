@@ -176,6 +176,52 @@ async fn a_note_opened_alone_does_not_stay_unwritten_either(cx: &mut TestAppCont
     assert_ne!(file(&desk.fs).await, START);
 }
 
+/// Git has put both versions into the note, and goes on with the other files. A page that has
+/// something unsaved takes nothing of that, nor does it say anything too early.
+#[gpui::test]
+async fn nothing_comes_in_before_the_sync_is_done(cx: &mut TestAppContext) {
+    during_a_sync(false, cx).await;
+}
+
+#[gpui::test]
+async fn saving_by_hand_waits_until_the_sync_is_done(cx: &mut TestAppContext) {
+    during_a_sync(true, cx).await;
+}
+
+async fn during_a_sync(is_saved_by_hand: bool, cx: &mut TestAppContext) {
+    let mut desk = Desk::new(START, cx).await;
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    let (store, _) = desk.cx.read(KeptVersions::store).unwrap();
+    let sync = store.taking_apart();
+    let there = with(THERE);
+    let both = format!(
+        "{}\n{START}\n{}\n{START}\n{}\n{there}\n{}\n",
+        join::START,
+        join::BEFORE,
+        join::NEXT,
+        join::THERE
+    );
+    desk.comes_in(&both).await;
+    if is_saved_by_hand {
+        answer(&desk.editor, keep_both_in_place, &mut desk.cx);
+    }
+    for _ in 0..20 {
+        desk.settle();
+        assert!(!is_told(&desk.workspace, &desk.editor, &desk.cx));
+        assert_eq!(desk.text(), with(HERE));
+        assert_eq!(file(&desk.fs).await, both);
+    }
+
+    desk.comes_in(&there).await;
+    drop(sync);
+    desk.settle();
+    assert!(!is_told(&desk.workspace, &desk.editor, &desk.cx));
+    assert_eq!(desk.text(), with(HERE));
+    assert_eq!(file(&desk.fs).await, with(HERE));
+    desk.assert_asks(HERE).await;
+    assert_eq!(kept_lines(&desk.cx), []);
+}
+
 #[gpui::test]
 async fn what_only_the_other_has_changed_comes_in(cx: &mut TestAppContext) {
     let mut desk = Desk::new(START, cx).await;
@@ -599,4 +645,71 @@ async fn notes_safe_two_paragraphs_with_the_same_other_version(cx: &mut TestAppC
     desk.press("enter");
     desk.settle();
     assert_eq!(desk.noted().await.len(), 1, "only one choice was made");
+}
+
+#[gpui::test]
+async fn a_question_for_a_joining_that_did_not_happen_is_taken_back(cx: &mut TestAppContext) {
+    written_over_while_asking(false, cx).await;
+}
+
+#[gpui::test]
+async fn a_question_that_ctrl_s_asked_for_nothing_is_taken_back(cx: &mut TestAppContext) {
+    written_over_while_asking(true, cx).await;
+}
+
+/// The page is written on between the question and the joining, so that the joining does not
+/// happen. By itself or because of Ctrl+S, the app had already noted the question down.
+async fn written_over_while_asking(is_saved_by_hand: bool, cx: &mut TestAppContext) {
+    let mut desk = Desk::new(START, cx).await;
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    desk.comes_in(&with(THERE)).await;
+    if is_saved_by_hand {
+        desk.cx.dispatch_action(Save { save_intent: None });
+    }
+    let is_noted = |desk: &Desk| {
+        let mut files = desk.fs.files().into_iter();
+        files.any(|file| file.extension().is_some_and(|end| end == "questions"))
+    };
+    assert!(!is_noted(&desk));
+    while !is_noted(&desk) {
+        if !desk.cx.executor().tick() {
+            assert!(desk.cx.dispatcher.advance_clock_to_next_timer());
+        }
+    }
+    assert_eq!(desk.text(), with(HERE), "not joined yet");
+
+    // Two paragraphs where there was one cannot be asked about any more.
+    let split = format!("{HERE}\n\nThen more.");
+    write(&desk.editor, HERE, &split, &mut desk.cx);
+    desk.settle();
+    assert_eq!(desk.noted().await, []);
+    // Ctrl+S has asked for both to be in the note. Without it the line below the page asks.
+    let is_told = is_told(&desk.workspace, &desk.editor, &desk.cx);
+    assert_eq!(is_told, !is_saved_by_hand);
+    let in_the_file = file(&desk.fs).await;
+    assert!(in_the_file.contains(THERE), "{in_the_file}");
+    assert_eq!(
+        in_the_file == with(THERE),
+        !is_saved_by_hand,
+        "{in_the_file}"
+    );
+}
+
+#[gpui::test]
+async fn a_question_for_a_joining_that_could_not_be_saved_is_taken_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(START, cx).await;
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    let there = with(THERE).replace("for a day", "for a week");
+    desk.comes_in(&there).await;
+    // The disk is full once the joined text is on the page, before it is in the file.
+    while !desk.text().contains("for a week") {
+        if !desk.cx.executor().tick() {
+            assert!(desk.cx.dispatcher.advance_clock_to_next_timer());
+        }
+    }
+    assert_eq!(desk.noted().await.len(), 1, "asked, and not saved yet");
+    desk.fs.set_full(true);
+    desk.settle();
+    assert_eq!(file(&desk.fs).await, there);
+    assert_eq!(desk.noted().await, []);
 }
