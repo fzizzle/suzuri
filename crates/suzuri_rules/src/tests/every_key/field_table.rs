@@ -599,24 +599,24 @@ impl Desk {
         self.settle(1500);
     }
 
-    fn trigger(&mut self, action: impl Action) {
+    pub(super) fn trigger(&mut self, action: impl Action) {
         self.cx.dispatch_action(action);
         self.settle(600);
     }
 
-    fn settle(&mut self, ms: u64) {
+    pub(super) fn settle(&mut self, ms: u64) {
         self.frame();
         wait(Duration::from_millis(ms), &self.cx);
         self.frame();
     }
 
-    fn see(&mut self) -> Seen {
+    pub(super) fn see(&mut self) -> Seen {
         wait(Duration::from_millis(150), &self.cx);
         self.frame();
         self.seen()
     }
 
-    fn press_field(&mut self, selector: &'static str) {
+    pub(super) fn press_field(&mut self, selector: &'static str) {
         let at = self.cx.debug_bounds(selector).unwrap().center();
         self.cx.simulate_click(at, Default::default());
         self.settle(300);
