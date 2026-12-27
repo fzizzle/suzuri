@@ -222,6 +222,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - Adding a setting
 - Docs, screenshots and other checks
 - Commands that are needed less often
+- From a branch to the owner
 
 **`fork/merging.md`**
 

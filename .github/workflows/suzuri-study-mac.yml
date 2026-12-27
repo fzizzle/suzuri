@@ -20,6 +20,12 @@ jobs:
       name: ${{ steps.find.outputs.name }}
       run: ${{ steps.find.outputs.run }}
     steps:
+      - name: Only from a commit that passed the check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          green="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/suzuri-check.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq .total_count)"
+          [ "$green" -gt 0 ] || { echo "suzuri-check has not passed on $GITHUB_SHA"; exit 1; }
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
