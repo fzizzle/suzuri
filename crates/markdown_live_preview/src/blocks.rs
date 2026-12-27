@@ -17,6 +17,7 @@ use crate::{
     cell_text::{CellSegment, split_cell_math},
     comments, diagram_tab,
     embeds::{EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_state, render_embed_block},
+    extraction::is_quarto_editor,
     folds::{
         SOFT_BREAK_CONTENT_KEY, fold_placeholder, hidden_placeholder, marker_content_key,
         remove_stale_restored_folds, soft_break_placeholder,
@@ -24,7 +25,7 @@ use crate::{
     formulas::{MathKey, apply_math_line_styles, render_math_block, update_math_requests},
     frames_page, heights,
     highlights::QUOTE_PARAGRAPH_GAP,
-    is_quarto_editor, line_break, line_pictures,
+    line_break, line_pictures,
     links::{buffer_base_directory, wikilink_link_text},
     list_hang,
     markdown_block::{
