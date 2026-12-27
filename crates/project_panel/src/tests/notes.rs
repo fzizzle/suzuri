@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use editor::MultiBufferOffset;
 use file_finder::FileFinder;
 use gpui::{Entity, KeyContext, Keymap, Keystroke, TestAppContext, VisualTestContext};
 use language::Buffer;
@@ -233,6 +234,66 @@ async fn test_a_note_opened_by_itself_stays_a_note(cx: &mut TestAppContext) {
     confirm(&panel, cx).await;
     assert!(fs.is_file(Path::new("/root/Gauss points.md")).await);
     assert!(!fs.is_file(Path::new("/root/L05.md")).await);
+}
+
+/// A file that was opened by itself stands in the list with a name, but has no path there.
+#[gpui::test]
+#[cfg_attr(target_os = "windows", ignore)]
+async fn test_rename_a_file_opened_by_itself(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/course", json!({ "Beams.md": "# Beams" }))
+        .await;
+    fs.insert_tree("/else", json!({ "Loose.md": "# Loose" }))
+        .await;
+    let project = Project::test(
+        fs.clone(),
+        ["/course".as_ref(), "/else/Loose.md".as_ref()],
+        cx,
+    )
+    .await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |root, _| root.workspace().clone())
+        .expect("the window is there");
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = workspace.update_in(cx, ProjectPanel::new);
+    cx.run_until_parked();
+
+    select_path(&panel, "Loose.md", cx);
+    panel.update_in(cx, |panel, window, cx| panel.rename(&Rename, window, cx));
+    cx.run_until_parked();
+    let (name, chosen) = panel.update(cx, |panel, cx| {
+        panel.filename_editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let chosen = editor.selections.newest::<MultiBufferOffset>(&snapshot);
+            (editor.text(cx), chosen.start.0..chosen.end.0)
+        })
+    });
+    assert_eq!((name.as_str(), chosen), ("Loose.md", 0..5));
+
+    let renamed = panel.update_in(cx, |panel, window, cx| {
+        panel
+            .filename_editor
+            .update(cx, |editor, cx| editor.insert("Tight", window, cx));
+        panel.confirm_edit(true, window, cx).expect("a new name")
+    });
+    renamed.await.expect("it is renamed");
+    cx.run_until_parked();
+    assert!(fs.is_file("/else/Tight.md".as_ref()).await);
+    assert!(!fs.is_file("/else/Loose.md".as_ref()).await);
+    assert!(fs.is_file("/course/Beams.md".as_ref()).await);
+    let shown = panel.update_in(cx, |panel, window, cx| {
+        let mut names = Vec::new();
+        panel.for_each_visible_entry(0..10, window, cx, &mut |_, entry, _, _| {
+            names.push(entry.filename.clone());
+        });
+        names.join(" ")
+    });
+    assert!(
+        shown.contains("Tight.md") && !shown.contains("Loose.md"),
+        "{shown}"
+    );
 }
 
 #[gpui::test]
