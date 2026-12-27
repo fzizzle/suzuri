@@ -22,7 +22,7 @@ use gpui::SvgRenderer;
 use typeset_preview::Downloader;
 
 use crate::output;
-use crate::preprocess::{Drawing, Picture, escape_text, split_destination};
+use crate::preprocess::{Drawing, Picture, STAND_INS, escape_text, split_destination};
 
 /// Same ceiling as GPUI's local image reader (128 MiB).
 const MAX_LOCAL_SVG_BYTES: u64 = 128 * 1024 * 1024;
@@ -581,6 +581,9 @@ pub(crate) fn stage_pictures(
         };
         output = output.replacen(&picture.stands_in, &destination, 1);
     }
+    if output.contains(STAND_INS) {
+        bail!("A piece of the note was lost on the way, which is a fault of Suzuri.");
+    }
 
     Ok((output, staged_count > 0))
 }
@@ -707,6 +710,7 @@ fn number_after(text: &str, prefix: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::tool;
     use std::sync::Arc;
 
     #[test]
@@ -778,7 +782,7 @@ mod tests {
     /// can have one: lists of folders are separated by it.
     #[test]
     fn the_drawings_of_a_page_are_there_after_the_export() {
-        let Ok(pandoc) = which::which("pandoc") else {
+        let Some(pandoc) = tool("pandoc") else {
             return;
         };
         let vault = tempfile::tempdir().expect("a vault");
@@ -933,7 +937,7 @@ mod tests {
     /// a machine that was never going to run an export.
     #[test]
     fn pandoc_accepts_the_style_the_preview_renders() {
-        let Ok(pandoc) = which::which("pandoc") else {
+        let Some(pandoc) = tool("pandoc") else {
             return;
         };
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1002,7 +1006,7 @@ mod tests {
     /// what the preview shows.
     #[test]
     fn an_export_reads_the_note_the_way_the_preview_shows_it() {
-        let Ok(pandoc) = which::which("pandoc") else {
+        let Some(pandoc) = tool("pandoc") else {
             return;
         };
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1094,7 +1098,7 @@ mod tests {
     /// which is the failure the individual tests cannot see.
     #[test]
     fn a_note_using_every_extension_survives_the_whole_pipeline() {
-        let Ok(pandoc) = which::which("pandoc") else {
+        let Some(pandoc) = tool("pandoc") else {
             return;
         };
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1213,7 +1217,7 @@ mod tests {
     /// to know the engine is wired up correctly.
     #[test]
     fn a_pdf_is_typeset_through_typst() {
-        let (Ok(pandoc), Ok(typst)) = (which::which("pandoc"), which::which("typst")) else {
+        let (Some(pandoc), Some(typst)) = (tool("pandoc"), tool("typst")) else {
             return;
         };
         let directory = tempfile::tempdir().expect("a temporary directory");
@@ -1435,7 +1439,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
         assert!(Format::Docx.fits_pictures());
         assert!(Format::Epub.fits_pictures());
 
-        let Ok(pandoc) = which::which("pandoc") else {
+        let Some(pandoc) = tool("pandoc") else {
             return;
         };
         let dir = tempfile::tempdir().expect("note dir");
@@ -1507,7 +1511,7 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
         };
         assert_eq!(list_names(dir.path()), ["cart.svg"]);
 
-        if let Ok(pandoc) = which::which("pandoc") {
+        if let Some(pandoc) = tool("pandoc") {
             let out_dir = tempfile::tempdir().expect("out dir");
             let output = out_dir.path().join("note.docx");
             let conversion = Conversion {
@@ -1537,13 +1541,10 @@ svg { --ink: #e4e3ec; --page: #121314; fill: none; stroke: var(--ink); }
 
     #[test]
     fn a_page_with_named_colours_is_typeset() {
-        let Ok(pandoc) = which::which("pandoc") else {
+        let Some(pandoc) = tool("pandoc") else {
             return;
         };
-        let Some(typst) = which::which("typst")
-            .ok()
-            .or_else(|| typeset_preview::provisioned_typst_path().filter(|p| p.exists()))
-        else {
+        let Some(typst) = tool("typst") else {
             return;
         };
 

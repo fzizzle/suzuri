@@ -159,6 +159,7 @@ fn markdown_path(editor: &Editor, cx: &App) -> Option<PathBuf> {
 
 /// Everything one export needs, gathered while the main thread still has the
 /// project to read it from.
+#[derive(Clone)]
 struct Request {
     note: PathBuf,
     format: Format,
@@ -196,7 +197,7 @@ fn export(
             Toast::new(NotificationId::unique::<ExportToast>(), message).on_click(
                 "Install",
                 move |window, cx| {
-                    let request = request.clone_for_retry();
+                    let request = request.clone();
                     handle
                         .update(cx, |_, cx| {
                             run(request, window, cx);
@@ -209,26 +210,6 @@ fn export(
         return;
     }
     run(request, window, cx);
-}
-
-impl Request {
-    /// The toast's Install button fires after the borrow that built this is
-    /// gone, so the request has to be owned by the callback.
-    fn clone_for_retry(&self) -> Self {
-        Self {
-            note: self.note.clone(),
-            format: self.format,
-            source: self.source.clone(),
-            drawings: self.drawings.clone(),
-            pictures: self.pictures.clone(),
-            output: self.output.clone(),
-            resource_directory: self.resource_directory.clone(),
-            bibliography: self.bibliography.clone(),
-            csl: self.csl.clone(),
-            pdf_engine: self.pdf_engine.clone(),
-            missing_embeds: self.missing_embeds.clone(),
-        }
-    }
 }
 
 fn build_request(
@@ -826,13 +807,275 @@ mod tests {
         )
     }
 
+    /// A program that a test needs. Where it is missing the test says so, and with
+    /// `SUZURI_NEEDS_TOOLS`, as on the machine that checks, it fails.
+    pub(crate) fn tool(name: &str) -> Option<PathBuf> {
+        let found = which::which(name).ok().or_else(|| {
+            typeset_preview::provisioned_typst_path()
+                .filter(|path| name == "typst" && path.exists())
+        });
+        if found.is_none() {
+            assert!(
+                std::env::var_os("SUZURI_NEEDS_TOOLS").is_none(),
+                "not tried: no {name}"
+            );
+            eprintln!("not tried: no {name}");
+        }
+        found
+    }
+
+    const DARK_PAGE_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='160' height='80'>\
+        <line x1='10' y1='30' x2='150' y2='30' stroke='#e4e3ec' stroke-width='4'/></svg>";
+
+    /// The notes beside the one that is exported: one to embed, and pictures and a page whose
+    /// names hold dollar signs.
+    fn files_beside_the_note(folder: &Path) {
+        for (name, content) in [
+            ("Other.md", "## The $z$ case\n\n$$\nw\n- v\n$$\n"),
+            ("fig.svg", DARK_PAGE_SVG),
+            ("the $k$ case.svg", DARK_PAGE_SVG),
+            (
+                "the $k$ case.html",
+                "<script id=\"frames\" type=\"application/json\">{\"label\": \"a\", \"values\": [0], \
+                 \"start\": 0, \"svgs\": [\"<svg viewBox='0 0 2 1'/>\"]}</script>",
+            ),
+        ] {
+            std::fs::write(folder.join(name), content).expect("a file beside the note");
+        }
+    }
+
+    /// Formulas, code and the names of files reach Pandoc as they are written. Looks at the very
+    /// text that Pandoc gets, so it needs no Pandoc.
+    fn formulas_and_code_are_handed_over_as_written() {
+        let folder = tempfile::tempdir().expect("a folder");
+        files_beside_the_note(folder.path());
+        let vault = ProjectVault::for_directory(folder.path());
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(assets::Assets));
+
+        // A note, and what Pandoc is given holds word for word.
+        let notes: &[(&str, &[&str])] = &[
+            ("$$\na\n- b\n+ c\n$$\n", &["$$\na\n- b\n+ c\n$$"]),
+            ("As follows\n\\[\nx\n- y\n\\]\n", &["$$\nx\n- y\n$$"]),
+            ("> $$\n> p\n> - q\n> $$\n", &["> $$\n> p\n> - q\n> $$"]),
+            ("$$\nm\n$$\n- one\n", &["$$\nm\n$$\n\n- one"]),
+            (
+                "$[[1,2],[3,4]]$ and $a~b~c$\n",
+                &["$[[1,2],[3,4]]$", "$a~b~c$"],
+            ),
+            ("Costs $5 and [[x]] is $6\n", &["Costs $5 and x is $6"]),
+            (
+                "> [!note] The $x_1$ case\n\n[[Elsewhere|$y_2$]]\n",
+                &["**The $x_1$ case**", "$y_2$"],
+            ),
+            (
+                "![[Other#The $z$ case]]\n",
+                &["## The $z$ case\n\n$$\nw\n- v\n$$"],
+            ),
+            (
+                "`[[w]] #t ~x~ @k`\n\n> [!tip] About `a_b`\n\n[[n|`c_d`]]\n\n\
+                 ~~~\n> [!note] ![[Other]]\n~~~\n",
+                &[
+                    "`[[w]] #t ~x~ @k`",
+                    "`a_b`",
+                    "`c_d`",
+                    "~~~\n> [!note] ![[Other]]\n~~~",
+                ],
+            ),
+            // Between HTML tags Pandoc reads markdown.
+            (
+                "<br>\n$u~v~w$\n`[[h]] #i @j`\n",
+                &["$u~v~w$", "`[[h]] #i @j`"],
+            ),
+            ("<br>\n```\n[[a]] ~b~\n```\n", &["```\n[[a]] ~b~\n```"]),
+            (
+                "<details>\n<summary>Answer</summary>\n```python\nx = [[1, 2]]\na ~b~ @c\n\n\
+                 - [[y]] #z\n```\n</details>\n\n[[after]]\n",
+                &[
+                    "```python\nx = [[1, 2]]\na ~b~ @c\n\n- [[y]] #z\n```",
+                    "</details>\n\nafter",
+                ],
+            ),
+            (
+                "<div>\nTry\n```\n#tag [[x]]\n- y\n```\n</div>\n",
+                &["```\n#tag [[x]]\n- y\n```"],
+            ),
+            (
+                "<table>\n  <tr>\n    <td>See [[Gauss points|the note]] $a~b~c$</td>\n  </tr>\n\
+                 </table>\n",
+                &["<td>See the note $a~b~c$</td>"],
+            ),
+            (
+                "<!-- `[[v]]`\n```\n-->\n<!-- c --> $a~b~c$\n\n<pre>\n[[y]] $a~b~\n</pre>\n\n\
+                 See [[z]]\n",
+                &[
+                    "<!-- `[[v]]`\n```\n-->",
+                    "<!-- c --> $a~b~c$",
+                    "<pre>\n[[y]] $a~b~\n</pre>",
+                    "See z",
+                ],
+            ),
+            (
+                "<div>\n    x = [[1]] ~b~\n</div>\n\n- <div>\n  ```\n  [[a]]\n\n  [[b]]\n  ```\n  \
+                 </div>\n",
+                &["\n    x = [[1]] ~b~\n", "  ```\n  [[a]]\n\n  [[b]]\n  ```"],
+            ),
+            // The picture is fitted, not the examples of it.
+            (
+                "`![a](fig.svg)`\n\n```\n![a](fig.svg)\n- [[x]]\n```\n\n![a](fig.svg)\n",
+                &[
+                    "`![a](fig.svg)`",
+                    "```\n![a](fig.svg)\n- [[x]]\n```\n\n![a](suzuri-picture-1.svg)",
+                ],
+            ),
+            // Dollar signs in the name of a file are part of the name.
+            ("![[the $k$ case.svg]]\n", &["![](suzuri-picture-1.svg)"]),
+            ("![[the $k$ case.html]]\n", &["![](suzuri-drawing-1.svg)"]),
+            (
+                "![[the $a~b$ case.png|300]]\n\n![[the $a b$ talk.mp4|as $x_1$]]\n",
+                &[
+                    "![](the%20$a~b$%20case.png){width=300}",
+                    "[as $x_1$](the%20$a%20b$%20talk.mp4)",
+                ],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (note, expected) in notes {
+            let processed =
+                preprocess::preprocess(note, Some(folder.path()), &vault, &Default::default());
+            let staging = tempfile::tempdir().expect("a staging folder");
+            let handed = pandoc::stage_drawings(
+                &processed.text,
+                &processed.drawings,
+                folder.path(),
+                staging.path(),
+                None,
+            )
+            .and_then(|text| {
+                pandoc::stage_pictures(
+                    &text,
+                    &processed.pictures,
+                    folder.path(),
+                    staging.path(),
+                    Some(&renderer),
+                )
+            });
+            match handed {
+                Ok((handed, _)) => wrong.extend(
+                    expected
+                        .iter()
+                        .filter(|expected| !handed.contains(**expected))
+                        .map(|expected| format!("{note:?} lost {expected:?}:\n{handed}")),
+                ),
+                Err(error) => wrong.push(format!("{note:?}: {error:#}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    /// The last good export stays whole whatever goes wrong afterwards, and a new one takes its
+    /// place as a whole.
+    fn the_last_good_export_is_kept() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let week = folder.path().join("week");
+        std::fs::create_dir(&week).expect("a folder in it");
+        let exported = week.join("L05.html");
+        std::fs::write(&exported, "the last good one").expect("an export");
+        let made = folder.path().join("made");
+        std::fs::write(&made, "the new one").expect("a document");
+        let held = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+        let names = || {
+            std::fs::read_dir(&week)
+                .expect("the folder")
+                .map(|entry| entry.expect("a file").file_name())
+                .collect::<Vec<_>>()
+        };
+
+        // Pandoc stops in the middle of the document.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let pandoc = folder.path().join("pandoc");
+            std::fs::write(
+                &pandoc,
+                "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n\
+                 [ \"$1\" = --output ] && printf half > \"$2\"\nshift\ndone\nexit 1\n",
+            )
+            .expect("a made-up Pandoc");
+            std::fs::set_permissions(&pandoc, std::fs::Permissions::from_mode(0o755))
+                .expect("it can be run");
+            let conversion = pandoc::Conversion {
+                format: Format::Html,
+                source: "# New\n".to_string(),
+                drawings: Vec::new(),
+                pictures: Vec::new(),
+                svg_renderer: gpui::SvgRenderer::new(std::sync::Arc::new(assets::Assets)),
+                output: exported.clone(),
+                resource_directory: week.clone(),
+                bibliography: None,
+                csl: None,
+                pdf_engine: DEFAULT_PDF_ENGINE.to_string(),
+            };
+            let tools = pandoc::Tools {
+                pandoc,
+                pdf_engine: None,
+            };
+            let converted = smol::block_on(pandoc::convert(conversion, tools, |_| true));
+            assert!(converted.is_err());
+            assert_eq!(held(&exported), "the last good one");
+            assert_eq!(names(), ["L05.html"]);
+        }
+
+        // Putting it in place fails: where the folder of a drawing should be there is a file.
+        let in_the_way = folder.path().join("L05-drawings");
+        std::fs::write(&in_the_way, "no folder").expect("a file");
+        let finished = [
+            (made.clone(), in_the_way.join("drawing.svg")),
+            (made.clone(), exported.clone()),
+        ];
+        assert!(output::put(&finished, &week, |_| true).is_err());
+        assert_eq!(held(&exported), "the last good one");
+        assert_eq!(names(), ["L05.html"]);
+
+        // The old file is replaced, never written into: its other name still holds all of it.
+        let other_name = folder.path().join("kept");
+        std::fs::hard_link(&exported, &other_name).expect("a second name");
+        let finished = [(made.clone(), exported.clone())];
+        output::put(&finished, &week, |_| true).expect("it is put");
+        assert_eq!(held(&exported), "the new one");
+        assert_eq!(held(&other_name), "the last good one");
+
+        // A link stays, and the file it leads to is written, which keeps its rights.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let shared = folder.path().join("shared.pdf");
+            std::fs::write(&shared, "of last week").expect("a file");
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640))
+                .expect("its rights");
+            let link = week.join("L05.pdf");
+            std::os::unix::fs::symlink(&shared, &link).expect("a link");
+            let finished = [(made, link.clone())];
+            let written = output::put(&finished, &week, |_| true).expect("it is put");
+            assert_eq!(written, [link.clone()]);
+            assert!(link.is_symlink(), "the link stays");
+            assert_eq!(held(&shared), "the new one");
+            let rights = std::fs::metadata(&shared).expect("there").permissions();
+            assert_eq!(rights.mode() & 0o777, 0o640);
+        }
+    }
+
     /// An export writes no file that was not agreed to, keeps the last good one when it fails,
-    /// and changes no formula and no code. Goes through Pandoc.
+    /// and changes no formula and no code. What needs no program comes first; the export actions
+    /// themselves go through Pandoc.
     #[gpui::test]
     async fn an_export_writes_what_was_agreed_to_with_formulas_and_code_as_written(
         cx: &mut gpui::TestAppContext,
     ) {
-        if which::which("pandoc").is_err() {
+        formulas_and_code_are_handed_over_as_written();
+        the_last_good_export_is_kept();
+        if tool("pandoc").is_none() {
             return;
         }
         cx.executor().allow_parking();
@@ -850,14 +1093,7 @@ mod tests {
         let week = root.join("week");
         std::fs::create_dir(&week).expect("a folder in it");
         std::fs::write(week.join("L05.md"), "# Gauss points\n").expect("a note");
-        std::fs::write(week.join("Other.md"), "## The $z$ case\n\n$$\nw\n- v\n$$\n")
-            .expect("a note");
-        std::fs::write(
-            week.join("fig.svg"),
-            "<svg xmlns='http://www.w3.org/2000/svg' width='160' height='80'>\
-             <line x1='10' y1='30' x2='150' y2='30' stroke='#e4e3ec' stroke-width='4'/></svg>",
-        )
-        .expect("a drawing for a dark page");
+        files_beside_the_note(&week);
 
         let fs = fs::RealFs::new(None, cx.executor());
         let project = Project::test(fs, [root.as_path()], cx).await;
@@ -879,45 +1115,20 @@ mod tests {
         };
         let mut wrong = Vec::new();
 
-        // A note, what it is exported to, and what the document holds word for word.
+        // A note, what it is exported to, and what the document holds word for word. Only that
+        // Pandoc reads what it is handed as it was meant.
         let notes: &[(&str, Format, &[&str])] = &[
-            ("$$\na\n- b\n+ c\n$$\n", Format::Latex, &["a\n- b\n+ c"]),
-            ("As follows\n\\[\nx\n- y\n\\]\n", Format::Latex, &["x\n- y"]),
-            ("> $$\n> p\n> - q\n> $$\n", Format::Latex, &["p\n- q"]),
-            ("$$\nm\n$$\n- one\n", Format::Latex, &["\\begin{itemize}"]),
             (
-                "$[[1,2],[3,4]]$ and $a~b~c$\n",
+                "$$\na\n- b\n+ c\n$$\n\n$a~b~c$\n\n> [!note] The $x_1$ case\n",
                 Format::Latex,
-                &["\\([[1,2],[3,4]]\\)", "\\(a~b~c\\)"],
+                &["a\n- b\n+ c", "\\(a~b~c\\)", "\\(x_1\\)"],
             ),
             (
-                "> [!note] The $x_1$ case\n\n[[Elsewhere|$y_2$]]\n",
-                Format::Latex,
-                &["\\(x_1\\)", "\\(y_2\\)"],
-            ),
-            (
-                "![[Other#The $z$ case]]\n",
-                Format::Latex,
-                &["\\(z\\)", "w\n- v"],
-            ),
-            ("<br>\n$u~v~w$\n", Format::Latex, &["\\(u~v~w\\)"]),
-            (
-                "`[[w]] #t ~x~ @k`\n\n> [!tip] About `a_b`\n\n[[n|`c_d`]]\n\n\
-                 <br>\n`[[h]] #i @j`\n\n~~~\n> [!note] ![[Other]]\n~~~\n",
+                "`![a](fig.svg)`\n\n<details>\n```\n[[x]]\n```\n</details>\n\n![a](fig.svg)\n",
                 Format::Docx,
-                &[
-                    "`[[w]] #t ~x~ @k`",
-                    "`a_b`",
-                    "`c_d`",
-                    "`[[h]] #i @j`",
-                    "    > [!note] ![[Other]]",
-                ],
+                &["`![a](fig.svg)`", "    [[x]]", ".svg)"],
             ),
-            (
-                "`![a](fig.svg)`\n\n```\n![a](fig.svg)\n- [[x]]\n```\n\n![a](fig.svg)\n",
-                Format::Docx,
-                &["`![a](fig.svg)`", "    ![a](fig.svg)\n    - [[x]]", ".svg)"],
-            ),
+            ("![[the $k$ case.svg]]\n", Format::Docx, &[".svg)"]),
         ];
         for (note, format, expected) in notes {
             write_note(note, cx);
@@ -1005,16 +1216,6 @@ mod tests {
             expect(situation, &html, "by hand");
         }
 
-        // A conversion that fails leaves the last good export.
-        std::fs::remove_file(&html).expect("removed");
-        start(Format::Html, cx);
-        ended(cx);
-        write_note("---\na: b: c\n---\nText\n", cx);
-        start(Format::Html, cx);
-        let said = ended(cx);
-        assert!(said.starts_with("Export failed."), "{said}");
-        expect("failed", &html, "Shape functions");
-
         let mut names = std::fs::read_dir(&week)
             .expect("the folder")
             .map(|entry| {
@@ -1029,7 +1230,14 @@ mod tests {
         assert_eq!(
             names,
             [
-                "L05.docx", "L05.html", "L05.md", "L05.tex", "Other.md", "fig.svg"
+                "L05.docx",
+                "L05.html",
+                "L05.md",
+                "L05.tex",
+                "Other.md",
+                "fig.svg",
+                "the $k$ case.html",
+                "the $k$ case.svg",
             ]
         );
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));

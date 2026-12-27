@@ -36,10 +36,13 @@ use crate::note::{Note, is_blank_or_quoted_blank, literal_ranges};
 /// than an intent.
 const MAX_EMBED_DEPTH: usize = 8;
 
-/// Around the number that stands in the text for what was set aside. Unicode keeps
-/// these for a program's own use, so no note holds them, nor those around a picture's
-/// number.
+/// Around the number that stands in the text for what was set aside, and around that of a
+/// picture that is not yet staged. Unicode keeps these for a program's own use, so no note holds
+/// them.
 const ASIDE: (char, char) = ('\u{fdd0}', '\u{fdd1}');
+const PICTURE: (char, char) = ('\u{fdd2}', '\u{fdd3}');
+/// All of them. None may be left in what Pandoc is given.
+pub(crate) const STAND_INS: [char; 4] = [ASIDE.0, ASIDE.1, PICTURE.0, PICTURE.1];
 
 /// The notes an export can resolve `[[...]]` and `![[...]]` against.
 ///
@@ -193,7 +196,7 @@ fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
 }
 
 fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
-    let (body, aside) = set_aside(body);
+    let (body, mut aside) = set_aside(body);
     let missing = state.missing_embeds.len();
     let mut output = String::with_capacity(body.len());
     let mut after_heading = false;
@@ -240,7 +243,11 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
         after_heading = heading_title(line).is_some();
         after_blank = line.trim().is_empty();
 
-        if let Some(page) = ExportedPage::alone_on(content) {
+        // Whether the line names a page shows as it stands, where code is out of sight. The name
+        // is read with everything in its place.
+        if let Some(page) = ExportedPage::alone_on(content)
+            .and_then(|_| ExportedPage::alone_on(&put_back(content, &aside)))
+        {
             output.push_str(quote);
             output.push_str(&content[..content.len() - content.trim_start().len()]);
             output.push_str(&place_drawing(page, source, state));
@@ -255,7 +262,7 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
                 expand_embed(&mut output, prefix, &target, section, source, state);
             }
             None => {
-                output.push_str(&convert_line(line, source.directory, state));
+                output.push_str(&convert_line(line, source.directory, &mut aside, state));
                 output.push('\n');
             }
         }
@@ -269,10 +276,18 @@ fn convert_body(body: &str, source: &Source, state: &mut State) -> String {
     put_back(&output, &aside)
 }
 
+/// Keeps `piece` out of the text that is rewritten, and gives what stands for it there.
+fn stand_in(piece: String, aside: &mut Vec<String>) -> String {
+    let stands_in = format!("{}{}{}", ASIDE.0, aside.len(), ASIDE.1);
+    aside.push(piece);
+    stands_in
+}
+
 /// Takes the code and the formulas out of `body`, leaving a number for each,
 /// which [`put_back`] puts back as it was. Only `\(...\)` and `\[...\]` come
 /// back as the `$...$` and `$$...$$` that Pandoc reads.
 fn set_aside(body: &str) -> (String, Vec<String>) {
+    let body = &body.replace(STAND_INS, "");
     let brackets = bracket_math(body);
     let mut text = String::with_capacity(body.len());
     let mut aside = Vec::new();
@@ -293,8 +308,7 @@ fn set_aside(body: &str) -> (String, Vec<String>) {
             None => body[taken.clone()].to_string(),
         };
         text.push_str(&body[copied..taken.start]);
-        text.push_str(&format!("{}{}{}", ASIDE.0, aside.len(), ASIDE.1));
-        aside.push(piece);
+        text.push_str(&stand_in(piece, &mut aside));
         copied = taken.end;
     }
     text.push_str(&body[copied..]);
@@ -461,7 +475,7 @@ fn destination_length(destination: &str) -> usize {
 /// The fence a line opens, if it opens one. Returned rather than a bool
 /// because a fence closes only on a run of its own character at least as long
 /// as the opener, so the opener has to be remembered.
-fn opens_fence(line: &str) -> Option<String> {
+pub(crate) fn opens_fence(line: &str) -> Option<String> {
     let trimmed = line.trim_start();
     for character in ['`', '~'] {
         let run: String = trimmed
@@ -477,7 +491,7 @@ fn opens_fence(line: &str) -> Option<String> {
     None
 }
 
-fn closes_fence(line: &str, open_fence: &str) -> bool {
+pub(crate) fn closes_fence(line: &str, open_fence: &str) -> bool {
     let Some(character) = open_fence.chars().next() else {
         return false;
     };
@@ -764,10 +778,15 @@ pub(crate) fn heading_title(line: &str) -> Option<(usize, &str)> {
     Some((level, rest.trim()))
 }
 
-fn convert_line(line: &str, directory: Option<&Path>, state: &mut State) -> String {
+fn convert_line(
+    line: &str,
+    directory: Option<&Path>,
+    aside: &mut Vec<String>,
+    state: &mut State,
+) -> String {
     let line = convert_callout_header(line);
     let line = escape_list_lookalike(&line);
-    convert_inline(&line, directory, state)
+    convert_inline(&line, directory, aside, state)
 }
 
 /// Pandoc starts a list at `(1)`, `a.`, `iv.`, `B)`, and `#.`, where the
@@ -893,10 +912,15 @@ fn code_span_length(text: &str) -> Option<usize> {
 }
 
 /// Rewrites the inline constructs Pandoc would misread.
-fn convert_inline(segment: &str, directory: Option<&Path>, state: &mut State) -> String {
-    let with_embeds = convert_media_embeds(segment, state);
+fn convert_inline(
+    segment: &str,
+    directory: Option<&Path>,
+    aside: &mut Vec<String>,
+    state: &mut State,
+) -> String {
+    let with_embeds = convert_media_embeds(segment, aside, state);
     let with_links = convert_wikilinks(&with_embeds);
-    let with_images = convert_image_widths(&with_links, directory, state);
+    let with_images = convert_image_widths(&with_links, directory, aside, state);
     let with_strikes = double_single_tildes(&with_images);
     let with_citations = escape_unknown_citations(&with_strikes, state.citation_keys);
     escape_tags(&with_citations)
@@ -906,8 +930,8 @@ fn convert_inline(segment: &str, directory: Option<&Path>, state: &mut State) ->
 /// would render one as "(key?)", or with no library at all hand Typst a
 /// reference to a missing label, which fails the PDF. The preview leaves an
 /// unresolved key as the text it is. The boundaries are the preview's: a key
-/// starts at the line's start or after whitespace, `;`, `-`, or `[`, which
-/// leaves an email's `@` alone.
+/// starts at the line's start or after whitespace, `;`, `-`, `[`, code or a
+/// formula, which leaves an email's `@` alone.
 fn escape_unknown_citations(segment: &str, citation_keys: &HashSet<String>) -> String {
     if !segment.contains('@') {
         return segment.to_string();
@@ -917,7 +941,9 @@ fn escape_unknown_citations(segment: &str, citation_keys: &HashSet<String>) -> S
     let mut copied = 0;
     for (at, _) in segment.match_indices('@') {
         let boundary = segment[..at].chars().last().is_none_or(|character| {
-            character.is_whitespace() || matches!(character, ';' | '-' | '[')
+            character.is_whitespace()
+                || matches!(character, ';' | '-' | '[')
+                || character == ASIDE.1
         });
         if !boundary || urls.iter().any(|span| span.contains(&at)) {
             continue;
@@ -1044,7 +1070,7 @@ fn bare_urls(segment: &str) -> Vec<Range<usize>> {
 /// `![[photo.png]]` and `![[photo.png|320]]` become ordinary image syntax.
 /// Non-image attachments become links, because Pandoc would otherwise emit an
 /// image element pointing at a video.
-fn convert_media_embeds(segment: &str, state: &mut State) -> String {
+fn convert_media_embeds(segment: &str, aside: &mut Vec<String>, state: &mut State) -> String {
     rewrite_brackets(segment, "![[", |inner| {
         let (target, alias) = split_embed_alias(inner);
         if target.is_empty() {
@@ -1055,7 +1081,9 @@ fn convert_media_embeds(segment: &str, state: &mut State) -> String {
             state.missing_embeds.push(target.to_string());
             return Some(escape_text(target));
         }
-        let encoded = encode_target(target);
+        // Dollar signs in the name of a file are no formula. The name is then kept from the
+        // rewrites that follow.
+        let encoded = stand_in(encode_target(&put_back(target, aside)), aside);
         if is_image(target) {
             Some(
                 match alias.and_then(|words| parse_width(&words_on_paper(words))) {
@@ -1136,7 +1164,12 @@ fn rewrite_brackets(
 /// the alt text, becomes Pandoc's own `{width=640}` attribute. Local `.svg`
 /// pictures are also recorded so print and document exports can adapt them for
 /// white paper.
-fn convert_image_widths(segment: &str, directory: Option<&Path>, state: &mut State) -> String {
+fn convert_image_widths(
+    segment: &str,
+    directory: Option<&Path>,
+    aside: &[String],
+    state: &mut State,
+) -> String {
     let mut output = String::with_capacity(segment.len());
     let mut rest = segment;
     while let Some(start) = rest.find("![") {
@@ -1154,8 +1187,9 @@ fn convert_image_widths(segment: &str, directory: Option<&Path>, state: &mut Sta
         let Some(paren) = remainder.find(')') else {
             break;
         };
-        let destination = &remainder[1..paren];
-        let (path_part, _) = split_destination(destination);
+        let written = &remainder[1..paren];
+        let destination = put_back(written, aside);
+        let (path_part, _) = split_destination(&destination);
         let is_svg = extension_of(path_part).as_deref() == Some("svg");
         // Such a picture can stand for a diagram that plays, beside it.
         let alt = if is_svg {
@@ -1165,15 +1199,15 @@ fn convert_image_widths(segment: &str, directory: Option<&Path>, state: &mut Sta
         };
         output.push_str(&rest[..start]);
         let named = if is_svg && is_local_destination(path_part) {
-            let stands_in = format!("\u{fdd2}{}\u{fdd3}", state.pictures.len() + 1);
+            let stands_in = format!("{}{}{}", PICTURE.0, state.pictures.len() + 1, PICTURE.1);
             state.pictures.push(Picture {
                 directory: directory.map(Path::to_path_buf),
-                destination: destination.to_string(),
+                destination,
                 stands_in: stands_in.clone(),
             });
             stands_in
         } else {
-            destination.to_string()
+            written.to_string()
         };
         let image = match alt
             .rsplit_once('|')
@@ -1513,6 +1547,8 @@ mod tests {
             "Mail me@example.com or https://x.org/@user.\n"
         );
         assert_eq!(run("Code `@harry` here.\n"), "Code `@harry` here.\n");
+        // Code ends a word as far as a key is concerned.
+        assert_eq!(run("`user`@host\n"), "`user`\\@host\n");
     }
 
     #[test]

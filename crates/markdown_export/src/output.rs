@@ -94,9 +94,10 @@ pub fn may_write(
     }
 }
 
-/// Puts each finished file at its place, by way of a file in `beside`, so that what is there stays
-/// whole until the new one is. When all are ready `may_write` is asked about every place, and
-/// one "no" leaves all of them as they are. Says which files it wrote.
+/// Puts each finished file at its place, by way of a file in the same folder, or in `beside` while
+/// there is none, so that what is there stays whole until the new one is. A link stays, and the
+/// file it leads to is written. When all are ready `may_write` is asked about every place, and one
+/// "no" leaves all of them as they are. Says which files it wrote.
 pub fn put(
     finished: &[(PathBuf, PathBuf)],
     beside: &Path,
@@ -105,28 +106,38 @@ pub fn put(
     let mut ready = Vec::new();
     for (made, place) in finished {
         let writing = || format!("writing {}", place.display());
+        let target = place.canonicalize().unwrap_or_else(|_| place.clone());
+        let folder = target.parent().filter(|folder| folder.is_dir());
         let waiting = tempfile::Builder::new()
             .prefix(".suzuri-export-")
-            .tempfile_in(beside)
+            .tempfile_in(folder.unwrap_or(beside))
             .with_context(writing)?
             .into_temp_path();
         std::fs::copy(made, &waiting).with_context(writing)?;
-        ready.push((waiting, place));
+        // It keeps the rights of the file whose place it takes.
+        if let Ok(there) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&waiting, there.permissions()).with_context(writing)?;
+        }
+        ready.push((waiting, target, place));
     }
-    if let Some((_, place)) = ready.iter().find(|(_, place)| !may_write(place)) {
+    if let Some((.., place)) = ready.iter().find(|(.., place)| !may_write(place)) {
         let name = place.file_name().unwrap_or_default().to_string_lossy();
-        bail!(
-            "“{name}” came or changed while exporting, or cannot be written over. It was left as it \
-             is. Export again."
-        );
+        match std::fs::read(place) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                bail!("“{name}” cannot be written over: {error}");
+            }
+            _ => bail!(
+                "“{name}” came or changed while exporting. It was left as it is. Export again."
+            ),
+        }
     }
     let mut written = Vec::new();
-    for (waiting, place) in ready {
+    for (waiting, target, place) in ready {
         let writing = || format!("writing {}", place.display());
         if let Some(folder) = place.parent() {
             std::fs::create_dir_all(folder).with_context(writing)?;
         }
-        waiting.persist(place).with_context(writing)?;
+        waiting.persist(target).with_context(writing)?;
         written.push(place.clone());
     }
     Ok(written)

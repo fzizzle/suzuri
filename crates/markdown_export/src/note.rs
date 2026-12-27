@@ -13,8 +13,8 @@ use std::ops::Range;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::preprocess::{
-    bracket_math, heading_title, is_setext_underline, list_item_content, note_embed_alone,
-    split_quote_prefix, starts_table,
+    bracket_math, closes_fence, heading_title, is_setext_underline, list_item_content,
+    note_embed_alone, opens_fence, split_quote_prefix, starts_table,
 };
 
 const COMMENT_MARK: &str = "%%";
@@ -277,8 +277,8 @@ fn lines_of(text: &str) -> Vec<Line<'_>> {
         .collect()
 }
 
-/// The code and formulas of `text` that are passed on as they are written. Between HTML tags
-/// Pandoc reads markdown and the page does not, so there those lines are read one by one too.
+/// The code and formulas of `text` that are passed on as they are written, read as Pandoc reads
+/// them, which between HTML tags is not as the page does.
 pub(crate) fn literal_ranges(text: &str) -> Vec<Range<usize>> {
     find_literal(text, &mut lines_of(text), true)
 }
@@ -323,34 +323,25 @@ fn find_literal(text: &str, lines: &mut [Line], reads_html: bool) -> Vec<Range<u
     // Without footnotes the later paragraphs of one, which are indented, would
     // be code.
     let options = Options::ENABLE_MATH | Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES;
-    let mut parts = vec![0..text.len()];
-    while let Some(part) = parts.pop() {
-        for (event, range) in Parser::new_ext(&text[part.clone()], options).into_offset_iter() {
-            let range = part.start + range.start..part.start + range.end;
-            match event {
-                Event::Start(Tag::CodeBlock(_)) => blocks.push(range),
-                Event::Code(_) => literal.push(range),
-                Event::DisplayMath(source) if !source.trim().is_empty() => literal.push(range),
-                Event::InlineMath(source)
-                    if !source.starts_with(char::is_whitespace)
-                        && !source.ends_with(char::is_whitespace)
-                        // Two prices, as in "$5 or US$6".
-                        && !text[range.end..].starts_with(|next: char| next.is_ascii_digit()) =>
-                {
-                    literal.push(range)
-                }
-                Event::Start(Tag::HtmlBlock) if reads_html => {
-                    let mut start = range.start;
-                    for line in text[range].split_inclusive('\n') {
-                        let line = start..start + line.len();
-                        start = line.end;
-                        if line != part {
-                            parts.push(line);
-                        }
-                    }
-                }
-                _ => {}
+    let read = if reads_html {
+        read_between_tags(text, &mut literal)
+    } else {
+        Cow::Borrowed(text)
+    };
+    for (event, range) in Parser::new_ext(&read, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => blocks.push(range),
+            Event::Code(_) => literal.push(range),
+            Event::DisplayMath(source) if !source.trim().is_empty() => literal.push(range),
+            Event::InlineMath(source)
+                if !source.starts_with(char::is_whitespace)
+                    && !source.ends_with(char::is_whitespace)
+                    // Two prices, as in "$5 or US$6".
+                    && !text[range.end..].starts_with(|next: char| next.is_ascii_digit()) =>
+            {
+                literal.push(range)
             }
+            _ => {}
         }
     }
     for (formula, is_display) in bracket_math(text) {
@@ -406,6 +397,83 @@ fn find_literal(text: &str, lines: &mut [Line], reads_html: bool) -> Vec<Range<u
         is_joined
     });
     literal
+}
+
+/// `text` for reading what stands between HTML tags. Pandoc reads markdown there, and markdown
+/// itself reads nothing from a tag to the next empty line, so the `<` that begins a line is made a
+/// letter. What Pandoc leaves raw, a comment or a `<pre>`, is made letters as a whole and noted in
+/// `literal`. A `<div>` on its own becomes an empty line, since Pandoc reads code by four spaces
+/// right under it. Every place stays where it was.
+fn read_between_tags<'a>(text: &'a str, literal: &mut Vec<Range<usize>>) -> Cow<'a, str> {
+    let mut read = Cow::Borrowed(text);
+    let mut fence: Option<String> = None;
+    let mut end = 0;
+    let mut raw_end = 0;
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        // Without the marks of quotes and lists.
+        let content = line
+            .trim_start_matches(|mark: char| mark.is_ascii_digit() || " \t>-*+.)".contains(mark));
+        let start = end - content.len();
+        if start < raw_end {
+            continue;
+        }
+        match &fence {
+            Some(open) if closes_fence(content, open) => fence = None,
+            Some(_) => {}
+            None => fence = opens_fence(content),
+        }
+        if !content.starts_with('<') {
+            continue;
+        }
+        let tag = content.trim_end();
+        // In a fence a comment is code like the rest.
+        let (hidden, letter) = match raw_length(&text[start..]).filter(|_| fence.is_none()) {
+            Some(length) => {
+                raw_end = start + length;
+                literal.push(start..raw_end);
+                (start..raw_end, "x")
+            }
+            None if begins_element(tag, "div") && tag.find('>') == Some(tag.len() - 1) => {
+                (start..start + tag.len(), " ")
+            }
+            None => (start..start + 1, "x"),
+        };
+        let letters = text[hidden.clone()]
+            .split('\n')
+            .map(|part| letter.repeat(part.len()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        read.to_mut().replace_range(hidden, &letters);
+    }
+    read
+}
+
+/// Whether `text` begins with the tag that opens a `name`.
+fn begins_element(text: &str, name: &str) -> bool {
+    text.strip_prefix('<').is_some_and(|after| {
+        after
+            .get(..name.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(name))
+            && after[name.len()..].starts_with(['>', ' ', '\t', '\r', '\n'])
+    })
+}
+
+/// The length of the comment or of the element with verbatim text that `text` begins with, if it
+/// is closed.
+fn raw_length(text: &str) -> Option<usize> {
+    if let Some(comment) = text.strip_prefix("<!--") {
+        return Some(comment.find("-->")? + "<!---->".len());
+    }
+    let name = ["pre", "script", "style", "textarea"]
+        .into_iter()
+        .find(|name| begins_element(text, name))?;
+    let closing = format!("</{name}>");
+    let at = text
+        .as_bytes()
+        .windows(closing.len())
+        .position(|found| found.eq_ignore_ascii_case(closing.as_bytes()))?;
+    Some(at + closing.len())
 }
 
 fn mark_region(text: &str, lines: &mut [Line], block: &Range<usize>) {
