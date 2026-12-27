@@ -158,15 +158,16 @@ impl KeptVersions {
     }
 
     /// A page is to show `new`, the text that its file has now. Before that, what goes from the page
-    /// is kept. If that fails the page is to stay as it is, and the windows are told.
+    /// is kept, and so is another version that was asked about, if it is gone by this. If that fails
+    /// the page is to stay as it is, and the windows are told.
     pub fn keep_before_reload(
         note: PathBuf,
         page: Rope,
         new: String,
         cx: &App,
-    ) -> Task<Result<Option<Kept>>> {
+    ) -> Task<Result<Vec<Kept>>> {
         let Some((store, fs)) = Self::store(cx).filter(|_| is_note(&note)) else {
-            return Task::ready(Ok(None));
+            return Task::ready(Ok(Vec::new()));
         };
         let executor = cx.background_executor().clone();
         let keep = cx.background_spawn({
@@ -187,9 +188,9 @@ impl KeptVersions {
                 }
                 let is_from_here = store.is_from_here(fs, &note, &page, &new).await;
                 let gone = store.keep_before(fs, &note, &page, &new, Why::GaveWay);
-                let mut kept = gone.await?;
+                let mut kept = Vec::from_iter(gone.await?);
                 match store.ask_about(fs, &note, None, &new).await {
-                    Ok(asked_about) => kept = kept.or(asked_about),
+                    Ok(asked_about) => kept.extend(asked_about),
                     // It stays noted down, and is looked at again.
                     Err(error) => log::error!("{:?} is not kept yet: {error:#}", note),
                 }

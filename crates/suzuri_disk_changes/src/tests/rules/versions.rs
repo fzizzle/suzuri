@@ -441,7 +441,7 @@ const ASKED_BELOW_THE_PAGE: &[Row] = &[
             &[ShowsNot(STRIP), Front(SHORT_THIRD)],
             &[PutAside(N, Why::GaveWay, "Alpha:")],
             &[PutAside(N, Why::Replaced, "The long beam")],
-            &[TellsOf(Why::GaveWay)],
+            &[TellsOf(Why::GaveWay), TellsOf(Why::Replaced)],
         ],
     },
     Row {
