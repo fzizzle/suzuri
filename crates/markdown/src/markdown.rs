@@ -561,6 +561,9 @@ pub struct MarkdownOptions {
     /// Defers parsing until the first [`MarkdownElement`] layout or [`Markdown::ensure_parsed`].
     /// After parsing starts, source updates parse eagerly even when off-screen.
     pub defer_parsing: bool,
+    /// SUZURI: How long the first parse may hold up the frame. Without it, or past it, that frame
+    /// has no text yet.
+    pub first_parse_timeout: Option<Duration>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1311,10 +1314,22 @@ impl Markdown {
             return;
         }
         self.should_reparse = false;
-        self.pending_parse = Some(self.start_background_parse(cx));
+        // SUZURI: begin. The first parse can be waited for.
+        let parsed = self.start_background_parse(cx);
+        self.pending_parse = match self.options.first_parse_timeout.take() {
+            Some(timeout) => match cx.foreground_executor().block_with_timeout(timeout, parsed) {
+                Ok((parsed, images)) => return self.take_parsed(parsed, images, cx),
+                Err(parsed) => Some(Self::take_when_parsed(parsed, cx)),
+            },
+            None => Some(Self::take_when_parsed(parsed, cx)),
+        };
+        // SUZURI: end
     }
 
-    fn start_background_parse(&self, cx: &Context<Self>) -> Task<()> {
+    fn start_background_parse(
+        &self,
+        cx: &Context<Self>,
+    ) -> Task<(ParsedMarkdown, HashMap<usize, Arc<Image>>)> {
         let source = self.source.clone();
         let should_parse_links_only = self.options.parse_links_only;
         let should_parse_html = self.options.parse_html;
@@ -1324,7 +1339,7 @@ impl Markdown {
         let language_registry = self.language_registry.clone();
         let fallback = self.fallback_code_block_language.clone();
 
-        let parsed = cx.background_spawn(async move {
+        cx.background_spawn(async move {
             if should_parse_links_only {
                 return (
                     ParsedMarkdown {
@@ -1441,53 +1456,66 @@ impl Markdown {
             };
             parsed.code_block_highlights = Arc::new(compute_code_block_highlights(&parsed));
             (parsed, images_by_source_offset)
-        });
+        })
+    }
 
+    fn take_when_parsed(
+        parsed: impl Future<Output = (ParsedMarkdown, HashMap<usize, Arc<Image>>)> + 'static,
+        cx: &Context<Self>,
+    ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let (parsed, images_by_source_offset) = parsed.await;
-
             this.update(cx, |this, cx| {
-                this.parsed_markdown = Arc::new(parsed);
-                this.images_by_source_offset = images_by_source_offset;
-                if this.active_root_block.is_some_and(|block_index| {
-                    block_index >= this.parsed_markdown.root_block_starts.len()
-                }) {
-                    this.active_root_block = None;
-                }
-                if this.options.render_mermaid_diagrams {
-                    let parsed_markdown = this.parsed_markdown.clone();
-                    this.mermaid_views
-                        .retain(|offset, _| parsed_markdown.mermaid_diagrams.contains_key(offset));
-                    let mermaid_views = &this.mermaid_views;
-                    this.mermaid_state.update(
-                        &parsed_markdown,
-                        |source_offset| {
-                            mermaid_views
-                                .get(&source_offset)
-                                .map_or(1.0, |view| view.zoom)
-                        },
-                        cx,
-                    );
-                } else {
-                    this.mermaid_state.clear(cx);
-                    this.mermaid_views.clear();
-                }
-                this.pending_parse.take();
-                if this.should_reparse {
-                    this.parse(cx);
-                } else if let Some(slug) = this.pending_heading_scroll.take()
-                    && let Some(source_index) =
-                        this.parsed_markdown.heading_slugs.get(&slug).copied()
-                {
-                    this.pending_autoscroll = None;
-                    this.autoscroll_request = Some(source_index);
-                } else if let Some(source_index) = this.pending_autoscroll.take() {
-                    this.autoscroll_request = Some(source_index);
-                }
-                Self::notify_parsed(cx);
+                this.take_parsed(parsed, images_by_source_offset, cx)
             })
             .ok();
         })
+    }
+
+    fn take_parsed(
+        &mut self,
+        parsed: ParsedMarkdown,
+        images_by_source_offset: HashMap<usize, Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.parsed_markdown = Arc::new(parsed);
+        self.images_by_source_offset = images_by_source_offset;
+        if self
+            .active_root_block
+            .is_some_and(|block_index| block_index >= self.parsed_markdown.root_block_starts.len())
+        {
+            self.active_root_block = None;
+        }
+        if self.options.render_mermaid_diagrams {
+            let parsed_markdown = self.parsed_markdown.clone();
+            self.mermaid_views
+                .retain(|offset, _| parsed_markdown.mermaid_diagrams.contains_key(offset));
+            let mermaid_views = &self.mermaid_views;
+            self.mermaid_state.update(
+                &parsed_markdown,
+                |source_offset| {
+                    mermaid_views
+                        .get(&source_offset)
+                        .map_or(1.0, |view| view.zoom)
+                },
+                cx,
+            );
+        } else {
+            self.mermaid_state.clear(cx);
+            self.mermaid_views.clear();
+        }
+        self.pending_parse.take();
+        if self.should_reparse {
+            self.parse(cx);
+        } else if let Some(slug) = self.pending_heading_scroll.take()
+            && let Some(source_index) = self.parsed_markdown.heading_slugs.get(&slug).copied()
+        {
+            self.pending_autoscroll = None;
+            self.autoscroll_request = Some(source_index);
+        } else if let Some(source_index) = self.pending_autoscroll.take() {
+            self.autoscroll_request = Some(source_index);
+        }
+        Self::notify_parsed(cx);
     }
 
     fn notify_parsed(cx: &mut Context<Self>) {

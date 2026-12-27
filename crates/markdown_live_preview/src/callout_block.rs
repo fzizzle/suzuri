@@ -6,7 +6,7 @@ use crate::{
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
     formulas::awaits_formulas,
-    frames_page, heights, leave_formula_cursor,
+    frame_wait, frames_page, heights, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
     reading::{self, page::Look},
@@ -571,11 +571,6 @@ impl CalloutParent {
     }
 }
 
-/// How long parsing a callout's body may hold up the frame that first shows
-/// it. Past this the body appears as source and is rendered when the parse
-/// finishes.
-const CALLOUT_SYNC_PARSE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(10);
-
 impl CalloutBodyEditor {
     pub(super) fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
         let (editor, muted, look) = {
@@ -650,7 +645,7 @@ impl CalloutBodyEditor {
             if let Some(language_registry) = self.language_registry.clone() {
                 buffer.set_language_registry(language_registry);
             }
-            buffer.set_sync_parse_timeout(Some(CALLOUT_SYNC_PARSE_TIMEOUT));
+            buffer.set_sync_parse_timeout(Some(frame_wait::PER_FRAME));
             buffer.set_language(self.language.clone(), cx);
             buffer.set_capability(Capability::ReadOnly, cx);
             buffer

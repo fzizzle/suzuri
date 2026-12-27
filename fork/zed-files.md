@@ -309,6 +309,12 @@ Optional plain block quote geometry
 
 Files: `crates/markdown/src/markdown.rs` (style overrides preserve shared renderer defaults)
 
+### The first frame of a text has its words, and the diagrams that another view has
+
+A text that is new on a page is parsed before that page is shown, if it is done within the milliseconds that `crates/markdown_live_preview/src/frame_wait.rs` has for a frame. Zed parses in the background, so a table is first drawn with empty cells and grows. A second view of a note takes over the diagrams that the first one shows
+
+Files: `crates/markdown/src/markdown.rs` (`first_parse_timeout`, `take_parsed`, `show_diagrams_of`), `crates/markdown/src/mermaid.rs` (`show_diagrams_of`)
+
 ### A Mermaid diagram keeps its picture until the one for the new theme is ready
 
 A Mermaid diagram keeps its picture until the one for the new theme is ready, and is drawn again only once the theme has settled. Zed throws it away first, so the page jumps. `test_mermaid_keeps_its_picture_while_the_theme_changes` fails if a merge drops either

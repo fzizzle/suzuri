@@ -249,7 +249,8 @@ pub(crate) fn batch_was_typeset(editor: &mut Editor, is_last: bool, cx: &mut Con
     }
 }
 
-fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
+/// The same once formulas were typeset, which a derivation is set by.
+pub(crate) fn refresh_page(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A pass over the note ends with the heights.
     if !book::refresh(editor, cx) {
         refresh(editor, cx);

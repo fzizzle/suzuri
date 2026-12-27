@@ -8651,6 +8651,8 @@ async fn test_quote_waits_for_parse_and_reuses_renderer(cx: &mut TestAppContext)
     let mut cx = markdown_test_context(cx).await;
     // Markdown-rendered blocks (such as fenced code blocks) wait for their
     // background parse and reuse the same Markdown entity across reveal/leave.
+    // This one takes longer than a frame waits for it.
+    cx.executor().set_block_on_ticks(0..=0);
     cx.set_state("Before\n```rust\nˇfn main() {}\n```\n\nAfter");
     cx.executor().run_until_parked();
     cx.update_editor(|editor, window, cx| {

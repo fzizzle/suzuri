@@ -23,8 +23,11 @@ use crate::{
         SOFT_BREAK_CONTENT_KEY, fold_placeholder, hidden_placeholder, marker_content_key,
         remove_stale_restored_folds, soft_break_placeholder,
     },
-    formulas::{MathKey, apply_math_line_styles, render_math_block, update_math_requests},
-    frames_page, heights,
+    formulas::{
+        MathKey, apply_math_line_styles, render_math_block, request_math_for_frame,
+        update_math_requests,
+    },
+    frame_wait, frames_page, heights,
     highlights::QUOTE_PARAGRAPH_GAP,
     line_break, line_pictures,
     links::{buffer_base_directory, wikilink_link_text},
@@ -994,18 +997,21 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     .get(&key)
                     .is_some_and(|(cached_source, _, _)| cached_source == &source)
                 {
-                    let markdown = cx.new(|cx| {
-                        Markdown::new_with_options(
-                            SharedString::from(source.clone()),
-                            language_registry.clone(),
-                            None,
-                            markdown::MarkdownOptions {
-                                parse_html: true,
-                                render_mermaid_diagrams: true,
-                                ..Default::default()
-                            },
-                            cx,
-                        )
+                    let markdown = frame_wait::wait(cx, |time, cx| {
+                        cx.new(|cx| {
+                            Markdown::new_with_options(
+                                SharedString::from(source.clone()),
+                                language_registry.clone(),
+                                None,
+                                markdown::MarkdownOptions {
+                                    parse_html: true,
+                                    render_mermaid_diagrams: true,
+                                    first_parse_timeout: Some(time),
+                                    ..Default::default()
+                                },
+                                cx,
+                            )
+                        })
                     });
                     let subscription = cx.observe(&markdown, |editor, _, cx| {
                         apply_decorations(editor, cx);
@@ -1089,20 +1095,23 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                                 });
                                 markdown
                             }
-                            None => cx.new(|cx| {
-                                // A pipe table row cannot contain a newline, so `<br>`
-                                // is the only way to break a line inside a cell; that
-                                // needs the HTML parser other blocks already enable.
-                                Markdown::new_with_options(
-                                    SharedString::from(text.to_string()),
-                                    language_registry.clone(),
-                                    None,
-                                    markdown::MarkdownOptions {
-                                        parse_html: true,
-                                        ..Default::default()
-                                    },
-                                    cx,
-                                )
+                            None => frame_wait::wait(cx, |time, cx| {
+                                cx.new(|cx| {
+                                    // A pipe table row cannot contain a newline, so `<br>`
+                                    // is the only way to break a line inside a cell; that
+                                    // needs the HTML parser other blocks already enable.
+                                    Markdown::new_with_options(
+                                        SharedString::from(text.to_string()),
+                                        language_registry.clone(),
+                                        None,
+                                        markdown::MarkdownOptions {
+                                            parse_html: true,
+                                            first_parse_timeout: Some(time),
+                                            ..Default::default()
+                                        },
+                                        cx,
+                                    )
+                                })
                             }),
                         };
                         used_cells.insert(key, markdown.clone());
@@ -1614,7 +1623,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     {
         math_keys.extend(addon.math_keys.iter().cloned());
     }
-    update_math_requests(editor, math_keys, cx);
+    let has_new_formulas = request_math_for_frame(editor, math_keys, cx);
 
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.image_files = image_files;
@@ -1636,7 +1645,11 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     }
     reading::book::apply(editor, cx);
     apply_math_line_styles(editor, cx);
-    heights::refresh(editor, cx);
+    if has_new_formulas {
+        heights::refresh_page(editor, cx);
+    } else {
+        heights::refresh(editor, cx);
+    }
 }
 
 /// `Flex` blocks span the gutter and scroll horizontally with the text, and

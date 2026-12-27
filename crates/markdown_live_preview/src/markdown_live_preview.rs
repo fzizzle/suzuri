@@ -1426,6 +1426,7 @@ mod formula_ink;
 mod formula_text;
 mod formulas;
 mod found_piece;
+mod frame_wait;
 mod frames_page;
 mod heights;
 mod held_space;
