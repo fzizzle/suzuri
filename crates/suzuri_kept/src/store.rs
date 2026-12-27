@@ -1,12 +1,20 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
-use crate::{join, questions::is_of_questions, save::where_it_leads, taking_apart::Syncs};
+use crate::{
+    join,
+    questions::is_of_questions,
+    save::{text_in, where_it_leads},
+    taking_apart::Syncs,
+};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
 use fs::{Fs, RemoveOptions, RenameOptions};
-use futures::{StreamExt as _, lock::Mutex};
+use futures::{
+    StreamExt as _,
+    lock::{Mutex, OwnedMutexGuard},
+};
 use sha2::{Digest as _, Sha256};
 use std::{
     cmp::Reverse,
@@ -253,6 +261,21 @@ impl Store {
         if let Ok(file) = where_it_leads(fs, note).await {
             self.last_saved(&file).await.lock().await;
         }
+    }
+
+    /// Whether the file still has what a page has `read` in it. A page can have taken its time to
+    /// say so, and then it says nothing any more: whoever has written the new text, or reads it,
+    /// says what is so now. As long as this is held, no page is saved.
+    pub(crate) async fn still_has(
+        &self,
+        fs: &dyn Fs,
+        note: &Path,
+        read: &str,
+    ) -> Result<Option<OwnedMutexGuard<LastSaved>>> {
+        let file = where_it_leads(fs, note).await?;
+        let last_saved = self.last_saved(&file).await.lock_owned().await;
+        let text = text_in(fs, &file).await;
+        Ok(text.is_some_and(|text| text == read).then_some(last_saved))
     }
 
     pub(crate) fn folder_of(&self, note: &Path) -> PathBuf {

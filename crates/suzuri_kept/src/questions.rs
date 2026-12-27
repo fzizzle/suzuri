@@ -7,7 +7,7 @@
 
 use crate::{
     join::{self, Apart},
-    save::where_it_leads,
+    save::{text_in, where_it_leads},
     store::{Kept, Store, Why, hash, names_in, remove, write_flushed},
 };
 use anyhow::{Context as _, Result, ensure};
@@ -19,7 +19,6 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
-use text::LineEnding;
 use uuid::Uuid;
 
 const QUESTIONS: &str = "questions";
@@ -382,19 +381,11 @@ impl Store {
 
     /// What is still asked now that a page has read `read` in the file of the note, where somebody
     /// else has put it.
-    ///
-    /// The page can have taken its time. If the file has another text by now, what was read says
-    /// nothing any more: whoever has written the new one, or reads it, says what becomes of the
-    /// questions.
     pub async fn questions_in(&self, fs: &dyn Fs, note: &Path, read: &str) -> Result<Questions> {
-        let file = where_it_leads(fs, note).await?;
-        // A page writes the note first and then says what became of the questions. Until this is
-        // noted down, none does so.
-        let last_saved = self.last_saved(&file).await;
-        let _saved = last_saved.lock().await;
-        let is_still_there = text_in(fs, &file).await.is_some_and(|text| text == read);
+        // A page writes the note first and then says what became of the questions.
+        let still_has = self.still_has(fs, note, read).await?;
         // Both versions stand in the file for the moment in which they are taken apart.
-        if !is_still_there || join::has_marks(read) {
+        if still_has.is_none() || join::has_marks(read) {
             return self.questions(fs, note).await;
         }
         self.follow_questions(fs, note, read, By::SomebodyElse)
@@ -517,14 +508,6 @@ impl Store {
         }
         Ok(names)
     }
-}
-
-/// As a page has it that reads the file.
-async fn text_in(fs: &dyn Fs, file: &Path) -> Option<String> {
-    let bytes = fs.load_bytes(file).await.ok()?;
-    let mut text = file_content::decode_text(bytes).ok()?.text;
-    LineEnding::normalize(&mut text);
-    Some(text)
 }
 
 /// Such a file is there until there is an answer, however long that takes.

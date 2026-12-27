@@ -88,8 +88,12 @@ impl Store {
         self.write_own(fs, note, own, new).await
     }
 
-    /// Notes down what the file has, which was written somewhere else.
+    /// Notes down what a page has read in the file, which was written somewhere else.
     pub async fn take_in(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
+        let still_has = self.still_has(fs, note, text).await?;
+        if still_has.is_none() {
+            return Ok(());
+        }
         let own = self.own(fs, note).await?;
         let seen = self.seen(fs, note, "file").await?;
         let seen = seen.as_deref().unwrap_or(text);

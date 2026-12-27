@@ -382,13 +382,34 @@ async fn what_a_file_lost_while_closed_is_kept(cx: &mut TestAppContext) {
     let store = Store::new(STORE.into());
     assert_eq!(store.opened(fs, note, OURS, OURS).await.unwrap(), []);
     // The page came back with its own text, and has everything.
+    fs.insert_file(note, THEIRS.into()).await;
     assert_eq!(store.opened(fs, note, THEIRS, OURS).await.unwrap(), []);
+    fs.insert_file(note, OLD.into()).await;
     let kept = store.opened(fs, note, OLD, OLD).await.unwrap();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].why(), Some(Why::WhileClosed));
     assert_eq!(text_of(fs, &kept[0].path), THEIRS);
     store.mark_told(fs, &kept[0]).await.unwrap();
     assert_eq!(store.opened(fs, note, OLD, OLD).await.unwrap(), []);
+}
+
+/// A page has read the file, and says so only when another one is saved. What was typed in that one
+/// is told of all the same if it goes while the note is closed.
+#[gpui::test]
+async fn a_page_that_reads_late_hides_nothing(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (fs, note) = (fs.as_ref(), Path::new(NOTE));
+    let store = Store::new(STORE.into());
+    store.opened(fs, note, OLD, OLD).await.unwrap();
+    let new = new_text(OURS, Some(OLD));
+    done(save(fs, &cx.executor(), &store, note, new).await).unwrap();
+    store.take_in(fs, note, OLD).await.unwrap();
+
+    fs.insert_file(note, THEIRS.into()).await;
+    let store = Store::new(STORE.into());
+    let told = store.opened(fs, note, THEIRS, THEIRS).await.unwrap();
+    let told = told.iter().map(|kept| text_of(fs, &kept.path));
+    assert_eq!(told.collect::<Vec<_>>(), [OURS]);
 }
 
 /// Whether the student is told of it when an agent changes a note.
@@ -421,6 +442,7 @@ async fn it_is_known_who_wrote_a_paragraph(cx: &mut TestAppContext) {
     let change = async |note: &'static str, old: &str, new: &str| {
         let store = Store::new(STORE.into());
         let (fs, note) = (fs.as_ref(), Path::new(note));
+        fs.insert_file(note, new.into()).await;
         let kept = store.keep_before(fs, note, old, new, Why::GaveWay).await;
         store.take_in(fs, note, new).await.unwrap();
         kept.unwrap().is_some()
@@ -1226,6 +1248,7 @@ async fn last_look_keep_the_last_handwritten_paragraph_before_an_agent_continues
     let mut before = mine.to_string();
     for word in [" open", " until", " noon"] {
         let after = format!("{before}{word}");
+        fs.insert_file(note, after.clone().into_bytes()).await;
         assert!(
             store
                 .keep_before(fs.as_ref(), note, &before, &after, Why::GaveWay)
@@ -1275,7 +1298,9 @@ async fn last_look_old_text_still_matters_when_the_note_reopens(cx: &mut TestApp
                 .await
                 .unwrap();
         } else {
+            fs.insert_file(note, THEIRS.into()).await;
             store.take_in(fs.as_ref(), note, THEIRS).await.unwrap();
+            fs.insert_file(note, OURS.into()).await;
         }
         let later = Local::now() + chrono::TimeDelta::days(400);
         store.tidy(fs.as_ref(), later).await.unwrap();

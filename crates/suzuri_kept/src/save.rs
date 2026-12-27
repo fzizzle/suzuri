@@ -216,6 +216,14 @@ async fn note_down(fs: &dyn Fs, store: &Store, note: &Path, text: &str, kept: &m
     }
 }
 
+/// As a page has it that reads the file.
+pub(crate) async fn text_in(fs: &dyn Fs, file: &Path) -> Option<String> {
+    let bytes = fs.load_bytes(file).await.ok()?;
+    let mut text = file_content::decode_text(bytes).ok()?.text;
+    LineEnding::normalize(&mut text);
+    Some(text)
+}
+
 /// A link stays, and the file it leads to is written.
 pub(crate) async fn where_it_leads(fs: &dyn Fs, note: &Path) -> Result<PathBuf> {
     let mut path = note.to_path_buf();
