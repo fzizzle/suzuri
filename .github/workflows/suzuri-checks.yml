@@ -137,5 +137,11 @@ jobs:
       - name: Clippy
         if: ${{ !cancelled() && env.CRATES != '' }}
         run: cargo clippy --locked $CRATES --all-targets --keep-going -- -D warnings
+      # Every agent reads it before any work. It had grown to 122,000 letters.
+      - name: The rules for agents stay short
+        if: ${{ !cancelled() }}
+        run: |
+          size=$(wc -c < CLAUDE.md)
+          [ "$size" -le 9000 ] || { echo "::error::CLAUDE.md has $size bytes, at most 9000. Descriptions belong in a FORK.md, see fork/README.md."; exit 1; }
       - if: ${{ !cancelled() }}
         run: cargo fmt --all -- --check

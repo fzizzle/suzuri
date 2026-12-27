@@ -101,7 +101,7 @@ The fork breaks a fixed set of upstream tests on every merge — 11 save-prompt 
 `workspace`/`zed` plus `project_panel tests::undo::undo_create_dirty_file` (the fork's
 `autosave` default in `assets/settings/default.json`), `zed tests::test_action_namespaces`
 (the fork's two extra action namespaces), and the `collab *_postgres` tests (no local
-database). See "Tests the fork breaks permanently" in CLAUDE.md. Before blaming a merge for
+database). See "Tests the fork breaks permanently" in fork/merging.md. Before blaming a merge for
 anything else, check whether the fork touches the files involved at all:
 `git diff $(git merge-base upstream/main main) main -- <path>`.
 
@@ -196,7 +196,7 @@ Open the body with this warning, because the repo squash-merges by convention:
 A squash leaves `main` without upstream as a parent, so the next `git merge upstream/main`
 replays the whole range and conflicts all over again. Then give the commit count, a
 table of each conflict and how it was resolved, any change to the "Pending upstream"
-table in CLAUDE.md, and the step 4 and 5 results, with the permanently broken tests named
+table in fork/merging.md, and the step 4 and 5 results, with the permanently broken tests named
 as such. End with `Release Notes:` and `- N/A`.
 
 If `main` moves before the PR is merged, merge `origin/main` into the branch (as
