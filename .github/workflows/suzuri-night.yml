@@ -1,0 +1,18 @@
+# GitHub starts timed runs only from the default branch, and what a run stores for the default branch
+# every other branch can read. That is all this file is for: what it runs stands in lane/next.
+name: Suzuri, each night
+on:
+  schedule:
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: fzizzle/suzuri/.github/workflows/suzuri-check.yml@lane/next
+    with:
+      ref: lane/next
+  mac:
+    uses: fzizzle/suzuri/.github/workflows/suzuri-save-tests-mac.yml@lane/next
+    with:
+      ref: lane/next
