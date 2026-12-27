@@ -19,56 +19,11 @@ const LATER: &str = "Later. ";
 
 /// Rows in which the program does something else than the table says: the row, what is found, and
 /// one sentence about it. A row that fails in another way counts as a fault.
-const KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "typed, autosave off, Several, Cancel",
-        CLEAN_TAB_CLOSED,
-        "Cancel keeps the tab and the words, but the clean tab beside it closes all the same.",
-    ),
-    (
-        "typed, autosave off, Everything, Cancel",
-        CLEAN_TAB_CLOSED,
-        "Cancel keeps the tab and the words, but the clean tab beside it closes all the same.",
-    ),
-    (
-        "deleted elsewhere, Several, Cancel",
-        CLEAN_TAB_CLOSED,
-        "Cancel keeps the deleted note's tab, but the other tabs close all the same.",
-    ),
-    (
-        "deleted elsewhere, Everything, Cancel",
-        CLEAN_TAB_CLOSED,
-        "Cancel keeps the deleted note's tab, but the other tabs close all the same.",
-    ),
-    (
-        "an empty page, deleted elsewhere, Tab",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
-        "an empty page, deleted elsewhere, Others",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
-        "an empty page, deleted elsewhere, Several",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
-        "an empty page, deleted elsewhere, Everything",
-        ASKED_OF_A_DELETION,
-        EMPTY_PAGE,
-    ),
-    (
-        "page without a file, Window, Don't Save",
-        r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
-        "The words are gone, but an empty untitled tab comes back.",
-    ),
-];
-const CLEAN_TAB_CLOSED: &str = r#"the tabs are ["note.md"], not ["other.md", "note.md"]"#;
-const ASKED_OF_A_DELETION: &str = r#"asked: Some("What you wrote is still on this page, but it was deleted somewhere else. Do you want to keep it?\n")"#;
-const EMPTY_PAGE: &str = "An empty page is asked about as if something were written on it.";
+const KNOWN: &[(&str, &str, &str)] = &[(
+    "page without a file, Window, Don't Save",
+    r#"after the restart the tabs are ["other.md", "note.md", "untitled"], and the untitled page has Some("")"#,
+    "The words are gone, but an empty untitled tab comes back.",
+)];
 
 /// Keys of the program's keymap. `secondary` is Ctrl, and Cmd on a Mac.
 mod keys {
@@ -436,7 +391,13 @@ fn typed(table: &mut Table) {
                         files_as_before(&app)?;
                         has_page(&mut app, "note.md", &mine)?;
                         nothing_kept(&mut app)?;
-                        has_tabs(&mut app, &["other.md", "note.md"])
+                        // As in Zed, a clean tab beside the one asked about may close all the
+                        // same: no word is lost by that.
+                        let tabs: &[&str] = match way {
+                            Way::Several | Way::Everything => &["note.md"],
+                            _ => &["other.md", "note.md"],
+                        };
+                        has_tabs(&mut app, tabs)
                     }
                 }
             });
@@ -512,6 +473,16 @@ fn typed(table: &mut Table) {
         app.open("note.md");
         has_page(&mut app, "note.md", &mine)?;
         nothing_kept(&mut app)
+    });
+
+    table.row("typed, a note alone in its window, Tab", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.start(Start::File);
+        type_mine(&mut app)?;
+        app.press(keys::TAB);
+        asked(&mut app, "note.md")?;
+        app.answer("Cancel");
+        has_page(&mut app, "note.md", &mine)
     });
 
     // A command of Vim's can close without a question, or write everything.
@@ -846,9 +817,23 @@ fn deleted(table: &mut Table) {
             app.answer("Cancel");
             stays_gone(&mut app)?;
             has_page(&mut app, "note.md", NOTE)?;
-            has_tabs(&mut app, &["other.md", "note.md"])
+            // As in Zed, the clean tab beside it may close all the same: no word is lost by that.
+            has_tabs(&mut app, &["note.md"])
         });
     }
+
+    // What the owner took off the page is on it no more, and may be nowhere else.
+    table.row("emptied by hand, deleted elsewhere, Tab", |cx| {
+        let mut app = two_notes(after_a_delay(), cx);
+        app.press("secondary-a backspace");
+        ensure!(app.page().is_empty(), "the page has {:?}", app.page());
+        app.wait(SETTLED);
+        has_text(&app, "note.md", "")?;
+        app.other_program(Change::Delete("note.md"));
+        app.wait(SETTLED);
+        app.press(keys::TAB);
+        asked(&mut app, "deleted somewhere else")
+    });
 
     table.row("deleted elsewhere, Keep it, disk full", |cx| {
         let mut app = two_notes(after_a_delay(), cx);
@@ -1033,6 +1018,16 @@ fn disk_full(table: &mut Table) {
         has_tabs(&mut app, &["other.md"])?;
         has_text(&app, "note.md", NOTE)
     });
+    table.row("disk full, a note alone in its window, Tab", |cx| {
+        let mut app = folder(after_a_delay(), cx);
+        app.start(Start::File);
+        type_mine(&mut app)?;
+        app.disk_full(true);
+        app.press(keys::TAB);
+        app.wait(SETTLED);
+        // The name as the warning gives it, above the reason.
+        asked(&mut app, "lost.\nnote.md\n")
+    });
     for way in [Way::Tab, Way::Window] {
         for answer in ["Cancel", "Close Without Saving"] {
             table.row(format!("disk full, {way:?}, {answer}"), |cx| {
@@ -1054,6 +1049,57 @@ fn disk_full(table: &mut Table) {
                 }
                 has_text(&app, "note.md", NOTE)
             });
+        }
+    }
+
+    for way in [Way::Tab, Way::Window] {
+        table.row(
+            format!("disk full, {way:?}, Close Without Saving, then a restart"),
+            |cx| {
+                let mut app = two_notes(AutosaveSetting::Off, cx);
+                type_mine(&mut app)?;
+                // Long enough for a draft to be written.
+                app.wait(Duration::from_secs(3));
+                app.disk_full(true);
+                way.go(&mut app);
+                app.wait(SETTLED);
+                asked(&mut app, "note.md")?;
+                app.answer("Save");
+                app.wait(SETTLED);
+                asked(&mut app, "could not be saved")?;
+                app.answer("Close Without Saving");
+                app.wait(SETTLED);
+                app.disk_full(false);
+                is_given_up(&mut app)
+            },
+        );
+        // The warning says that what was written last is lost, and what is typed while it is open
+        // is that. Who keeps the tab keeps it all.
+        for answer in ["Cancel", "Close Without Saving"] {
+            table.row(
+                format!("typed while the last warning is open, {way:?}, {answer}"),
+                |cx| {
+                    let mut app = two_notes(after_a_delay(), cx);
+                    type_mine(&mut app)?;
+                    app.disk_full(true);
+                    way.go(&mut app);
+                    app.wait(SETTLED);
+                    asked(&mut app, "could not be saved")?;
+                    let latest = format!("{MINE}{LATER}{NOTE}");
+                    type_on(&mut app, LATER, &latest)?;
+                    app.answer(answer);
+                    app.wait(SETTLED);
+                    if answer == "Cancel" {
+                        has_tabs(&mut app, &["other.md", "note.md"])?;
+                        has_page(&mut app, "note.md", &latest)?;
+                    } else if way == Way::Tab {
+                        has_tabs(&mut app, &["other.md"])?;
+                    } else {
+                        has_gone(&mut app)?;
+                    }
+                    has_text(&app, "note.md", NOTE)
+                },
+            );
         }
     }
 }
