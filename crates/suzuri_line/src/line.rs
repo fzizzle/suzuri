@@ -2679,27 +2679,9 @@ pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Ra
     let mut is_covered = false;
     let mut ranges = Vec::new();
     for view in views {
-        if let Some(under) = under_sheet(&view, cx) {
+        if let Some(covered) = covered_in_view(&view, cx) {
             is_covered = true;
-            ranges.push(under);
-        }
-        let editor = view.read(cx);
-        if !is_partly_off_page(editor) {
-            continue;
-        }
-        is_covered = true;
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
-        let len = snapshot.len().0;
-        let kept = ranges_kept_from_view(editor);
-        if kept.is_empty() {
-            ranges.push(0..len);
-        }
-        for range in kept {
-            let start = range.start.to_offset(&snapshot).0.min(len);
-            let end = range.end.to_offset(&snapshot).0.min(len);
-            if start < end {
-                ranges.push(start..end);
-            }
+            ranges.extend(covered);
         }
     }
     if !is_covered {
@@ -2707,6 +2689,32 @@ pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Ra
     }
     ranges.sort_by_key(|range| (range.start, range.end));
     Some(ranges)
+}
+
+/// The same for this one view.
+pub(crate) fn covered_in_view(view: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
+    let under = under_sheet(view, cx);
+    let editor = view.read(cx);
+    if !is_partly_off_page(editor) {
+        return under.map(|under| vec![under]);
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let len = snapshot.len().0;
+    let kept = ranges_kept_from_view(editor);
+    if kept.is_empty() {
+        return Some(vec![0..len]);
+    }
+    let kept = kept.into_iter().map(|range| {
+        let start = range.start.to_offset(&snapshot).0.min(len);
+        start..range.end.to_offset(&snapshot).0.min(len)
+    });
+    Some(
+        under
+            .into_iter()
+            .chain(kept)
+            .filter(|range| !range.is_empty())
+            .collect(),
+    )
 }
 
 /// Whether the row is a file that has this name, and not one that begins so.

@@ -4,7 +4,9 @@ use gpui::{
     TestAppContext, VisualTestContext, point, px, size,
 };
 use language::{Language, LanguageConfig};
-use markdown_live_preview::{formulas_on_page, reading::ToggleReadingMode, text_on_page};
+use markdown_live_preview::{
+    LayerOwner, formulas_on_page, reading::ToggleReadingMode, set_page_layer, text_on_page,
+};
 use pdf_viewer::PdfViewer;
 use project::Project;
 use settings::SettingsStore;
@@ -19,6 +21,7 @@ use crate::reach::{
         BOOK, BOOK_STUDY, LONG_NOTE, NOTE, NOTE_STUDY, PIPES, PIPES_STUDY, STEPS, STEPS_STUDY,
         long_sheet, sheet,
     },
+    pages::Line,
 };
 
 const BALANCE: &str = "$$\\rho c";
@@ -67,6 +70,7 @@ impl<'a> Desk<'a> {
             pdf_viewer::init(cx);
             crate::init(cx);
             suzuri_study::init(cx);
+            suzuri_stand::init(cx);
             state
         });
         let file_system: Arc<FakeFs> = state.fs.as_fake();
@@ -659,6 +663,285 @@ async fn test_a_pdf_that_is_found_by_its_name(cx: &mut TestAppContext) {
         assert!(gpui::Focusable::focus_handle(&viewer, cx).contains_focused(window, cx));
         assert!(!workspace.has_active_modal(window, cx));
     });
+}
+
+/// Everything after the line is on the page, or folded or covered there.
+const FOLDS_NOTE: &str = r"# Exercise 3
+
+The sheet is [[Kilns.pdf#page=2|sheet 4]].
+
+**a.** Find the temperature in the wall of the kiln, and the heat that goes through each square metre of it.
+
+## a. The temperature
+
+> [!tip]- Hint above
+> Answer above.
+
+The line itself.
+
+> [!hint]- Hint below
+> Answer below.
+>
+> $$1$$
+>
+> $$2$$
+>
+> $$3$$
+>
+> $$4$$
+>
+> $$5$$
+>
+> $$6$$
+>
+> $$7$$
+>
+> $$8$$
+>
+> $$9$$
+>
+> $$10$$
+>
+> $$11$$
+>
+> $$12$$
+>
+> $$13$$
+>
+> $$14$$
+>
+> $$15$$
+>
+> $$16$$
+
+> Quoted words.
+>
+> > [!hint]- Hint in a quote
+> > Answer in a quote.
+>
+> Quoted end.
+
+> [!note] An open box
+> Open words.
+>
+> > [!hint]- Hint in a box
+> > Answer in a box.
+
+Free words.
+";
+
+const FOLDED: [&str; 4] = [
+    "Answer above",
+    "Answer below",
+    "Answer in a quote",
+    "Answer in a box",
+];
+const ON_THE_PAGE: [&str; 9] = [
+    "[!tip]- Hint above",
+    "[!hint]- Hint below",
+    "Quoted words",
+    "[!hint]- Hint in a quote",
+    "Quoted end",
+    "[!note] An open box",
+    "Open words",
+    "[!hint]- Hint in a box",
+    "Free words",
+];
+
+const NO_SHEET: [&str; 1] = ["no sheet"];
+
+struct Covers(Vec<Range<Anchor>>);
+
+impl markdown_live_preview::PageLayer for Covers {
+    fn keeps_from_view(&self, _: &Editor) -> bool {
+        true
+    }
+
+    fn covered_ranges(&self, _: &Editor) -> Vec<Range<Anchor>> {
+        self.0.clone()
+    }
+
+    fn draw(
+        &self,
+        _: &editor::TextOverlayContext,
+        _: &Entity<Editor>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> markdown_live_preview::LayerElements {
+        Default::default()
+    }
+
+    fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+        false
+    }
+}
+
+impl Desk<'_> {
+    /// Holds Space at the line until the sheet is beside it, if it comes at all.
+    fn hold_for_the_sheet(&mut self) -> bool {
+        self.rest_at("The line itself");
+        self.hold();
+        for _ in 0..4 {
+            if self.shown() != Some(Thing::Sheet) {
+                self.press("tab");
+                self.wait(700);
+            }
+        }
+        self.shown() == Some(Thing::Sheet)
+    }
+
+    /// Which of the lines with these words are drawn on the narrow copy of the note.
+    fn on_the_copy(&mut self, words: &[&'static str]) -> Vec<&'static str> {
+        let mut drawn = words.to_vec();
+        drawn.retain(|words| {
+            let at = self.text.find(words).expect("the note has these words");
+            let start = self.text[..at].rfind('\n').map_or(0, |end| end + 1);
+            let name = format!("within-reach-piece-{start}");
+            self.cx.debug_bounds(name.leak()).is_some()
+        });
+        drawn
+    }
+
+    fn beside_the_sheet(&mut self, words: &[&'static str]) -> Vec<&'static str> {
+        let has_come = self.hold_for_the_sheet();
+        let drawn = self.on_the_copy(words);
+        self.let_go();
+        if has_come { drawn } else { NO_SHEET.to_vec() }
+    }
+
+    fn press_title(&mut self, name: &'static str) {
+        let title = self.bounds(name).center();
+        self.cx.simulate_click(title, Modifiers::none());
+        self.wait(300);
+    }
+
+    fn with_the_rest(
+        &mut self,
+        from: &str,
+        cover: impl FnOnce(&mut Editor, Range<Anchor>, &mut Window, &mut Context<Editor>),
+    ) {
+        let start = self.text.find(from).expect("the note has this line");
+        self.note.update_in(self.cx, |note, window, cx| {
+            let snapshot = note.buffer().read(cx).snapshot(cx);
+            let rest = snapshot.anchor_before(MultiBufferOffset(start))
+                ..snapshot.anchor_after(snapshot.len());
+            cover(note, rest, window, cx);
+        });
+        self.wait(300);
+    }
+}
+
+#[gpui::test]
+async fn test_what_is_folded_or_covered_on_the_page_is_so_beside_a_sheet(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(FOLDS_NOTE, &all_files(), 1280., cx).await;
+    let mut wrong = Vec::new();
+    let mut check = |when: &str, drawn: Vec<&str>, expected: &[&str]| {
+        if drawn != expected {
+            wrong.push(format!("{when}: {drawn:?}"));
+        }
+    };
+    let all = [&FOLDED[..], &ON_THE_PAGE].concat();
+    let above = &ON_THE_PAGE[..1];
+    desk.with_the_rest("The line itself", |note, rest, window, cx| {
+        markdown_live_preview::cover_below(note, rest.start, window, cx);
+    });
+    check("under F7", desk.beside_the_sheet(&all), above);
+    desk.note.update_in(desk.cx, |note, window, cx| {
+        markdown_live_preview::lift_sheet(note, window, cx);
+    });
+
+    check("folded", desk.beside_the_sheet(&all), &ON_THE_PAGE);
+    let titles = [
+        "mdlp-callout-title-Hint above",
+        "mdlp-callout-title-Hint in a quote",
+    ];
+    for title in titles {
+        desk.press_title(title);
+    }
+    let opened = [FOLDED[0], FOLDED[2]];
+    check("opened", desk.beside_the_sheet(&FOLDED), &opened);
+    for title in titles {
+        desk.press_title(title);
+    }
+    check("folded again", desk.beside_the_sheet(&all), &ON_THE_PAGE);
+
+    // Nothing comes to a page that a layer keeps something of, and what has come already goes.
+    let below = "> [!hint]- Hint below";
+    let exam = |note: &mut Editor, rest, window: &mut Window, cx: &mut Context<Editor>| {
+        markdown_live_preview::hide_on_page(note, vec![rest], window, cx)
+    };
+    let paper = |note: &mut Editor, rest, _: &mut Window, cx: &mut Context<Editor>| {
+        let paper = Rc::new(Covers(vec![rest]));
+        set_page_layer(note, LayerOwner::Paper, Some(paper), cx)
+    };
+    for is_exam in [true, false] {
+        let name = if is_exam { "exam" } else { "paper" };
+        assert!(desk.hold_for_the_sheet());
+        if is_exam {
+            desk.with_the_rest(below, exam);
+        } else {
+            desk.with_the_rest(below, paper);
+        }
+        check(
+            &format!("{name}, laid meanwhile"),
+            desk.on_the_copy(&all),
+            &[],
+        );
+        desk.let_go();
+        check(name, desk.beside_the_sheet(&all), &NO_SHEET);
+        desk.note.update_in(desk.cx, |note, window, cx| {
+            markdown_live_preview::hide_on_page(note, Vec::new(), window, cx);
+            set_page_layer(note, LayerOwner::Paper, None, cx);
+        });
+        desk.wait(300);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn test_nothing_comes_beside_the_stand(cx: &mut TestAppContext) {
+    let files = [("Formula Book.md", PIPES.into())];
+    let mut desk = Desk::new(STEPS, &files, 1280., cx).await;
+    desk.rest_at("$$\nq = a + b = 1000");
+    assert_eq!(desk.ready(), [Thing::Book]);
+    desk.cx.dispatch_action(suzuri_stand::TheStand);
+    desk.wait(700);
+    let stands = desk.note.read_with(desk.cx, |note, _| {
+        markdown_live_preview::has_page_layer(note, LayerOwner::Stand)
+    });
+    assert!(stands, "the stand is open");
+    desk.hold();
+    for _ in 0..4 {
+        assert_eq!(desk.drawn(), [""; 0]);
+        desk.press("tab");
+        desk.wait(700);
+    }
+}
+
+/// The sheet of F7 can end inside of a derivation, which is itself the line then.
+#[gpui::test]
+async fn test_the_covered_rows_of_the_line_stay_covered(cx: &mut TestAppContext) {
+    let note = "# Exercise 3\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n\
+                ## a. The temperature\n\nBefore it.\n\n\
+                $$\\begin{aligned} T &= A x + B \\\\ &= 7 x \\\\ &= 21 \\end{aligned}$$\n\nAfter it.\n";
+    let mut desk = Desk::new(note, &all_files(), 1280., cx).await;
+    desk.with_the_rest("Before it", |note, rest, window, cx| {
+        markdown_live_preview::cover_below(note, rest.start, window, cx);
+        assert!(markdown_live_preview::uncover_next(note, window, cx));
+    });
+    desk.rest_at("$$\\begin");
+    assert!(desk.ready().contains(&Thing::Sheet));
+    let page = desk.cx.read(|cx| formulas_on_page(&desk.note, cx));
+    assert_eq!((page[0].rows_shown, page[0].rows.len()), (1, 3));
+    let beside = desk.reach.read_with(desk.cx, |reach, _| {
+        let note = reach.note.as_ref().expect("the line is ready");
+        match &note.line {
+            Line::Formula(typeset) => typeset.whole.height,
+            Line::Piece(_) => panic!("the line is a formula"),
+        }
+    });
+    let whole = page[0].height_em;
+    assert!(beside < whole * 0.5, "{beside} em of {whole} em");
 }
 
 /// Its formula needs the sheet that the note links to, and nothing else.

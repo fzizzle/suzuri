@@ -159,6 +159,34 @@ pub(super) fn callout_body(source: &str) -> String {
         .join("\n")
 }
 
+/// The rows of a quote under the titles of the callouts inside it that begin folded.
+pub(super) fn folded_by_mark(quote: &str) -> Vec<Range<u32>> {
+    let mut folded: Vec<Range<u32>> = Vec::new();
+    // The callout that the row is in, by how many quotes it is inside of.
+    let mut around = None;
+    for (row, line) in (0..).zip(quote.lines()) {
+        let (mut depth, mut inner, mut rest) = (0, line, line);
+        while rest.trim_start().starts_with('>') {
+            depth += 1;
+            inner = rest;
+            rest = &rest[callout_line_prefix_len(rest)..];
+        }
+        if around.is_some_and(|around| depth >= around) {
+            if let Some(rows) = folded.last_mut() {
+                rows.end = row + 1;
+            }
+            continue;
+        }
+        let begins = depth > 1
+            && parse_callout_header(inner).is_some_and(|(_, _, collapse)| collapse == Some(true));
+        around = begins.then_some(depth);
+        if begins {
+            folded.push(row + 1..row + 1);
+        }
+    }
+    folded
+}
+
 /// Rows a callout showing only its title takes up.
 const FOLDED_CALLOUT_ROWS: u32 = 1;
 

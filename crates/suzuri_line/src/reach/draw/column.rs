@@ -2,8 +2,9 @@
 //! may be broken.
 
 use gpui::{
-    AnyElement, App, Div, Hsla, IntoElement as _, ParentElement as _, Pixels, Styled as _,
-    Transformation, Window, div, linear_color_stop, linear_gradient, px, size, svg,
+    AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    Pixels, Styled as _, Transformation, Window, div, linear_color_stop, linear_gradient, px, size,
+    svg,
 };
 use markdown_live_preview::{
     TextColumn,
@@ -222,7 +223,9 @@ impl Scene {
             }
             _ => drawn,
         };
+        let start = piece.range.start;
         div()
+            .debug_selector(move || format!("within-reach-piece-{start}"))
             .flex_none()
             .when(!piece.is_lit, |this| this.opacity(DIMMED))
             .child(drawn)

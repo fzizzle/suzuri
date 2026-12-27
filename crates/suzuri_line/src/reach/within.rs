@@ -33,6 +33,7 @@ use super::{
     moving::Moves,
     pages::{BookPage, NotePage, ReadNote, marked, words},
     sheet::{Ink, SheetPicture, SheetPlace, draw_sheet, find_on_sheet},
+    typeset::is_partly_covered,
 };
 use crate::{
     course::Course,
@@ -109,7 +110,7 @@ struct Prepared {
 /// The source that the page draws a formula from instead of the note's own.
 pub(super) fn redrawn(drawn: &FormulaOnPage) -> Option<SharedString> {
     let source = || drawn.source.clone();
-    drawn.redrawn.is_some().then(source)
+    (drawn.redrawn.is_some() || is_partly_covered(drawn)).then(source)
 }
 
 /// What one line of a note needs from elsewhere, and which of it is shown.

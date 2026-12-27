@@ -5,8 +5,9 @@ use crate::{
     callout_block::toggle_callout,
     callout_text::{
         CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, QuartoCallout, body_height_estimate,
-        callout_body, callout_height_estimate, parse_callout_header, parse_quarto_div_opener,
-        quarto_attribute_spans, quarto_callout_body, quote_height_estimate,
+        callout_body, callout_height_estimate, folded_by_mark, parse_callout_header,
+        parse_quarto_div_opener, quarto_attribute_spans, quarto_callout_body,
+        quote_height_estimate,
     },
     cell_text::{CellSegment, split_cell_math},
     cells::{
@@ -4465,6 +4466,37 @@ async fn test_collapsed_callout_hides_its_body(cx: &mut TestAppContext) {
         vec![true, false],
         "`-` starts collapsed, `+` starts expanded"
     );
+}
+
+#[test]
+fn test_what_begins_folded_inside_a_quote() {
+    let cases: [(&str, &[Range<u32>]); 6] = [
+        (
+            "> Words.\n>\n> > [!hint]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
+            &[3..6],
+        ),
+        (
+            "> > [!hint]- One\n> > Folded.\n>\n> > [!hint]- Two\n> > Folded.",
+            &[1..2, 4..5],
+        ),
+        (
+            "> [!note] Outer\n> > [!tip] Open\n> > > [!hint]- Deep\n> > > Folded.\n> > Not.",
+            &[3..4],
+        ),
+        (
+            "> > [!hint]- Outer\n> > > [!tip] Inside\n> > > Folded.",
+            &[1..3],
+        ),
+        (
+            "> > [!hint]+ Open\n> > Not.\n>\n> > [!hint] No mark\n> > Not.",
+            &[],
+        ),
+        // The quote's own title: whether that is folded is the reader's to say.
+        ("> [!hint]- Opened\n> Not.", &[]),
+    ];
+    for (quote, folded) in cases {
+        assert_eq!(folded_by_mark(quote), folded, "{quote}");
+    }
 }
 
 #[test]

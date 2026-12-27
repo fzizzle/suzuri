@@ -60,6 +60,7 @@ pub use ask_again::{AskMeLater, LineMark};
 #[cfg(any(test, feature = "test-support"))]
 pub use awaited::awaited;
 pub use book_picture::only_picture;
+pub use callout_block::folded_on_page;
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 pub use display_lines::unclosed_dollars;

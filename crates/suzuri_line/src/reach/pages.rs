@@ -2,6 +2,7 @@
 //! be laid out in another measure.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -20,12 +21,15 @@ use super::{
 use crate::note;
 
 /// How many blocks are typeset on each side of the one that matters. A window has no room for more.
+/// Another callout counts as one, since it may be folded.
 const MOST_BLOCKS: usize = 16;
 const MOST_ROWS_OF_CODE: usize = 24;
 
 /// A block of a page.
 pub struct Piece {
     pub piece: FoundPiece,
+    /// Where it is written.
+    pub range: Range<usize>,
     pub kind: PieceKind,
     /// Whether it belongs to the place that is shown, and is not only around it.
     pub is_lit: bool,
@@ -233,17 +237,34 @@ fn above(
     line: usize,
     is_lit: impl Fn(usize) -> bool,
 ) -> Vec<Piece> {
-    let first = first.max(line.saturating_sub(MOST_BLOCKS));
-    (first..line)
+    let count = near(blocks, line, (first..line).rev());
+    (line - count..line)
         .filter_map(|index| piece(note, blocks, index, is_lit(index)))
         .collect()
 }
 
 fn below(note: &str, blocks: &Blocks, line: usize, is_lit: impl Fn(usize) -> bool) -> Vec<Piece> {
-    let end = blocks.all.len().min(line + 1 + MOST_BLOCKS);
-    (line + 1..end)
+    let count = near(blocks, line, line + 1..blocks.all.len());
+    (line + 1..line + 1 + count)
         .filter_map(|index| piece(note, blocks, index, is_lit(index)))
         .collect()
+}
+
+/// How many blocks of `around`, which begins beside the line and leads away from it, are typeset.
+fn near(blocks: &Blocks, line: usize, around: impl Iterator<Item = usize>) -> usize {
+    let callout = |index: usize| blocks.all.get(index).and_then(|block| block.callout);
+    let own = callout(line);
+    let (mut places, mut before) = (0, None);
+    around
+        .take_while(|index| {
+            let other = callout(*index).filter(|other| Some(*other) != own);
+            if other.is_none() || other != before {
+                places += 1;
+            }
+            before = other;
+            places <= MOST_BLOCKS
+        })
+        .count()
 }
 
 fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piece> {
@@ -271,6 +292,7 @@ fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piec
     };
     Some(Piece {
         piece: found_piece(note, block)?,
+        range: block.range.clone(),
         kind,
         is_lit,
         callout: callout(blocks, block),
