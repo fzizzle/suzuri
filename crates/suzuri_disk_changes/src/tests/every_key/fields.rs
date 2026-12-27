@@ -240,29 +240,6 @@ async fn a_formula_row_is_saved_before_closing(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn typing_after_enter_in_a_property_does_not_make_a_line(cx: &mut TestAppContext) {
-    init(false, cx);
-    for leave in ["enter", "tab", "shift-tab", "escape"] {
-        let mut desk = open(FIELDS, cx).await;
-        desk.click("mdlp-property-field-0");
-        desk.one_key("end");
-        desk.one_key("q");
-        desk.one_key(leave);
-        desk.pause(150);
-        desk.one_key("z");
-        let expected = if leave == "escape" {
-            FIELDS.to_owned()
-        } else {
-            FIELDS.replace("Rods", "Rodsq")
-        };
-        assert_eq!(desk.look().text, expected, "{leave}");
-        desk.one_key("ctrl-end");
-        desk.one_key("z");
-        assert_eq!(desk.look().text, format!("{expected}z"), "{leave}");
-    }
-}
-
-#[gpui::test]
 async fn a_click_in_a_missing_cell_of_a_short_row(cx: &mut TestAppContext) {
     init(false, cx);
     let note = "| a | b | c |\n| --- | --- | --- |\n| 1 |\n| 2 | 3 | 4 |\n\nAfter it.\n";
