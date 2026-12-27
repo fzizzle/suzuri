@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""The checks that a change must pass, at home and on GitHub.
+
+script/suzuri-check                  formatting, Clippy, tests
+script/suzuri-check crates           which crates would be tested, and nothing else
+script/suzuri-check lint             formatting and Clippy
+script/suzuri-check tests [NAME...]  the tests, or only those with these words in their name
+
+  --since REV    what has changed since then; else since the branch lane/next
+  --all          what has changed since the fork began
+  --part 2/6     one of several parts of the tests
+  --timed        only the tests that measure time
+
+It takes the crates that were changed, and those of the fork that use them.
+CARGO names another program to run instead of cargo.
+"""
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CARGO = os.environ.get("CARGO", "cargo")
+IS_GITHUB = "GITHUB_ACTIONS" in os.environ
+# Where the fork left the original. After a new Zed version: the commit that was merged.
+FORK_BEGAN = "1acc36f8adeb28e3c4b8485129e7f4000808a1eb"
+JOINED_LINE = ["fork/lane/next", "origin/lane/next"]
+OWN = re.compile(
+    r"suzuri_.*|markdown_(live_preview|writing|export)|math_render|citations|json_canvas|note_graph"
+    r"|pdf_viewer|typeset_preview"
+)
+SETTINGS = ROOT / "assets/settings/default.json"
+
+# These fail in the original too. One that passes again must leave the list.
+FAIL_ANYWAY = {
+    "agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer",
+    "git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel",
+    "git_ui git_panel::tests::test_toggle_without_repository",
+    "language buffer_tests::test_bracket_colorization_indices_remain_stable_across_row_chunks",
+    "language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends",
+}
+# Tests of Zed that expect Zed's own defaults: no saving by itself, and the files at the right.
+# They run with those, so that the question before something is lost stays tested.
+ZED_DEFAULTS = [
+    (r'\n  "autosave": \{ "after_delay": \{ "milliseconds": 1000 \} \},\n', '\n  "autosave": "off",\n'),
+    (r'(\n  "project_panel": \{.*?\n    "dock": )"left"', r'\1"right"'),
+]
+WITH_ZED_DEFAULTS = {
+    "project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area",
+    "project_panel tests::undo::undo_create_dirty_file",
+    "workspace pane::tests::test_close_all_items",
+    "workspace pane::tests::test_dont_save_single_file_reloads_from_disk",
+    "workspace tests::test_failed_close_window_resets_removing",
+    "workspace tests::test_no_save_prompt_when_multi_buffer_dirty_items_closed",
+    "workspace tests::test_prompting_to_save_only_on_last_item_for_entry",
+    "workspace tests::test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane",
+    "zed::bin/zed zed::tests::test_open_paths_action",
+    "zed::bin/zed zed::tests::test_pane_actions",
+    "zed::bin/zed zed::tests::test_quit_checks_all_workspaces_for_dirty_items",
+    "zed::bin/zed zed::tests::test_reload_checks_all_workspaces_for_dirty_items",
+    "zed::bin/zed zed::tests::test_window_edit_state_restoring_disabled",
+}
+# Another program can hold these up, so they say nothing about a change. They run each night.
+TIMED = {
+    "suzuri_line course_tests::test_a_key_in_six_hundred_notes",
+    "suzuri_study read::tests::a_long_note_is_read_quickly",
+    "suzuri_study read::tests::many_rows_that_read_the_same_are_read_quickly",
+}
+
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+
+def cargo(*args):
+    """Runs cargo and shows what it says. At home a run can go on after its command has returned."""
+    print("+ cargo", *args, flush=True)
+    status = subprocess.run([CARGO, *args], cwd=ROOT).returncode
+    while status == 75:
+        status = subprocess.run([CARGO, "wait"], cwd=ROOT).returncode
+    return status
+
+
+def changed_since(revision):
+    try:
+        revision = git("merge-base", "HEAD", revision).strip()
+    except subprocess.CalledProcessError:
+        pass  # GitHub has only the one commit.
+    files = git("diff", "--name-only", "--no-renames", "-z", revision)
+    files += git("ls-files", "--others", "--exclude-standard", "-z")
+    return [file for file in files.split("\0") if file]
+
+
+def crates_to_test(files):
+    """The changed crates, and all to test: these and the crates of the fork that use them."""
+    metadata = subprocess.run(
+        ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    ).stdout
+    packages = {package["name"]: package for package in json.loads(metadata)["packages"]}
+    # A crate's FORK.md describes it and is no part of it.
+    code = [ROOT / file for file in files if Path(file).name != "FORK.md"]
+    changed = {
+        name
+        for name, package in packages.items()
+        if any(file.is_relative_to(Path(package["manifest_path"]).parent) for file in code)
+    }
+
+    def uses(package, names, in_tests):
+        return any(
+            dependency.get("path") and dependency["name"] in names
+            and (dependency["kind"] == "dev") == in_tests
+            for dependency in package["dependencies"]
+        )
+
+    reached = set(changed)
+    while more := {
+        name for name, package in packages.items()
+        if name not in reached and uses(package, reached, False)
+    }:
+        reached |= more
+    reached |= {name for name, package in packages.items() if uses(package, reached, True)}
+    own = {name for name in packages if OWN.fullmatch(name)}
+    # What every crate of the fork reads.
+    if any(re.match(r"assets/(settings|keymaps)/|Cargo\.(toml|lock)$|\.config/", file) for file in files):
+        reached |= own
+    # The computer at home links the whole app only on GitHub.
+    left_out = set() if IS_GITHUB else {"zed"}
+    return sorted(changed - left_out), sorted((changed | (reached & own)) - left_out)
+
+
+def packages(names):
+    return [word for name in names for word in ("-p", name)]
+
+
+def of(tests, crates):
+    """Those of these tests that are in one of the crates."""
+    return {test for test in tests if test.split("::")[0].split(" ")[0] in crates}
+
+
+def only(tests):
+    """A filter for these tests, each written as its program and its name."""
+    pairs = (test.split(" ") for test in sorted(tests))
+    return " + ".join(f"(binary_id(={binary}) & test(={name}))" for binary, name in pairs) or "none()"
+
+
+def run_tests(report_name, crates, *args):
+    """The tests that passed and that failed. The report is not there if the run broke off."""
+    profile = "github" if IS_GITHUB else "home"
+    folder = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "nextest" / profile
+    report = folder / "junit.xml"
+    report.unlink(missing_ok=True)
+    cargo(
+        "nextest", "run", "--locked", *packages(crates), "--profile", profile,
+        "--no-fail-fast", "--no-tests=warn", *args,
+    )
+    if not report.exists():
+        sys.exit("The tests did not get to their end.")
+    passed, failed = set(), set()
+    for case in ElementTree.parse(report).iter("testcase"):
+        name = f"{case.get('classname')} {case.get('name')}"
+        is_bad = case.find("failure") is not None or case.find("error") is not None
+        (failed if is_bad else passed).add(name)
+    # Each run keeps its own report; the next one would write over it.
+    report.replace(folder / f"{report_name}.xml")
+    return passed, failed
+
+
+def with_zed_defaults(crates, words):
+    names = {
+        test for test in of(WITH_ZED_DEFAULTS, crates)
+        if not words or any(word in test.split(" ")[1] for word in words)
+    }
+    if not names:
+        return set()
+    before, times = SETTINGS.read_text(), SETTINGS.stat()
+    text = before
+    for old, new in ZED_DEFAULTS:
+        text, count = re.subn(old, new, text, count=1, flags=re.S)
+        if count != 1:
+            sys.exit(f"{SETTINGS} has no longer: {old}")
+    try:
+        SETTINGS.write_text(text)
+        passed, failed = run_tests("zed-defaults", crates, "-E", only(names))
+    finally:
+        SETTINGS.write_text(before)
+        os.utime(SETTINGS, ns=(times.st_atime_ns, times.st_mtime_ns))
+    return failed | {f"{name} (did not run)" for name in names - passed - failed}
+
+
+def test(crates, args):
+    if not crates:
+        return []
+    if args.timed:
+        _, failed = run_tests("timed", crates, "--retries", "2", "-E", only(of(TIMED, crates)))
+        return [f"Slow: {name}" for name in sorted(failed)]
+    # A test that is asked for by name runs even if it measures time.
+    elsewhere = of(WITH_ZED_DEFAULTS if args.names else WITH_ZED_DEFAULTS | TIMED, crates)
+    options = ["--partition", f"count:{args.part}"] if args.part else []
+    if args.names:
+        options += ["--", *args.names]
+    passed, failed = run_tests("tests", crates, "-E", f"not ({only(elsewhere)})", *options)
+    problems = [f"Failed: {name}" for name in sorted(failed - FAIL_ANYWAY)]
+    problems += [
+        f"Passes again, take it off the list in script/suzuri-check: {name}"
+        for name in sorted(passed & FAIL_ANYWAY)
+    ]
+    if not args.part or args.part.startswith("1/"):
+        failed = with_zed_defaults(crates, args.names)
+        problems += [f"Failed with Zed's defaults: {name}" for name in sorted(failed)]
+    return problems
+
+
+def lint(changed):
+    problems = []
+    if cargo("fmt", "--all", "--", "--check"):
+        problems.append("Formatting: run cargo fmt --all")
+    # Only what Cargo.toml denies stops a change. The rest is shown.
+    if changed and cargo("clippy", "--locked", *packages(changed), "--all-targets", "--keep-going"):
+        problems.append("Clippy found an error, see above.")
+    # The tests turn on helpers that the app does not have.
+    if IS_GITHUB and cargo("check", "--locked", "-p", "zed"):
+        problems.append("The app does not compile without the helpers of the tests.")
+    return problems
+
+
+def main():
+    parser = argparse.ArgumentParser(usage=__doc__)
+    parser.add_argument("what", nargs="?", choices=["crates", "lint", "tests"])
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--since")
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--part")
+    parser.add_argument("--timed", action="store_true")
+    args = parser.parse_intermixed_args()
+
+    # Being stopped must still put the settings file back.
+    for stop in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, lambda *_: sys.exit("Stopped."))
+
+    since = FORK_BEGAN if args.all else args.since
+    if not since:
+        known = git("branch", "--remotes", "--format=%(refname:short)").split()
+        since = next((branch for branch in JOINED_LINE if branch in known), None)
+        if not since:
+            sys.exit("lane/next is not known here. Say --since.")
+    changed, crates = crates_to_test(changed_since(since))
+    print("Changed:", *changed or ["nothing"])
+    print("To test:", *crates or ["nothing"])
+    if args.what == "crates":
+        return
+    problems = [] if args.what == "tests" else lint(changed)
+    if args.what != "lint":
+        problems += test(crates, args)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a") as file:
+            file.write("\n".join(problems or ["Nothing is wrong."]) + "\n")
+    if problems:
+        sys.exit("\n" + "\n".join(problems))
+    print("\nNothing is wrong.")
+
+
+main()
