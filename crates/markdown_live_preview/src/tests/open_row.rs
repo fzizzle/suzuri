@@ -2019,6 +2019,21 @@ async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut
         (r"\sqrt{x_ˇ12}", "{→→}", r"\sqrt{x_{12}}"),
         (r"\frac{a}{e^ˇ-x}", "{→→}", r"\frac{a}{e^{-x}}"),
         ("", r"\frac{ab←←{→→}", r"\frac{{ab}}{}"),
+        // What the row closed gives way also where an outer brace is still open.
+        ("ˇx", r"{\frac{1}{2}", r"{\frac{1}{2}x"),
+        // A closing sign that somebody else wrote is left alone while theirs is not whole.
+        (
+            r"\left\{ x ˇ\right\}",
+            r"\right\}",
+            r"\left\{ x \right\}\right\}",
+        ),
+        (
+            r"\left\langle x ˇ\right\rangle",
+            r"\right\}",
+            r"\left\langle x \right\}\right\rangle",
+        ),
+        // Only the bracket behind `\left` is deleted and typed again.
+        ("", r"\left(⌫(x\right)", r"\left(x\right)"),
         // A closing sign is deleted and typed again.
         (r"\frac{x^{2}ˇ}{3}", "⌫}", r"\frac{x^{2}}{3}"),
         // A dead key behind what the row has just edited replaces its own mark.

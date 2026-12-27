@@ -916,7 +916,11 @@ pub(crate) fn type_in_row(
         "{" if selected == 0 && before.trim_end().ends_with('}') && after.starts_with("{}") => {
             replace_range(editor, at..at, "", 1, window, cx);
         }
-        "(" if selected == 0 && before.ends_with(r"\left") => {
+        // Not where its `\right` still stands, as after the bracket alone was deleted.
+        "(" if selected == 0
+            && before.ends_with(r"\left")
+            && !unclosed(&[before, typed, after].concat(), r"\left", r"\right").is_empty() =>
+        {
             let opener = at - r"\left".len();
             let pairs = [(opener, at + 1..at + 1 + WRITTEN_RIGHT.len())];
             write_pairs(editor, at, &format!("({WRITTEN_RIGHT}"), &pairs, window, cx);
@@ -971,13 +975,13 @@ impl OpenFormula {
         at: usize,
         snapshot: &MultiBufferSnapshot,
     ) -> Option<usize> {
-        // Each closing sign with what it closes, what the row writes of it, and another of its kind
-        // that is like what is typed.
-        let (open, close, before, written, like_typed) = if typed == "}" {
+        // Each closing sign with what it closes, what the row writes of it, and what one of
+        // another's has in front of its sign.
+        let (open, close, before, written, lead) = if typed == "}" {
             if is_escaped(before, before.len()) {
                 return None;
             }
-            ("{", "}", before, "}", "}".to_string())
+            ("{", "}", before, "}", "")
         } else {
             // The sign of `\right`. A letter is the rest of a longer word, as in `\rightarrow`.
             let sign = typed.chars().next()?;
@@ -989,8 +993,7 @@ impl OpenFormula {
                 return None;
             }
             let before = &before[..before.len() - r"\right".len()];
-            let like_typed = format!(r"\right{typed}");
-            (r"\left", r"\right", before, WRITTEN_RIGHT, like_typed)
+            (r"\left", r"\right", before, WRITTEN_RIGHT, r"\right")
         };
         let opener = self.offset_in_note(self.open, unclosed(before, open, close).pop()?, snapshot);
         // What the row wrote gives way to any sign, as in `(0, 1]`.
@@ -1003,8 +1006,13 @@ impl OpenFormula {
         if is_written_for_it {
             return Some(written.len());
         }
+        // Another's gives way only to the very same sign. One such as `\}` or `\rangle` is not known
+        // at its `\`, which is typed as any other letter.
+        let is_same = after
+            .strip_prefix(lead)
+            .is_some_and(|sign| tex_tokens(sign).next() == Some(typed));
         let is_complete = || unclosed(&[before, after].concat(), open, close).is_empty();
-        (after.starts_with(&like_typed) && is_complete()).then_some(like_typed.len())
+        (is_same && is_complete()).then_some(lead.len() + typed.len())
     }
 }
 
