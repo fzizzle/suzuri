@@ -1406,6 +1406,10 @@ impl<'a> Page<'a> {
         } else {
             end.row
         };
+        // A folded callout is its title alone.
+        if applied.collapsed {
+            return start;
+        }
         let index = self.nearest_table_row(applied, y);
         let row = match &applied.kind {
             BlockRenderKind::Table(_) => index.map(|index| match index {
@@ -2309,13 +2313,13 @@ impl Body<'_> {
     fn end_of_row(&self, y: Pixels, is_start: bool) -> Option<text::Point> {
         let drawn = self.page.drawn.as_ref()?;
         let text = drawn.bounds();
-        // The title is above the body.
-        if y < text.top() {
+        // The title of a callout is above its body. A quote has none, only room left over.
+        if y < text.top() && self.parent.is_callout() {
             let row = self.parent.range.start.to_point(&self.parent_snapshot).row;
             let line_len = self.parent_snapshot.line_len(MultiBufferRow(row));
             return Some(text::Point::new(row, line_len));
         }
-        let row = drawn.row_at(y.min(text.bottom() - px(1.)))?;
+        let row = drawn.row_at(y.min(text.bottom() - px(1.)).max(text.top()))?;
         let offset = self.page.offset_of_row(row)?;
         let snapshot = drawn.snapshot();
         let place = if snapshot.is_block_line(row) {
