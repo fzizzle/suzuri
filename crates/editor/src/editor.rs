@@ -852,6 +852,21 @@ impl Editor {
         }
     }
 
+    // SUZURI: A command can bubble from a field to the note behind it. The mouse
+    // menu, unlike a field, acts on the selection it was opened for.
+    pub fn a_field_has_the_keys(&self, window: &Window, cx: &App) -> bool {
+        let focus = self.focus_handle(cx);
+        focus.contains_focused(window, cx)
+            && !focus.is_focused(window)
+            && !self.mouse_menu_is_focused(window, cx)
+    }
+
+    pub fn refuses_command(&self, command: &dyn Action, window: &Window, cx: &App) -> bool {
+        self.addons
+            .values()
+            .any(|addon| addon.refuses_command(self, command, window, cx))
+    }
+
     /// Lets the addons get ready for an edit while the ranges it will touch have yet to be worked
     /// out. Commands work them out from the display, before they open a transaction or inside it.
     /// Typing, Vim's commands and edits made from code come without a `command`.
@@ -953,6 +968,11 @@ pub trait Addon: 'static {
         _: &mut Context<Editor>,
     ) -> Vec<CustomBlockId> {
         Vec::new()
+    }
+
+    // SUZURI: Asked before preparing an edit and again when the action reaches this editor.
+    fn refuses_command(&self, _: &Editor, _: &dyn Action, _: &Window, _: &App) -> bool {
+        false
     }
 
     // SUZURI: See `Editor::prepare_edit`. A function rather than a method doing the work, because

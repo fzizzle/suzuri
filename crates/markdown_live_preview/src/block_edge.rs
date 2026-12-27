@@ -457,12 +457,6 @@ pub(super) fn blocks_reached_by(
     }
 }
 
-pub(super) fn takes_no_writing(weak_editor: &WeakEntity<Editor>, cx: &App) -> bool {
-    weak_editor
-        .upgrade()
-        .is_some_and(|editor| editor.read(cx).read_only(cx))
-}
-
 /// Deletes a single character in buffer space when the deletion borders a
 /// rendered block widget, bypassing the editor's display-map-based deletion.
 ///
@@ -536,6 +530,25 @@ pub(super) fn delete_adjacent_to_block(
         });
         if !borders_decoration || deletions.is_empty() {
             return false;
+        }
+        // The top of the window can be partway through a single tall
+        // display row. Measure from there, including its fractional part.
+        if selections.len() == 1
+            && let Some(height) = editor.visible_line_count()
+        {
+            use editor::display_map::ToDisplayPoint as _;
+            let map = editor.display_snapshot(cx);
+            let cursor = editor
+                .selections
+                .newest_anchor()
+                .head()
+                .to_display_point(&map);
+            let y = map.visual_y_for_row(cursor.row().0 as f64)
+                - map.visual_y_for_row(editor.scroll_position(cx).y);
+            if y + 1. <= 0. || y >= height {
+                editor.request_autoscroll(editor::scroll::Autoscroll::fit(), cx);
+                return true;
+            }
         }
         cell_steps::change_note(editor, Asks::Control, cx, |note| {
             note.replace(deletions.into_iter().map(|deletion| {

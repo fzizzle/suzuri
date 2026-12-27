@@ -1,4 +1,4 @@
-//! Undo and Redo in an open cell. Once the words of the cell itself are used up they go on with
+//! Undo and Redo in an open field. Once the words of the field itself are used up they go on with
 //! the steps of the note. What such a step changes is always shown: the cell it is in opens, or
 //! the cursor goes to its place in the text.
 
@@ -171,7 +171,7 @@ enum Shown {
     Text(Option<Anchor>),
 }
 
-/// Takes one step in the note, and closes the cell. `None` if there is none to take from here.
+/// Takes one step in the note, and closes the field. `None` if there is none to take from here.
 fn step(
     editor: &mut Editor,
     is_back: bool,
@@ -184,20 +184,19 @@ fn step(
     let buffer = editor.buffer().clone();
     let last = buffer.read(cx).last_transaction_id(cx);
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let active = addon.open_cell()?;
+    let opened_after = addon.open.as_mut()?.source_mut().opened_after;
     let next = next_step(buffer.read(cx), is_back, cx)?;
-    // What another view or program has written since the cell was opened stays.
-    if last != active.opened_after
+    // What another view or program has written since the field was opened stays.
+    if last != opened_after
         || addon.own_steps.get(&next).copied()? != size(buffer.read(cx), next, cx)?
     {
         return None;
     }
-    let cell = active.cell_range.start;
-    let came_from = active
-        .came_from
-        .clone()
+    let came_from = addon
+        .open_cell()
+        .and_then(|cell| cell.came_from.clone())
         .filter(|(added, _)| is_back && last == Some(*added));
-    field_source::leave(editor, field_source::Exit::Move, cx)?;
+    let field = field_source::leave(editor, field_source::Exit::Move, cx)?.at?;
 
     let before = buffer.read(cx).snapshot(cx);
     buffer.update(cx, |buffer, cx| {
@@ -212,9 +211,9 @@ fn step(
         return Some(Shown::Cell(cell));
     }
     let after = buffer.read(cx).snapshot(cx);
-    let cell = cell.to_offset(&before);
-    let changed = changed_text(&before, &after).unwrap_or(cell..cell);
-    if let Some(cell) = changed_cell(editor, &before, &after, changed.start, cell) {
+    let field = field.to_offset(&before);
+    let changed = changed_text(&before, &after).unwrap_or(field..field);
+    if let Some(cell) = changed_cell(editor, &before, &after, changed.start, field) {
         unfold_at(editor, changed.start, cx);
         return Some(Shown::Cell(cell));
     }
