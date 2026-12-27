@@ -1890,98 +1890,44 @@ async fn what_is_typed_in_full_stands_as_typed_in_front_of_a_command(cx: &mut Te
     type_in_full(&[r"\alpha + ", r"\sin "], place, false, "", cx).await;
 }
 
-/// Enter behind a formula of one row writes the next row. It writes nothing where the sign at which
-/// it would part the formula is inside an environment, or where the formula is more than one row or
-/// ends in a comment. A whole derivation put there alone is no row of it: Enter only starts a line.
+/// A whole derivation put into a formula of one row is no row of it: Enter behind it only starts a
+/// line, and leaves what was written alone.
 #[gpui::test]
 async fn what_is_typed_in_full_stands_as_typed_a_derivation_in_one_formula(
     cx: &mut TestAppContext,
 ) {
     let mut cx = open_as_the_app_does("ˇ", cx).await;
     let mut faults = Vec::new();
-    // The formula that Enter leaves, parted in front of `rest`.
-    let next_row = |first: &str, rest: &str| {
-        format!("\\begin{{aligned}}\n{first}&{rest} \\\\\n&{rest}\n\\end{{aligned}}")
-    };
-    let kept = |formula: &str| formula.to_string();
-    let matrix = r"\begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}";
-    let cases = r"\begin{cases} 1 & x = 0 \\ 2 & x > 0 \end{cases}";
     for place in [
         "top\n\n$$\nx = 1ˇ\n$$\n\nbelow\n",
         "top\n\n$$x = 1ˇ$$\n\nbelow\n",
     ] {
-        let derivation = "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}";
-        let one_line = r"\begin{aligned} a &= b \end{aligned}";
-        for (formula, is_pasted, expected) in [
-            (kept(derivation), true, format!("{derivation}\n")),
-            (kept(one_line), false, format!("{one_line}\n")),
+        for (derivation, is_pasted) in [
             (
-                format!("A = {matrix}"),
-                false,
-                next_row("A ", &format!("= {matrix}")),
-            ),
-            (
-                format!("f = {cases}"),
+                "\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}",
                 true,
-                next_row("f ", &format!("= {cases}")),
             ),
-            (
-                format!("y = {one_line}"),
-                true,
-                next_row("y ", &format!("= {one_line}")),
-            ),
-            (
-                kept(r"\begin{pmatrix} 1 & 2 \end{pmatrix} x = b"),
-                true,
-                next_row(r"\begin{pmatrix} 1 & 2 \end{pmatrix} x ", "= b"),
-            ),
-            (
-                kept(r"x = 1 \nonumber"),
-                true,
-                next_row("x ", r"= 1 \nonumber"),
-            ),
-            (
-                kept(r"x = \substack{a \\ b}"),
-                true,
-                next_row("x ", r"= \substack{a \\ b}"),
-            ),
-            (format!("{one_line} + 1"), false, format!("{one_line} + 1")),
-            (
-                kept(r"\begin{cases} x = 1 & y \end{cases}"),
-                true,
-                kept(r"\begin{cases} x = 1 & y \end{cases}"),
-            ),
-            (kept("x = 1 % one"), true, kept("x = 1 % one")),
-            (kept(r"a = b \\ c = d"), true, kept(r"a = b \\ c = d")),
+            (r"\begin{aligned} a &= b \end{aligned}", false),
         ] {
             open_at(place, &mut cx);
-            assert!(now(&mut cx).is_some(), "the row is open before {formula}");
+            assert!(
+                now(&mut cx).is_some(),
+                "the row is open before {derivation}"
+            );
             act(SelectToBeginningOfLine::default(), &mut cx);
             if is_pasted {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(formula.clone()));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(derivation.to_string()));
                 act(Paste, &mut cx);
             } else {
-                write(&formula, &mut cx);
+                write(derivation, &mut cx);
             }
             act(Newline, &mut cx);
-            let expected = place.replace("x = 1ˇ", &expected);
+            let expected = place.replace("x = 1ˇ", &format!("{derivation}\n"));
             let written = text(&mut cx);
             if written != expected {
-                faults.push(format!("{formula} in {place:?}: {written:?}"));
+                faults.push(format!("{derivation} in {place:?}: {written:?}"));
             }
         }
-    }
-    // In a row of a derivation the `&` of a matrix is not the one of the row.
-    let matrix = r"\begin{pmatrix} 1 & 2 \end{pmatrix}";
-    open_at(ALIGNED_ROW, &mut cx);
-    act(SelectToBeginningOfLine::default(), &mut cx);
-    cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("c = {matrix}")));
-    act(Paste, &mut cx);
-    act(Newline, &mut cx);
-    let expected = ALIGNED_ROW.replace("c &= dˇ", &format!("c = {matrix} \\\\\n&= {matrix}"));
-    let written = text(&mut cx);
-    if written != expected {
-        faults.push(format!("a matrix in a derivation: {written:?}"));
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

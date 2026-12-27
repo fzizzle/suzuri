@@ -514,35 +514,25 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
         sign + rest.len() - rest.trim_start().len()
     };
     let ampersand = first_ampersand(text).filter(|_| formula.kind == RowKind::Aligned);
-    // What the new row says, from where it is to be written over, and where this one is parted.
-    let (carried, written_over, parted_at) = match (formula.kind, ampersand, &relation) {
-        (RowKind::Gathered, _, Some(sign)) => (
-            text[sign.start..].to_string(),
-            after(sign.end) - sign.start,
-            sign.start,
-        ),
-        (RowKind::Gathered, _, None) => (format!("= {text}"), "= ".len(), 0),
-        (_, Some(ampersand), Some(sign)) if sign.start >= ampersand => (
-            text[ampersand..].to_string(),
-            after(sign.end) - ampersand,
-            ampersand,
-        ),
+    // What the new row says, and from where it is to be written over.
+    let (carried, written_over) = match (formula.kind, ampersand, &relation) {
+        (RowKind::Gathered, _, Some(sign)) => {
+            (text[sign.start..].to_string(), after(sign.end) - sign.start)
+        }
+        (RowKind::Gathered, _, None) => (format!("= {text}"), "= ".len()),
+        (_, Some(ampersand), Some(sign)) if sign.start >= ampersand => {
+            (text[ampersand..].to_string(), after(sign.end) - ampersand)
+        }
         (_, Some(ampersand), _) => (
             format!("&= {}", text[ampersand + 1..].trim_start()),
             "&= ".len(),
-            ampersand,
         ),
         (_, None, Some(sign)) => (
             format!("&{}", &text[sign.start..]),
             after(sign.end) - sign.start + 1,
-            sign.start,
         ),
-        (_, None, None) => (format!("&= {text}"), "&= ".len(), 0),
+        (_, None, None) => (format!("&= {text}"), "&= ".len()),
     };
-    // What does not read as rows stays open as one, and may be more than that.
-    if !can_be_parted(text, parted_at) {
-        return true;
-    }
 
     let start = formula.offset_in_note(from, 0, &snapshot);
     let line = snapshot.offset_to_point(MultiBufferOffset(start)).row;
@@ -711,36 +701,20 @@ fn paste_over_carried(editor: &mut Editor, window: &mut Window, cx: &mut Context
     write_over_carried(editor, &text, write, window, cx)
 }
 
-/// The `&` at which the row is aligned.
 fn first_ampersand(text: &str) -> Option<usize> {
-    nested_tokens(text)
-        .find_map(|(offset, token, depth)| (token == "&" && depth == 0).then_some(offset))
-}
-
-/// Whether `text` is one row that Enter can part at `at`: no braces and no environment are open
-/// there, no row break stands outside them, and no comment would take in the one that Enter writes.
-fn can_be_parted(text: &str, at: usize) -> bool {
-    nested_tokens(text).all(|(offset, token, depth)| {
-        let is_in_a_group = offset == at && depth > 0;
-        let is_another_row = token == r"\\" && depth == 0;
-        !is_in_a_group && !is_another_row && token != "%"
-    })
-}
-
-/// The [`tex_tokens`] of `text`, each with where it is, and in how many braces and environments.
-fn nested_tokens(text: &str) -> impl Iterator<Item = (usize, &str, usize)> {
-    let (mut offset, mut depth) = (0, 0usize);
-    tex_tokens(text).map(move |token| {
-        if matches!(token, "}" | r"\end") {
-            depth = depth.saturating_sub(1);
+    let mut depth = 0usize;
+    for (index, sign) in text.char_indices() {
+        if !matches!(sign, '{' | '}' | '&') || is_escaped(text, index) {
+            continue;
         }
-        let found = (offset, token, depth);
-        if matches!(token, "{" | r"\begin") {
-            depth += 1;
+        match sign {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 => return Some(index),
+            _ => {}
         }
-        offset += token.len();
-        found
-    })
+    }
+    None
 }
 
 /// Whether an odd number of backslashes is before `index`.
