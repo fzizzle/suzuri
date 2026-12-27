@@ -143,8 +143,9 @@ pub struct Saved {
     pub kept: Option<Kept>,
 }
 
-/// Whatever goes wrong, the file has its old text or the new one afterwards, and the page is to
-/// keep what it has.
+/// Whatever goes wrong, the page is to keep what it has, and the file has its old text or the new
+/// one afterwards. Only a file that had to be written over, and can then be given neither, is left
+/// with a part; the old text is then in the store, and found at the next start.
 pub async fn save(
     fs: &dyn Fs,
     executor: &BackgroundExecutor,
@@ -315,7 +316,14 @@ impl Saving<'_> {
     /// The two have changed places, and `beside` has what was in the file until then.
     async fn look_at_old(&self, beside: &Path, mtime: MTime) -> Result<Saved> {
         let (old, unseen) = loop {
-            let (old, written_at) = self.fs.read_with_mtime(beside).await?;
+            let (old, written_at) =
+                self.fs
+                    .read_with_mtime(beside)
+                    .await
+                    .map_err(|error| fs::HalfWritten {
+                        at: Some(mtime),
+                        error: error.into(),
+                    })?;
             let unseen = self.unseen_in(&old);
             // Another program that had it open writes on in it, here where nobody looks for it.
             let age = SystemTime::now().duration_since(written_at.timestamp_for_user());
@@ -331,7 +339,7 @@ impl Saving<'_> {
             match self.keep(&old, &unseen).await {
                 Ok(kept) => Some(kept),
                 Err(error) => {
-                    self.put_back(beside).await?;
+                    self.put_back(beside, mtime).await?;
                     return Err(error);
                 }
             }
@@ -353,8 +361,14 @@ impl Saving<'_> {
     }
 
     /// The other version could not be kept, so it goes back to its place. The page has the new one.
-    async fn put_back(&self, beside: &Path) -> Result<()> {
-        self.fs.change_places(beside, self.note).await?;
+    async fn put_back(&self, beside: &Path, mtime: MTime) -> Result<()> {
+        self.fs
+            .change_places(beside, self.note)
+            .await
+            .map_err(|error| fs::HalfWritten {
+                at: Some(mtime),
+                error: error.into(),
+            })?;
         // A third version, if it is not the text of the page. It is found at the next start.
         if self.fs.load_bytes(beside).await? == self.bytes {
             remove(self.fs, beside).await?;
@@ -396,19 +410,28 @@ impl Saving<'_> {
                 }
                 Err(error) => error,
             };
-            let is_as_before = match self.fs.load_bytes(self.note).await {
-                Ok(now) if now == old => true,
-                Ok(now) if is_half_written(&now, &old, self.bytes) => {
+            let (is_as_before, half_at) = match self.fs.read_with_mtime(self.note).await {
+                Ok((now, _)) if now == old => (true, None),
+                Ok((now, at)) if is_half_written(&now, &old, self.bytes) => {
                     let back = self.fs.overwrite_if(self.note, &now, &old).await;
-                    back.is_ok_and(|written| written.is_some())
+                    let restored = back.is_ok_and(|written| written.is_some());
+                    (restored, (!restored).then_some(at))
                 }
-                _ => false,
+                _ => (false, None),
             };
             // Else it is found at the next start.
             if is_as_before {
                 self.finish_with(&aside).await;
+                return Err(say_gone(error));
             }
-            return Err(say_gone(error));
+            if error.kind() == io::ErrorKind::NotFound {
+                return Err(say_gone(error));
+            }
+            return Err(fs::HalfWritten {
+                at: half_at,
+                error: say_gone(error),
+            }
+            .into());
         }
         bail!("Another program is writing this file")
     }

@@ -11159,6 +11159,7 @@ dependencies = [
  "settings",
  "strum 0.28.0",
  "suzuri_ink",
+ "suzuri_kept",
  "suzuri_recovery",
  "tempfile",
  "text",
@@ -18080,10 +18081,9 @@ dependencies = [
 [[package]]
 name = "simplecss"
 version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 dependencies = [
  "log",
+ "roxmltree 0.20.0",
 ]
 
 [[package]]
@@ -19004,6 +19004,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "assets",
+ "flate2",
  "gpui",
  "image",
  "log",
@@ -19286,6 +19287,7 @@ dependencies = [
  "search",
  "serde_json",
  "settings",
+ "strum 0.28.0",
  "suzuri_asked",
  "suzuri_clock",
  "suzuri_disk_changes",

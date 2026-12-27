@@ -109,11 +109,15 @@ pub(super) fn init(is_plain: bool, cx: &mut TestAppContext) {
 
 /// A note alone in a window, with something in the clipboard and a search bar to be opened.
 async fn open(note: &str, cx: &mut TestAppContext) -> Desk {
+    open_note(note, cx, Desk::pause).await
+}
+
+async fn open_note(note: &str, cx: &mut TestAppContext, pause: fn(&mut Desk, u64)) -> Desk {
     let fs = FakeFs::new(cx.executor());
     let files = json!({ "note.md": note, "note.study": r#"{"study": 1}"# });
     fs.insert_tree(path!("/notes"), files).await;
     let mut desk = Desk::undrawn(fs, path!("/notes"), "note.md", cx).await;
-    desk.pause(100);
+    pause(&mut desk, 100);
     desk.workspace
         .update_in(&mut desk.cx, |workspace, window, cx| {
             let search_bar = cx.new(|cx| search::BufferSearchBar::new(None, window, cx));
@@ -124,7 +128,7 @@ async fn open(note: &str, cx: &mut TestAppContext) -> Desk {
         window.activate_window();
         cx.write_to_clipboard(ClipboardItem::new_string("pasted".into()));
     });
-    desk.pause(300);
+    pause(&mut desk, 300);
     desk
 }
 
@@ -138,6 +142,7 @@ struct Seen {
     clipboard: Option<String>,
     /// The text and the cursor of a field that has the keys.
     field: Option<(String, Vec<Range<usize>>)>,
+    in_sight: bool,
     covered: Option<u32>,
     /// What has the keys, and in which ways it is used.
     contexts: BTreeSet<String>,
@@ -160,6 +165,27 @@ fn text_and_selections(
 impl<F: project::Fs + 'static> Desk<F> {
     fn look(&mut self) -> Seen {
         self.pause(150);
+        self.seen()
+    }
+
+    fn focused_input(&mut self) -> Option<Entity<Editor>> {
+        let note = self.editor.clone();
+        let editors = self.cx.update(|_, cx| cx.global::<Editors>().clone());
+        let editors = editors
+            .0
+            .borrow()
+            .iter()
+            .filter_map(WeakEntity::upgrade)
+            .collect::<Vec<_>>();
+        editors.into_iter().find(|editor| {
+            *editor != note
+                && self
+                    .cx
+                    .update(|window, cx| editor.focus_handle(cx).is_focused(window))
+        })
+    }
+
+    fn seen(&mut self) -> Seen {
         let (text, selections) = text_and_selections(&self.editor.clone(), &mut self.cx);
         let scroll = self
             .editor
@@ -170,18 +196,19 @@ impl<F: project::Fs + 'static> Desk<F> {
             .update(&mut self.cx, |editor, cx| covered_from(editor, cx))
             .map(|covered| covered.row);
         let note = self.editor.clone();
-        let editors = self.cx.update(|_, cx| cx.global::<Editors>().clone());
-        let editors = editors
-            .0
-            .borrow()
-            .iter()
-            .filter_map(WeakEntity::upgrade)
-            .collect::<Vec<_>>();
-        let field = editors.into_iter().find(|editor| {
-            *editor != note
-                && self
-                    .cx
-                    .update(|window, cx| editor.focus_handle(cx).is_focused(window))
+        let field = self.focused_input();
+        let in_sight = field.as_ref().is_some_and(|field| {
+            self.cx.update(|_, cx| {
+                let Some(outer) = note.read(cx).last_bounds() else {
+                    return false;
+                };
+                field.read(cx).last_bounds().is_some_and(|bounds| {
+                    bounds.left() >= outer.left()
+                        && bounds.right() <= outer.right()
+                        && bounds.top() >= outer.top()
+                        && bounds.bottom() <= outer.bottom()
+                })
+            })
         });
         let field = field.map(|field| text_and_selections(&field, &mut self.cx));
         let (contexts, clipboard) = self.cx.update(|window, cx| {
@@ -198,6 +225,7 @@ impl<F: project::Fs + 'static> Desk<F> {
             scroll,
             clipboard,
             field,
+            in_sight,
             contexts,
             covered,
         }
@@ -467,15 +495,7 @@ async fn keys_stay_in_a_cell(cx: &mut TestAppContext) {
 }
 
 fn property(desk: &mut Desk) {
-    let page = desk.page();
-    for down in (8..100).step_by(8) {
-        let at = gpui::point(page.left() + px(200.), page.top() + px(down as f32));
-        desk.cx.simulate_click(at, Default::default());
-        if desk.look().field.is_some() {
-            return;
-        }
-    }
-    panic!("no property");
+    desk.click("mdlp-property-field-0");
 }
 
 /// Where `words` are, a little into them.
@@ -839,4 +859,7 @@ nothing_is_done_by! {
     ];
 }
 
+mod controls;
+mod field_table;
 mod fields;
+mod taken_back;

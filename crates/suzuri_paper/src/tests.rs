@@ -6,7 +6,7 @@ use gpui::{
     Entity, Modifiers, TestAppContext, UpdateGlobal as _, VisualTestContext, point, px, size,
 };
 use language::{Language, LanguageConfig};
-use markdown_export::{Page, PageText, page_needs, typeset_page};
+use markdown_export::{Page, PageText, test_support::tool, typeset_page};
 use markdown_live_preview::{
     formulas_on_page,
     reading::{ToggleReadingMode, is_reading},
@@ -224,12 +224,11 @@ fn test_the_numbers_of_rows_have_room_on_the_sheet() {
 
 #[gpui::test]
 async fn test_nothing_of_a_covered_step_is_in_the_pdf(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let has_reader = new_command("pdftotext").arg("-v").output().await.is_ok();
-    if page_needs().is_some() || !has_reader {
-        eprintln!("skipped: there is no Typst, Pandoc or pdftotext here");
+    let (Some(_), Some(_), Some(pdftotext)) = (tool("pandoc"), tool("typst"), tool("pdftotext"))
+    else {
         return;
-    }
+    };
+    cx.executor().allow_parking();
     cx.update(|cx| {
         let settings = SettingsStore::test(cx);
         cx.set_global(settings);
@@ -262,7 +261,7 @@ async fn test_nothing_of_a_covered_step_is_in_the_pdf(cx: &mut TestAppContext) {
     };
     typeset_page(page, http).await.expect("a sheet");
 
-    let read = new_command("pdftotext")
+    let read = new_command(pdftotext)
         .arg("-layout")
         .arg(&output)
         .arg("-")

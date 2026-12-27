@@ -919,7 +919,7 @@ async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
     let property_editor = cx.update_editor(|editor, _, _| {
         editor
             .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.active_property.as_ref())
+            .and_then(LivePreviewAddon::open_property)
             .map(|active| active.editor.clone())
             .expect("active property editor")
     });
@@ -950,7 +950,7 @@ async fn test_frontmatter_property_edit_round_trip(cx: &mut TestAppContext) {
     let key_editor = cx.update_editor(|editor, _, _| {
         editor
             .addon::<LivePreviewAddon>()
-            .and_then(|addon| addon.active_property.as_ref())
+            .and_then(LivePreviewAddon::open_property)
             .map(|active| active.editor.clone())
             .expect("active key editor")
     });
@@ -1933,7 +1933,7 @@ async fn test_resizing_an_image_leaves_a_comment_before_it_alone(cx: &mut TestAp
         cx.update_editor(|editor, _, cx| {
             let addon = editor.addon::<LivePreviewAddon>().expect("live preview");
             let image = addon.applied_blocks[0].range.clone();
-            resize_image_to_width(editor, &image, 321, cx);
+            resize_image_to_width(editor, &image, 321, &Cell::new(None), cx);
         });
         cx.executor().run_until_parked();
         assert_eq!(cx.buffer_text(), resized);
@@ -2264,7 +2264,7 @@ async fn test_clicking_a_link_in_a_table_cell_opens_it(cx: &mut TestAppContext) 
         note.read_with(cx, |editor, _| {
             editor
                 .addon::<LivePreviewAddon>()
-                .and_then(|addon| addon.active_cell.as_ref())
+                .and_then(LivePreviewAddon::open_cell)
                 .is_some()
         })
     };
@@ -3095,7 +3095,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     cx.executor().run_until_parked();
     cx.update_editor(|editor, _, _| {
         let addon = editor.addon::<LivePreviewAddon>().unwrap();
-        assert!(addon.active_cell.is_some(), "click should edit the cell");
+        assert!(addon.open_cell().is_some(), "click should edit the cell");
         assert!(addon.selected_cells.is_none());
     });
 
@@ -3124,7 +3124,7 @@ async fn test_drag_across_cells_selects_copies_and_clears(cx: &mut TestAppContex
     cx.update_editor(|editor, _, _| {
         let addon = editor.addon::<LivePreviewAddon>().unwrap();
         assert!(
-            addon.active_cell.is_none(),
+            addon.open_cell().is_none(),
             "dragging out should end editing"
         );
         let selection = addon.selected_cells.as_ref().expect("cells selected");
@@ -3278,7 +3278,7 @@ async fn test_horizontally_scrolled_block_stays_behind_gutter(cx: &mut TestAppCo
     let editing_cell = cx.update_editor(|editor, _, _| {
         editor
             .addon::<LivePreviewAddon>()
-            .is_some_and(|addon| addon.active_cell.is_some())
+            .is_some_and(|addon| addon.open_cell().is_some())
     });
     assert!(
         !editing_cell,
@@ -5172,7 +5172,7 @@ async fn test_clicking_a_table_cell_in_a_callout_reveals_its_source(cx: &mut Tes
         body.read_with(&cx.cx, |body, _| body
             .addon::<LivePreviewAddon>()
             .expect("live preview is attached")
-            .active_cell
+            .open_cell()
             .is_none()),
         "a cell editor here would edit a copy of the note"
     );
@@ -9845,8 +9845,7 @@ async fn test_table_with_math_pipes_renders_and_edits(cx: &mut TestAppContext) {
         let cell = editor
             .addon::<LivePreviewAddon>()
             .unwrap()
-            .active_cell
-            .as_ref()
+            .open_cell()
             .unwrap()
             .editor
             .clone();

@@ -1219,3 +1219,22 @@ async fn last_look_recovery_can_show_the_backup_even_without_space_for_another_c
     clean_up(fs.as_ref(), &store).await.unwrap();
     assert_eq!(kept_texts(&fs), [OLD]);
 }
+
+#[gpui::test]
+async fn write_over_reports_half_written_when_restore_fails(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    fs.set_cannot_change_places(true);
+    fs.set_stops_halfway();
+    let executor = cx.executor();
+    let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+    while text_of(&fs, NOTE.as_ref()) == OLD {
+        assert!(futures::poll!(saving.as_mut()).is_pending());
+    }
+    fs.set_full(true);
+    let error = saving.await.err().expect("save should fail");
+    let half = error
+        .downcast_ref::<fs::HalfWritten>()
+        .expect("unrestored write_over failure must report HalfWritten");
+    let disk_mtime = fs.metadata(NOTE.as_ref()).await.unwrap().unwrap().mtime;
+    assert_eq!(half.at, Some(disk_mtime));
+}

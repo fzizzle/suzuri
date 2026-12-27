@@ -973,6 +973,23 @@ impl Worktree {
         has_bom: bool,
         cx: &Context<Worktree>,
     ) -> Task<Result<Arc<File>>> {
+        // SUZURI: begin
+        let saved = self.write_file_timed(path, text, line_ending, encoding, has_bom, cx);
+        cx.background_spawn(async move { Ok(saved.await?.0) })
+    }
+
+    /// [`Worktree::write_file`], and at what time the text was written. The file that it resolves
+    /// to can have another program's time by then.
+    pub fn write_file_timed(
+        &self,
+        path: Arc<RelPath>,
+        text: Rope,
+        line_ending: LineEnding,
+        encoding: &'static Encoding,
+        has_bom: bool,
+        cx: &Context<Worktree>,
+    ) -> Task<Result<(Arc<File>, MTime)>> {
+        // SUZURI: end
         match self {
             Worktree::Local(this) => {
                 this.write_file(path, text, line_ending, encoding, has_bom, cx)
@@ -1893,6 +1910,7 @@ impl LocalWorktree {
         })
     }
 
+    // SUZURI: Says when it wrote, too.
     pub fn write_file(
         &self,
         path: Arc<RelPath>,
@@ -1901,17 +1919,21 @@ impl LocalWorktree {
         encoding: &'static Encoding,
         has_bom: bool,
         cx: &Context<Worktree>,
-    ) -> Task<Result<Arc<File>>> {
+    ) -> Task<Result<(Arc<File>, MTime)>> {
         let fs = self.fs.clone();
         let abs_path = self.absolutize(&path);
 
         let write = cx.background_spawn({
             let fs = fs.clone();
             async move {
-                // For UTF-8, use the optimized `fs.save` which writes Rope chunks directly to disk
+                // For UTF-8, the Rope chunks are written directly to disk
                 // without allocating a contiguous string.
                 if encoding == encoding_rs::UTF_8 && !has_bom {
-                    return fs.save(&abs_path, &text, line_ending).await;
+                    // SUZURI: As `fs.save` does, but it says when.
+                    let parts = text::chunks_with_line_ending(&text, line_ending)
+                        .map(str::as_bytes)
+                        .collect::<Vec<_>>();
+                    return fs.write_into(&abs_path, &parts).await;
                 }
 
                 // For legacy encodings (e.g. Shift-JIS), we fall back to converting the entire Rope
@@ -1927,13 +1949,12 @@ impl LocalWorktree {
                 };
 
                 let bytes = encode_for_save(normalized_text, encoding, has_bom)?;
-                fs.write(&abs_path, &bytes).await
+                fs.write_into(&abs_path, &[&bytes]).await // SUZURI
             }
         });
 
         // SUZURI: begin. What follows was part of this function.
-        let saved = self.write_with(path, write, cx);
-        cx.background_spawn(async move { Ok(saved.await?.0) })
+        self.write_with(path, write, cx)
     }
 
     /// Lets `write` write the file at `path`, and looks at it afterwards.

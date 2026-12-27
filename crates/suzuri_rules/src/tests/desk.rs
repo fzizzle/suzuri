@@ -10,7 +10,7 @@ use std::{
 };
 
 use editor::{Editor, MultiBufferOffset};
-use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 use language::Language;
 use project::{FakeFs, Fs, Project};
 use suzuri_kept::KeptVersions;
@@ -27,25 +27,34 @@ pub(super) struct Desk<F = FakeFs> {
     pub cx: VisualTestContext,
 }
 
+/// Compile the two sets of queries once per app, even with many windows.
+struct Markdown([Arc<Language>; 2]);
+impl gpui::Global for Markdown {}
+
+impl Default for Markdown {
+    fn default() -> Self {
+        Self(
+            [
+                ("markdown", tree_sitter_md::LANGUAGE.into()),
+                ("markdown-inline", tree_sitter_md::INLINE_LANGUAGE.into()),
+            ]
+            .map(|(name, grammar)| {
+                Arc::new(
+                    Language::new(grammars::load_config(name), Some(grammar))
+                        .with_queries(grammars::load_queries(name))
+                        .unwrap(),
+                )
+            }),
+        )
+    }
+}
+
 async fn open_window(
     fs: Arc<dyn Fs>,
     folder: &Path,
     file: &str,
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, Entity<Editor>, VisualTestContext) {
-    // Nothing comes over from an earlier window of the same test: each has a new database, and a new
-    // store of kept versions on the disk of its note, beside the folder of the note.
-    static WINDOWS: AtomicUsize = AtomicUsize::new(0);
-    let number = WINDOWS.fetch_add(1, Ordering::Relaxed);
-    let store = folder.with_file_name(format!(".kept-{number}"));
-    assert!(
-        !fs.is_dir(&store).await,
-        "an earlier window has kept in {store:?}"
-    );
-    cx.update(|cx| {
-        cx.set_global(db::AppDatabase::test_new());
-        KeptVersions::init(store, fs.clone(), cx);
-    });
     let project = Project::test(fs, [folder], cx).await;
     let worktree_id = project.read_with(cx, |project, cx| {
         project.worktrees(cx).next().unwrap().read(cx).id()
@@ -71,17 +80,32 @@ async fn open_window(
 
 impl<F: Fs + 'static> Desk<F> {
     pub async fn undrawn(fs: Arc<F>, folder: &str, file: &str, cx: &mut TestAppContext) -> Self {
+        let root = Path::new(folder);
+        // Nothing comes over from an earlier window of the same test: each has a new database, and a new
+        // store of kept versions on the disk of its note, beside the folder of the note.
+        static WINDOWS: AtomicUsize = AtomicUsize::new(0);
+        let number = WINDOWS.fetch_add(1, Ordering::Relaxed);
+        let store = root.with_file_name(format!(".kept-{number}"));
+        assert!(
+            !fs.is_dir(&store).await,
+            "an earlier window has kept in {store:?}"
+        );
+        cx.update(|cx| {
+            cx.set_global(db::AppDatabase::test_new());
+            KeptVersions::init(store, fs.clone(), cx);
+        });
+        Self::reopen(fs, folder, file, cx).await
+    }
+
+    /// A new window on the same disk, with the same database and kept versions.
+    pub(super) async fn reopen(
+        fs: Arc<F>,
+        folder: &str,
+        file: &str,
+        cx: &mut TestAppContext,
+    ) -> Self {
         let (workspace, editor, mut cx) = open_window(fs.clone(), folder.as_ref(), file, cx).await;
-        let mut languages = Vec::new();
-        for (name, grammar) in [
-            ("markdown", tree_sitter_md::LANGUAGE.into()),
-            ("markdown-inline", tree_sitter_md::INLINE_LANGUAGE.into()),
-        ] {
-            let language = Language::new(grammars::load_config(name), Some(grammar))
-                .with_queries(grammars::load_queries(name))
-                .unwrap();
-            languages.push(Arc::new(language));
-        }
+        let languages = cx.update(|_, cx| cx.default_global::<Markdown>().0.clone());
         editor.update(&mut cx, |editor, cx| {
             let buffer = editor.buffer().read(cx).as_singleton().unwrap();
             buffer.update(cx, |buffer, cx| {
@@ -130,11 +154,6 @@ impl Desk {
             let at = text.anchor_after(MultiBufferOffset(text.text().find(words).unwrap()));
             editor.window_y_of_text(at, &map, window, cx).unwrap().start
         })
-    }
-
-    pub fn page(&self) -> Bounds<Pixels> {
-        self.editor
-            .read_with(&self.cx, |editor, _| editor.drawn_text().unwrap().bounds())
     }
 }
 

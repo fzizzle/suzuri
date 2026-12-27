@@ -1694,18 +1694,15 @@ mod tests {
         })
     }
 
-    /// End-to-end against a real TeX installation, when one is present. This
+    /// End-to-end against a real TeX installation, which GitHub's computers do
+    /// not have; the unit tests above pin the parsing and engine selection. This
     /// is the regression that motivated making the engine configurable: the
     /// same document must build under pdfTeX and fail under XeTeX, so an
     /// engine chosen for the user silently decides whether their paper
     /// previews at all.
     #[test]
+    #[ignore = "needs pdflatex and xelatex"]
     fn pdftex_only_document_builds_under_pdftex_and_fails_under_xetex() {
-        if which::which("pdflatex").is_err() || which::which("xelatex").is_err() {
-            // No TeX on this machine (CI); the unit tests above still pin the
-            // parsing and engine selection.
-            return;
-        }
         let directory = std::env::temp_dir().join(format!(
             "suzuri-typeset-{}-{}",
             std::process::id(),

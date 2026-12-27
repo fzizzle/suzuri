@@ -31,6 +31,7 @@ rand.workspace = true
 search = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+strum.workspace = true
 suzuri_asked.workspace = true
 suzuri_clock.workspace = true
 suzuri_disk_changes.workspace = true

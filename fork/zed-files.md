@@ -127,7 +127,7 @@ Files: `crates/editor/src/display_map.rs` and `crates/editor/src/editor.rs` (`re
 
 Addons hear of an edit before the ranges it touches are worked out: the sheet lifts first, and for the length of the command the hidden comments and the drawn blocks it can reach are source again. The hook is told which editor action it is for; typing, Vim and edits made from code come without one. Vim's visual mode selects source in the same way, by a hook of its own, because it is no edit and leaves the sheet where it is. `test_transactions_do_not_reach_under_the_sheet`, `test_editing_beside_a_hidden_comment_leaves_it_alone`, `test_deleting_below_a_widget_leaves_it_alone` and, in vim, `test_lines_beside_a_widget_go_without_it`, `test_selecting_a_blank_line_leaves_the_widget_below` and `test_selecting_leaves_the_sheet_where_it_is` fail if a merge drops it
 
-Files: `crates/editor/src/editor.rs` (`Addon::before_edit`, `Editor::prepare_edit`, `start_transaction_at`; `Addon::before_selection`, `Editor::prepare_selection`), `crates/editor/src/element.rs` (`register_editing_action`, which stands in for `register_action` in the whole read-write block), `crates/editor/src/input.rs` (`replay_insert_event`), `crates/markdown_writing/src/markdown_writing.rs` (`register`, whose actions the editor does not know), `crates/vim/src/normal/delete.rs` and `crates/vim/src/visual.rs` (deleted lines end where the block ends that the motion took), `crates/vim/src/visual.rs`, `crates/vim/src/vim.rs` (`switch_mode`) and `crates/vim/src/normal/mark.rs` (`create_visual_marks`) for the calls of `prepare_selection`, `crates/markdown_live_preview/src/before_edit.rs`, `crates/markdown_live_preview/src/sheet.rs`
+Files: `crates/editor/src/editor.rs` (`Addon::before_edit`, `Editor::prepare_edit`, `start_transaction_at`; `Addon::before_selection`, `Editor::prepare_selection`), `crates/editor/src/element.rs` (`register_editing_action`, which stands in for `register_action` in the whole read-write block), `crates/editor/src/input.rs` (`replay_insert_event`), `crates/markdown_writing/src/markdown_writing.rs` (`register`, whose actions the editor does not know), `crates/vim/src/normal/delete.rs` and `crates/vim/src/visual.rs` (deleted lines end where the block ends that the motion took), `crates/vim/src/visual.rs`, `crates/vim/src/vim.rs` (`switch_mode`, `start_recording`) and `crates/vim/src/normal/mark.rs` (`create_visual_marks`) for the calls of `prepare_selection`, `crates/markdown_live_preview/src/before_edit.rs`, `crates/markdown_live_preview/src/sheet.rs`
 
 ### The end of a row is the end of its line
 
@@ -292,6 +292,18 @@ Files: `crates/grammars/src/markdown-inline/injections.scm`
 It reads the colors at once, and a buffer of a test waits only 10 ms for its parser, which a busy computer does not keep
 
 Files: `crates/language/src/buffer_tests.rs`
+
+### What is taken back while a note is being saved stays taken back
+
+**One write at a time to the same file.** `Buffer::begin_save` records the version going to disk in `SaveState`. Until `did_save` or `save_failed`, the page counts as unsaved if it differs from either that version or the last saved one. This includes a new note emptied during its first save. A file time alone cannot tell us about a conflict while we are writing. At the end, `end_save` compares the file with the outcome and wakes anyone waiting.
+
+**What waits.** Ctrl+S and autosave wait for a running save and look at the file again. A close waits up to five seconds before asking about unsaved text. “Save” waits for the write to finish, while “Don’t Save” can close even on a hung disk. “Save as” can write to a different name even when the old file hangs. The buffer tracks both versions until the new write succeeds or fails. A late reply for the old file cannot switch the page back.
+
+**What can replace the page.** A reload waits for a running save. It cannot undo a later key or read back a failed write. A fresh request can still reload the file. A save reports the time of its own write, even if the file has changed again. If a failed write may have changed the file, `fs::HalfWritten` keeps the page unsaved until it is saved or reloaded.
+
+The rows in `crates/suzuri_rules/src/tests/every_key/taken_back.rs` use `FakeFs` to delay or refuse writes and to stop them halfway. Remote saves (`save_remote_buffer`) do not report when they start. Two windows have separate buffers. Only notes share a lock across windows, in `suzuri_kept`.
+
+Files: `crates/language/src/buffer.rs` (`SaveState`, `reload_impl`), `crates/project/src/buffer_store.rs` (`save_after`, `save_local_buffer`, `reload_buffers`), `crates/editor/src/items.rs` (`wait_for_saves`, `look_at_files`, `save`), `crates/workspace/src/pane.rs` (`save_item`, `reload_on_discard`), `crates/workspace/src/item.rs` (`look_at_files`), `crates/fs/src/fs.rs` (`Fs::write_into`, `HalfWritten`), `crates/worktree/src/worktree.rs` (`write_file_timed`)
 
 ## languages
 
