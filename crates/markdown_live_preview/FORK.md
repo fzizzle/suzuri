@@ -6,9 +6,12 @@ Read the entry you need, not the whole file. It describes; the code decides.
 
 The live preview is an **`Editor` addon** that drives existing editor primitives. Its state, what
 is registered and the order of the steps are in `src/markdown_live_preview.rs`; each subject has a
-file of its own beside it (see "Which file holds what"). Each file says at its head which file it
-takes a name from. The root's block of `pub use` is what other crates use and hands nothing on inside
-the crate; what only the tests take is at the head of `src/tests.rs`.
+file of its own beside it (see "Which file holds what"). A program file
+takes a name from the file that has it, never through the root: it names that file at its head, or in
+a path written out where the name is used. The root's block of `pub use` is for other crates. In this
+one the root's own code uses some of it, and the tests get it with `use super::*`. Beyond that block
+the root imports only what its own code uses; what the tests take besides is named in `src/tests.rs`
+or in the test file.
 
 **Registration.** `init(cx)` calls `cx.observe_new(register_editor)`, so every `Editor`
 gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected image,
