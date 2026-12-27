@@ -1,7 +1,7 @@
 //! A table as it is drawn, and what is dragged in it.
 
 use crate::{
-    EmptyDragPreview, LivePreviewAddon,
+    LivePreviewAddon,
     aim::{DrawnFormula, OnFormulaPress},
     callout_block::refocus_main_editor,
     callout_title, cell_text,
@@ -21,13 +21,14 @@ use crate::{
     note_menu,
     note_style::block_markdown_style,
     number_check, page,
+    pictures::{EmptyDragPreview, resolve_image_source},
     property_card::is_locked,
     reading,
     reading::{
         measures::{Measures, TABLE_HEADER_WEIGHT},
         page::Look,
     },
-    resolve_image_source, table_scroll,
+    table_scroll,
     tables::{CellAlignment, TableBoundary, TableStructure, TableUnit, fresh_table_at},
 };
 use collections::HashMap;
