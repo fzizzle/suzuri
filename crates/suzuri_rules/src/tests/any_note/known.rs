@@ -64,31 +64,6 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
-        name: "turning reading on draws a note of one line 32 pixels higher for one frame",
-        kind: Kind::Jump,
-        seed: 1,
-        note: || "".into(),
-        steps: &[Step::Letter('u'), Step::Line, Step::Reading],
-        is_it: |_, find| {
-            moved(find).is_some_and(|moved| moved.turned_reading && jumps_in_an_empty_note(moved))
-        },
-    },
-    Known {
-        name: "while reading a note of one line, a key draws it 32 pixels higher for one frame",
-        kind: Kind::Jump,
-        seed: 362198,
-        note: || "".into(),
-        steps: &[
-            Step::Letter('h'),
-            Step::Line,
-            Step::Stand,
-            Step::Letter('d'),
-        ],
-        is_it: |_, find| {
-            moved(find).is_some_and(|moved| !moved.turned_reading && jumps_in_an_empty_note(moved))
-        },
-    },
-    Known {
         name: "while reading, a key that goes far moves the page and a frame later moves it again",
         kind: Kind::Jump,
         seed: 1143,
@@ -316,16 +291,6 @@ fn only_scrolled(moved: &Moved) -> bool {
 /// A note with something to scroll was only scrolled, and stayed read or not.
 fn scrolled_in_place(moved: &Moved) -> bool {
     !moved.turned_reading && moved.last_row > 0 && only_scrolled(moved)
-}
-
-/// While reading, a note with one row is 32 pixels away for one frame, and back again.
-fn jumps_in_an_empty_note(moved: &Moved) -> bool {
-    moved.is_reading
-        && moved.widgets.is_empty()
-        && moved.last_row == 0
-        && moved
-            .down
-            .is_some_and(|down| (down.abs() - 32.).abs() < 0.5)
 }
 
 /// Widgets changed their height, and each of them is of this sort.

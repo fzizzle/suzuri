@@ -10,6 +10,7 @@ pub(crate) use header::{header_jump_data, render_buffer_header};
 
 use crate::blocks_ahead::{self, Ahead}; // SUZURI
 use crate::line_indents::LinesBesideBlock; // SUZURI
+use crate::settled_layout; // SUZURI
 use crate::{
     BUFFER_HEADER_PADDING, BlockId, ChunkRendererContext, ChunkReplacement, CodeActionSource,
     ConflictsOurs, ConflictsOursMarker, ConflictsOuter, ConflictsTheirs, ConflictsTheirsMarker,
@@ -9223,6 +9224,7 @@ pub struct EditorRequestLayoutState {
     // called recursively. We need this so that we can update stale
     // data for e.g. block heights in block map.
     prepaint_depth: Rc<Cell<usize>>,
+    is_settling: bool, // SUZURI: see `settled_layout`
 }
 
 impl EditorRequestLayoutState {
@@ -9366,6 +9368,13 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        // SUZURI: See `settled_layout`.
+        if !mem::replace(&mut request_layout.is_settling, true) {
+            let editor = self.editor.clone();
+            return settled_layout::settled(&editor, window, cx, |window, cx| {
+                self.prepaint(None, _inspector_id, bounds, request_layout, window, cx)
+            });
+        }
         let _prepaint_depth_guard = request_layout.increment_prepaint_depth();
         let text_style = TextStyleRefinement {
             font_size: Some(self.style.text.font_size),
@@ -10196,15 +10205,19 @@ impl Element for EditorElement {
                         } else {
                             // SUZURI: A full page of widgets that are lower than was thought takes
                             // more passes than there are, since each one brings up more of them. The
-                            // rest is left to the next frame, where Zed drops it and panics in a
-                            // debug build. It ends after some frames, in case two heights take turns.
+                            // rest is left to another layout, where Zed drops it and panics in a
+                            // debug build. It ends after some, in case two heights take turns.
                             let frames = self.editor.update(cx, |editor, _| {
                                 editor.frames_resizing_blocks += 1;
                                 editor.frames_resizing_blocks
                             });
                             if frames <= MAX_FRAMES_RESIZING_BLOCKS {
                                 let editor = self.editor.clone();
-                                cx.defer(move |cx| editor.update(cx, resize));
+                                if editor.read(cx).lays_out_again() {
+                                    editor.update(cx, resize);
+                                } else {
+                                    cx.defer(move |cx| editor.update(cx, resize));
+                                }
                             }
                         }
                     } else {

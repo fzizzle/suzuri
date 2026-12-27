@@ -71,6 +71,7 @@ mod page_column; // SUZURI
 #[cfg(test)]
 mod results_list_tests; // SUZURI
 mod signature_help;
+mod settled_layout; // SUZURI
 mod tab_bar; // SUZURI
 #[cfg(any(test, feature = "test-support"))]
 pub mod test;
@@ -1476,6 +1477,7 @@ pub struct Editor {
     addons: TypeIdHashMap<Box<dyn Addon>>,
     text_overlay: Option<TextOverlay>,       // SUZURI
     frames_resizing_blocks: usize,           // SUZURI
+    settling: settled_layout::Settling,      // SUZURI
     blocks_ahead: blocks_ahead::BlocksAhead, // SUZURI
     place: note_place::PlaceMemory,          // SUZURI
     registered_buffers: HashMap<BufferId, OpenLspBufferHandle>,
@@ -2880,6 +2882,7 @@ impl Editor {
             addons: Default::default(),
             text_overlay: None,               // SUZURI
             frames_resizing_blocks: 0,        // SUZURI
+            settling: Default::default(),     // SUZURI
             blocks_ahead: Default::default(), // SUZURI
             place: Default::default(),        // SUZURI
             registered_buffers: HashMap::default(),
