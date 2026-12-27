@@ -933,26 +933,6 @@ async fn test_uncovering_scrolls_only_as_far_as_the_piece_and_hint_need(cx: &mut
 }
 
 #[gpui::test]
-async fn test_a_drag_over_the_sheet_does_not_show_more(cx: &mut TestAppContext) {
-    let mut cx = open(NOTE, cx).await;
-    press(&mut cx, ToggleSheet);
-    cx.cx.update(|window, cx| window.draw(cx).clear(cx));
-    let hint = cx.cx.debug_bounds("sheet-hint").expect("the sheet");
-    let at = gpui::point(hint.center().x, hint.bottom() + px(30.));
-    let before = sheet(&mut cx);
-    let none = gpui::Modifiers::none();
-    for (slip, shows_more) in [(px(60.), false), (px(3.), true)] {
-        let to = at + gpui::point(slip, px(0.));
-        cx.cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
-        cx.cx
-            .simulate_mouse_move(to, Some(gpui::MouseButton::Left), none);
-        cx.cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
-        cx.executor().run_until_parked();
-        assert_eq!(sheet(&mut cx) != before, shows_more, "{slip:?}");
-    }
-}
-
-#[gpui::test]
 async fn test_only_a_rendered_page_can_be_covered(cx: &mut TestAppContext) {
     let mut cx = open("oneˇ\n\ntwo", cx).await;
     let available = |cx: &mut EditorTestContext| {

@@ -19,7 +19,7 @@ use gpui::{
 use language::Selection;
 use markdown_live_preview::{
     LayerElements, LayerOwner, LinkedFile, MeantBy, PageLayer, RowLine, Thing, bounds_of,
-    covered_from, find_linked_file, leave_note_field, picture_source,
+    covered_from, find_linked_file, is_partly_off_page, leave_note_field, picture_source,
     reading::{is_reading, read, show_text},
     row_meant, set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
@@ -348,6 +348,13 @@ impl Stand {
             }),
             cx.subscribe_in(&buffer, window, |stand, _, event, window, cx| {
                 if matches!(event, multi_buffer::Event::Reloaded) {
+                    stand.put_away(window, cx);
+                }
+            }),
+            // The stand reads the whole note, so it goes once a part is covered, as from another
+            // window.
+            cx.observe_in(note, window, |stand, note, window, cx| {
+                if is_partly_off_page(note.read(cx)) {
                     stand.put_away(window, cx);
                 }
             }),

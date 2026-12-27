@@ -16,7 +16,7 @@ use indoc::indoc;
 use language::{Language, LanguageConfig};
 use markdown_live_preview::{
     ToggleSheet, bounds_of, cached_display_formula, choose_row, chosen_row, covered_from,
-    lay_sheet,
+    hide_on_page, is_partly_off_page, lay_sheet,
     reading::{ToggleReadingMode, is_reading},
     thing_containing,
 };
@@ -1881,22 +1881,43 @@ async fn a_new_question_waits_for_the_old_step_to_go(cx: &mut TestAppContext) {
     assert!(height(cx) > short * 1.5, "it is another question");
 }
 
+/// The stand shows the whole note. What another window covers of it afterwards must not stay up.
 #[gpui::test]
-async fn a_drag_over_the_stand_does_not_go_on(cx: &mut TestAppContext) {
+async fn test_a_note_covered_in_another_window_takes_the_stand_down(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
-    desk.read("Rod.md", cx).await;
+    let note = desk.read("Rod.md", cx).await;
     open_stand(cx);
-    let at = cx.debug_bounds("stand").expect("page").center();
-    let before = shown(cx);
-    let none = gpui::Modifiers::none();
-    for (slip, goes_on) in [(px(60.), false), (px(3.), true)] {
-        let to = at + gpui::point(slip, px(0.));
-        cx.simulate_mouse_down(at, gpui::MouseButton::Left, none);
-        cx.simulate_mouse_move(to, gpui::MouseButton::Left, none);
-        cx.simulate_mouse_up(to, gpui::MouseButton::Left, none);
-        draw(cx);
-        assert_eq!(shown(cx) != before, goes_on, "{slip:?}");
-    }
+    assert!(is_open(cx));
+
+    let project = Project::test(desk.fs.clone(), [path!("/notes").as_ref()], cx).await;
+    project.read_with(cx, |project, _| {
+        project.languages().add(language::markdown_lang())
+    });
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let mut there = VisualTestContext::from_window(window.into(), &cx.cx);
+    let workspace = window
+        .read_with(&there, |root, _| root.workspace().clone())
+        .expect("the window is there");
+    let opened = workspace.update_in(&mut there, |workspace, window, cx| {
+        let path = Path::new(path!("/notes/Rod.md")).to_path_buf();
+        workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+    });
+    let other = opened.await.expect("it opens").downcast::<Editor>();
+    let other = other.expect("in an editor");
+    draw(&mut there);
+    other.update_in(&mut there, |editor, window, cx| {
+        let text = editor.buffer().read(cx).snapshot(cx);
+        let from = text.text().find("$$").expect("a result");
+        let covered = text.anchor_after(MultiBufferOffset(from))
+            ..text.anchor_before(MultiBufferOffset(text.len().0));
+        hide_on_page(editor, vec![covered], window, cx);
+    });
+    draw(&mut there);
+    draw(cx);
+
+    assert!(note.read_with(cx, |note, _| is_partly_off_page(note)));
+    assert!(!is_open(cx));
+    assert!(cx.update(|window, cx| note.focus_handle(cx).is_focused(window)));
 }
 
 #[gpui::test]

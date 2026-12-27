@@ -12,7 +12,7 @@ use crate::{
     folds::hidden_placeholder,
     formula_ink::LitPart,
     highlights::apply_heading_line_styles,
-    let_go::ended_where_it_began,
+    let_go::on_a_click,
     markers::MarkerSet,
     math_rows::InlineMath,
     other_views::is_same_note,
@@ -824,13 +824,12 @@ pub fn hint_words(
             window.prevent_default();
             cx.stop_propagation();
         })
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
+        .on_click(on_a_click(move |click, window, cx| {
             // A double click must not also answer what its first half asked.
-            if event.click_count() == 1 {
+            if click.click_count() == 1 {
                 act(window, cx);
             }
-        })
+        }))
         .child(words.into())
 }
 
@@ -905,12 +904,7 @@ fn draw_sheet(
                     window.prevent_default();
                     cx.stop_propagation();
                 })
-                .on_click(move |event, window, cx| {
-                    cx.stop_propagation();
-                    if ended_where_it_began(event) {
-                        click(window, cx);
-                    }
-                }),
+                .on_click(on_a_click(move |_, window, cx| click(window, cx))),
         );
     let Some(hint) = addon.sheet_hint.as_ref() else {
         return Some(surface.into_any_element());
