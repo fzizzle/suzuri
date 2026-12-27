@@ -103,12 +103,6 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
     }
     cx.stop_propagation();
     let modifiers = &keystroke.modifiers;
-    if keystroke.key == "c" && *modifiers == gpui::Modifiers::secondary_key(cx) {
-        view.update(cx, |view, cx| {
-            view.press(crate::sentences::NoticeAction::Copy, window, cx)
-        });
-        return;
-    }
     if modifiers.number_of_modifiers() > u8::from(modifiers.shift) {
         return;
     }

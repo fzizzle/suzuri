@@ -1985,7 +1985,7 @@ mod tests {
         draw(cx);
         assert!(bounds("unsent-text", cx).bottom() <= strip.bottom());
         assert_eq!(note.update(cx, |note, cx| note.scroll_position(cx)).y, 0.);
-        cx.simulate_keystrokes("secondary-c");
+        cx.simulate_keystrokes("enter");
         assert_eq!(cx.read(|cx| cx.read_from_clipboard()?.text()), Some(text));
     }
 

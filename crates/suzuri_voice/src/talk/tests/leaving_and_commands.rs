@@ -290,6 +290,15 @@ fn what_ends_the_talk_and_what_does_not() {
     let mut wrong = Vec::new();
     for (said, expected) in [
         ("Stop listening.", ALWAYS),
+        ("Now I see how. End the talk.", ALWAYS),
+        ("The spring does that. Stop listening.", ALWAYS),
+        ("I see why. Stop listening.", ALWAYS),
+        ("Now I know how to do it. Stop listening.", ALWAYS),
+        ("Stop listening. Bye.", ALWAYS),
+        ("Stop listening, that's all.", ALWAYS),
+        ("End this talk", ALWAYS),
+        ("Turn off your microphone", ALWAYS),
+        ("Mic off", ALWAYS),
         ("stop listening now", ALWAYS),
         ("Stop listening to me.", ALWAYS),
         ("Ok, stop listening, please. Thank you.", ALWAYS),
@@ -327,15 +336,21 @@ fn what_ends_the_talk_and_what_does_not() {
         ("Please could you stop listening to me?", ALWAYS),
         ("Why is it? Microphone off.", ALWAYS),
         ("How do I stop listening?", NEVER),
+        ("Why can't I stop listening?", NEVER),
+        ("Why doesn't it stop listening?", NEVER),
+        ("When do you stop listening?", NEVER),
+        ("Don't stop listening.", NEVER),
+        ("Please do not end the talk.", NEVER),
+        ("Never turn off the microphone.", NEVER),
         ("why does the microphone stop listening", NEVER),
-        ("Can the microphone stop listening?", NEVER),
+        ("Can the microphone stop listening?", ALWAYS),
         ("Why did you stop listening?", NEVER),
         ("How do you stop listening?", NEVER),
         ("Why is the microphone off?", NEVER),
         ("How to end the conversation", NEVER),
-        ("Does the student stop listening?", NEVER),
+        ("Does the student stop listening?", ALWAYS),
         ("How can I leave voice mode?", NEVER),
-        ("Does he stop listening?", NEVER),
+        ("Does he stop listening?", ALWAYS),
         ("Why does the beam stop here?", NEVER),
         ("Goodbye to the shear force", NEVER),
         ("Stop listening to the reaction, look at the load.", NEVER),
@@ -380,6 +395,51 @@ fn claude_neither_ends_the_talk_nor_holds_it_open() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_echo_before_the_student_is_as_good_as_silence() {
+    let listen = |first: &str, second: &str| {
+        let mut script = Script::new();
+        script.hear("why?");
+        script.reply("The slope is zero in the middle.\n");
+        script.sound(10);
+        script.on(Input::SpeechStarted);
+        script.on(Input::SpeechStarted);
+        let mut lines = script.on(heard(first));
+        lines.extend(script.on(heard(second)));
+        lines
+    };
+    for student in ["why is that", "Stop.", "In French.", "Stop listening."] {
+        let alone = listen("", student);
+        if student == "Stop listening." {
+            assert_eq!(alone.last().unwrap(), "end: Asked, 1");
+        }
+        assert_eq!(listen("slope is zero in the", student), alone, "{student}");
+    }
+}
+
+#[test]
+fn the_sentence_with_the_first_new_word_is_left_whole() {
+    for (sent, heard_again, last) in [
+        (
+            "is it 10",
+            "Is it 10.5 newtons?",
+            "end: Asked, 0 (not sent: Is it 10.5 newtons?)",
+        ),
+        (
+            "why is it",
+            "Why is? It bends.",
+            "end: Asked, 0 (not sent: It bends.)",
+        ),
+        ("why is it", "Why is it?", "end: Asked, 0"),
+    ] {
+        let mut script = Script::new();
+        script.hear(sent);
+        script.on(Input::SpeechStarted);
+        let lines = script.on(went_on(&format!("{heard_again} Stop listening.")));
+        assert_eq!(lines.last().unwrap(), last, "{heard_again}");
+    }
 }
 
 #[test]
@@ -486,7 +546,7 @@ fn a_command_that_goes_on_from_a_question() {
         ("Why is this? Stop listening.", "end: Asked, 0"),
         (
             "WHY IS THIS, Okay. Stop listening?",
-            "end: Asked, 0 (not sent: Okay.)",
+            "end: Asked, 0 (not sent: WHY IS THIS, Okay.)",
         ),
         // A goodbye that follows a question is part of it, however it was understood.
         (
@@ -496,7 +556,7 @@ fn a_command_that_goes_on_from_a_question() {
         ("Why? That's all.", "ask 2: Why? That's all. (replaces)"),
         (
             "Why is this? Does it stop listening?",
-            "ask 2: Why is this? Does it stop listening? (replaces)",
+            "end: Asked, 0 (not sent: Does it)",
         ),
         // Understood a little otherwise.
         ("Why is the? Stop.", "show nothing"),

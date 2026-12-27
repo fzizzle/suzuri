@@ -949,7 +949,11 @@ impl Talk {
             self.last_text = text.to_string();
             self.last_text_counts = replaces || is_new;
         }
-        if is_new {
+        if is_new && is_echo(text, &self.over) {
+            // An echo can complete a request to stop, but is never a question.
+            self.add_text(text.to_string(), false);
+            self.last_text_counts = false;
+        } else if is_new {
             self.language = language;
             self.last_words_at = now;
             if !clip.holds {
@@ -981,21 +985,32 @@ impl Talk {
             return;
         }
         let over = self.over.take();
+        if over.is_some() {
+            // A request to stop may cross clips. Only drop echoes outside it.
+            let all = joined(&self.unsent);
+            let mut left = ending(&all, false).unwrap_or(&all).len();
+            self.unsent.retain_mut(|part| {
+                let prefix = left.min(part.text.len());
+                left = left.saturating_sub(part.text.len() + 1);
+                if is_echo(&part.text, &over) {
+                    part.text.drain(..prefix);
+                }
+                !part.text.is_empty()
+            });
+        }
         let unanswered = self.unanswered();
         let restated = unanswered.and_then(|answer| answer.restated.as_deref());
-        let spoken = restated
-            .into_iter()
-            .chain(self.unsent.iter().map(|part| part.text.as_str()))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let parts = self.unsent.iter().map(|part| part.text.as_str());
+        let spoken: Vec<_> = restated.into_iter().chain(parts).collect();
+        let spoken = spoken.join(" ");
         if let Some(before) = ending(&spoken, over.is_none()) {
             let left = match unanswered {
                 Some(answer) if !answer.is_known => {
-                    let mut waiting = answer.said.clone();
-                    if restated.is_some() {
-                        waiting.pop();
-                    }
-                    format!("{} {before}", joined(&waiting)).trim().to_string()
+                    let waiting = match answer.said.as_slice() {
+                        [before @ .., _] if restated.is_some() => joined(before),
+                        all => joined(all),
+                    };
+                    format!("{waiting} {before}").trim().to_string()
                 }
                 Some(answer) if restated.is_some() => {
                     let sent = last_spoken(&answer.said).unwrap_or_default();
@@ -1003,12 +1018,8 @@ impl Talk {
                 }
                 _ => before.to_string(),
             };
-            self.end(
-                EndReason::Asked,
-                holds_words(&left).then_some(left),
-                now,
-                outputs,
-            );
+            let not_sent = holds_words(&left).then_some(left);
+            self.end(EndReason::Asked, not_sent, now, outputs);
             return;
         }
         let command = match restated {
@@ -1019,7 +1030,7 @@ impl Talk {
             }
             Some(_) => None,
         };
-        let echo = over.is_some_and(|over| is_echo(&words(&spoken), &over));
+        let echo = is_echo(&spoken, &over);
         if command.is_some() || echo {
             if !mem::take(&mut self.unsent).is_empty() {
                 self.last_text_counts = false;
@@ -1063,11 +1074,9 @@ impl Talk {
     }
 
     fn show_unsent(&mut self, outputs: &mut Vec<Output>) {
-        let mut said = self
-            .unanswered()
-            .map(Answer::said_so_far)
-            .unwrap_or_default();
+        let mut said = self.unanswered().map_or_else(Vec::new, Answer::said_so_far);
         said.extend_from_slice(&self.unsent);
+        said.retain(|part| !is_echo(&part.text, &self.over));
         self.show(Show::Question(joined(&said)), outputs);
     }
 
@@ -1089,6 +1098,7 @@ impl Talk {
     /// Makes one question of all that was said since the last one was answered.
     fn make_question(&mut self, outputs: &mut Vec<Output>) {
         let mut said = mem::take(&mut self.unsent);
+        said.retain(|part| part.typed || !is_echo(&part.text, &self.over));
         let mut heard = self.heard_before.take();
         let mut replaces = false;
         if let Some(unanswered) = self.unanswered() {
@@ -1639,105 +1649,95 @@ fn words(text: &str) -> Vec<String> {
     spoken_words(text).map(|(_, word)| word).collect()
 }
 
-fn after_sent<'a>(text: &'a str, sent: &str) -> &'a str {
+fn after_sent<'a>(mut text: &'a str, sent: &str) -> &'a str {
     let mut previous = spoken_words(sent);
-    for (start, word) in spoken_words(text) {
-        if previous.next().is_none_or(|(_, sent)| sent != word) {
-            return &text[start..];
+    while !text.is_empty() {
+        let end = crate::reply::sentence_end(text, false).unwrap_or(text.len());
+        let mut sentence = spoken_words(&text[..end]);
+        if sentence.any(|(_, word)| previous.next().is_none_or(|(_, sent)| sent != word)) {
+            break;
         }
+        text = text[end..].trim_start();
     }
-    ""
+    text
 }
 
 /// A recogniser can turn a pause into a comma, a question mark or nothing.
 /// In doubt, close the microphone and leave the earlier words on screen.
 fn ending(text: &str, may_be_goodbye: bool) -> Option<&str> {
     let tokens = spoken_words(text).collect::<Vec<_>>();
-    let words = tokens
-        .iter()
-        .map(|(_, word)| word.as_str())
-        .collect::<Vec<_>>();
+    let words: Vec<_> = tokens.iter().map(|(_, word)| word.as_str()).collect();
     let mut said = words.as_slice();
-    while let [
-        rest @ ..,
-        "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
-    ]
-    | [rest @ .., "thank", "you"]
-    | [rest @ .., "s'il", "te", "plaît"] = said
-    {
-        said = rest;
+    let mut goodbye = false;
+    loop {
+        said = match said {
+            [
+                rest @ ..,
+                "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
+            ]
+            | [rest @ .., "thank", "you"]
+            | [rest @ .., "s'il", "te", "plaît"] => rest,
+            [rest @ .., "thanks", "that's", "it"]
+            | [rest @ .., "thank", "you", "that's", "it"]
+            | [rest @ .., "good", "bye"]
+            | [rest @ .., "goodbye" | "bye"]
+            | [rest @ .., "that", "is", "all"]
+            | [rest @ .., "that's", "all"]
+            | [rest @ .., "we", "are", "done"]
+            | [rest @ .., "we're", "done"]
+            | [rest @ .., "au", "revoir"]
+            | [rest @ .., "c'est", "tout"] => {
+                goodbye = true;
+                rest
+            }
+            _ => break,
+        };
     }
     let mut before = match said {
         [rest @ .., "stop", "listening"]
         | [rest @ .., "stop", "listening" | "talking", "to", "me"]
         | [rest @ .., "stop" | "end", "the", "talk" | "conversation"]
+        | [rest @ .., "end", "this", "talk"]
         | [rest @ .., "end", "talk"]
         | [rest @ .., "exit" | "leave", "speak" | "voice", "mode"]
-        | [rest @ .., "turn", "off", "the", "microphone"]
-        | [rest @ .., "turn", "the", "microphone", "off"]
-        | [rest @ .., "microphone", "off"]
+        | [rest @ .., "turn", "off", "the" | "your", "microphone"]
+        | [rest @ .., "turn", "the" | "your", "microphone", "off"]
         | [rest @ .., "arrête", "d'écouter"]
-        | [rest @ .., "arrête", "de", "m'écouter"] => rest,
-        _ if may_be_goodbye => {
-            while let [
-                "please" | "ok" | "okay" | "thanks" | "claude" | "now" | "merci" | "maintenant",
-                rest @ ..,
-            ]
-            | ["thank", "you", rest @ ..] = said
-            {
-                said = rest;
-            }
-            return match said {
-                ["goodbye"]
-                | ["good", "bye"]
-                | ["bye"]
-                | ["bye", "bye"]
-                | ["that", "is", "all"]
-                | ["that's", "all"]
-                | ["we", "are", "done"]
-                | ["we're", "done"]
-                | ["au", "revoir"]
-                | ["c'est", "tout"] => Some(""),
-                ["that's", "it"] if words.contains(&"thanks") || words.contains(&"thank") => {
-                    Some("")
-                }
-                _ => None,
-            };
-        }
+        | [rest @ .., "arrête", "de", "m'écouter"]
+        | [rest @ .., "microphone" | "mic", "off"] => rest,
+        [] if goodbye && may_be_goodbye => return Some(""),
         _ => return None,
     };
-    let auxiliary = |word: &str| {
-        matches!(
-            word,
-            "do" | "does" | "did" | "can" | "could" | "would" | "will" | "should"
-        )
-    };
-    loop {
-        before = match before {
-            [.., "why" | "how"] | [.., "how", "to"] | [.., "is" | "was", "the" | "my" | "your"] => {
-                return None;
-            }
-            [.., "why" | "how", verb, _] if auxiliary(verb) => return None,
-            [.., verb, "the" | "a" | "my" | "your", _]
-            | [.., verb, "i" | "we" | "he" | "she" | "they" | "it"]
-                if auxiliary(verb) =>
-            {
-                return None;
-            }
-            [.., "does", _] => return None,
-            [rest @ .., "please" | "claude" | "now" | "maintenant"]
-            | [rest @ .., "can" | "could" | "would" | "will", "you"] => rest,
-            _ => break,
-        };
+    let question = |word: &str| matches!(word, "how" | "why" | "when");
+    let auxiliaries = [
+        "do", "does", "did", "can", "could", "would", "will", "should", "can't", "doesn't",
+    ];
+    match before {
+        [.., "don't" | "not" | "never"] => return None,
+        [.., how, "to"] if question(how) => return None,
+        [.., how, "is" | "was", "the" | "my" | "your"] if question(how) => return None,
+        [.., how, verb, _] | [.., how, verb, "the" | "a" | "my" | "your", _]
+            if question(how) && auxiliaries.contains(verb) =>
+        {
+            return None;
+        }
+        _ => {}
     }
-    let (start, _) = tokens.get(before.len())?;
-    Some(text.get(..*start)?.trim())
+    while let [rest @ .., "please" | "claude" | "now" | "maintenant"]
+    | [rest @ .., "can" | "could" | "would" | "will", "you"] = before
+    {
+        before = rest;
+    }
+    Some(text[..tokens.get(before.len())?.0].trim())
 }
 
 /// Whether the microphone only heard our own voice. One or two words are more
 /// likely to be the student's, who may well repeat what was just said.
-fn is_echo(words: &[String], over: &[String]) -> bool {
-    words.len() >= 3 && over.windows(words.len()).any(|said| said == words)
+fn is_echo(text: &str, over: &Option<Vec<String>>) -> bool {
+    over.as_ref().is_some_and(|over| {
+        let words = words(text);
+        words.len() >= 3 && over.windows(words.len()).any(|said| said == words)
+    })
 }
 
 /// To compare two texts of the same sound, whose punctuation can differ.
