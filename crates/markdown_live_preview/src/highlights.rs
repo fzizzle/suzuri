@@ -1,8 +1,11 @@
 //! The colors and sizes of letters that stay letters.
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon, MarkerSet, cell_text, note_style::inline_code_font_family,
-    page_layer, reading, reading::page::Look,
+    LivePreviewAddon, cell_text,
+    markers::{BlockRenderKind, MarkerSet},
+    note_style::inline_code_font_family,
+    page_layer, reading,
+    reading::page::Look,
 };
 use citations::Bibliography;
 use editor::{Editor, HighlightKey};

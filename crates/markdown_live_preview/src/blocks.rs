@@ -1,8 +1,7 @@
 //! Which blocks are drawn instead of lines, and when one is drawn anew.
 
 use crate::{
-    BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LivePreviewAddon, LivePreviewFoldTag,
-    QUARTO_EXTENSION, before_edit,
+    LivePreviewAddon, LivePreviewFoldTag, QUARTO_EXTENSION, before_edit,
     beside::Beside,
     callout_block::{
         BodyMapping, CalloutBody, CalloutBodyEditor, CalloutBodyState, CalloutParent,
@@ -31,6 +30,7 @@ use crate::{
     markdown_block::{
         atx_heading_marker_offsets, dedent_block_source, render_markdown_block, render_rule_block,
     },
+    markers::{BlockMarker, BlockRenderKind, InlineKind, InlineMarker},
     math_rows, note_files,
     note_style::MarkdownLivePreviewSettings,
     open_row, other_views,

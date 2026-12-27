@@ -1,10 +1,11 @@
 //! Links in a note: what they name, and opening them.
 
 use crate::{
-    LinkDestination, LivePreviewAddon,
+    LivePreviewAddon,
     callout_block::{callout_parent, editor_source_note, note_editor},
     is_note_extension,
     markdown_block::code_span_ranges,
+    markers::LinkDestination,
     missing_links::say_missing,
     note_files,
     note_files::OpenIn,

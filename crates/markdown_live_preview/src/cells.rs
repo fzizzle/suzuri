@@ -1,7 +1,7 @@
 //! Writing in a table: its cells, its rows and columns, and which of them are selected.
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon,
+    LivePreviewAddon,
     aim::PressedSign,
     beside,
     block_edge::takes_no_writing,
@@ -9,6 +9,7 @@ use crate::{
     cell_bars, cell_steps, copied_cells, field_source,
     formulas::MathKey,
     found_piece::PieceFormulas,
+    markers::BlockRenderKind,
     reading,
     reading::page::Look,
     table_arrows,

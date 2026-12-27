@@ -1,8 +1,8 @@
 //! Sources that are quoted, and their list.
 
 use crate::{
-    BlockRenderKind, InlineKind, InlineMarker, MarkerSet, ReferencesNote,
     column::TextRoom,
+    markers::{BlockRenderKind, InlineKind, InlineMarker, MarkerSet, ReferencesNote},
     reading,
     reading::{measures::Measures, page::Look},
     reveal_source_on_mouse_down,

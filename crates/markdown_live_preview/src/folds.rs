@@ -1,7 +1,7 @@
 //! What stands in a line in place of hidden marks.
 
 use crate::{
-    InlineKind, InlineMarker, LivePreviewAddon, LivePreviewFoldTag,
+    LivePreviewAddon, LivePreviewFoldTag,
     aim::DrawnFormula,
     callout_block::{callout_parent, range_in_callout_parent},
     cell_steps, cell_text,
@@ -10,6 +10,7 @@ use crate::{
     },
     leave_formula_cursor, line_break,
     links::open_link,
+    markers::{InlineKind, InlineMarker},
     note_style::note_font,
     number_check, page_layer, reading,
     reading::page::Look,
