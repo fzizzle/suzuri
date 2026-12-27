@@ -900,16 +900,6 @@ async fn leaving_a_cell_draws_the_formula_just_written(cx: &mut TestAppContext) 
 async fn clicking_a_table_closes_the_open_formula(cx: &mut TestAppContext) {
     let source = "Top\n\n$$\n\\begin{aligned}\nx &= 1 \\\\\n  &= 2\n\\end{aligned}\n$$\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\nEnd\n";
     let mut vault = open(cx, source).await;
-    vault.cx.update(|_, cx| {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                settings
-                    .markdown_live_preview
-                    .get_or_insert_default()
-                    .open_row = Some(true);
-            });
-        });
-    });
     let card_is_open = |vault: &mut Vault| {
         vault.editor.read_with(vault.cx, |editor, _| {
             editor

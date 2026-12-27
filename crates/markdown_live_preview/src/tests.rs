@@ -133,19 +133,16 @@ mod writing_pages;
 fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         zlog::init_test();
-        let mut settings = SettingsStore::test(cx);
-        // What a formula shows without it. `tests/open_row.rs` turns it on.
-        settings.update_user_settings(cx, |settings| {
-            settings
-                .markdown_live_preview
-                .get_or_insert_default()
-                .open_row = Some(false);
-        });
+        let settings = SettingsStore::test(cx);
         cx.set_global(settings);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
         editor::init(cx);
         crate::init(cx);
     });
+}
+
+fn source_rows(cx: &mut EditorTestContext) {
+    open_row::turn(false, cx);
 }
 
 fn markdown_inline_lang() -> Arc<Language> {

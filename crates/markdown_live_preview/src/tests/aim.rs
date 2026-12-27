@@ -197,6 +197,9 @@ async fn test_a_click_on_a_sign_from_another_part_of_the_window(cx: &mut TestApp
 async fn test_a_click_on_a_sign_of_a_formula_on_its_own(cx: &mut TestAppContext) {
     let note = format!("ˇtop\n\n$${ALIGNED}$$\n\nend\n");
     let mut cx = open(&note, cx).await;
+    // Plain source distinguishes the halves of a minus. In the drawn row both
+    // can lead behind it (see open_row::click_every_sign).
+    source_rows(&mut cx);
     for (index, half) in [(0, Left), (0, Right), (1, Left), (1, Right), (2, Left)] {
         let sign = nth(ALIGNED, "-", index);
         click(ALIGNED, MathStyle::Display, sign, half, &mut cx);
