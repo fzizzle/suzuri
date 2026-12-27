@@ -20,6 +20,7 @@ language.workspace = true
 log.workspace = true
 markdown_live_preview.workspace = true
 project.workspace = true
+suzuri_note_text.workspace = true
 theme.workspace = true
 ui.workspace = true
 urlencoding.workspace = true

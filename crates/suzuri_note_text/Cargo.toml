@@ -1,0 +1,17 @@
+[package]
+name = "suzuri_note_text"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/suzuri_note_text.rs"
+doctest = false
+
+[dev-dependencies]
+tree-sitter.workspace = true
+tree-sitter-md.workspace = true

@@ -568,8 +568,11 @@ impl QuartoPdf {
 /// shapes: `format: pdf`, or a `format:` map whose keys are the formats
 /// (`pdf:`, `typst:`, …). The first PDF format named wins.
 fn quarto_pdf_format(source: &str) -> QuartoPdf {
-    let mut lines = source.lines();
-    if lines.next().map(str::trim_end) != Some("---") {
+    let Some(range) = suzuri_note_text::properties(source) else {
+        return QuartoPdf::Typst;
+    };
+    let mut lines = source[range].lines();
+    if !lines.next().is_some_and(|line| line.trim() == "---") {
         return QuartoPdf::Typst;
     }
     let mut in_format = false;
@@ -578,9 +581,6 @@ fn quarto_pdf_format(source: &str) -> QuartoPdf {
     let mut format_indent = None;
     for line in lines {
         let trimmed = line.trim();
-        if trimmed == "---" || trimmed == "..." {
-            break;
-        }
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
