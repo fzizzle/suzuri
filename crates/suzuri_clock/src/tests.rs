@@ -2081,7 +2081,93 @@ fn told_too_early<'a>(notes: &[(&'a str, &str)]) -> Vec<&'a str> {
 
 #[test]
 fn test_an_answer_right_below_its_question_is_covered() {
-    let told = told_too_early(&[
+    // Below "Compute the force with", where dollars are written in ways that are easy to misread.
+    let beside_dollars = [
+        ("behind a full stop", "$$\nE = 210\n$$. Answer: namely 3 N."),
+        ("behind a comma", "$$\nE = 210\n$$, Answer: namely 3 N."),
+        (
+            "behind a number",
+            "$$\nE = 210\n$$ (3) **Answer.** namely 3 N.",
+        ),
+        (
+            "behind a number and a stop",
+            "$$\nE = 210\n$$ (3). Solution: namely 3 N.",
+        ),
+        (
+            "behind a one-line formula",
+            "$$E = 210$$. Answer: namely 3 N.",
+        ),
+        (
+            "behind a one-line formula and a comma",
+            "$$E = 210$$, Answer: namely 3 N.",
+        ),
+        (
+            "a second sentence behind it",
+            "$$\nE = 210\n$$ where E is stiff. It is namely 3 N.",
+        ),
+        (
+            "between two formulas",
+            "$$E = 210$$ It is namely 3 N for $$L = 2$$",
+        ),
+        (
+            "below a blank line in a formula",
+            "$$\nE = 210\n\n$$\n**Answer.** It is namely 3 N from\n$$\nF = 3\n$$",
+        ),
+        (
+            "a solution callout below a blank line",
+            "$$\nE = 210\n\n$$\n> [!success] Solution\n> namely 3 N\n> $$\n> F = 3\n> $$",
+        ),
+        (
+            "details below a blank line",
+            "$$\nE = 210\n\n$$\n<details>\nnamely 3 N\n$$\nF = 3\n$$",
+        ),
+        (
+            "behind dollars in a list",
+            "- $$\nAnswer: namely 3 N\n$$\nF = 3\n$$",
+        ),
+        (
+            "behind dollars that are spoken of",
+            "Say what \"$$\" does.\nAnswer: namely this.\n$$\nF = 3\n$$",
+        ),
+        (
+            "between dollars, marked",
+            "$$\nE = 210\nAnswer: namely 3 N\n$$\nF = 3\n$$",
+        ),
+        (
+            "a solution callout between dollars",
+            "$$\nE = 210\n> [!success] Solution\n> namely 3 N\n> $$\n> F = 3\n> $$",
+        ),
+        (
+            "between a formula and one that is never closed",
+            "$$\nE = 210\n$$\nIt is namely 3 N\n$$\nF = 3",
+        ),
+        (
+            "behind a number, above dollars that are left over",
+            "$$\nE = 210\n$$ (3) **Answer.** namely 3 N\n$$",
+        ),
+        (
+            "behind a comma, below a blank line in a formula",
+            "$$\nE = 210\n\n$$, Answer: namely 3 N",
+        ),
+        (
+            "behind a label, above dollars that are left over",
+            "$$\nE = 210\n$$ {#eq-e}, Answer: namely 3 N\n$$",
+        ),
+        (
+            "behind a one-line formula and dollars that are left over",
+            "$$E = 210$$ $$ Answer: namely 3 N.",
+        ),
+    ]
+    .map(|(name, below)| {
+        let note = format!("## Question 1\n\nCompute the force with\n\n{below}\n");
+        (name, note)
+    });
+    let mut notes = vec![
+        (
+            "in a callout, behind a comma",
+            "> [!question] Question 1\n> Compute the force with\n>\n> $$\n> E = 210\n\
+             > $$, Answer: namely 3 N.\n",
+        ),
         (
             "the next line",
             "## Question 1\n\nWhat is the pressure at the inlet?\nIt is namely 3 bar.\n",
@@ -2111,7 +2197,13 @@ fn test_an_answer_right_below_its_question_is_covered() {
             "words behind the dollars that end a formula",
             "## Question 1\n\nCompute the force with\n\n$$\nE = 210\n$$ It is namely 3 N.\n",
         ),
-    ]);
+    ];
+    notes.extend(
+        beside_dollars
+            .iter()
+            .map(|(name, note)| (*name, note.as_str())),
+    );
+    let told = told_too_early(&notes);
     assert!(told.is_empty(), "the answer shows: {told:?}");
 }
 

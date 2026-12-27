@@ -190,30 +190,39 @@ impl Line<'_> {
         if self.is_inside {
             return None;
         }
-        let content_start = self.end - self.content.len();
-        let text = self.content.trim_start();
-        if let Some((_, title)) = heading(self.content) {
-            return names_solution(title).then_some(self.start);
-        }
-        if let Some((kind, title)) = text.strip_prefix("[!").and_then(|it| it.split_once(']')) {
-            let kind = kind.trim().to_ascii_lowercase();
-            let is_folded = title.starts_with('-') && !["question", "hint"].contains(&&*kind);
-            let is_answer = is_folded
-                || ["solution", "answer", "success", "check", "done"].contains(&&*kind)
-                || names_solution(title);
-            return is_answer.then_some(self.start);
-        }
-        if text.starts_with("<details") || opens_answer(text) {
-            return Some(self.start);
-        }
-        // Behind the question, as in "What is the load? Answer: 4 N".
-        let mut sentences = sentences(self.content).into_iter().skip(1);
-        let answer = sentences.find(|range| {
-            let sentence = self.content.get(range.clone()).unwrap_or_default();
-            opens_answer(sentence)
-        })?;
-        Some(content_start + answer.start)
+        let at = marked_answer(self.content)?;
+        Some(if at == 0 {
+            self.start
+        } else {
+            self.end - self.content.len() + at
+        })
     }
+}
+
+/// Where a line without its quote marks says that an answer starts: at 0 when all of it is one.
+fn marked_answer(content: &str) -> Option<usize> {
+    let text = content.trim_start();
+    if let Some((_, title)) = heading(content) {
+        return names_solution(title).then_some(0);
+    }
+    if let Some((kind, title)) = text.strip_prefix("[!").and_then(|it| it.split_once(']')) {
+        let kind = kind.trim().to_ascii_lowercase();
+        let is_folded = title.starts_with('-') && !["question", "hint"].contains(&&*kind);
+        let is_answer = is_folded
+            || ["solution", "answer", "success", "check", "done"].contains(&&*kind)
+            || names_solution(title);
+        return is_answer.then_some(0);
+    }
+    if text.starts_with("<details") || opens_answer(text) {
+        return Some(0);
+    }
+    // Behind the question, as in "What is the load? Answer: 4 N".
+    let mut sentences = sentences(content).into_iter().skip(1);
+    let answer = sentences.find(|range| {
+        let sentence = content.get(range.clone()).unwrap_or_default();
+        opens_answer(sentence)
+    })?;
+    Some(answer.start)
 }
 
 pub fn lines(text: &str) -> Vec<Line<'_>> {
@@ -221,6 +230,8 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
     let mut start = 0;
     let mut fence: Option<&str> = None;
     let mut is_formula = false;
+    // How deep the lines are that a formula can run through, and whether their `$$` pair up.
+    let mut stretch: Option<(usize, bool)> = None;
     for line in text.split_inclusive('\n') {
         let end = start + line.trim_end_matches(['\n', '\r']).len();
         let (depth, content) = unquoted(line.trim_end_matches(['\n', '\r']), usize::MAX);
@@ -233,12 +244,21 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
         } else if let Some(open) = fence_marker(content) {
             fence = Some(open);
             is_inside = true;
+            stretch = None;
         } else {
-            let below = text.get(start + line.len()..).unwrap_or_default();
-            is_formula = leaves_formula_open(content, is_formula) && is_ended_below(below, depth);
+            if ends_formulas(content) {
+                stretch = None;
+            } else if stretch.is_none_or(|(of, _)| of != depth) {
+                let from_here = text.get(start..).unwrap_or_default();
+                stretch = Some((depth, dollars_pair_up(from_here, depth)));
+            }
+            is_formula =
+                stretch.is_some_and(|(_, pairs)| pairs) && leaves_formula_open(content, is_formula);
             // A line with words before its `$$` begins outside the formula.
             let opened = content.trim().strip_prefix("$$");
-            is_inside |= opened.is_some_and(|rest| is_formula || rest.contains("$$"));
+            is_inside |= opened.is_some_and(|rest| {
+                is_formula || rest.contains("$$") && !leaves_formula_open(content, false)
+            });
         }
         lines.push(Line {
             start,
@@ -253,39 +273,59 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
     lines
 }
 
-/// Whether a displayed formula is open behind this line, as the page draws it: `$$` begins and
-/// ends one wherever it stands, but not in code or behind a backslash.
-fn leaves_formula_open(content: &str, mut is_open: bool) -> bool {
-    let mut rest = content;
-    while let Some(first) = rest.chars().next() {
-        let length = if rest.starts_with("$$") {
+/// A line cut at the `$$` that begin or end a displayed formula: those that are neither in code
+/// nor behind a backslash. The pieces are outside a formula and inside one in turn, and `is_open`
+/// says which the first is.
+pub(crate) fn dollar_pieces(content: &str, mut is_open: bool) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut piece_start = 0;
+    let mut at = 0;
+    while let Some(rest) = content.get(at..)
+        && let Some(first) = rest.chars().next()
+    {
+        if rest.starts_with("$$") {
+            pieces.push(content.get(piece_start..at).unwrap_or_default());
             is_open = !is_open;
-            2
+            at += 2;
+            piece_start = at;
         } else if first == '\\' {
-            rest.chars().take(2).map(char::len_utf8).sum()
+            at += rest.chars().take(2).map(char::len_utf8).sum::<usize>();
         } else if first == '`' && !is_open {
-            length_inside(rest, first)
+            at += length_inside(rest, first);
         } else {
-            first.len_utf8()
-        };
-        rest = rest.get(length..).unwrap_or_default();
+            at += first.len_utf8();
+        }
     }
-    is_open
+    pieces.push(content.get(piece_start..).unwrap_or_default());
+    pieces
 }
 
-/// Whether a line further down ends the open formula. The page draws none that a blank line, a
-/// heading, code or the end of its quote cuts off, so what follows such a `$$` is read as ever.
-fn is_ended_below(below: &str, depth: usize) -> bool {
-    below
+fn leaves_formula_open(content: &str, is_open: bool) -> bool {
+    let is_changed = dollar_pieces(content, is_open).len().is_multiple_of(2);
+    is_open != is_changed
+}
+
+/// Whether no displayed formula runs into or across a line: the page draws none across a blank
+/// line, a heading or code, and no `$$` may take a marked answer into one.
+fn ends_formulas(content: &str) -> bool {
+    content.trim().is_empty()
+        || heading(content).is_some()
+        || fence_marker(content).is_some()
+        || marked_answer(content).is_some()
+}
+
+/// Whether every `$$` has its partner before the stretch of lines that starts here is over. Where
+/// one is left over there is no telling which, so the exam takes none of them for a formula and
+/// reads the lines as words, which covers more. The page can still draw some of them.
+fn dollars_pair_up(from_here: &str, depth: usize) -> bool {
+    let is_left_open = from_here
         .lines()
-        .map(|line| unquoted(line, depth))
-        .take_while(|&(own_depth, content)| {
-            own_depth == depth
-                && !content.trim().is_empty()
-                && heading(content).is_none()
-                && fence_marker(content).is_none()
-        })
-        .any(|(_, content)| !leaves_formula_open(content, true))
+        .map(|line| unquoted(line, usize::MAX))
+        .take_while(|&(own_depth, content)| own_depth == depth && !ends_formulas(content))
+        .fold(false, |is_open, (_, content)| {
+            leaves_formula_open(content, is_open)
+        });
+    !is_left_open
 }
 
 /// A question with the work on it, before its answer is told from it.

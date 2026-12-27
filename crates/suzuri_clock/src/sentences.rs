@@ -10,7 +10,7 @@ use std::ops::Range;
 use collections::HashSet;
 use markdown_live_preview::question_text::{asks, names_solution};
 
-use crate::questions::{Block, BlockKind, fold, points};
+use crate::questions::{Block, BlockKind, dollar_pieces, fold, points};
 
 /// Names of what is given. What follows one of them is no answer.
 const GIVENS: &[&str] = &[
@@ -346,6 +346,21 @@ pub(crate) fn opens_answer(text: &str) -> bool {
     is_name && (is_marked || after.is_empty() || after.starts_with(':'))
 }
 
+/// Words written beside a formula, without what only punctuates or numbers it, as `.`, `(3)` and
+/// `{#eq-e}` do.
+fn past_label(mut words: &str) -> &str {
+    loop {
+        words = words.trim_start_matches([' ', '.', ',', ';', ':']);
+        let label = [('(', ')'), ('{', '}')]
+            .into_iter()
+            .find_map(|(open, close)| words.strip_prefix(open)?.split_once(close));
+        match label {
+            Some((inside, rest)) if !opens_answer(inside) => words = rest,
+            _ => return words,
+        }
+    }
+}
+
 /// Whether a heading stands over what is given for the question above it: "Data", "Given values".
 pub(crate) fn heads_givens(title: &str) -> bool {
     const FILLERS: &[&str] = &["the", "and", "of", "et", "les", "de", "du"];
@@ -371,7 +386,17 @@ pub(crate) fn sentences(text: &str) -> Vec<Range<usize>> {
                 let escaped = rest.chars().nth(1);
                 at = next + escaped.map_or(0, char::len_utf8);
             }
-            '$' | '`' => at += length_inside(rest, character),
+            '$' | '`' => {
+                at += length_inside(rest, character);
+                // Behind a displayed formula an answer can start behind a comma or a number.
+                if rest.starts_with("$$") {
+                    let behind = past_label(text.get(at..).unwrap_or_default());
+                    if opens_answer(behind) {
+                        at = text.len() - behind.len();
+                        ends.push(at);
+                    }
+                }
+            }
             '.' | '?' | '!' | '…' => {
                 let after = rest
                     .trim_start_matches(['.', '?', '!', '…'])
@@ -1215,10 +1240,15 @@ impl<'a> Reader<'a> {
     }
 
     fn shows_formula(&self, formula: &str) -> bool {
-        // What is written behind it can be the answer, and is judged as a sentence is.
-        let behind = formula.rsplit_once("$$").map_or("", |(_, behind)| behind);
-        if opens_answer(behind) || self.tells(&plain(behind)) {
-            return false;
+        // What is written beside the dollars can be the answer.
+        let mut is_open = false;
+        for line in formula.lines().map(without_marks) {
+            for (index, piece) in dollar_pieces(line, is_open).into_iter().enumerate() {
+                is_open ^= index > 0;
+                if !is_open && self.tells_beside(piece) {
+                    return false;
+                }
+            }
         }
         let source = formula.lines().map(without_marks).collect::<Vec<_>>();
         let source = source.join(" ").replace("$$", "");
@@ -1249,6 +1279,16 @@ impl<'a> Reader<'a> {
             .any(|command| value.contains(command));
         !is_worked_out(&source)
             && (is_left_to_do || !ends_in_number && self.leads == Leads::ToAnything)
+    }
+
+    /// Whether a sentence of the words beside a formula tells an answer.
+    fn tells_beside(&self, words: &str) -> bool {
+        let words = past_label(words);
+        sentences(words).into_iter().any(|range| {
+            words
+                .get(range)
+                .is_some_and(|it| opens_answer(it) || self.tells(&plain(it)))
+        })
     }
 
     /// A callout is given when it says so. "Result" is none.
