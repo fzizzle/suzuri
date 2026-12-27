@@ -2,6 +2,7 @@
 //! still needs a review question: can its own words be lost? The line, the list
 //! of notes, the clock prompt and voice input do not write note text.
 mod actions;
+mod added;
 mod refused;
 
 use super::fields::save_after_delay;
