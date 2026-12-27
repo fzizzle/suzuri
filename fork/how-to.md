@@ -68,3 +68,15 @@ Visual regression tests: `cargo run -p zed --bin zed-visual-test-runner --featur
 Gotcha: running Zed from `cargo run` and then opening *this* repo inside it leaks Cargo's
 env vars into the inner rust-analyzer, causing it to fight the outer build for the target
 dir. Open a different folder when dogfooding.
+
+## Commands that are needed less often
+
+```sh
+cargo run                                # debug build
+cargo run --profile release-fast         # the profile used day to day
+cargo nextest run -E 'test(<name>)'      # one test by a filter expression
+./script/clippy -p zed                   # as Zed does it: --release --all-targets --all-features
+                                         # --deny warnings, plus cargo-shear, typos and buf lint when
+                                         # they are installed. The chain stops at the first that is
+                                         # missing, so without cargo-shear neither typos nor buf runs
+```
