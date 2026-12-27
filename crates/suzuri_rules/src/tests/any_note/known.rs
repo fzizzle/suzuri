@@ -23,13 +23,11 @@ struct Known {
 
 const KNOWN: &[Known] = &[
     Known {
-        name: "a click on a callout with a table in a quote ends the app",
+        name: "a click beside a table in a quote ends the app",
         kind: Kind::Crash,
         seed: 0,
-        note: "# Callouts and quotes\n\n> A quote.\n> Its second line.\n\n> [!note] A callout\n\
-               > With text and $a + b$.\n>\n> > A quote in the callout.\n> A quote that holds a \
-               callout:\n>\n> > [!tip]+ Open\n> > | a | b |\n> > | --- | --- |\n> > | 1 | 2 |\n",
-        steps: &[Step::Click(747, 478)],
+        note: "Text.\n\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n",
+        steps: &[Step::Click(747, 70)],
         is_it: |run, find| {
             let is_mouse = matches!(
                 run.steps.get(find.step),
