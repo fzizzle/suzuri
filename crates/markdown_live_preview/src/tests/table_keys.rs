@@ -55,10 +55,21 @@ async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) 
             .replace("| 3 | 4 |", "|  |  |")
     };
 
-    set_note(&mut vault, NOTE);
-    drag_over_cells(&mut vault);
-    type_text(&mut vault, "new");
-    assert_eq!(finished_note(&mut vault), replaced("new"));
+    for clear in ["none", "backspace", "delete", "cut"] {
+        set_note(&mut vault, NOTE);
+        drag_over_cells(&mut vault);
+        match clear {
+            "backspace" => act(&mut vault, Backspace),
+            "delete" => act(&mut vault, editor::actions::Delete),
+            "cut" => act(&mut vault, Cut),
+            _ => {}
+        }
+        if clear != "none" {
+            assert_eq!(text(&mut vault), replaced(""), "{clear}");
+        }
+        type_text(&mut vault, "new");
+        assert_eq!(text(&mut vault), replaced("new"), "{clear}");
+    }
 
     set_note(&mut vault, NOTE);
     drag_over_cells(&mut vault);
@@ -99,6 +110,12 @@ async fn cells_that_were_cut_are_pasted_as_cells(cx: &mut TestAppContext) {
     let empty = NOTE
         .replace("| 1 | 2 |", "|  |  |")
         .replace("| 3 | 4 |", "|  |  |");
+    assert_eq!(text(&mut vault), empty);
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), note);
+
+    // Paste also works when the writer clicks a destination first.
+    act(&mut vault, Cut);
     assert_eq!(text(&mut vault), empty);
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Paste);
@@ -338,7 +355,7 @@ fn open_field(vault: &mut Vault, is_cell: bool) {
             .expect("the properties are drawn")
     });
     vault.cx.update(|window, cx| {
-        start_property_edit(weak_editor, range, "title".into(), window, cx);
+        start_property_edit(weak_editor, range, Some("title".into()), window, cx);
     });
     draw(vault);
 }
@@ -1600,7 +1617,7 @@ async fn a_sheet_does_not_offer_a_field_that_cannot_be_saved(cx: &mut TestAppCon
     });
     assert!(active_text(&mut vault).is_none());
     vault.cx.update(|window, cx| {
-        start_property_edit(weak, frontmatter, "title".into(), window, cx);
+        start_property_edit(weak, frontmatter, Some("title".into()), window, cx);
     });
     assert!(vault.editor.read_with(vault.cx, |editor, _| {
         editor

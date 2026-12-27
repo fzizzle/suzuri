@@ -179,6 +179,9 @@ impl DiagramView {
         }
         note_editor(&self.editor, cx)
             .update(cx, |editor: &mut Editor, cx| {
+                if crate::note_menu::close_field(editor, window, cx).is_none() {
+                    return;
+                }
                 editor.deploy_mouse_context_menu(position, menu, window, cx);
                 cx.notify();
             })

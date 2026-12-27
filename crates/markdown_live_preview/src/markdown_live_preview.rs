@@ -63,6 +63,7 @@ use cell_text::{CellSegment, split_cell_math};
 use column::TextRoom;
 pub use display_lines::unclosed_dollars;
 use display_lines::{DisplayLine, display_line, is_list_marks, pair_signs};
+use field_source::return_keys_to_cursor;
 use formula_ink::FormulaInk;
 pub use formula_ink::LitPart;
 pub use formula_text::{
@@ -478,8 +479,8 @@ fn attach_live_preview(
                     }
                     addon.selected_cells = None;
                     addon.selected_table_unit = None;
-                    addon.cursor_left_behind = false;
                 }
+                return_keys_to_cursor(editor);
                 let mouse_released = editor.selections.pending_anchor().is_none();
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
                     && addon.focus_awaits_mouse_up
@@ -1127,6 +1128,7 @@ fn attach_live_preview(
         active_property: None,
         selected_table_unit: None,
         cursor_left_behind: false,
+        after_field: None,
         selected_cells: None,
         cell_press: None,
         drag_source: None,
@@ -1224,6 +1226,8 @@ struct LivePreviewAddon {
     selected_table_unit: Option<TableUnitSelection>,
     /// A control took the keys without moving the note's cursor. Wait for a new selection.
     cursor_left_behind: bool,
+    /// The end of a drawing and the place just below it chosen on leaving a field.
+    after_field: Option<[Anchor; 2]>,
     selected_cells: Option<TableCellSelection>,
     /// The table cell the left button went down on, so dragging out of it
     /// into another cell starts a cell selection. Cleared on mouse up.
@@ -1393,13 +1397,6 @@ impl Step {
             extends_selection: true,
             ..self
         }
-    }
-}
-
-/// At an edge a motion can return to the cursor without changing the selection.
-fn return_keys_to_cursor(editor: &mut Editor) {
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-        addon.cursor_left_behind = false;
     }
 }
 
@@ -2632,6 +2629,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     };
     if !enabled || !renders {
         addon.cursor_left_behind = false;
+        addon.after_field = None;
         addon.sheet = None;
         addon.restoring_sheet = None;
     }
@@ -6935,11 +6933,9 @@ fn start_cell_edit(
         });
         return;
     }
-    if is_locked(&weak_editor, cx) {
+    if !field_source::begin(&main_editor, cx) {
         return;
     }
-    // Commit any cell already being edited.
-    main_editor.update(cx, |editor, cx| commit_active_cell(editor, cx));
 
     // Re-resolve the clicked cell from live text: the widget's captured
     // ranges go stale whenever an edit lands before the widget refreshes.
@@ -7022,12 +7018,7 @@ fn start_cell_edit(
     let bars = cell_bars::OriginalBars::new(text.trim(), cell_editor.read(cx), cx);
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
-        // A click elsewhere that brings the window back takes the keys before
-        // the cell has them again, so the cell hears of no blur.
-        let focus_handle = editor.focus_handle(cx);
-        subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
-            commit_active_cell(editor, cx);
-        }));
+        subscriptions.extend(field_source::watch(editor, &cell_editor, window, cx));
         // Ask for a finished formula while the cell still has the keys.
         // On leaving it, the table can draw it on the very first frame.
         let formulas = Rc::new(std::cell::RefCell::new(PieceFormulas::new(
@@ -7043,7 +7034,7 @@ fn start_cell_edit(
         subscriptions.push(cx.subscribe_in(
             &cell_editor,
             window,
-            move |editor, blurred, event: &EditorEvent, window, cx| {
+            move |editor, blurred, event: &EditorEvent, _, cx| {
                 // The column grows with what is written, so the table is
                 // drawn again at each letter.
                 if matches!(event, EditorEvent::BufferEdited) {
@@ -7071,23 +7062,7 @@ fn start_cell_edit(
                         HashSet::default()
                     };
                     formulas.borrow_mut().show_keys(keys, cx);
-                    write_active_cell(editor, cx);
                     cx.notify();
-                    return;
-                }
-                // Only commit if this editor is still the active cell: when
-                // Tab moves editing to the next cell, the old editor's blur
-                // must not commit (and clear) the new one.
-                if !matches!(event, EditorEvent::Blurred)
-                    || active_cell_editor(editor).as_ref() != Some(blurred)
-                {
-                    return;
-                }
-                if window.is_window_active() {
-                    commit_active_cell(editor, cx);
-                } else {
-                    // Whoever comes back to the window goes on writing here.
-                    write_active_cell(editor, cx);
                 }
             },
         ));
@@ -7106,7 +7081,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    table_arrows::finish(editor, false, window, cx);
+                    field_source::retire(editor, field_source::Exit::Submit, window, cx);
                 })
                 .log_err();
             },
@@ -7146,7 +7121,7 @@ fn start_cell_edit(
         subscriptions.push(editor.register_action::<editor::actions::Cancel>(
             move |_, window, cx| {
                 weak.update(cx, |editor, cx| {
-                    table_arrows::finish(editor, true, window, cx);
+                    field_source::retire(editor, field_source::Exit::Cancel, window, cx);
                 })
                 .log_err();
             },
@@ -7187,9 +7162,6 @@ fn go_to_cell(
     window: &mut Window,
     cx: &mut App,
 ) {
-    weak_editor
-        .update(cx, |editor, cx| commit_active_cell(editor, cx))
-        .log_err();
     start_cell_edit(weak_editor.clone(), cell, None, window, cx);
 }
 
@@ -7211,18 +7183,17 @@ fn active_cell_editor(editor: &Editor) -> Option<Entity<Editor>> {
     Some(active.editor.clone())
 }
 
-/// For what is asked of the note while a cell of one of its tables has the keys: writes what is
-/// in the cell, closes it and gives the note the keys. Returns where the cell is.
-pub fn leave_table_cell(
+/// A command uses the place of the field without selecting its source.
+pub fn leave_note_field(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Option<Anchor> {
-    let addon = editor.addon::<LivePreviewAddon>()?;
-    let at = addon.active_cell.as_ref()?.cell_range.start;
-    commit_active_cell(editor, cx);
-    refocus_main_editor(editor, window, cx);
-    Some(at)
+    let left = field_source::retire(editor, field_source::Exit::Command, window, cx)?;
+    Some(
+        left.at
+            .unwrap_or_else(|| editor.selections.newest_anchor().head()),
+    )
 }
 
 /// Writes text at the end of a cell, which stays open.
@@ -7278,7 +7249,6 @@ fn extend_cell_selection(
 ) {
     weak_editor
         .update(cx, |editor, cx| {
-            let edits = editor.buffer().read(cx).read(cx).edit_count();
             let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
                 return;
             };
@@ -7298,9 +7268,15 @@ fn extend_cell_selection(
                     selection.head = position;
                 }
                 _ => {
-                    if anchor == position {
+                    if anchor == position
+                        || field_source::leave(editor, field_source::Exit::Move, cx).is_none()
+                    {
                         return;
                     }
+                    let edits = editor.buffer().read(cx).read(cx).edit_count();
+                    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+                        return;
+                    };
                     addon.selected_table_unit = None;
                     addon.selected_cells = Some(TableCellSelection {
                         edits,
@@ -7308,7 +7284,6 @@ fn extend_cell_selection(
                         anchor,
                         head: position,
                     });
-                    commit_active_cell(editor, cx);
                     refocus_main_editor(editor, window, cx);
                 }
             }
@@ -7600,9 +7575,8 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
                 (start..range.end.to_offset(&snapshot), format!("{bar}  "))
             })
             .collect::<Vec<_>>();
-        cell_steps::edit(editor, cx, |multibuffer, cx| {
-            multibuffer.edit(edits, None, cx);
-        });
+        cell_steps::edit(editor, cx, |buffer, cx| buffer.edit(edits, None, cx));
+        copied_cells::keep_selection(editor, cx);
         cx.notify();
         true
     })
@@ -7760,71 +7734,50 @@ fn delete_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
     true
 }
 
-/// Writes the active cell editor's text back into the table source, and closes
-/// the cell.
-fn commit_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
-    write_active_cell(editor, cx);
-    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-        && addon.active_cell.take().is_some()
-    {
-        cx.notify();
-    }
-}
-
-fn write_active_cell(editor: &mut Editor, cx: &mut Context<Editor>) {
-    if !field_source::can_write(editor, cx) {
-        return;
-    }
-    let buffer = editor.buffer().clone();
-    let Some(active) = editor
-        .addon_mut::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_cell.as_mut())
-    else {
-        return;
-    };
+fn write_active_cell(
+    active: &mut ActiveTableCell,
+    buffer: &Entity<MultiBuffer>,
+    writable: bool,
+    cx: &mut Context<Editor>,
+) -> Option<field_source::Written> {
     let snapshot = buffer.read(cx).snapshot(cx);
-    let Some(span) = active.source.place(&snapshot) else {
-        return;
-    };
+    let span = active.source.place(&snapshot)?;
     let start = active.cell_range.start.to_offset(&snapshot);
     let end = active.cell_range.end.to_offset(&snapshot);
     if start < span.start || start > end || end != span.end {
-        return;
+        return None;
     }
-    let Some(current) = active.source.text.get(start.0 - span.start.0..) else {
-        return;
-    };
+    let current = active.source.text.get(start.0 - span.start.0..)?;
     let field = active.editor.read(cx);
     let text = field.text(cx).replace('\n', " ");
-    if text.trim() == active.source.original.trim().replace(r"\|", "|") {
-        // Undo all the way back restores the original bars and padding too.
-        active.source.restore(&buffer, cx);
-        let snapshot = buffer.read(cx).snapshot(cx);
-        active.cell_range = snapshot.anchor_before(span.start)
-            ..snapshot.anchor_after(span.start + active.source.text.len());
-        return;
-    }
     let encoded = active.bars.write(field, &text, cx);
     let value = encoded.trim();
     if current.trim() == value {
-        return;
+        return Some(field_source::Written::Already);
     }
-    let mut replacement = if current.trim().is_empty() {
-        format!(" {value} ")
+    // Undo all the way back restores the original bars and padding too.
+    let (replacement, bars) = if text.trim() == active.source.original.trim().replace(r"\|", "|") {
+        (active.source.original.clone(), 0)
     } else {
-        let leading = &current[..current.len() - current.trim_start().len()];
-        let trailing = &current[current.trim_end().len()..];
-        format!("{leading}{value}{trailing}")
+        let mut replacement = if current.trim().is_empty() {
+            format!(" {value} ")
+        } else {
+            let leading = &current[..current.len() - current.trim_start().len()];
+            let trailing = &current[current.trim_end().len()..];
+            format!("{leading}{value}{trailing}")
+        };
+        let bar = bar_before_empty_cell(&snapshot, span.start, &replacement);
+        replacement.insert_str(0, bar);
+        (replacement, bar.len())
     };
-    let bar = bar_before_empty_cell(&snapshot, span.start, &replacement);
-    replacement.insert_str(0, bar);
-    let written = span.start + bar.len()..span.start + replacement.len();
-    let step = active.source.write(&buffer, span, replacement, cx);
+    let written = span.start + bars..span.start + replacement.len();
+    let written_step = active
+        .source
+        .write(buffer, span, replacement, writable, cx)?;
     let snapshot = buffer.read(cx).snapshot(cx);
     active.checked_at = snapshot.edit_count();
     active.cell_range = snapshot.anchor_before(written.start)..snapshot.anchor_after(written.end);
-    cell_steps::remember(editor, step, cx);
-    cx.notify();
+    Some(written_step)
 }
 
 /// A row can be written without its first bar. Where its first cell has nothing in it, the next
@@ -8292,7 +8245,9 @@ fn apply_table_structural_change(
     change: TableStructuralChange,
     cx: &mut Context<Editor>,
 ) {
-    commit_active_cell(editor, cx);
+    if field_source::leave(editor, field_source::Exit::Move, cx).is_none() {
+        return;
+    }
     let Some((table_offsets, structure)) = fresh_table_at(editor, stale_table_range, cx) else {
         log::warn!(
             "markdown live preview: no table found at click position; ignoring structural change"
@@ -9705,7 +9660,9 @@ fn render_table_block(
                     if (event.position - press).magnitude() > 4. {
                         return;
                     }
-                    commit_active_cell(editor, cx);
+                    if field_source::leave(editor, field_source::Exit::Move, cx).is_none() {
+                        return;
+                    }
                     // The table swallows mouse downs, so nothing else gives
                     // the main editor focus for Copy/Cut/Delete to reach it.
                     refocus_main_editor(editor, window, cx);
@@ -10804,25 +10761,24 @@ fn render_image_block(
             // deploying and replaces it with one that targets the image file.
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 cx.stop_propagation();
-                let image_path = image_path.clone();
-                let range = menu_range.clone();
                 menu_editor
                     .update(cx, |editor, cx| {
+                        if note_menu::close_field(editor, window, cx).is_none() {
+                            return;
+                        }
                         if let Some(addon) = editor
                             .addon_mut::<LivePreviewAddon>()
                             .filter(|addon| !addon.reading.on)
                         {
-                            addon.selected_image = Some(range);
+                            addon.selected_image = Some(menu_range.clone());
                         }
-                        let project = editor.project().cloned();
-                        let ways_on = note_menu::WaysOn::new(editor, cx);
                         let menu = image_context_menu(
                             cx.weak_entity(),
                             editor.focus_handle(cx),
-                            ways_on,
+                            note_menu::WaysOn::new(editor, cx),
                             menu_range.clone(),
-                            image_path,
-                            project,
+                            image_path.clone(),
+                            editor.project().cloned(),
                             window,
                             cx,
                         );
@@ -12900,7 +12856,20 @@ fn parse_frontmatter_properties(source: &str) -> Vec<FrontmatterProperty> {
         {
             continue;
         }
-        let Some(separator) = line.find(':').or_else(|| line.find('=')) else {
+        let plain = || line.find(':').or_else(|| line.find('='));
+        let separator = if line.starts_with('"') {
+            let mut quoted = serde_json::Deserializer::from_str(line).into_iter::<String>();
+            if matches!(quoted.next(), Some(Ok(_))) {
+                let end = quoted.byte_offset();
+                line[end..].find([':', '=']).map(|at| end + at)
+            } else {
+                // Keep a half-written name readable while its quote is open.
+                plain()
+            }
+        } else {
+            plain()
+        };
+        let Some(separator) = separator else {
             continue;
         };
         let key = line[..separator].trim();
@@ -13085,163 +13054,74 @@ fn set_property_value(
         .log_err();
 }
 
-/// Starts editing `key`'s value in place: mounts a focused single-line editor
-/// in the property's row, committing on enter/tab/blur and cancelling on
-/// escape.
+/// The field and its source must start with the same words.
 fn start_property_edit(
     weak_editor: WeakEntity<Editor>,
     frontmatter_range: Range<Anchor>,
-    key: String,
+    key: Option<String>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    if is_locked(&weak_editor, cx) {
-        return;
-    }
-    let Some(main_editor) = weak_editor.upgrade() else {
-        return;
-    };
-    main_editor.update(cx, |editor, cx| {
-        commit_active_property(editor, cx);
-    });
-
-    let snapshot = main_editor.read(cx).buffer().read(cx).snapshot(cx);
-    let Some((_, raw_value)) = resolve_property_value_span(&snapshot, &frontmatter_range, &key)
+    let Some(main_editor) = weak_editor
+        .upgrade()
+        .filter(|note| field_source::begin(note, cx))
     else {
         return;
     };
-
-    let property_editor = cx.new(|cx| {
-        let mut editor = Editor::single_line(window, cx);
-        fill_field(&mut editor, raw_value.trim(), window, cx);
-        editor
-    });
-    install_property_editor(
-        weak_editor,
-        main_editor,
-        frontmatter_range,
-        PropertyEditTarget::Value { key },
-        property_editor,
-        window,
-        cx,
-    );
-}
-
-/// Starts the Obsidian-style "Add property" flow: an inline key editor whose
-/// commit inserts a `<key>: ` line, chaining into editing its value.
-fn start_add_property(
-    weak_editor: WeakEntity<Editor>,
-    frontmatter_range: Range<Anchor>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    if is_locked(&weak_editor, cx) {
-        return;
-    }
-    let Some(main_editor) = weak_editor.upgrade() else {
-        return;
+    let snapshot = main_editor.read(cx).buffer().read(cx).snapshot(cx);
+    let (target, span) = if let Some(key) = key {
+        let Some((span, _)) = resolve_property_value_span(&snapshot, &frontmatter_range, &key)
+        else {
+            return;
+        };
+        let span = MultiBufferOffset(span.start)..MultiBufferOffset(span.end);
+        (PropertyEditTarget::Value { key }, span)
+    } else {
+        let at = Point::new(frontmatter_range.end.to_point(&snapshot).row, 0).to_offset(&snapshot);
+        (PropertyEditTarget::NewKey, at..at)
     };
-    main_editor.update(cx, |editor, cx| {
-        commit_active_property(editor, cx);
-    });
-
+    let source = field_source::FieldSource::new(&snapshot, span);
     let property_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
-        editor.set_placeholder_text("Property name", window, cx);
+        if target == PropertyEditTarget::NewKey {
+            editor.set_placeholder_text("Property name", window, cx);
+        } else {
+            fill_field(&mut editor, source.text.trim(), window, cx);
+        }
         editor
     });
-    install_property_editor(
-        weak_editor,
-        main_editor,
-        frontmatter_range,
-        PropertyEditTarget::NewKey,
-        property_editor,
-        window,
-        cx,
-    );
-}
-
-fn install_property_editor(
-    weak_editor: WeakEntity<Editor>,
-    main_editor: Entity<Editor>,
-    frontmatter_range: Range<Anchor>,
-    target: PropertyEditTarget,
-    property_editor: Entity<Editor>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let mut subscriptions = Vec::new();
-    main_editor.update(cx, |editor, cx| {
-        // A property has its own cursor. The old one can be hidden behind the
-        // card until a click or a motion in the note brings it back.
-        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            addon.cursor_left_behind = true;
-        }
-        // As for a cell in `start_cell_edit`.
-        let focus_handle = editor.focus_handle(cx);
-        subscriptions.push(cx.on_focus(&focus_handle, window, |editor, _, cx| {
-            commit_active_property(editor, cx);
-        }));
-        subscriptions.push(cx.subscribe_in(
-            &property_editor,
-            window,
-            |editor, blurred, event: &EditorEvent, window, cx| {
-                // Only commit if this editor is still the active property:
-                // when Enter chains the key editor into the value editor, the
-                // old editor's blur must not commit (and clear) the new one.
-                if !editor
-                    .addon::<LivePreviewAddon>()
-                    .and_then(|addon| addon.active_property.as_ref())
-                    .is_some_and(|active| active.editor == *blurred)
-                {
-                    return;
-                }
-                match event {
-                    EditorEvent::BufferEdited => write_active_value(editor, cx),
-                    EditorEvent::Blurred if window.is_window_active() => {
-                        commit_active_property(editor, cx);
-                    }
-                    _ => {}
-                }
-            },
-        ));
+    let mut subscriptions = main_editor.update(cx, |editor, cx| {
+        field_source::watch(editor, &property_editor, window, cx)
     });
 
     property_editor.update(cx, |editor, _| {
         let weak = weak_editor.clone();
-        let chain_range = frontmatter_range.clone();
-        subscriptions.push(editor.register_action::<editor::actions::Newline>(
-            move |_, window, cx| {
-                let created_key = weak
-                    .update(cx, |editor, cx| commit_active_property(editor, cx))
-                    .ok()
-                    .flatten();
-                match created_key {
-                    // Enter in the key editor chains straight into editing
-                    // the new property's value, like Obsidian.
-                    Some(key) => {
-                        start_property_edit(weak.clone(), chain_range.clone(), key, window, cx)
-                    }
-                    None => {
-                        weak.update(cx, |editor, cx| refocus_main_editor(editor, window, cx))
-                            .log_err();
-                    }
-                }
-            },
-        ));
-        let weak = weak_editor.clone();
-        let leave = move |window: &mut Window, cx: &mut App| {
+        let range = frontmatter_range.clone();
+        let finish = move |how, window: &mut Window, cx: &mut App| {
             weak.update(cx, |editor, cx| {
-                commit_active_property(editor, cx);
-                refocus_main_editor(editor, window, cx);
+                field_source::retire(editor, how, window, cx)
             })
-            .log_err();
+            .ok()?
         };
-        let leave_back = leave.clone();
+        let enter = finish.clone();
+        let back = finish.clone();
+        let cancel = finish.clone();
         subscriptions.extend([
-            editor.register_action(move |_: &editor::actions::Tab, window, cx| leave(window, cx)),
+            editor.register_action(move |_: &editor::actions::Newline, window, cx| {
+                if let Some(key) =
+                    enter(field_source::Exit::Submit, window, cx).and_then(|left| left.key)
+                {
+                    start_property_edit(weak_editor.clone(), range.clone(), Some(key), window, cx);
+                }
+            }),
+            editor.register_action(move |_: &editor::actions::Tab, window, cx| {
+                finish(field_source::Exit::Submit, window, cx);
+            }),
             editor.register_action(move |_: &editor::actions::Backtab, window, cx| {
-                leave_back(window, cx)
+                back(field_source::Exit::Move, window, cx);
+            }),
+            editor.register_action(move |_: &editor::actions::Cancel, window, cx| {
+                cancel(field_source::Exit::Cancel, window, cx);
             }),
             // A field of one line hands these on, and they would change the note at a cursor that
             // nobody sees.
@@ -13251,50 +13131,18 @@ fn install_property_editor(
             editor.register_action(|_: &editor::actions::MoveLineUp, _, _| {}),
             editor.register_action(|_: &editor::actions::MoveLineDown, _, _| {}),
         ]);
-        let weak = weak_editor.clone();
-        subscriptions.push(editor.register_action::<editor::actions::Cancel>(
-            move |_, window, cx| {
-                weak.update(cx, |editor, cx| {
-                    if let Some(mut active) = editor
-                        .addon_mut::<LivePreviewAddon>()
-                        .and_then(|addon| addon.active_property.take())
-                        && field_source::can_write(editor, cx)
-                    {
-                        active.source.restore(editor.buffer(), cx);
-                    }
-                    refocus_main_editor(editor, window, cx);
-                    cx.notify();
-                })
-                .log_err();
-            },
-        ));
     });
 
     let focus_handle = property_editor.read(cx).focus_handle(cx);
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
-        let snapshot = editor.buffer().read(cx).snapshot(cx);
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-            let span = match &target {
-                PropertyEditTarget::Value { key } => {
-                    let Some((span, _)) =
-                        resolve_property_value_span(&snapshot, &frontmatter_range, key)
-                    else {
-                        return;
-                    };
-                    MultiBufferOffset(span.start)..MultiBufferOffset(span.end)
-                }
-                PropertyEditTarget::NewKey => {
-                    let row = frontmatter_range.end.to_point(&snapshot).row;
-                    let at = Point::new(row, 0).to_offset(&snapshot);
-                    at..at
-                }
-            };
+            addon.cursor_left_behind = true;
             addon.active_property = Some(ActivePropertyEdit {
                 frontmatter_range,
                 target,
-                source: field_source::FieldSource::new(&snapshot, span),
+                source,
                 editor: property_editor,
                 _subscriptions: subscriptions,
             });
@@ -13303,71 +13151,43 @@ fn install_property_editor(
     });
 }
 
-/// Writes the active property editor's text back into the frontmatter.
-/// Returns the key of a property line the commit just created, so Enter in
-/// the "Add property" key editor can chain into editing its value.
-fn commit_active_property(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<String> {
-    write_active_value(editor, cx);
-    let active = editor
-        .addon_mut::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_property.take())?;
-    cx.notify();
-    if active.target != PropertyEditTarget::NewKey || !field_source::can_write(editor, cx) {
-        return None;
-    }
-    active
-        .source
-        .place(&editor.buffer().read(cx).snapshot(cx))?;
-    field_source::new_key(&active.source.text).map(str::to_owned)
-}
-
-fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
-    if !field_source::can_write(editor, cx) {
-        return;
-    }
-    let buffer = editor.buffer().clone();
-    let Some(active) = editor
-        .addon_mut::<LivePreviewAddon>()
-        .and_then(|addon| addon.active_property.as_mut())
-    else {
-        return;
-    };
+fn write_active_value(
+    active: &mut ActivePropertyEdit,
+    buffer: &Entity<MultiBuffer>,
+    writable: bool,
+    cx: &mut Context<Editor>,
+) -> Option<field_source::Written> {
     let snapshot = buffer.read(cx).snapshot(cx);
-    let Some(span) = active.source.place(&snapshot) else {
-        return;
-    };
+    let span = active.source.place(&snapshot)?;
     let field = active.editor.read(cx).text(cx).replace('\n', " ");
     let text = field.trim();
     let replacement = match &active.target {
         PropertyEditTarget::Value { key } => {
             if text == active.source.text.trim() {
-                return;
+                return Some(field_source::Written::Already);
             }
             // The value may now be a list. Check the key independently of its type.
             if !field_source::has_key(&snapshot, span.start, key) {
-                return;
+                return None;
             }
             if text == active.source.original.trim() {
-                active.source.restore(&buffer, cx);
-                return;
-            }
-            if text.is_empty() {
+                active.source.original.clone()
+            } else if text.is_empty() {
                 String::new()
             } else {
                 format!(" {text}")
             }
         }
         PropertyEditTarget::NewKey => {
-            let key = text.trim_end_matches(':').trim();
+            let key = field_source::name(text);
             let row = active.frontmatter_range.end.to_point(&snapshot).row;
             if span.end != Point::new(row, 0).to_offset(&snapshot) {
-                return;
+                return None;
             }
             let before: String = snapshot
                 .text_for_range(active.frontmatter_range.start.to_offset(&snapshot)..span.start)
                 .collect();
             if key.is_empty()
-                || key.contains(':')
                 || parse_frontmatter_properties(&before)
                     .iter()
                     .any(|property| property.key == key)
@@ -13377,15 +13197,13 @@ fn write_active_value(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let suffix = active
                     .source
                     .original
-                    .split_once(':')
+                    .rsplit_once(':')
                     .map_or(" \n", |(_, suffix)| suffix);
                 format!("{key}:{suffix}")
             }
         }
     };
-    let step = active.source.write(&buffer, span, replacement, cx);
-    cell_steps::remember(editor, step, cx);
-    cx.notify();
+    active.source.write(buffer, span, replacement, writable, cx)
 }
 
 fn render_frontmatter_block(
@@ -13568,7 +13386,7 @@ fn render_frontmatter_block(
                                 start_property_edit(
                                     weak.clone(),
                                     edit_range.clone(),
-                                    key.clone(),
+                                    Some(key.clone()),
                                     window,
                                     cx,
                                 );
@@ -13652,7 +13470,7 @@ fn render_frontmatter_block(
                     .child("Add property")
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        start_add_property(weak.clone(), add_range.clone(), window, cx);
+                        start_property_edit(weak.clone(), add_range.clone(), None, window, cx);
                     })
                     .into_any_element()
             };
@@ -13697,9 +13515,12 @@ fn render_frontmatter_block(
                                 )
                             }),
                     )
-                    .when(!is_locked(&editor, block_cx.app), |this| {
-                        this.child(add_property)
-                    }),
+                    // A last key can arrive before the lock notification.
+                    .when(
+                        matches!(active, Some((PropertyEditTarget::NewKey, ..)))
+                            || !is_locked(&editor, block_cx.app),
+                        |this| this.child(add_property),
+                    ),
             )
             .into_any_element()
     })

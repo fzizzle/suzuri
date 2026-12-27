@@ -34,8 +34,7 @@ pub(super) fn set_note(vault: &mut Vault, note: &str) {
 /// The note, with what is being written in a table or in the properties.
 pub(super) fn finished_note(vault: &mut Vault) -> String {
     let note = vault.editor.update(vault.cx, |editor, cx| {
-        commit_active_cell(editor, cx);
-        commit_active_property(editor, cx);
+        crate::field_source::leave(editor, crate::field_source::Exit::Move, cx);
         editor.text(cx)
     });
     draw(vault);

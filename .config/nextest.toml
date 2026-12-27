@@ -1,6 +1,16 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 1 }
 
+# SUZURI: begin. Reports for script/suzuri-check, and more time on GitHub's slow computers.
+[profile.home.junit]
+path = "junit.xml"
+[profile.github.junit]
+path = "junit.xml"
+[[profile.github.overrides]]
+filter = 'all()'
+slow-timeout = { period = "600s", terminate-after = 1 }
+# SUZURI: end
+
 [test-groups]
 sequential-db-tests = { max-threads = 1 }
 
@@ -50,4 +60,9 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 # SUZURI: Compares every step with a freshly wrapped map.
 [[profile.default.overrides]]
 filter = 'package(editor) and test(test_scaled_lines_wrap_right_after_rows_shift)'
+slow-timeout = { period = "300s", terminate-after = 1 }
+
+# SUZURI: Each goes through all keys in a drawn note.
+[[profile.default.overrides]]
+filter = 'package(suzuri_disk_changes) and test(every_key)'
 slow-timeout = { period = "300s", terminate-after = 1 }

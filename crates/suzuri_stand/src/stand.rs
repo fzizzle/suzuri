@@ -19,7 +19,7 @@ use gpui::{
 use language::Selection;
 use markdown_live_preview::{
     LayerElements, LayerOwner, LinkedFile, MeantBy, PageLayer, RowLine, Thing, bounds_of,
-    covered_from, find_linked_file, leave_table_cell, picture_source,
+    covered_from, find_linked_file, leave_note_field, picture_source,
     reading::{is_reading, read, show_text},
     row_meant, set_layer_formulas, set_page_layer, thing_containing, thing_of_attention,
 };
@@ -170,20 +170,16 @@ pub(crate) fn open(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    // Asked in a cell of a table, it is asked at the line of that table.
-    note.update(cx, |editor, cx| {
-        if let Some(cell) = leave_table_cell(editor, window, cx) {
-            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                selections.select_anchor_ranges([cell..cell])
-            });
-        }
-    });
+    // Looking for a step must never select the table itself.
+    let Some(at) = note.update(cx, |editor, cx| leave_note_field(editor, window, cx)) else {
+        return;
+    };
     let text = note.read(cx).buffer().read(cx).snapshot(cx).text();
     let exercises = exercises(&text);
     // Of a note that is being written, the step with the cursor is the one at work.
     let from_writing = !is_reading(note.read(cx));
     let at_cursor = if from_writing {
-        step_at_cursor(note, &exercises, cx)
+        step_at_cursor(note, at, &exercises, cx)
     } else {
         None
     };
@@ -225,12 +221,12 @@ pub(crate) fn open(
 /// The step in whose text the cursor stands.
 fn step_at_cursor(
     note: &Entity<Editor>,
+    cursor: Anchor,
     exercises: &[Exercise],
     cx: &App,
 ) -> Option<(usize, usize)> {
     let editor = note.read(cx);
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let cursor = editor.selections.newest_anchor().head();
     // At the very end of the note it is still in the last step.
     let last = snapshot.len().0.saturating_sub(1);
     let cursor = cursor.to_offset(&snapshot).0.min(last);

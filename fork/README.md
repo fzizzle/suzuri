@@ -105,6 +105,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 **`crates/markdown_live_preview/FORK.md`**
 
 - How it works: marks, hidden source, tables and their cells, blocks
+- Leaving a table cell or a property
 - Tests
 - Live preview
 - `<br>` in a note begins a new line, also in a list item or a box
@@ -220,6 +221,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - Adding a setting
 - Docs, screenshots and other checks
 - Commands that are needed less often
+- From a branch to the owner
 
 **`fork/merging.md`**
 

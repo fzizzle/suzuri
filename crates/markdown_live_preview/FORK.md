@@ -46,6 +46,18 @@ their widgets and only reveal source via the `</>` button (`source_revealed`).
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
 
+## Leaving a table cell or a property
+
+A field has its own cursor and undo history. Each edit also reaches the note so that saving or
+closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
+last change, the field stays open. Escape gives up the visit, and an outside edit that removes
+the source leaves the note's old cursor unable to take letters.
+
+Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
+beside the table or properties and keeps the page still for a command. Undo and a new paragraph
+use `put_cursor` to bring their destination into view. Once a cell's own undo history runs out,
+`cell_steps` can undo a note step only if this view owns the whole step.
+
 ## Tests
 
 `crates/markdown_live_preview/src/tests.rs` uses `EditorTestContext` with `cx.set_state`

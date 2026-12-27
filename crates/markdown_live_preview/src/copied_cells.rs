@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     LivePreviewAddon, TableCellPosition, TableCellSelection, TableStructuralChange, TableStructure,
-    apply_table_structural_change, bar_before_empty_cell, cell_bars, commit_active_cell,
-    field_source, fresh_table_at, parse_table_at, refocus_main_editor,
+    apply_table_structural_change, bar_before_empty_cell, cell_bars, field_source, fresh_table_at,
+    parse_table_at, refocus_main_editor,
 };
 
 /// Goes along with the text on the clipboard, so that cells are not taken for words with tabs.
@@ -61,6 +61,17 @@ fn cells_on_clipboard(takes_text: bool, cx: &App) -> Option<Vec<Vec<String>>> {
     };
     let is_one = cells.len() < 2 && cells.iter().all(|row| row.len() < 2);
     (!is_one).then_some(cells)
+}
+
+/// Cutting or clearing the rectangle changes its contents but leaves it
+/// in place for the next key. A later edit from elsewhere still invalidates it.
+pub(crate) fn keep_selection(editor: &mut Editor, cx: &App) {
+    let edits = editor.buffer().read(cx).read(cx).edit_count();
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && let Some(selected) = &mut addon.selected_cells
+    {
+        selected.edits = edits;
+    }
 }
 
 /// Pastes cells over the selected ones, from the first of them on. Returns false when there is
@@ -146,7 +157,10 @@ fn write_cells(
     if !field_source::can_write(editor, cx) {
         return false;
     }
-    commit_active_cell(editor, cx);
+    if field_source::leave(editor, field_source::Exit::Move, cx).is_none() {
+        // A rectangle must not fall through to a paste as plain text.
+        return true;
+    }
     let Some((_, structure)) = fresh_table_at(editor, table, cx) else {
         return false;
     };

@@ -579,7 +579,6 @@ async fn the_menu_of_a_cell_changes_its_table(cx: &mut TestAppContext) {
         draw(&mut cx.cx);
         choose_for_cell(cell, part, line, &mut cx.cx);
         cx.cx.simulate_input("x");
-        cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
         draw(&mut cx.cx);
         assert_eq!(cx.buffer_text(), note(expected), "{cell} {line}");
     }
@@ -644,7 +643,6 @@ async fn an_open_cell_has_the_menu_of_its_table(cx: &mut TestAppContext) {
     click(cell.center(), MouseButton::Left, &mut cx.cx);
     cx.dispatch_action(editor::actions::MoveToEnd);
     cx.dispatch_action(editor::actions::Paste);
-    cx.update_editor(|editor, _, cx| commit_active_cell(editor, cx));
     let text = cx.buffer_text();
     assert!(text.contains(&format!("| two{copied} |")), "{text}");
 }
@@ -652,22 +650,35 @@ async fn an_open_cell_has_the_menu_of_its_table(cx: &mut TestAppContext) {
 /// The grip of a row or a column is the row or the column.
 #[gpui::test]
 async fn a_grip_has_the_menu_of_its_row_or_column(cx: &mut TestAppContext) {
-    let mut cx = open(&format!("topˇ\n\n{TABLE}\nend\n"), cx).await;
-    right_click_on("mdlp-row-handle-1", &mut cx.cx);
-    let expected = ["Cut", "Copy", "Row", "Cover the Page Below"];
-    assert_eq!(lines(&mut cx.cx), expected);
-    choose("MENU_ITEM-Copy", &mut cx.cx);
-    assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("two\t[[two]]"));
+    let note = format!("topˇ\n\n{TABLE}\nend\n");
+    let mut cx = open(&note, cx).await;
+    for with_cell in [false, true] {
+        cx.set_state(&note);
+        draw(&mut cx.cx);
+        if with_cell {
+            let at = cx.cx.debug_bounds("mdlp-cell-0-0").unwrap().center();
+            click(at, MouseButton::Left, &mut cx.cx);
+        }
+        right_click_on("mdlp-row-handle-1", &mut cx.cx);
+        let expected = ["Cut", "Copy", "Row", "Cover the Page Below"];
+        assert_eq!(lines(&mut cx.cx), expected);
+        choose("MENU_ITEM-Copy", &mut cx.cx);
+        assert_eq!(clipboard(&mut cx.cx).as_deref(), Some("two\t[[two]]"));
 
-    right_click_on("mdlp-column-handle-1", &mut cx.cx);
-    let expected = ["Cut", "Copy", "Column", "Cover the Page Below"];
-    assert_eq!(lines(&mut cx.cx), expected);
-    choose("MENU_ITEM-Cut", &mut cx.cx);
-    let text = cx.buffer_text();
-    assert!(
-        !text.contains("Value") && text.contains("| two |"),
-        "{text}"
-    );
+        if with_cell {
+            let at = cx.cx.debug_bounds("mdlp-cell-0-0").unwrap().center();
+            click(at, MouseButton::Left, &mut cx.cx);
+        }
+        right_click_on("mdlp-column-handle-1", &mut cx.cx);
+        let expected = ["Cut", "Copy", "Column", "Cover the Page Below"];
+        assert_eq!(lines(&mut cx.cx), expected);
+        choose("MENU_ITEM-Cut", &mut cx.cx);
+        let text = cx.buffer_text();
+        assert!(
+            !text.contains("Value") && text.contains("| two |"),
+            "{text}"
+        );
+    }
 }
 
 fn first_table(addon: &LivePreviewAddon) -> Range<Anchor> {
