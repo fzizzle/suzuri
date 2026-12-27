@@ -46,6 +46,33 @@ fn setup_multi_workspace<'a>(
     (multi_workspace, cx)
 }
 
+/// While quitting, the main thread waits for what is being written down and runs no other task of
+/// its own. A task that needs it never ends, and the quit takes until its time is up.
+#[gpui::test]
+async fn test_what_is_written_down_on_quitting_needs_no_task_of_the_main_thread(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    cx.update(|cx| cx.set_global(AfterWorkspaceWritten(|_| {}))); // as the editor does
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/notes"), json!({})).await;
+    let project = Project::test(fs, [path!("/notes").as_ref()], cx).await;
+    let (multi_workspace, cx) = setup_multi_workspace(&[project], cx);
+    multi_workspace.update(cx, |multi_workspace, cx| {
+        let workspace = multi_workspace.workspace().clone();
+        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+    });
+
+    let written = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.flush_pending_serialization(window, cx)
+    });
+    cx.executor().set_block_on_ticks(100_000..=100_000);
+    let in_time = cx
+        .foreground_executor()
+        .block_with_timeout(gpui::SHUTDOWN_TIMEOUT, futures::future::join_all(written));
+    assert!(in_time.is_ok(), "it waits for a task of the main thread");
+}
+
 #[gpui::test]
 async fn test_sidebar_disabled_when_disable_ai_is_enabled(cx: &mut TestAppContext) {
     init_test(cx);

@@ -8332,14 +8332,22 @@ impl Workspace {
                     }
                     db.save_workspace(serialized_workspace).await;
                 });
-                // SUZURI
+                // SUZURI: begin. What comes after is not part of the task: while quitting, the
+                // main thread waits for that and runs nothing else.
                 match after {
-                    Some(after) => cx.spawn(async move |cx| {
-                        written.await;
-                        cx.update(after);
-                    }),
+                    Some(after) => {
+                        let written = written.shared();
+                        let then = written.clone();
+                        cx.spawn(async move |cx| {
+                            then.await;
+                            cx.update(after);
+                        })
+                        .detach();
+                        cx.background_spawn(written)
+                    }
                     None => written,
                 }
+                // SUZURI: end
             }
             WorkspaceLocation::None => {
                 // Save dock state for empty non-local workspaces
