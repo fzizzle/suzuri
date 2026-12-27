@@ -273,11 +273,9 @@ impl World {
             let was_reading = self.is_reading();
             self.act(*step).await.map_err(|(kind, why)| at(kind, why))?;
             self.count_what_opened(*step);
-            let stood = self.stands_still(index, was_reading);
-            self.go_on(run, stood)?;
+            self.stands_still(run, index, was_reading)?;
             self.wait();
-            let stood = self.stands_still(index, was_reading);
-            self.go_on(run, stood)?;
+            self.stands_still(run, index, was_reading)?;
             self.is_written()
                 .await
                 .map_err(|why| at(Kind::NotInFile, why))?;
@@ -297,10 +295,7 @@ impl World {
     }
 
     /// A page that moved is as sound as before, so a long run goes on past a move that is known.
-    fn go_on(&mut self, run: &Run, asked: Result<(), Find>) -> Result<(), Find> {
-        let Err(find) = asked else {
-            return Ok(());
-        };
+    fn go_on(&mut self, run: &Run, find: Find) -> Result<(), Find> {
         match known::excused(run, &find) {
             Some(name) if find.kind == Kind::Jump => {
                 eprintln!("seed {} step {}: known, {name}", run.seed, find.step);
@@ -630,25 +625,10 @@ impl World {
         ))
     }
 
-    /// Draws one frame and says where the text is.
-    fn drawn(&mut self) -> Result<Option<Drawn>, (Kind, String)> {
-        // Only the drawing is timed. What runs beside the window in the app, such as typesetting,
-        // runs on this thread in a test and is done first.
-        self.desk.cx.run_until_parked();
-        let taken = self.desk.cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
-            window.refresh();
-            let started = Instant::now();
-            window.draw(cx).clear(cx);
-            started.elapsed()
-        });
-        if super::number("ANY_NOTE_RUNS").is_some() && taken > Duration::from_secs(2) {
-            return Err((Kind::Slow, format!("a frame took {taken:?}")));
-        }
-        let Some(editor) = self.shown() else {
-            return Ok(None);
-        };
-        Ok(editor.read_with(&self.desk.cx, |editor, _| {
+    /// Where the text is in the frame that is on the screen. Nothing is drawn for it.
+    fn on_screen(&mut self) -> Option<Drawn> {
+        let editor = self.shown()?;
+        editor.read_with(&self.desk.cx, |editor, _| {
             let drawn = editor.drawn_text()?;
             let snapshot = drawn.snapshot();
             let mut rows = Vec::new();
@@ -669,28 +649,55 @@ impl World {
                 last_row: drawn.snapshot().max_point().row().0,
                 rows,
             })
-        }))
+        })
     }
 
-    fn stands_still(&mut self, step: usize, was_reading: bool) -> Result<(), Find> {
+    /// Draws one frame and says where the text is.
+    fn drawn(&mut self) -> Result<Option<Drawn>, (Kind, String)> {
+        // Only the drawing is timed. What runs beside the window in the app, such as typesetting,
+        // runs on this thread in a test and is done first.
+        self.desk.cx.run_until_parked();
+        let taken = self.desk.cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.refresh();
+            let started = Instant::now();
+            window.draw(cx).clear(cx);
+            started.elapsed()
+        });
+        if super::number("ANY_NOTE_RUNS").is_some() && taken > Duration::from_secs(2) {
+            return Err((Kind::Slow, format!("a frame took {taken:?}")));
+        }
+        Ok(self.on_screen())
+    }
+
+    /// Compares three frames with nothing between them. The first is the one that a person sees
+    /// first: a window that changed is drawn by GPUI itself, so it is on the screen already.
+    /// Each pair is asked about on its own, so that a known move hides no move after it.
+    fn stands_still(&mut self, run: &Run, step: usize, was_reading: bool) -> Result<(), Find> {
         let slow = |(kind, message)| Find {
             kind,
             step,
             message,
             moved: None,
         };
-        let first = self.drawn().map_err(slow)?;
-        let second = self.drawn().map_err(slow)?;
-        if let (Some(first), Some(second)) = (first, second) {
-            self.count("two frames compared");
-            if let Some((message, moved)) = first.moved(&second, was_reading) {
-                return Err(Find {
-                    kind: Kind::Jump,
-                    step,
-                    message,
-                    moved,
-                });
+        // What is still on its way, such as what another program wrote, is let arrive first.
+        self.desk.cx.run_until_parked();
+        let mut earlier = self.on_screen();
+        for counted in ["first frame compared", "two frames compared"] {
+            let later = self.drawn().map_err(slow)?;
+            if let (Some(earlier), Some(later)) = (&earlier, &later) {
+                self.count(counted);
+                if let Some((message, moved)) = earlier.moved(later, was_reading) {
+                    let find = Find {
+                        kind: Kind::Jump,
+                        step,
+                        message,
+                        moved,
+                    };
+                    self.go_on(run, find)?;
+                }
             }
+            earlier = later;
         }
         Ok(())
     }

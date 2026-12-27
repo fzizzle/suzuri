@@ -52,7 +52,10 @@ const KNOWN: &[Known] = &[
                 step(run, find),
                 Some(Step::Reading | Step::Leave | Step::Exam | Step::Stand)
             );
-            turns && moved(find).is_some_and(|moved| moved.turned_reading && only_scrolled(moved))
+            turns
+                && moved(find).is_some_and(|moved| {
+                    moved.turned_reading && moved.last_row > 0 && only_scrolled(moved)
+                })
         },
     },
     Known {
@@ -68,13 +71,17 @@ const KNOWN: &[Known] = &[
             Step::Letter('j'),
         ],
         is_it: |_, find| {
-            moved(find).is_some_and(|moved| {
-                moved.is_reading
-                    && !moved.turned_reading
-                    && moved.widgets.is_empty()
-                    && moved.last_row == 0
-                    && moved.down.is_some_and(|down| (down - 32.).abs() < 0.5)
-            })
+            moved(find).is_some_and(|moved| !moved.turned_reading && jumps_in_an_empty_note(moved))
+        },
+    },
+    Known {
+        name: "turning reading on draws a note of one line 32 pixels higher for one frame",
+        kind: Kind::Jump,
+        seed: 1,
+        note: || "".into(),
+        steps: &[Step::Letter('u'), Step::Line, Step::Reading],
+        is_it: |_, find| {
+            moved(find).is_some_and(|moved| moved.turned_reading && jumps_in_an_empty_note(moved))
         },
     },
     Known {
@@ -143,7 +150,7 @@ const KNOWN: &[Known] = &[
         },
     },
     Known {
-        name: "after another program wrote into a long note, undo scrolls the page a frame late",
+        name: "after another program wrote into a long note, undo takes three frames to scroll there",
         kind: Kind::Jump,
         seed: 296,
         note: || "a long line with $x$ and more, ".repeat(200) + "\n![](gone.png)\n",
@@ -152,7 +159,11 @@ const KNOWN: &[Known] = &[
             step(run, find) == Some(Step::Undo)
                 && run.note.lines().any(|line| line.len() > 2000)
                 && moved(find).is_some_and(|moved| {
-                    !moved.is_reading && !moved.turned_reading && only_scrolled(moved)
+                    // The picture at the end takes its height on the way.
+                    !moved.is_reading
+                        && !moved.turned_reading
+                        && moved.scrolled
+                        && moved.widgets.iter().all(|lines| lines.starts_with("!["))
                 })
         },
     },
@@ -219,6 +230,16 @@ fn moved(find: &Find) -> Option<&Moved> {
 /// The page was at another place of the note and nothing on it changed.
 fn only_scrolled(moved: &Moved) -> bool {
     moved.widgets.is_empty() && moved.kept_rows && moved.scrolled
+}
+
+/// While reading, a note with one row is 32 pixels away for one frame, and back again.
+fn jumps_in_an_empty_note(moved: &Moved) -> bool {
+    moved.is_reading
+        && moved.widgets.is_empty()
+        && moved.last_row == 0
+        && moved
+            .down
+            .is_some_and(|down| (down.abs() - 32.).abs() < 0.5)
 }
 
 /// Widgets changed their height, and each of them is of this sort.

@@ -15,14 +15,15 @@ tables, properties in every form, pictures with a drawing and an embed, callouts
 another, Windows line ends, one very long line, an empty one.
 
 `src/tests/any_note.rs` takes forty random steps on each of them and on notes made of awkward pieces
-(`any_note/notes.rs`). After each step it asks that the app is alive, that two frames show the page at
-one place, that the file says what the page says after five seconds without a question, and that a
-letter typed in plain text stands where the cursor is; a run that only types and moves must undo to the
-beginning. A find is shortened to the fewest steps and lines that show it. `any_note/known.rs` holds
-what is found and not mended, each with the piece of the note, the kind of step and the widgets or the
-move that its find shows: a mend takes its entry out, or the test fails. A push takes one seed for each
-note and one more, and lets no move of the page through. A night takes 300 (`ANY_NOTE_RUNS`,
-`ANY_NOTE_SEED`) and goes on past a move that is held there, so that what comes after it is tried too.
+(`any_note/notes.rs`). After each step it asks that the app is alive, that the frame a person sees
+first and two after it show the page at one place, that the file says what the page says after five
+seconds without a question, and that a letter typed in plain text stands where the cursor is; a run
+that only types and moves must undo to the beginning. A find is shortened to the fewest steps and
+lines that show it. `any_note/known.rs` holds what is found and not mended, each with the piece of the
+note, the kind of step and the widgets or the move that its find shows: a mend takes its entry out, or
+the test fails. A push takes one seed for each note and one more, and lets no move of the page
+through. A night takes 300 (`ANY_NOTE_RUNS`, `ANY_NOTE_SEED`) and goes on past a move that is held
+there, so that what comes after it is tried too.
 It is not compiled on a Mac, whose keys are others.
 
 In the four tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
