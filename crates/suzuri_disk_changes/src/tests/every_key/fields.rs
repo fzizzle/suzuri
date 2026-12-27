@@ -706,11 +706,12 @@ async fn check_field(
         } else {
             None
         };
-        if matches!(way, "f7 below" | "erase below" | "fast long") {
+        if matches!(way, "f7 below" | "erase below") {
             desk.one_key("ctrl-end");
-        }
-        if way == "fast long" {
-            desk.pause(150);
+        } else if way == "fast long" {
+            // Centre the table so the bottom cell can be clicked too.
+            let table = note.find("| a |").expect("the last table");
+            desk.select(&[table..table]);
         }
         desk.click(if way == "erase below" {
             "mdlp-cell-36-0"
