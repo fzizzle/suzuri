@@ -1887,6 +1887,9 @@ async fn what_is_typed_in_full_stands_as_typed_and_the_help_still_helps(cx: &mut
         ("", r"\frac{ab←←{→→}", r"\frac{{ab}}{}"),
         // A closing sign is deleted and typed again.
         (r"\frac{x^{2}ˇ}{3}", "⌫}", r"\frac{x^{2}}{3}"),
+        // A dead key behind what the row has just edited replaces its own mark.
+        ("", r"\left( a \right)ˆ2", r"\left( a \right)^2"),
+        ("", r"\frac{x_{⌫ˆ2→2", r"\frac{x_^2}2{}"),
         ("", r"\frac{x^{2}⌫}", r"\frac{x^{2}}{}"),
         (
             r"\left( \left( a \right)ˇ\right)",

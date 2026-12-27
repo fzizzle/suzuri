@@ -17,7 +17,7 @@ use math_render::RowKind;
 use multi_buffer::{
     MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
-use text::{Point, SelectionGoal};
+use text::{Point, Selection, SelectionGoal};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{Carried, OpenFormula, PlaceInNote, Selected, WrittenPair, is_on, selected};
@@ -144,7 +144,9 @@ fn go_to(
 }
 
 /// Moves the one selection without making another of it: the editor keeps the brackets it closed
-/// itself by the selection they were typed with, and would write them a second time.
+/// itself by the selection they were typed with, and would write them a second time. It is set also
+/// where its offset stays, or it could stay tied to text that was deleted, and the mark of a dead
+/// key would not be replaced.
 fn move_selection(
     editor: &mut Editor,
     tail: MultiBufferOffset,
@@ -154,12 +156,14 @@ fn move_selection(
     cx: &mut Context<Editor>,
 ) {
     editor.change_selections(effects, window, cx, |selections| {
-        selections.move_offsets_with(&mut |_, selection| {
-            selection.start = tail.min(head);
-            selection.end = tail.max(head);
-            selection.reversed = head < tail;
-            selection.goal = SelectionGoal::None;
-        });
+        let id = selections.newest_anchor().id;
+        selections.select(vec![Selection {
+            id,
+            start: tail.min(head),
+            end: tail.max(head),
+            reversed: head < tail,
+            goal: SelectionGoal::None,
+        }]);
     });
 }
 
