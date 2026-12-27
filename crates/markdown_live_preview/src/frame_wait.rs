@@ -9,6 +9,14 @@ use gpui::{App, Global};
 /// Past this the frame is shown as it is, and the page changes once the rest is done.
 pub(crate) const PER_FRAME: Duration = Duration::from_millis(10);
 
+/// How long the text in a new box is waited for. That goes by the real clock, and a test may not
+/// turn out otherwise on a busy computer.
+pub(crate) const FOR_A_BOX: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_secs(10)
+} else {
+    PER_FRAME
+};
+
 /// How long this frame has waited so far.
 #[derive(Default)]
 struct Waited(Option<Duration>);

@@ -646,7 +646,7 @@ impl CalloutBodyEditor {
             if let Some(language_registry) = self.language_registry.clone() {
                 buffer.set_language_registry(language_registry);
             }
-            buffer.set_sync_parse_timeout(Some(frame_wait::PER_FRAME));
+            buffer.set_sync_parse_timeout(Some(frame_wait::FOR_A_BOX));
             buffer.set_language(self.language.clone(), cx);
             buffer.set_capability(Capability::ReadOnly, cx);
             buffer
