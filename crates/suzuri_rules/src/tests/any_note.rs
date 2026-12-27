@@ -3,6 +3,8 @@
 //! have written what the page says, and put a letter typed in plain text where the cursor is.
 //!
 //! `ANY_NOTE_RUNS` is the number of runs and `ANY_NOTE_SEED` the first seed; each night has others.
+//! With `ANY_NOTE_RUNS` a run goes on past a move of the page that `known.rs` holds; without it,
+//! as at a push, any move fails.
 //! A run is told by its seed alone: the seed chooses the note and the steps. A run that finds
 //! something is shortened to the fewest steps and lines that still show it, ready for `known.rs`;
 //! `ANY_NOTE_SHORTEN` is the number of seconds that may take, and 0 leaves it.
@@ -103,6 +105,25 @@ pub(super) struct Find {
     /// Of the steps; their number for what is asked after the last one.
     pub step: usize,
     pub message: String,
+    pub moved: Option<Moved>,
+}
+
+/// What a move of the page shows, so that `known.rs` can tell one move from another.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Moved {
+    pub is_reading: bool,
+    /// The step turned reading on or off.
+    pub turned_reading: bool,
+    /// The lines of each widget that did not keep its height from one frame to the next.
+    pub widgets: Vec<String>,
+    /// The last row of all that there is to draw, in the second frame.
+    pub last_row: u32,
+    /// As many rows in the second frame as in the first.
+    pub kept_rows: bool,
+    /// The page was at another place of the note.
+    pub scrolled: bool,
+    /// How far down the first row went that is in both frames and not at the same place, in pixels.
+    pub down: Option<f32>,
 }
 
 /// How often each step was taken and each thing asked, so that none is silently never done.
@@ -115,7 +136,8 @@ pub(super) struct Run {
     pub steps: Vec<Step>,
     /// It only types and moves, so undo must give the note back at the end.
     pub only_types: bool,
-    /// A move of the page that is known does not end the run.
+    /// A move of the page that is known does not end the run. Only so in a long run: the seeds of a
+    /// push meet none, so that a push sees any move at all.
     pub goes_past_known: bool,
 }
 
@@ -162,6 +184,7 @@ fn play(run: &Run, stuck: Duration) -> (Option<Find>, Tally) {
                     kind: Kind::Hang,
                     step: at,
                     message,
+                    moved: None,
                 };
                 return (Some(find), Tally::new());
             }
@@ -179,6 +202,7 @@ fn crash(step: usize, why: Box<dyn std::any::Any + Send>) -> Find {
         kind: Kind::Crash,
         step,
         message,
+        moved: None,
     }
 }
 
@@ -197,7 +221,7 @@ fn run_of(seed: u64) -> Run {
         note,
         steps,
         only_types,
-        goes_past_known: true,
+        goes_past_known: number("ANY_NOTE_RUNS").is_some(),
     }
 }
 
@@ -313,7 +337,21 @@ fn typing_steps(rng: &mut StdRng) -> Vec<Step> {
 /// The same find, however far the text of its message has changed with the note.
 fn is_same(find: &Find, other: &Find) -> bool {
     let start = |find: &Find| find.message.chars().take(40).collect::<String>();
-    find.kind == other.kind && (find.kind != Kind::Crash || start(find) == start(other))
+    // Shortening one move of the page must not end at another.
+    let sort = |find: &Find| {
+        find.moved.as_ref().map(|moved| {
+            let has_widgets = !moved.widgets.is_empty();
+            (
+                moved.is_reading,
+                moved.turned_reading,
+                has_widgets,
+                moved.kept_rows,
+            )
+        })
+    };
+    find.kind == other.kind
+        && sort(find) == sort(other)
+        && (find.kind != Kind::Crash || start(find) == start(other))
 }
 
 /// Takes away ever smaller pieces for as long as the same is still found.
@@ -387,15 +425,21 @@ fn number(name: &str) -> Option<u64> {
     Some(value.parse().unwrap_or_else(|_| panic!("{name}={value}")))
 }
 
+/// Also taken at a push: the first note that is made with a table row of too many bars.
+const ALSO_AT_A_PUSH: u64 = 21;
+
 /// The runs of one note: the seeds that choose it, among those of this time.
 fn check(kind: u64) {
     let first = number("ANY_NOTE_SEED").unwrap_or(0);
     let runs = number("ANY_NOTE_RUNS").unwrap_or(notes::KINDS);
+    let is_push = number("ANY_NOTE_SEED").is_none() && number("ANY_NOTE_RUNS").is_none();
+    let also = is_push.then_some(ALSO_AT_A_PUSH);
     let mut unknown = Vec::new();
     // Each sort of find is shortened once; a later one of the same sort is only named.
     let mut shortened: Vec<Find> = Vec::new();
     let mut tally = Tally::new();
-    for seed in (first..first + runs).filter(|seed| seed % notes::KINDS == kind) {
+    let seeds = (first..first + runs).chain(also);
+    for seed in seeds.filter(|seed| seed % notes::KINDS == kind) {
         let run = run_of(seed);
         // Shown when the test fails, and to whoever wants to read what was made.
         let beginning = run.note.chars().take(1500).collect::<String>();
@@ -409,12 +453,15 @@ fn check(kind: u64) {
         let Some(find) = find else {
             continue;
         };
-        if let Some(known) = known::of(&run, &find) {
+        if let Some(known) = known::excused(&run, &find) {
             eprintln!("seed {seed}: known, {known}");
             continue;
         }
         let is_hang = find.kind == Kind::Hang;
         eprintln!("seed {seed}: new, {find:#?}");
+        for name in known::all_of(&run, &find) {
+            eprintln!("seed {seed}: held for a long run as: {name}");
+        }
         if shortened.iter().any(|earlier| is_same(earlier, &find)) {
             unknown.push(format!("seed {seed}: {:?}, {}", find.kind, find.message));
             continue;

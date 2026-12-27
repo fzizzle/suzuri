@@ -7,23 +7,26 @@ use std::{
     time::{Duration, Instant},
 };
 
-use editor::Editor;
+use editor::{
+    Editor,
+    display_map::{Block, DisplayRow, DisplaySnapshot},
+};
 use gpui::{
     App, Bounds, Entity, Focusable as _, ForegroundExecutor, Keystroke, Modifiers, MouseButton,
     Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, UpdateGlobal as _,
     point, px,
 };
 use markdown_live_preview::{
-    covered_from,
+    LayerOwner, covered_from, has_page_layer,
     reading::{ToggleReadingMode, is_reading},
 };
-use multi_buffer::ToOffset as _;
+use multi_buffer::{MultiBufferOffset, ToOffset as _};
 use project::{FakeFs, Fs as _};
 use serde_json::json;
 use settings::{RootUserSettings as _, SettingsStore};
 use util::test::TempTree;
 
-use super::{Find, Kind, Run, Said, Step, Tally, known, notes};
+use super::{Find, Kind, Moved, Run, Said, Step, Tally, known, notes};
 use crate::tests::{desk::Desk, every_key};
 
 pub(super) fn play(run: &Run, said: Sender<Said>) {
@@ -51,44 +54,123 @@ pub(super) fn play(run: &Run, said: Sender<Said>) {
 /// Where the text of the page was drawn: the rows by the place in the note where they start.
 #[derive(Debug)]
 struct Drawn {
+    is_reading: bool,
     bounds: Bounds<Pixels>,
     /// How far down the page is, in rows.
     scroll: f64,
     /// The last row of all that there is to draw. It changes when a widget changes its height.
     last_row: u32,
     rows: Vec<(usize, Point<Pixels>)>,
+    widgets: Vec<Widget>,
+}
+
+/// A widget of the note: where it starts, how many rows high it is and the lines it stands for.
+#[derive(Debug, PartialEq)]
+struct Widget {
+    start: usize,
+    height: u32,
+    lines: String,
+}
+
+fn widgets_of(map: &DisplaySnapshot) -> Vec<Widget> {
+    let text = map.buffer_snapshot();
+    let end = DisplayRow(map.max_point().row().0 + 1);
+    map.blocks_in_range(DisplayRow(0)..end)
+        .filter_map(|(_, block)| {
+            let Block::Custom(custom) = block else {
+                return None;
+            };
+            let start = custom.start().to_offset(text).0;
+            let from_start = text
+                .text_for_range(MultiBufferOffset(start)..text.len())
+                .collect::<String>();
+            let to_end = custom.end().to_offset(text).0.saturating_sub(start);
+            let line_end = from_start[to_end..]
+                .find('\n')
+                .map_or(from_start.len(), |at| to_end + at);
+            Some(Widget {
+                start,
+                height: block.height(),
+                lines: from_start[..line_end].to_string(),
+            })
+        })
+        .collect()
 }
 
 impl Drawn {
-    /// What moved from this frame to the next.
-    fn moved(&self, next: &Drawn) -> Option<String> {
+    /// What moved from this frame to the next, in words and as it can be asked about. A text area
+    /// that moved as a whole is told in words only, so that nothing holds it for known.
+    fn moved(&self, next: &Drawn, was_reading: bool) -> Option<(String, Option<Moved>)> {
         if self.bounds != next.bounds {
-            return Some(format!(
+            let message = format!(
                 "the text area was at {:?}, then at {:?}",
                 self.bounds, next.bounds
-            ));
+            );
+            return Some((message, None));
         }
         let mut shared = 0;
+        let mut first = None;
         for (offset, at) in &self.rows {
             let Some((_, then)) = next.rows.iter().find(|(other, _)| other == offset) else {
                 continue;
             };
             shared += 1;
             if (at.x - then.x).abs() > px(0.5) || (at.y - then.y).abs() > px(0.5) {
-                let why = if self.last_row == next.last_row {
-                    "a move"
-                } else {
-                    GREW
-                };
-                return Some(format!(
-                    "{why}: the row at {offset} was drawn at {at:?}, then at {then:?}; the page was {} \
-                     rows of {} down, then {} of {}",
-                    self.scroll, self.last_row, next.scroll, next.last_row
-                ));
+                first = Some((*offset, *at, *then));
+                break;
             }
         }
-        (shared == 0 && !self.rows.is_empty() && !next.rows.is_empty())
-            .then(|| "no row of one frame is in the next".into())
+        if first.is_none() && (shared > 0 || self.rows.is_empty() || next.rows.is_empty()) {
+            return None;
+        }
+        // Those that are in one frame only, or in both at another height.
+        let is_in = |widget: &Widget, others: &[Widget]| {
+            others
+                .iter()
+                .any(|other| other.start == widget.start && other.height == widget.height)
+        };
+        let gone = self.widgets.iter().filter(|it| !is_in(it, &next.widgets));
+        let new = next.widgets.iter().filter(|it| !is_in(it, &self.widgets));
+        let mut changed = gone.chain(new).collect::<Vec<_>>();
+        changed.sort_by_key(|widget| widget.start);
+        changed.dedup_by_key(|widget| widget.start);
+        let moved = Moved {
+            is_reading: self.is_reading,
+            turned_reading: self.is_reading != was_reading,
+            widgets: changed.iter().map(|widget| widget.lines.clone()).collect(),
+            last_row: next.last_row,
+            kept_rows: self.last_row == next.last_row,
+            scrolled: (self.scroll - next.scroll).abs() > 0.001,
+            down: first.map(|(_, at, then)| f32::from(then.y - at.y)),
+        };
+        let what = match first {
+            Some((offset, at, then)) => {
+                format!("the row at {offset} was drawn at {at:?}, then at {then:?}")
+            }
+            None => "no row of one frame is in the next".into(),
+        };
+        let heights = changed
+            .iter()
+            .map(|widget| {
+                let line = widget.lines.lines().next().unwrap_or_default();
+                let line = line.chars().take(60).collect::<String>();
+                format!("{line:?} at {} ({} rows)", widget.start, widget.height)
+            })
+            .collect::<Vec<_>>();
+        let message = format!(
+            "{}{what}; the page was {} rows of {} down, then {} of {}; widgets that changed: [{}]",
+            if moved.is_reading {
+                "while reading, "
+            } else {
+                ""
+            },
+            self.scroll,
+            self.last_row,
+            next.scroll,
+            next.last_row,
+            heights.join(", ")
+        );
+        Some((message, Some(moved)))
     }
 }
 
@@ -108,12 +190,6 @@ const QUESTIONS: [&str; 3] = [
     "suzuri-two-versions",
     "suzuri-not-being-saved",
 ];
-
-/// How the message of a move starts when a widget changed its height between the two frames.
-pub(super) const GREW: &str = "a widget changed its height";
-
-/// How the message of a move starts when the note is being read.
-pub(super) const READING: &str = "while reading, ";
 
 const VSYNC: Duration = Duration::from_millis(16);
 const PATIENCE: Duration = Duration::from_millis(1500);
@@ -191,14 +267,17 @@ impl World {
                 kind,
                 step: index,
                 message,
+                moved: None,
             };
             self.back_to_the_note().await;
+            let was_reading = self.is_reading();
             self.act(*step).await.map_err(|(kind, why)| at(kind, why))?;
-            let moved = self.stands_still().map_err(|(kind, why)| at(kind, why));
-            self.go_on(run, moved)?;
+            self.count_what_opened(*step);
+            let stood = self.stands_still(index, was_reading);
+            self.go_on(run, stood)?;
             self.wait();
-            let moved = self.stands_still().map_err(|(kind, why)| at(kind, why));
-            self.go_on(run, moved)?;
+            let stood = self.stands_still(index, was_reading);
+            self.go_on(run, stood)?;
             self.is_written()
                 .await
                 .map_err(|why| at(Kind::NotInFile, why))?;
@@ -211,26 +290,57 @@ impl World {
                 kind: Kind::Undo,
                 step: end,
                 message,
+                moved: None,
             })?;
         }
         Ok(())
     }
 
-    /// A page that moved is as sound as before, so a run goes on past a move that is known.
+    /// A page that moved is as sound as before, so a long run goes on past a move that is known.
     fn go_on(&mut self, run: &Run, asked: Result<(), Find>) -> Result<(), Find> {
-        match asked {
-            Err(find) if find.kind == Kind::Jump && run.goes_past_known => {
-                match known::of(run, &find) {
-                    Some(name) => {
-                        eprintln!("seed {} step {}: known, {name}", run.seed, find.step);
-                        self.count("a known move");
-                        Ok(())
-                    }
-                    None => Err(find),
-                }
+        let Err(find) = asked else {
+            return Ok(());
+        };
+        match known::excused(run, &find) {
+            Some(name) if find.kind == Kind::Jump => {
+                eprintln!("seed {} step {}: known, {name}", run.seed, find.step);
+                self.count("a known move");
+                Ok(())
             }
-            other => other,
+            _ => Err(find),
         }
+    }
+
+    /// A step can be taken and open nothing: a note without questions has no exam.
+    fn count_what_opened(&mut self, step: Step) {
+        let Some(editor) = self.shown() else {
+            return;
+        };
+        let opened = match step {
+            Step::Exam => editor
+                .read_with(&self.desk.cx, |editor, _| {
+                    suzuri_clock::is_under_way(editor)
+                })
+                .then_some("exam under way"),
+            Step::Stand => editor
+                .read_with(&self.desk.cx, |editor, _| {
+                    has_page_layer(editor, LayerOwner::Stand)
+                })
+                .then_some("stand open"),
+            Step::Line => self.has_modal().then_some("line open"),
+            _ => None,
+        };
+        if let Some(opened) = opened {
+            self.count(opened);
+        }
+    }
+
+    fn has_modal(&mut self) -> bool {
+        self.desk
+            .workspace
+            .update_in(&mut self.desk.cx, |workspace, window, cx| {
+                workspace.has_active_modal(window, cx)
+            })
     }
 
     fn text(&self) -> String {
@@ -357,13 +467,7 @@ impl World {
         {
             return None;
         }
-        let has_modal = self
-            .desk
-            .workspace
-            .update_in(&mut self.desk.cx, |workspace, window, cx| {
-                workspace.has_active_modal(window, cx)
-            });
-        if has_modal {
+        if self.has_modal() {
             return None;
         }
         let cursor = self
@@ -558,6 +662,8 @@ impl World {
                 row.0 += 1;
             }
             Some(Drawn {
+                is_reading: is_reading(editor),
+                widgets: widgets_of(&drawn.snapshot().display_snapshot),
                 bounds: drawn.bounds(),
                 scroll: drawn.snapshot().scroll_position().y,
                 last_row: drawn.snapshot().max_point().row().0,
@@ -566,14 +672,24 @@ impl World {
         }))
     }
 
-    fn stands_still(&mut self) -> Result<(), (Kind, String)> {
-        let first = self.drawn()?;
-        let second = self.drawn()?;
+    fn stands_still(&mut self, step: usize, was_reading: bool) -> Result<(), Find> {
+        let slow = |(kind, message)| Find {
+            kind,
+            step,
+            message,
+            moved: None,
+        };
+        let first = self.drawn().map_err(slow)?;
+        let second = self.drawn().map_err(slow)?;
         if let (Some(first), Some(second)) = (first, second) {
             self.count("two frames compared");
-            if let Some(moved) = first.moved(&second) {
-                let mode = if self.is_reading() { READING } else { "" };
-                return Err((Kind::Jump, format!("{mode}{moved}")));
+            if let Some((message, moved)) = first.moved(&second, was_reading) {
+                return Err(Find {
+                    kind: Kind::Jump,
+                    step,
+                    message,
+                    moved,
+                });
             }
         }
         Ok(())
