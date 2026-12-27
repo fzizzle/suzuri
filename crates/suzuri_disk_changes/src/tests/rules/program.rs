@@ -363,6 +363,14 @@ impl App {
         })
     }
 
+    /// How many columns of tabs the window in front has.
+    pub(super) fn columns(&mut self) -> usize {
+        self.front().update(|window, cx| {
+            let workspace = workspace_of(window, cx);
+            workspace.read(cx).panes().len()
+        })
+    }
+
     /// The text on the page of this file, if the window in front has a tab of it.
     pub(super) fn page_of(&mut self, name: &str) -> Option<String> {
         self.front().update(|window, cx| {
