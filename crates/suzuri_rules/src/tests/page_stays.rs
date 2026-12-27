@@ -69,21 +69,6 @@ const STILL_MOVES: &[StillMoves] = &[
         why: BEHIND_A_WIDGET,
     },
     StillMoves {
-        row: "long.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
-        row: "properties.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
-        row: "windows.md: writing",
-        steps: &[2, 3],
-        why: COVERED,
-    },
-    StillMoves {
         row: "pictures.md, further down: writing",
         steps: &[7],
         why: COVERED,

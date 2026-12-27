@@ -481,3 +481,36 @@ async fn undo_in_a_cell_keeps_the_other_column_covered(cx: &mut TestAppContext) 
     });
     assert!(faults.is_empty(), "{faults:?}");
 }
+
+#[gpui::test]
+async fn ordinary_typing_lifts_only_the_sheet_in_the_writing_column(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut desk = open_in(NOTE, "sheet.md", cx, Desk::settle).await;
+    let writing = field_table::split(&mut desk);
+    let other = std::mem::replace(&mut desk.editor, writing);
+    for view in [&other, &desk.editor] {
+        view.update_in(&mut desk.cx, |editor, window, cx| {
+            let text = editor.buffer().read(cx).snapshot(cx);
+            let at = text.anchor_before(MultiBufferOffset(NOTE.find("After.").unwrap()));
+            markdown_live_preview::lay_sheet(editor, at, window, cx);
+        });
+    }
+    desk.settle(300);
+    let before = desk.see().covered.expect("the writing column is covered");
+    assert_eq!(
+        other
+            .update(&mut desk.cx, |e, cx| covered_from(e, cx))
+            .unwrap()
+            .row,
+        before
+    );
+    desk.select(&[0..0]);
+    desk.cx.simulate_input("Words. ");
+    let after = desk.see();
+    assert_eq!(after.text, format!("Words. {NOTE}"));
+    assert_eq!(after.covered, None);
+    other.update(&mut desk.cx, |editor, cx| {
+        assert_eq!(covered_from(editor, cx).unwrap().row, before);
+        assert!(!editor.display_text(cx).contains("End."));
+    });
+}
