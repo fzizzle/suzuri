@@ -248,7 +248,10 @@ impl Saving<'_> {
 
     async fn run(&self) -> Result<Saved> {
         let folder = self.note.parent().context("The note has no folder")?;
-        if self.fs.metadata(self.note).await?.is_none() {
+        // One look says whether the note is new. One that goes after it is found gone by what
+        // writes it, and is not made again.
+        let is_new = self.fs.metadata(self.note).await?.is_none();
+        if is_new {
             if let Expected::Text(_) = self.new.expected {
                 bail!(IS_GONE);
             }
@@ -259,7 +262,7 @@ impl Saving<'_> {
             log::error!("nothing will be looked for in {folder:?}: {error:#}");
         }
         let beside = fs::path_beside(self.note, &self.label());
-        if self.fs.metadata(self.note).await?.is_none() {
+        if is_new {
             return self.make(&beside).await;
         }
         let written = self

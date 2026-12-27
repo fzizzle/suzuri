@@ -215,15 +215,54 @@ async fn bytes_that_are_no_text_are_kept_as_they_are(cx: &mut TestAppContext) {
     assert_eq!(fs.read_file_sync(kept).unwrap(), there);
 }
 
+/// Somebody can delete it at any moment of the saving, until the file has the new text.
 #[gpui::test]
 async fn a_note_that_is_gone_is_not_made_again_unasked(cx: &mut TestAppContext) {
+    let mut wrong = Vec::new();
+    for cannot_change_places in [false, true] {
+        let mut tried = 0;
+        for steps in 0..STEPS {
+            let fs = disk(cx, OLD).await;
+            fs.set_cannot_change_places(cannot_change_places);
+            let executor = cx.executor();
+            let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
+            let mut is_over = false;
+            for _ in 0..steps {
+                is_over = futures::poll!(saving.as_mut()).is_ready();
+                if is_over {
+                    break;
+                }
+            }
+            if is_over || text_of(&fs, NOTE.as_ref()) != OLD {
+                break;
+            }
+            fs.remove_file(NOTE.as_ref(), Default::default())
+                .await
+                .unwrap();
+            let error = saving.await.err().map(|error| error.to_string());
+            let files = fs.files().into_iter();
+            let there = files
+                .filter(|path| path.starts_with("/notes"))
+                .collect::<Vec<_>>();
+            if error.as_deref() != Some(IS_GONE) || !there.is_empty() {
+                wrong.push((cannot_change_places, steps, error, there));
+            }
+            tried += 1;
+        }
+        assert!(tried > 0 && tried < STEPS, "{tried} steps were tried");
+    }
+    assert!(
+        wrong.is_empty(),
+        "cannot change places, steps, error, files: {wrong:#?}"
+    );
+
+    // Asked for, it is made again, with its folder.
     let fs = disk(cx, OLD).await;
-    fs.remove_file(NOTE.as_ref(), Default::default())
-        .await
-        .unwrap();
-    let error = save_page(&fs, &cx.executor(), Some(OLD)).await.err();
-    assert_eq!(error.unwrap().to_string(), IS_GONE);
-    assert!(!fs.is_file(NOTE.as_ref()).await);
+    let all = fs::RemoveOptions {
+        recursive: true,
+        ignore_if_not_exists: false,
+    };
+    fs.remove_dir("/notes".as_ref(), all).await.unwrap();
     save_page(&fs, &cx.executor(), None).await.unwrap();
     assert_eq!(text_of(&fs, NOTE.as_ref()), OURS);
 }
