@@ -591,9 +591,11 @@ struct FramePlaces {
     /// From the top of the window, by the block of the table and the number of
     /// the row, of which the header is the first.
     table_rows: HashMap<(EntityId, CustomBlockId, usize), Range<Pixels>>,
-    /// The editors that draw the text of the callouts and quotes on screen,
-    /// and of those in them.
-    bodies: Vec<WeakEntity<Editor>>,
+    /// The editors that draw the text of the callouts, quotes and embeds on
+    /// screen, by the editor that each of them is in. A page asks for its own
+    /// alone, so that it never reads itself, which can be in an update. Nothing
+    /// may ask for the page of an outer editor while one of its bodies is.
+    bodies: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
     boxes: Vec<TintedBox>,
 }
 
@@ -628,13 +630,16 @@ pub(crate) fn placed_block(
     placed(editor, part, child, block.block_id, block.app)
 }
 
-/// Records that the body of a callout or a quote is drawn.
-pub(crate) fn record_body(places: &Mutex<Places>, body: &Entity<Editor>) {
-    places.lock().drawing.bodies.push(body.downgrade());
+/// Records that the body of a callout, a quote or an embed is drawn in `outer`.
+pub(crate) fn record_body(places: &Mutex<Places>, outer: EntityId, body: &Entity<Editor>) {
+    let mut places = places.lock();
+    let bodies = places.drawing.bodies.entry(outer).or_default();
+    bodies.push(body.downgrade());
 }
 
-/// The editors that drew the text of callouts, quotes and embedded notes last.
-pub(crate) fn drawn_bodies(note: &Editor) -> Vec<WeakEntity<Editor>> {
+/// The editors that drew the text of callouts, quotes and embedded notes last, by the editor that
+/// each was drawn in.
+pub(crate) fn drawn_bodies(note: &Editor) -> HashMap<EntityId, Vec<WeakEntity<Editor>>> {
     note.addon::<LivePreviewAddon>()
         .map(|addon| addon.places.lock().drawn.bodies.clone())
         .unwrap_or_default()
@@ -1568,13 +1573,16 @@ impl<'a> Page<'a> {
             .find(|body| self.offsets(&body.parent.range) == *block)
     }
 
+    /// The callouts and quotes that are written in this page, as they were drawn.
     fn drawn_bodies(&self) -> impl Iterator<Item = Body<'a>> {
-        let bodies = self.addon.places.lock().drawn.bodies.clone();
-        bodies.into_iter().filter_map(|body| {
+        let places = self.addon.places.lock();
+        let bodies = places.drawn.bodies.get(&self.editor_id).cloned();
+        drop(places);
+        bodies.unwrap_or_default().into_iter().filter_map(|body| {
             let mut page = Page::new(&body.upgrade()?, self.cx)?;
             page.drawn_by = Some(body);
             let parent = page.addon.callout.as_ref()?;
-            (parent.editor.entity_id() == self.editor_id && parent.edits_parent()).then(|| Body {
+            parent.edits_parent().then(|| Body {
                 parent,
                 parent_snapshot: self.snapshot.clone(),
                 page,

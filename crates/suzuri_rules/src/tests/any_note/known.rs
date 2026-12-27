@@ -21,38 +21,12 @@ struct Known {
     is_it: fn(&Run, &Find) -> bool,
 }
 
-const KNOWN: &[Known] = &[
-    Known {
-        name: "a click beside a table or a drawing in a quote or callout ends the app",
-        kind: Kind::Crash,
-        seed: 0,
-        note: || "Text.\n\n> | a | b |\n> | --- | --- |\n> | 1 | 2 |\n".into(),
-        steps: &[Step::Click(747, 70)],
-        is_it: |run, find| {
-            is_mouse(step(run, find))
-                && has_table_or_drawing_in_a_quote(&run.note)
-                && find.message.contains("while it is already being updated")
-        },
-    },
-    Known {
-        name: "a click or drag beside a table in an embedded note ends the app",
-        kind: Kind::Crash,
-        seed: 0,
-        note: || "![[tables#Tables]]\n".into(),
-        steps: &[Step::Key("ctrl-end"), Step::Drag(122, 564, 661, 831)],
-        is_it: |run, find| {
-            is_mouse(step(run, find))
-                && !has_table_or_drawing_in_a_quote(&run.note)
-                && run.note.lines().any(|line| line.starts_with("![[tables"))
-                && find.message.contains("while it is already being updated")
-        },
-    },
-    Known {
-        name: "a drawing with a style rule that asks for more groups than there are is never drawn",
-        kind: Kind::Hang,
-        seed: 0,
-        note: || {
-            concat!(
+const KNOWN: &[Known] = &[Known {
+    name: "a drawing with a style rule that asks for more groups than there are is never drawn",
+    kind: Kind::Hang,
+    seed: 0,
+    note: || {
+        concat!(
             "<svg viewBox=\"0 0 9 9\"><style>",
             "g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g g rect{fill:red}</style>",
             "<g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g><g>",
@@ -60,30 +34,10 @@ const KNOWN: &[Known] = &[
             "</g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g></g>",
             "</g></g></g></g></g></g></g></g></svg>\n",
         ).into()
-        },
-        steps: &[],
-        is_it: |run, _| run.note.contains("<style>g g g"),
     },
-];
-
-fn step(run: &Run, find: &Find) -> Option<Step> {
-    run.steps.get(find.step).copied()
-}
-
-fn is_mouse(step: Option<Step>) -> bool {
-    matches!(
-        step,
-        Some(Step::Click(..) | Step::WindowClick(..) | Step::Drag(..))
-    )
-}
-
-fn has_table_or_drawing_in_a_quote(note: &str) -> bool {
-    note.lines().any(|line| {
-        let line = line.trim_start_matches([' ', '-']);
-        let text = line.trim_start_matches(['>', ' ']);
-        line.starts_with('>') && (text.starts_with('|') || text.starts_with("!["))
-    })
-}
+    steps: &[],
+    is_it: |run, _| run.note.contains("<style>g g g"),
+}];
 
 /// The entries that this find is. More than one would be a fault of the list.
 pub(super) fn all_of(run: &Run, find: &Find) -> Vec<&'static str> {

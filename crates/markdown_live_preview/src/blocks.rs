@@ -150,6 +150,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let Some(markers) = markers else {
         clear_decorations(editor, applied_blocks, cx);
+        crate::cells::page_drawn(editor, cx);
         return;
     };
 
@@ -1650,6 +1651,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             .map(|(start, cells)| (snapshot.anchor_before(start), cells))
             .collect();
     }
+    crate::cells::page_drawn(editor, cx);
     if let Some(page_plan) = page_plan {
         page_plan.apply(editor, cx);
     }

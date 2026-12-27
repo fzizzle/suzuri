@@ -3,6 +3,8 @@
 //! place, but such a widget is one line to it. Pictures, formulas and tables in it take their
 //! heights when they are there, and what is read below them would go down.
 
+use std::iter;
+
 use editor::Editor;
 use gpui::{App, Entity, Pixels, WeakEntity, Window, px};
 use multi_buffer::Anchor;
@@ -63,13 +65,19 @@ impl TopInside {
         let note = editor.read(cx);
         let bounds = note.last_bounds()?;
         let top = bounds.top() + question_strip::covered(note);
-        // The innermost one is drawn last.
-        let body = page::drawn_bodies(note).into_iter().rev().find(|body| {
+        let is_at_top = |body: &&WeakEntity<Editor>| {
             let bounds = body
                 .upgrade()
                 .and_then(|body| body.read(cx).last_bounds().copied());
             bounds.is_some_and(|bounds| bounds.top() < top && top < bounds.bottom())
-        })?;
+        };
+        let bodies = page::drawn_bodies(note);
+        let body_in = |outer| bodies.get(&outer)?.iter().find(is_at_top);
+        // One callout can stand in another.
+        let innermost = iter::successors(body_in(editor.entity_id()), |body| {
+            body_in(body.entity_id())
+        });
+        let body = innermost.last()?.clone();
         let text = place::first_text_in(&body, top, window, cx)?;
         // As it is asked for next time: a text can start lower than the widget that has it.
         let y = place::screen_y_in(&body, text, window, cx)?;

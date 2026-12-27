@@ -565,12 +565,10 @@ fn close_cell(
         // The grip chooses the destination. Moving the note's cursor would
         // clear that selection before the menu can copy or cut it.
         field_source::leave(editor, field_source::Exit::Move, cx)?;
+        let selection = TableUnitSelection::new(editor, place.table.clone(), unit, cx);
         let addon = editor.addon_mut::<LivePreviewAddon>()?;
         addon.selected_cells = None;
-        addon.selected_table_unit = Some(TableUnitSelection {
-            table_range: place.table.clone(),
-            unit,
-        });
+        addon.selected_table_unit = Some(selection);
         false
     } else {
         close_field(editor, window, cx)?

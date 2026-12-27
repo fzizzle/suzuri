@@ -124,6 +124,7 @@ mod still_page;
 mod svg_block;
 mod table_keys;
 mod table_rewrites;
+mod tables;
 mod turns;
 mod typing_cost;
 mod wide_table;
@@ -166,6 +167,11 @@ fn markdown_inline_lang() -> Arc<Language> {
 
 async fn markdown_test_context(cx: &mut TestAppContext) -> EditorTestContext {
     init_test(cx);
+    markdown_editor(cx).await
+}
+
+/// An editor of a Markdown note, once all that should see it made is set up.
+async fn markdown_editor(cx: &mut TestAppContext) -> EditorTestContext {
     let mut cx = EditorTestContext::new(cx).await;
     let registry = cx.language_registry();
     let markdown = language::markdown_lang();
@@ -3033,12 +3039,12 @@ async fn test_copy_and_cut_selected_table_unit(cx: &mut TestAppContext) {
             .expect("table")
     });
     let select = |cx: &mut EditorTestContext, unit: TableUnit| {
-        let table_range = range.clone();
-        cx.update_editor(|editor, _, _| {
+        cx.update_editor(|editor, _, cx| {
+            let selection = TableUnitSelection::new(editor, range.clone(), unit, cx);
             editor
                 .addon_mut::<LivePreviewAddon>()
                 .unwrap()
-                .selected_table_unit = Some(TableUnitSelection { table_range, unit });
+                .selected_table_unit = Some(selection);
         });
     };
     let clipboard = |cx: &mut EditorTestContext| {

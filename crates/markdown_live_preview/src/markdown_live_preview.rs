@@ -177,8 +177,6 @@ fn attach_live_preview(
                     cell_steps::remember(editor, Some(*transaction_id), cx);
                 }
             }
-            EditorEvent::TransactionUndone { .. } => return_keys_to_cursor(editor),
-            // A step back or on can put another row where the selected one was.
             EditorEvent::Edited { transaction_id } => {
                 // Undo in this editor can take a step while a different cell is open.
                 let last = editor.buffer().read(cx).last_transaction_id(cx);
@@ -196,12 +194,7 @@ fn attach_live_preview(
                 {
                     cell_steps::remember(editor, Some(*transaction_id), cx);
                 }
-                if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-                    && (addon.selected_cells.take().is_some()
-                        | addon.selected_table_unit.take().is_some())
-                {
-                    cx.notify();
-                }
+                cells::text_changed(editor, true, cx);
             }
             EditorEvent::SelectionsChanged { .. } => {
                 if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
@@ -230,18 +223,7 @@ fn attach_live_preview(
             }
             // The row is drawn as it is written at once, and not only when the note was read again.
             EditorEvent::BufferEdited => {
-                // A rectangle is counted in rows and columns. Another writer can
-                // put different cells there without moving the note's cursor.
-                if let Some(selected) = editor
-                    .addon::<LivePreviewAddon>()
-                    .and_then(|addon| addon.selected_cells.as_ref())
-                    && selected.edits != editor.buffer().read(cx).read(cx).edit_count()
-                    && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-                {
-                    addon.selected_cells = None;
-                    addon.cursor_left_behind = true;
-                    cx.notify();
-                }
+                cells::text_changed(editor, false, cx);
                 open_row::refresh(editor, cx);
             }
             // Transclusions resolve against the note's folder, which nothing
@@ -1106,10 +1088,7 @@ impl Addon for LivePreviewAddon {
     }
 
     fn typed_text(&self) -> Option<editor::TypedText> {
-        if self.cursor_left_behind
-            || self.selected_cells.is_some()
-            || self.selected_table_unit.is_some()
-        {
+        if self.keys_away_from_cursor() {
             return Some(type_over_selected_cells);
         }
         if self.open_row.is_open() {
@@ -1300,8 +1279,6 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
         return;
     };
     if !enabled || !renders {
-        addon.cursor_left_behind = false;
-        addon.after_field = None;
         addon.sheet = None;
         addon.restoring_sheet = None;
     }

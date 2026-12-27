@@ -16,9 +16,9 @@ use crate::{
 use collections::HashMap;
 use editor::{Editor, EditorEvent, EditorMode, display_map::RenderBlock};
 use gpui::{
-    App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement, MouseButton,
-    MouseDownEvent, RetainAllImageCache, SharedString, TextStyleRefinement, WeakEntity, Window,
-    rems,
+    App, AppContext as _, Context, ElementId, Entity, EntityId, Focusable as _, IntoElement,
+    MouseButton, MouseDownEvent, RetainAllImageCache, SharedString, TextStyleRefinement,
+    WeakEntity, Window, rems,
 };
 use language::{Buffer, Capability, Language, LanguageRegistry, language_settings::SoftWrap};
 use multi_buffer::{
@@ -629,6 +629,7 @@ impl CalloutBodyEditor {
         CalloutBodyElement {
             child: editor.clone().into_any_element(),
             editor,
+            outer: outer_editor.entity_id(),
             places: self.places.clone(),
         }
     }
@@ -755,6 +756,8 @@ impl CalloutBodyEditor {
 pub(super) struct CalloutBodyElement {
     editor: Entity<Editor>,
     child: AnyElement,
+    /// The editor that the callout or the quote is in.
+    outer: EntityId,
     places: Arc<parking_lot::Mutex<page::Places>>,
 }
 
@@ -799,7 +802,7 @@ impl gpui::Element for CalloutBodyElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        page::record_body(&self.places, &self.editor);
+        page::record_body(&self.places, self.outer, &self.editor);
         let measured = self.height(cx);
         self.child.prepaint(window, cx);
         if self.height(cx) != measured {
