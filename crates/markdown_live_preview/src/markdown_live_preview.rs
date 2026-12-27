@@ -12970,11 +12970,18 @@ fn write_active_value(
             let before: String = snapshot
                 .text_for_range(active.frontmatter_range.start.to_offset(&snapshot)..span.start)
                 .collect();
-            if key.is_empty()
-                || parse_frontmatter_properties(&before)
-                    .iter()
-                    .any(|property| property.key == key)
+            if let Some(existing) = parse_frontmatter_properties(&before)
+                .into_iter()
+                .find(|property| property.key == key)
             {
+                // Remove the provisional name. Only a scalar has a value field
+                // for Enter to open. Otherwise keep the name for correction.
+                active
+                    .source
+                    .write(buffer, span, String::new(), writable, cx)?;
+                return matches!(existing.value, FrontmatterValue::Scalar(_)).then_some(());
+            }
+            if key.is_empty() {
                 String::new()
             } else {
                 let suffix = active

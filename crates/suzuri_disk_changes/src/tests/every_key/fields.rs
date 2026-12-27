@@ -528,6 +528,7 @@ async fn outside_field_removed(cx: &mut TestAppContext) {
 async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut TestAppContext) {
     save_after_delay(cx);
     let note = "---\ntitle: Rods\n---\n\nTop.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|   | 3 |\n\n## Question 1\n\nState the law.\n\n### Answer\n\nIt is $q = k T$.\n";
+    let list = note.replace("title:", "tags: [red, blue]\ntitle:");
     let mut faults = vec![];
     for (field, old, with_letter) in [
         ("mdlp-add-property", "Rods\n", "Rods\nj: \n"),
@@ -538,6 +539,7 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
         let cell = field.contains("cell");
         let name = field == "mdlp-add-property";
         for way in [
+            "list",
             "colon",
             "late lock",
             "f7",
@@ -561,10 +563,11 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
             "split",
             "duplicate",
         ] {
-            if !name && matches!(way, "duplicate" | "colon") {
+            if !name && matches!(way, "duplicate" | "colon" | "list") {
                 continue;
             }
             cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+            let note = if way == "list" { list.as_str() } else { note };
             let mut desk = open(note, cx).await;
             let other = if way == "other sheet" {
                 desk.does(workspace::SplitRight::default());
@@ -656,11 +659,17 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                     });
                     expected = expected.replacen(target, replacement, 1);
                 }
-                "duplicate" => {
+                "duplicate" | "list" => {
                     desk.one_key("backspace");
-                    for key in ["t", "i", "t", "l", "e", "enter"] {
+                    let keys: &[&str] = if way == "list" {
+                        &["t", "a", "g", "s"]
+                    } else {
+                        &["t", "i", "t", "l", "e"]
+                    };
+                    for key in keys {
                         desk.one_key(key);
                     }
+                    desk.one_key("enter");
                     expected = note.into();
                 }
                 "colon" => {
@@ -736,6 +745,9 @@ async fn the_words_of_a_field_are_never_lost_or_written_out_of_sight(cx: &mut Te
                 permitted = vec![expected.replacen(target, &format!("{target}zx"), 1)];
             } else if name && way == "enter" {
                 permitted = vec![expected.replace("j: ", "j: zx")];
+            } else if way == "list" {
+                assert_eq!(open, Some("tags"));
+                permitted = vec![expected.replace("Rods\n", "Rods\ntagszx: \n")];
             } else if way == "duplicate" {
                 permitted = vec![expected.replace("Rods", "Rodszx")];
             } else if way == "colon" {
