@@ -2,15 +2,16 @@
 
 use std::{
     collections::BTreeSet,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc::Sender},
     time::{Duration, Instant},
 };
 
 use editor::Editor;
 use gpui::{
-    Bounds, Entity, Focusable as _, ForegroundExecutor, Keystroke, Modifiers, MouseButton, Pixels,
-    Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, UpdateGlobal as _, point, px,
+    App, Bounds, Entity, Focusable as _, ForegroundExecutor, Keystroke, Modifiers, MouseButton,
+    Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, UpdateGlobal as _,
+    point, px,
 };
 use markdown_live_preview::{covered_from, reading::ToggleReadingMode};
 use multi_buffer::ToOffset as _;
@@ -50,6 +51,8 @@ struct Drawn {
     bounds: Bounds<Pixels>,
     /// How far down the page is, in rows.
     scroll: f64,
+    /// The last row of all that there is to draw. It changes when a widget changes its height.
+    last_row: u32,
     rows: Vec<(usize, Point<Pixels>)>,
 }
 
@@ -69,10 +72,15 @@ impl Drawn {
             };
             shared += 1;
             if (at.x - then.x).abs() > px(0.5) || (at.y - then.y).abs() > px(0.5) {
+                let why = if self.last_row == next.last_row {
+                    "a move"
+                } else {
+                    GREW
+                };
                 return Some(format!(
-                    "the row at {offset} was drawn at {at:?}, then at {then:?}; the page was {} rows \
-                     down, then {}",
-                    self.scroll, next.scroll
+                    "{why}: the row at {offset} was drawn at {at:?}, then at {then:?}; the page was {} \
+                     rows of {} down, then {} of {}",
+                    self.scroll, self.last_row, next.scroll, next.last_row
                 ));
             }
         }
@@ -98,6 +106,13 @@ const QUESTIONS: [&str; 3] = [
     "suzuri-not-being-saved",
 ];
 
+/// How the message of a move starts when a widget changed its height between the two frames.
+pub(super) const GREW: &str = "a widget changed its height";
+
+/// How the message of a move starts when the note is being read.
+pub(super) const READING: &str = "while reading, ";
+
+const VSYNC: Duration = Duration::from_millis(16);
 const PATIENCE: Duration = Duration::from_millis(1500);
 const AFTER_FIVE: Duration = Duration::from_millis(3500);
 
@@ -235,9 +250,19 @@ impl World {
             .workspace
             .read_with(&self.desk.cx, |workspace, cx| {
                 let editor = workspace.active_item(cx)?.downcast::<Editor>()?;
-                let path = editor.read(cx).buffer().read(cx).as_singleton()?;
-                let file = path.read(cx).file()?.as_local()?.abs_path(cx);
-                (file == note).then_some(editor)
+                is_of(&editor, &note, cx).then_some(editor)
+            })
+    }
+
+    /// Whether any column still has the note, so that nothing was closed for good.
+    fn is_open(&mut self) -> bool {
+        let note = self.folder.join("note.md");
+        self.desk
+            .workspace
+            .read_with(&self.desk.cx, |workspace, cx| {
+                workspace
+                    .items_of_type::<Editor>(cx)
+                    .any(|editor| is_of(&editor, &note, cx))
             })
     }
 
@@ -410,7 +435,7 @@ impl World {
                 self.desk.cx.run_until_parked();
                 self.answer();
                 self.wait();
-                if self.shown().is_none() {
+                if !self.is_open() {
                     self.count("closed");
                     let file = self.file().await;
                     if file != written.replace("\r\n", "\n") {
@@ -524,6 +549,7 @@ impl World {
             Some(Drawn {
                 bounds: drawn.bounds(),
                 scroll: drawn.snapshot().scroll_position().y,
+                last_row: drawn.snapshot().max_point().row().0,
                 rows,
             })
         }))
@@ -535,17 +561,25 @@ impl World {
         if let (Some(first), Some(second)) = (first, second) {
             self.count("two frames compared");
             if let Some(moved) = first.moved(&second) {
-                return Err((Kind::Jump, moved));
+                let mode = if self.is_reading() { READING } else { "" };
+                return Err((Kind::Jump, format!("{mode}{moved}")));
             }
         }
         Ok(())
     }
 
-    /// Five seconds in which nobody does anything.
+    /// Five seconds in which nobody does anything. The app draws for as long as it asks to, so
+    /// that nothing of this step is still on its way at the next.
     fn wait(&mut self) {
         for time in [PATIENCE, AFTER_FIVE] {
             self.desk.cx.executor().advance_clock(time);
             self.desk.frame();
+        }
+        for _ in 0..40 {
+            if self.desk.frame() == 0 {
+                break;
+            }
+            self.desk.cx.executor().advance_clock(VSYNC);
         }
     }
 
@@ -611,6 +645,15 @@ impl World {
             Err(difference(written, &text))
         }
     }
+}
+
+/// Whether the editor shows the file at `path`.
+fn is_of(editor: &Entity<Editor>, path: &Path, cx: &App) -> bool {
+    let buffer = editor.read(cx).buffer().read(cx).as_singleton();
+    buffer.is_some_and(|buffer| {
+        let file = buffer.read(cx).file().and_then(|file| file.as_local());
+        file.is_some_and(|file| file.abs_path(cx) == path)
+    })
 }
 
 /// What has the keys, and in which ways it is used.

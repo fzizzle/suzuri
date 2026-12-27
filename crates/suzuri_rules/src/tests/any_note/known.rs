@@ -4,7 +4,10 @@
 
 use std::time::Duration;
 
-use super::{Find, Kind, Run, STUCK, Step, play};
+use super::{
+    Find, Kind, Run, STUCK, Step, play,
+    run::{GREW, READING},
+};
 
 struct Known {
     /// What a person at the keyboard would meet.
@@ -43,11 +46,49 @@ const KNOWN: &[Known] = &[
                [^1]: The foot with $x$.\n[[nowhere]] [[a|b]] [text]( ![[ ]] [[\n| --- | --- |\n| \\| | $$ |\n",
         steps: &[Step::Scroll(-11), Step::Reading],
         is_it: |run, find| {
-            matches!(
+            let turns = matches!(
                 run.steps.get(find.step),
                 Some(Step::Reading | Step::Leave | Step::Exam | Step::Stand)
-            )
+            );
+            turns && !find.message.contains(GREW)
         },
+    },
+    Known {
+        name: "while reading, a key that goes far moves the page and a frame later moves it again",
+        kind: Kind::Jump,
+        seed: 1143,
+        note: "---\n![[tables#Tables]]\n\n---\n>   > [!note] in it\n",
+        steps: &[
+            Step::Drag(601, 330, 1, 35),
+            Step::Letter('{'),
+            Step::Leave,
+            Step::Reading,
+            Step::Key("end"),
+        ],
+        is_it: |_, find| find.message.contains(READING) && !find.message.contains(GREW),
+    },
+    Known {
+        name: "boxes in one another take their height a frame late, and what is below them moves",
+        kind: Kind::Jump,
+        seed: 1078,
+        note: "# Callouts and quotes\n\n> A quote.\n> Its second line.\n\n> [!note] A callout\n\
+               > With text and $a + b$.\n>\n> > >   - an item below it\n> > > $$\n> > > E = m c^2\n\
+               > > > $$\n",
+        steps: &[
+            Step::WindowClick(79, 370),
+            Step::Letter('v'),
+            Step::Key("ctrl-home"),
+        ],
+        is_it: |_, find| find.message.contains(GREW),
+    },
+    Known {
+        name: "undo draws an embed or a diagram at one height and then at another",
+        kind: Kind::Jump,
+        seed: 1005,
+        note: "\n```mermaid\nflowchart LR\n  Stress --> Strain\n```\n\n| Figure | What it shows |\n\
+               An embed of another note:\n\n![[callouts]]\n",
+        steps: &[Step::Outside(0, false), Step::Undo],
+        is_it: |_, find| find.message.contains(GREW),
     },
     Known {
         name: "a drawing with a style rule that asks for more groups than there are is never drawn",
