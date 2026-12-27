@@ -1,7 +1,7 @@
 //! Which blocks are drawn instead of lines, and when one is drawn anew.
 
 use crate::{
-    LivePreviewAddon, LivePreviewFoldTag, QUARTO_EXTENSION, before_edit,
+    LivePreviewAddon, LivePreviewFoldTag, before_edit,
     beside::Beside,
     callout_block::{
         BodyMapping, CalloutBody, CalloutBodyEditor, CalloutBodyState, CalloutParent,
@@ -16,8 +16,10 @@ use crate::{
     cell_text,
     cell_text::{CellSegment, split_cell_math},
     comments, diagram_tab,
-    embeds::{EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_state, render_embed_block},
-    extraction::is_quarto_editor,
+    embeds::{
+        EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_ancestors, embed_state, render_embed_block,
+    },
+    extraction::{is_quarto_editor, is_quarto_path},
     folds::{
         SOFT_BREAK_CONTENT_KEY, fold_placeholder, hidden_placeholder, marker_content_key,
         remove_stale_restored_folds, soft_break_placeholder,
@@ -60,7 +62,7 @@ use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
 use settings::Settings as _;
-use std::{any::TypeId, borrow::Cow, ops::Range, path::Path, path::PathBuf, sync::Arc};
+use std::{any::TypeId, borrow::Cow, ops::Range, sync::Arc};
 use text::Point;
 use ui::prelude::*;
 
@@ -1830,25 +1832,4 @@ pub(super) fn rows_intersect(selection_rows: &[Range<u32>], start_row: u32, end_
     selection_rows
         .iter()
         .any(|rows| rows.start <= end_row && start_row <= rows.end)
-}
-
-pub(super) fn embed_ancestors(editor: &Editor, cx: &App) -> Vec<PathBuf> {
-    if let Some(parent) = editor
-        .addon::<LivePreviewAddon>()
-        .and_then(|addon| addon.callout.as_ref())
-    {
-        return parent.embed_ancestors.clone();
-    }
-    editor
-        .buffer()
-        .read(cx)
-        .as_singleton()
-        .and_then(|buffer| buffer.read(cx).file().cloned())
-        .and_then(|file| Some(file.as_local()?.abs_path(cx)))
-        .into_iter()
-        .collect()
-}
-
-pub(super) fn is_quarto_path(path: &Path) -> bool {
-    path.extension().and_then(|extension| extension.to_str()) == Some(QUARTO_EXTENSION)
 }

@@ -1,6 +1,7 @@
 //! Notes inside a note.
 
 use crate::{
+    LivePreviewAddon,
     callout_block::{CalloutBodyEditor, note_editor},
     links::{open_wikilink, resolve_embed_target},
     note_files,
@@ -483,4 +484,21 @@ pub(super) fn render_embed_block(
             )
             .into_any_element()
     })
+}
+
+pub(super) fn embed_ancestors(editor: &Editor, cx: &App) -> Vec<PathBuf> {
+    if let Some(parent) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.callout.as_ref())
+    {
+        return parent.embed_ancestors.clone();
+    }
+    editor
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .and_then(|buffer| buffer.read(cx).file().cloned())
+        .and_then(|file| Some(file.as_local()?.abs_path(cx)))
+        .into_iter()
+        .collect()
 }

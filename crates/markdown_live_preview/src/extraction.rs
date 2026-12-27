@@ -1,7 +1,7 @@
 //! Reads a note and says what is drawn in it, and where.
 
 use crate::{
-    LivePreviewAddon, MARKDOWN, MARKDOWN_INLINE, QUARTO_EXTENSION, aim,
+    LivePreviewAddon, MARKDOWN, MARKDOWN_INLINE, aim,
     callout_text::{
         CalloutSyntax, QuartoCallout, is_quarto_div_closer, parse_callout_header,
         parse_quarto_div_opener, plain_heading_text, quarto_attribute_spans, quarto_heading_title,
@@ -31,6 +31,10 @@ use multi_buffer::{
 use std::{borrow::Cow, ops::Range, path::Path};
 use text::Point;
 
+pub(super) fn is_quarto_path(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()) == Some(QUARTO_EXTENSION)
+}
+
 pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
     if let Some(parent) = editor
         .addon::<LivePreviewAddon>()
@@ -50,6 +54,8 @@ pub(super) fn is_quarto_editor(editor: &Editor, cx: &App) -> bool {
                 .is_some_and(|extension| extension == QUARTO_EXTENSION)
         })
 }
+
+pub(super) const QUARTO_EXTENSION: &str = "qmd";
 
 // --- Marker extraction ---
 

@@ -148,7 +148,7 @@ use embeds::{
     EmbedCache, EmbedKey, EmbedState, MAX_EMBED_DEPTH, evict_embeds, heading_slug, heading_title,
     without_properties,
 };
-use extraction::{Extraction, extract_markers, is_quarto_editor, push_children};
+use extraction::{Extraction, QUARTO_EXTENSION, extract_markers, is_quarto_editor, push_children};
 use folds::{footnote_name, hidden_placeholder, toggle_task_marker};
 #[cfg(test)]
 use formulas::{INACTIVE_MATH_BYTES, INACTIVE_MATH_COUNT, finish_math_batch};
@@ -1491,8 +1491,6 @@ fn reveal_source_on_mouse_down(
             .log_err();
     }
 }
-
-const QUARTO_EXTENSION: &str = "qmd";
 
 /// Extensions of the files that are notes: what wikilinks resolve to and
 /// the note graph draws. Quarto documents are Markdown with extras.
