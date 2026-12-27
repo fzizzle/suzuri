@@ -28,6 +28,7 @@ pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
 pub(super) enum Exit {
     Move,
     Command,
+    Submit,
     Cancel,
     /// An outside edit has removed the source, or replaced the whole row.
     Removed,
@@ -54,6 +55,32 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
     let cancel = how == Exit::Cancel;
     if !cancel && how != Exit::Removed {
         write(editor, cx)?;
+    }
+    // A duplicate leaves no provisional line. Only Enter and Tab ask to
+    // edit the value, and lists and mappings have no value field.
+    if how == Exit::Submit
+        && let Some(property) = &editor.addon::<LivePreviewAddon>()?.active_property
+        && property.target == PropertyEditTarget::NewKey
+        && property.source.text.is_empty()
+    {
+        let key = name(&property.editor.read(cx).text(cx));
+        let snapshot = editor.buffer().read(cx).snapshot(cx);
+        if !key.is_empty()
+            && resolve_property_value_span(&snapshot, &property.frontmatter_range, &key).is_none()
+        {
+            if let Some(workspace) = editor.workspace() {
+                workspace.update(cx, |workspace, cx| {
+                    let id =
+                        workspace::notifications::NotificationId::Named("existing-property".into());
+                    let toast = workspace::Toast::new(
+                        id,
+                        format!("There is already a property called {key}."),
+                    );
+                    workspace.show_toast(toast.autohide(), cx);
+                });
+            }
+            return None;
+        }
     }
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
     let (mut source, key) = if let Some(cell) = addon.active_cell.take() {
