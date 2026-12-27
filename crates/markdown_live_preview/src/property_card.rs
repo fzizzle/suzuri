@@ -6,8 +6,8 @@ use crate::{
 };
 use editor::{Editor, display_map::RenderBlock};
 use gpui::{
-    App, AppContext as _, Context, Entity, Focusable as _, FontWeight, MouseButton, SharedString,
-    Subscription, WeakEntity, Window, rems,
+    App, AppContext as _, Context, Entity, Focusable as _, FontWeight, MouseButton, Rems,
+    SharedString, Subscription, TextStyleRefinement, WeakEntity, Window, rems,
 };
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
@@ -16,6 +16,8 @@ use std::{ops::Range, sync::Arc};
 use text::Point;
 use ui::{Checkbox, ToggleState, prelude::*};
 use util::ResultExt as _;
+
+const TEXT_SIZE: Rems = rems(0.85);
 
 pub(super) struct ActivePropertyEdit {
     pub(super) frontmatter_range: Range<Anchor>,
@@ -309,6 +311,11 @@ pub(super) fn start_property_edit(
     let source = field_source::FieldSource::new(&snapshot, span);
     let property_editor = cx.new(|cx| {
         let mut editor = Editor::single_line(window, cx);
+        // The words stay where they are while the field is open.
+        editor.set_text_style_refinement(TextStyleRefinement {
+            font_size: Some(TEXT_SIZE.into()),
+            ..Default::default()
+        });
         if target == PropertyEditTarget::NewKey {
             editor.set_placeholder_text("Property name", window, cx);
         } else {
@@ -537,7 +544,11 @@ pub(super) fn render_frontmatter_block(
             };
 
             let value_element: AnyElement = if let Some(active_editor) = active_value_editor {
-                div().w_full().child(active_editor).into_any_element()
+                div()
+                    .w_full()
+                    .px_1()
+                    .child(active_editor)
+                    .into_any_element()
             } else {
                 match &property.value {
                     FrontmatterValue::List(items) | FrontmatterValue::Mapping(items) => h_flex()
@@ -722,7 +733,7 @@ pub(super) fn render_frontmatter_block(
                         this.pt(gpui::px(14.)).bg(colors.editor_background)
                     })
                     .gap_1()
-                    .text_size(rems(0.85))
+                    .text_size(TEXT_SIZE)
                     .child(
                         h_flex()
                             .relative()

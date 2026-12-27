@@ -870,6 +870,7 @@ fn attach_live_preview(
         selected_image: None,
         own_steps: HashMap::default(),
         active_cell: None,
+        open_table_left: Rc::default(),
         active_property: None,
         selected_table_unit: None,
         cursor_left_behind: false,
@@ -967,6 +968,8 @@ struct LivePreviewAddon {
     own_steps: HashMap<text::TransactionId, usize>,
     /// The table cell currently being edited in place.
     active_cell: Option<ActiveTableCell>,
+    /// Where the table with an open cell starts, and how far it is from the left of the text.
+    open_table_left: Rc<Cell<Option<(Anchor, Pixels)>>>,
     /// The frontmatter property currently being edited in place through the
     /// Properties card.
     active_property: Option<ActivePropertyEdit>,
