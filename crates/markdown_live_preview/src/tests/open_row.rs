@@ -2088,3 +2088,34 @@ async fn closing_a_formula_gives_it_its_final_height_at_once(cx: &mut TestAppCon
         );
     }
 }
+
+#[gpui::test]
+async fn an_offered_completion_waits_for_the_cursor(cx: &mut TestAppContext) {
+    use editor::actions::{
+        ComposeCompletion, ConfirmCompletion, ConfirmCompletionInsert, ConfirmCompletionReplace,
+    };
+    let mut cx = open("square\n\n$$\nsquˇ\n$$\n", cx).await;
+    cx.dispatch_action(editor::actions::ShowWordCompletions);
+    settle(&mut cx);
+    let text = cx.buffer_text();
+    cx.update_editor(|editor, _, cx| keys::set(editor, KeysAt::Nowhere, cx));
+    for action in [
+        Box::new(ComposeCompletion::default()) as Box<dyn Action>,
+        Box::new(ConfirmCompletion::default()),
+        Box::new(ConfirmCompletionReplace),
+        Box::new(ConfirmCompletionInsert),
+    ] {
+        assert!(
+            cx.update_editor(|editor, _, _| editor.has_visible_completions_menu()),
+            "no offer for {}",
+            action.name()
+        );
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        settle(&mut cx);
+        assert_eq!(cx.buffer_text(), text);
+    }
+    cx.update_editor(|editor, _, cx| keys::set(editor, KeysAt::Note, cx));
+    cx.dispatch_action(ConfirmCompletion::default());
+    settle(&mut cx);
+    assert_ne!(cx.buffer_text(), text);
+}

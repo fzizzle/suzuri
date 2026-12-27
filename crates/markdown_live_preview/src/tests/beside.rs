@@ -373,7 +373,7 @@ async fn typing_after_home_begins_just_below_the_properties(cx: &mut TestAppCont
         draw(&mut vault);
         type_text(&mut vault, "x");
         assert_eq!(
-            super::before_edit::saved_note(&mut vault).await,
+            super::deleting::save_and_read(&mut vault).await,
             format!("{PROPERTIES}\nx{rest}")
         );
         assert!(vault.editor.read_with(vault.cx, |editor, _| {

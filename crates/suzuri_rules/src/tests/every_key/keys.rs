@@ -282,53 +282,6 @@ mod each_key_acts_in_sight_or_not_at_all {
     }
 }
 
-// A fixed key must also be taken off this list. Tab can move an open formula's
-// cursor without changing any text, so check the selection as well.
-const KNOWN: &[(&str, &[Place], &[&str])] = &[
-    (
-        "2.6",
-        &[Cells, Row],
-        &[
-            "alt-up",
-            "alt-down",
-            "ctrl-[",
-            "ctrl-]",
-            "alt-b",
-            "ctrl-i",
-            "ctrl-alt-1",
-        ],
-    ),
-    (
-        "2.6",
-        &[Tick, Fold, FormulaGrip],
-        &[
-            "tab",
-            "shift-tab",
-            "enter",
-            "backspace",
-            "delete",
-            "alt-up",
-            "alt-down",
-            "ctrl-]",
-            "ctrl-alt-1",
-        ],
-    ),
-    (
-        "2.6",
-        &[BelowTable, BelowProperties],
-        &[
-            "tab",
-            "ctrl-x",
-            "alt-down",
-            "ctrl-]",
-            "ctrl-alt-1",
-            "ctrl-shift-k",
-        ],
-    ),
-    ("2.6", &[BelowTable], &["alt-up"]),
-    ("2.6", &[Tall], &["backspace"]),
-];
-
 impl Place {
     fn check_start(self, note: &str, before: &Seen) {
         let expected = match self {
@@ -530,8 +483,8 @@ impl Place {
                 text.insert(before.selections[0].start, '\n');
                 text
             }
-            // The blank line below these short tables is in sight.
-            Deleted | CellMenu if key == "backspace" => note.replace("\n\nEnd.", "\nEnd."),
+            // Enter has scrolled the line below even the tall table into view.
+            Tall | Deleted | CellMenu if key == "backspace" => note.replace("\n\nEnd.", "\nEnd."),
             Tall | Deleted | CellMenu => match key {
                 "tab" | "ctrl-]" => note.replace("\n\nEnd.", "\n  \nEnd."),
                 "delete" | "ctrl-x" | "ctrl-shift-k" => note.replace("\n\nEnd.", "\nEnd."),
@@ -593,13 +546,40 @@ impl Place {
     }
 }
 
-async fn check(place: Place, cx: &mut TestAppContext) {
+fn with_steady_cursor(cx: &mut TestAppContext) {
     init(false, cx);
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |settings| settings.editor.cursor_blink = Some(false))
         })
     });
+}
+
+#[gpui::test]
+async fn backspace_first_shows_the_line_out_of_sight_below_a_tall_table(cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
+    let note = Tall.note();
+    let mut desk = open_in(&note, "tall.md", cx, Desk::settle).await;
+    Tall.enter(&mut desk, &note);
+    desk.cx.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(px(600.), px(400.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(5000.))),
+        ..Default::default()
+    });
+    let before = desk.see();
+    assert_eq!(before.selections[0].start, note.find("\nEnd.").unwrap());
+    assert_eq!(desk.cx.update(|window, cx| next::cursors(window, cx)), 0);
+    desk.one_key("backspace");
+    let shown = desk.see();
+    assert_eq!(shown.text, note);
+    assert_eq!(shown.selections, before.selections);
+    assert_eq!(desk.cx.update(|window, cx| next::cursors(window, cx)), 1);
+    desk.one_key("backspace");
+    assert_eq!(desk.see().text, note.replace("\n\nEnd.", "\nEnd."));
+}
+
+async fn check(place: Place, cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
     let note = place.note();
     let mut previous: Option<Desk> = None;
     let mut first = None;
@@ -618,6 +598,10 @@ async fn check(place: Place, cx: &mut TestAppContext) {
             desk
         };
         let before = desk.see();
+        if place == Tall && key == "backspace" {
+            assert_eq!(before.selections[0].start, note.find("\nEnd.").unwrap());
+            assert_eq!(desk.cx.update(|window, cx| next::cursors(window, cx)), 1);
+        }
         if matches!(place, Deleted | CellMenu) {
             assert_eq!(
                 before.selections[0].start,
@@ -678,25 +662,136 @@ async fn check(place: Place, cx: &mut TestAppContext) {
         let moved = matches!(place, Tick | Fold | FormulaGrip)
             && matches!(key, "tab" | "shift-tab")
             && after.selections != before.selections;
-        let known = KNOWN
-            .iter()
-            .find(|(_, places, keys)| places.contains(&place) && keys.contains(&key));
-        let broken = expected != after.text || moved;
-        if broken != known.is_some() || !broken && place.should_act(key) && after == before {
+        if expected != after.text || moved || place.should_act(key) && after == before {
             faults.push(format!(
-                "{key} known {known:?}, moved {moved}, idle {}, expected {expected:?}, saw {:?}",
+                "{key} moved {moved}, idle {}, expected {expected:?}, saw {:?}",
                 after == before,
                 after.text
             ));
         }
         // Escape can remove an outline without moving the note cursor.
-        if after == before && key != "escape" && known.is_none() {
+        if after == before && key != "escape" {
             previous = Some(desk);
         } else {
             desk.cx.update(|window, _| window.remove_window());
         }
     }
     assert!(faults.is_empty(), "{place:?}\n{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn motion_after_a_tick_returns_the_keys_to_the_open_row(cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
+    let note = Tick.note();
+    for key in ["end", "right", "left"] {
+        let mut desk = open_in(&note, &format!("row-{key}.md"), cx, Desk::settle).await;
+        Formula.enter(&mut desk, &note);
+        desk.one_key("end");
+        desk.settle(300);
+        desk.press_field("mdlp-task-open");
+        desk.one_key(key);
+        desk.settle(300);
+        let after = desk.see();
+        let mut wanted = after.text;
+        assert!(wanted.contains("[x] check"));
+        wanted.insert(after.selections[0].start, 'z');
+        desk.one_key("z");
+        assert_eq!(desk.see().text, wanted, "{key}");
+        desk.cx.update(|window, _| window.remove_window());
+    }
+}
+
+// The label of a bookmark is a field of Zed's inside the note, with the keys of the note at Note.
+#[gpui::test]
+async fn a_field_in_the_note_keeps_commands_off_the_page(cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
+    let note = "Here is a line.\n\nSecond line.\n\nEnd.\n\nLast.\n";
+    let mut faults = vec![];
+    for sheet in [false, true] {
+        for command in [
+            "markdown::ToggleBold",
+            "markdown::ToggleHeading1",
+            "editor::MoveLineDown",
+            "editor::Undo",
+            "editor::Indent",
+            "editor::Backspace",
+        ] {
+            let mut desk = open_in(
+                note,
+                &format!("field-{sheet}-{}.md", command.rsplit("::").next().unwrap()),
+                cx,
+                Desk::settle,
+            )
+            .await;
+            desk.select(&[3..3]);
+            if sheet {
+                desk.one_key("f7");
+                desk.settle(300);
+            }
+            desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+                let field = cx.new(|cx| Editor::single_line(window, cx));
+
+                let at = editor
+                    .buffer()
+                    .read(cx)
+                    .snapshot(cx)
+                    .anchor_after(MultiBufferOffset(5));
+                let focus = field.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+                editor.insert_blocks(
+                    [editor::display_map::BlockProperties {
+                        placement: editor::display_map::BlockPlacement::Below(at),
+                        height: Some(2),
+                        style: editor::display_map::BlockStyle::Sticky,
+                        render: std::sync::Arc::new(move |_| {
+                            gpui::IntoElement::into_any_element(field.clone())
+                        }),
+                        priority: 0,
+                    }],
+                    Some(Autoscroll::fit()),
+                    cx,
+                );
+                cx.notify();
+            });
+            desk.settle(300);
+            desk.cx.simulate_input("why");
+            desk.settle(300);
+            let before = desk.see();
+            let action = desk
+                .cx
+                .update(|_, cx| cx.build_action(command, None).unwrap());
+            desk.cx
+                .update(|window, cx| window.dispatch_action(action, cx));
+            let after = desk.see();
+            if !before.in_sight || !before.field.is_some_and(|(text, _)| text == "why") {
+                faults.push(format!("{sheet} {command} not reached"));
+            }
+            if after.text != before.text || after.covered != before.covered {
+                faults.push(format!("sheet {sheet} {command}"));
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
+async fn cut_in_a_locked_table_copies_without_changing_the_note(cx: &mut TestAppContext) {
+    with_steady_cursor(cx);
+    for (place, copied) in [(Cells, "1\t2\n3\t4"), (Row, "3\t4")] {
+        let note = place.note();
+        let mut desk = open_in(&note, &format!("locked-{place:?}.md"), cx, Desk::settle).await;
+        place.enter(&mut desk, &note);
+        desk.editor.update(&mut desk.cx, |editor, cx| {
+            editor.set_read_only(true);
+            cx.notify();
+        });
+        desk.one_key("ctrl-x");
+        let after = desk.see();
+        assert_eq!(after.text, note, "{place:?}");
+        assert_eq!(after.clipboard.as_deref(), Some(copied), "{place:?}");
+        desk.cx.update(|window, _| window.remove_window());
+    }
 }
 
 mod next;

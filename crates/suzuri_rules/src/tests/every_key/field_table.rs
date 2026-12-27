@@ -2,6 +2,7 @@
 //! still needs a review question: can its own words be lost? The line, the list
 //! of notes, the clock prompt and voice input do not write note text.
 mod actions;
+mod added;
 mod refused;
 
 use super::fields::save_after_delay;
@@ -20,6 +21,8 @@ enum Place {
     Field(FieldKind),
     EmptyCell,
     NewRow,
+    /// A field that is opened and left with nothing typed.
+    Untouched(FieldKind),
     FormulaRow,
     CalloutTitle,
     Question,
@@ -39,6 +42,7 @@ struct Case<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, EnumIter)]
 enum Way {
+    Click,
     UndoCell,
     AddFromMenu,
     MenuCopy,
@@ -116,6 +120,36 @@ impl Way {
     }
 
     fn applies(self, place: Place) -> bool {
+        if let Untouched(kind) = place {
+            return matches!(
+                self,
+                Click
+                    | OtherField
+                    | MenuOnWords
+                    | MenuOnCell
+                    | Tab
+                    | BackTab
+                    | Enter
+                    | Escape
+                    | CloseTab
+                    | CloseWindow
+                    | Quit
+                    | Save
+                    | Blur
+                    | Line
+                    | ReadTwice
+                    | Read
+                    | Sheet
+                    | Source
+                    | Lock
+                    | FileLock
+                    | Exam
+                    | OtherSheet
+                    | OtherExam
+                    | OtherPaper
+                    | Split
+            ) || (kind == Cell && matches!(self, Ask | FocusAway));
+        }
         if matches!(place, Question | Evening) {
             return matches!(self, Escape | CloseTab | CloseWindow | Quit | Blur);
         }
@@ -154,6 +188,7 @@ impl Way {
             );
         }
         match self {
+            Click => false,
             DiskName => place == Field(Value),
             DiskBefore | DiskWords | DiskRow | DiskBlock | OtherExam | OtherPaper | CloseWindow
             | Quit => true,
@@ -195,8 +230,57 @@ async fn the_words_of_a_field_are_never_lost_in_a_new_property_name(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn tab_in_properties_keeps_the_visit_as_one_undo_step(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = vec![];
+    let note = "---\nfirst: one\nready: true\nlast: two\n---\n# Start\n";
+    let mut desk = open_note(note, cx, Desk::settle).await;
+    for (field, key, from, to) in [
+        ("mdlp-property-field-0", "tab", "one", Some("two")),
+        ("mdlp-property-field-2", "shift-tab", "two", Some("one")),
+        ("mdlp-property-field-0", "shift-tab", "one", None),
+        ("mdlp-property-field-2", "tab", "two", None),
+        ("mdlp-add-property", "tab", "", Some("")),
+        ("mdlp-add-property", "shift-tab", "", Some("two")),
+    ] {
+        desk.reset_field_note(note);
+        desk.press_field(field);
+        for press in ["end", "a", "b", key] {
+            desk.one_key(press);
+        }
+        let after = desk.see();
+        let wanted = if from.is_empty() {
+            note.replace("two\n", "two\nab: \n")
+        } else {
+            note.replace(from, &format!("{from}ab"))
+        };
+        assert_eq!(after.text, wanted, "{field} {key}");
+        let open = after.field.as_ref().map(|(text, _)| text.as_str());
+        if open != to {
+            faults.push(format!("{field} {key} reached {open:?}, wanted {to:?}"));
+        }
+        desk.one_key("ctrl-z");
+        let undone = desk.see().text;
+        if undone != note {
+            faults.push(format!("{field} {key} Undo left {undone:?}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[gpui::test]
 async fn the_words_of_a_field_are_never_lost_in_a_new_row(cx: &mut TestAppContext) {
     check_field(cx, NewRow).await;
+}
+
+#[gpui::test]
+async fn the_words_of_a_field_are_never_lost_in_an_untouched_cell(cx: &mut TestAppContext) {
+    check_field(cx, Untouched(Cell)).await;
+}
+
+#[gpui::test]
+async fn the_words_of_a_field_are_never_lost_in_an_untouched_property(cx: &mut TestAppContext) {
+    check_field(cx, Untouched(Value)).await;
 }
 
 fn ways(place: Place) -> impl Iterator<Item = Way> {
@@ -252,6 +336,7 @@ async fn check_field(cx: &mut TestAppContext, place: Place) {
             .await;
         }
         Question | Evening => return check_draft(cx, place).await,
+        Untouched(kind) => return check_untouched(cx, kind).await,
     };
     let cell = kind == Cell;
     let name = kind == Name;
@@ -453,6 +538,76 @@ async fn check_field(cx: &mut TestAppContext, place: Place) {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// Unusual blanks in a cell and a property stay, byte for byte, however such a field is left.
+async fn check_untouched(cx: &mut TestAppContext, kind: FieldKind) {
+    // Saving by itself must not tidy the line of the property.
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .project
+                    .all_languages
+                    .defaults
+                    .remove_trailing_whitespace_on_save = Some(false);
+            });
+        });
+    });
+    let note = "---\ntitle:   One \n---\n\nTop.\n\n| a | b |\n| --- | --- |\n|   1  | 2 |\n|   | 3 |\n\nEnd.\n\n## Question 1\n\nState it.\n\n### Answer\n\nIt.\n";
+    let (selector, words) = match kind {
+        Cell => ("mdlp-cell-0-0", "1"),
+        Value => ("mdlp-property-field-0", "One"),
+        Name => unreachable!("a new name has nothing to keep"),
+    };
+    let place = Untouched(kind);
+    let mut faults = vec![];
+    for way in ways(place) {
+        let mut desk = open_note(note, cx, Desk::settle).await;
+        let mut other = matches!(way, OtherSheet | OtherExam | OtherPaper | FocusAway)
+            .then(|| split(&mut desk));
+        desk.press_field(selector);
+        if let Some(other) = &mut other
+            && desk
+                .cx
+                .update(|window, cx| other.read(cx).focus_handle(cx).contains_focused(window, cx))
+        {
+            std::mem::swap(other, &mut desk.editor);
+        }
+        let opened = desk.see().field.map(|(words, _)| words);
+        assert_eq!(opened.as_deref(), Some(words), "{place:?} {way:?}");
+        let case = Case {
+            note,
+            way,
+            place,
+            kind,
+            selector,
+            old: "",
+            with_letter: "",
+        };
+        if matches!(way, CloseWindow | Quit) {
+            close_window(&mut desk, way).await;
+        } else {
+            let scroll = Some(desk.see().scroll);
+            act(
+                &mut desk,
+                case,
+                &mut note.to_owned(),
+                other,
+                scroll,
+                &mut faults,
+            )
+            .await;
+        }
+        wait(SETTLED, &desk.cx);
+        let text = page(&desk.editor, &desk.cx);
+        let saved = file(&desk.fs).await;
+        if text != note || saved != note {
+            faults.push(format!("{place:?} {way:?}: page {text:?}, file {saved:?}"));
+        }
+        desk.cx.update(|window, _| window.remove_window());
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 fn note_for(way: Way, off_screen: bool) -> String {
     let note = "---\ntitle: Rods\n---\n\nTop.\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n|   | 3 |\n\n## Question 1\n\nState the law.\n\n### Answer\n\nIt is $q = k T$.\n";
     let last = note.split_once("\n\n##").unwrap().0;
@@ -524,8 +679,10 @@ fn after(case: Case<'_>, expected: &str) -> String {
         EraseBelow => expected.replacen("\n\n##", "\n\na\n\n##", 1),
         FastLast | FastLong | FastUndo => format!("{expected}\n\nhello"),
         FastAccent => format!("{expected}\n\nélan"),
+        FastBelow if name => expected.replace("Rods", "Rodshello"),
         FastBelow if cell => expected.replace("\nBelow.", "\n\nhello\n\nBelow."),
         FastBelow => expected.replace("\nTop.", "\nhello\n\nTop."),
+        HeadingBelow if name => expected.replace("Rods", "Rodszx"),
         HeadingBelow if cell => expected.replacen("\n##", "\n\nzx\n\n##", 1),
         HeadingBelow => expected.replace("\n# Law", "\nzx\n\n# Law"),
         TextBelow if cell => expected.replace("\nBelow.", "\n\nzx\n\nBelow."),
@@ -553,7 +710,9 @@ fn after(case: Case<'_>, expected: &str) -> String {
             };
             expected.replacen(target, &format!("{target}zx"), 1)
         }
-        Enter if name => expected.replace("j: ", "j: zx"),
+        Enter | Tab if name => expected.replace("j: ", "j: zx"),
+        BackTab if name => expected.replace("Rods", "Rodszx"),
+        Tab | BackTab => expected.to_owned(),
         ListEnter | ListTab => expected.replace("Rods\n", "Rods\ntagszx: \n"),
         Duplicate | DuplicateColon => expected.replace("Rods", "Rodszx"),
         Colon => expected.replace("j: ", r#""j:b": zx"#),
@@ -566,11 +725,11 @@ fn after(case: Case<'_>, expected: &str) -> String {
             };
             expected.replace("Rods\n", &format!("Rods\n{key}: zx\n"))
         }
+        Click => unreachable!("only for a field that was not typed in"),
         DiskBefore | Save | Blur | OtherSheet => expected.replacen("j", "jzx", 1),
         DiskWords | OtherWords => expected.replacen("fresh", "freshzx", 1),
         MenuCopy | F7Below | Last | ReadTwice | Ask | FocusAway | Line | MenuOnCell
-        | MenuOnPicture | ListF7 | ListF9 | ListRead | Sheet | Source | Tab | BackTab | Enter
-        | Escape => after,
+        | MenuOnPicture | ListF7 | ListF9 | ListRead | Sheet | Source | Enter | Escape => after,
     }
 }
 
@@ -786,7 +945,7 @@ async fn close_window(desk: &mut Desk, way: Way) {
     prepare_to_close(intent, &desk.workspace, &mut desk.cx).await;
 }
 
-fn split(desk: &mut Desk) -> Entity<Editor> {
+pub(super) fn split(desk: &mut Desk) -> Entity<Editor> {
     desk.trigger(workspace::SplitRight::default());
     desk.workspace.read_with(&desk.cx, |workspace, cx| {
         workspace

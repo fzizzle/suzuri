@@ -14,10 +14,18 @@ use anyhow::{Context as _, Result, ensure};
 use collections::HashSet;
 use fs::Fs;
 use serde::{Deserialize, Serialize};
-use std::{ops::Range, path::Path, time::SystemTime};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use text::LineEnding;
+use uuid::Uuid;
 
 const QUESTIONS: &str = "questions";
+/// So many attempts are noted down for one note. Of more, the oldest came to an end long ago: its
+/// window was closed, and nobody said so.
+const ATTEMPTS_AT_MOST: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Question {
@@ -51,6 +59,53 @@ pub struct Questions {
     /// The text of the note when this was written down. The places are found again by it.
     pub text: String,
     pub open: Vec<Question>,
+}
+
+/// All that is noted down about a note.
+///
+/// Whoever puts two versions together asks first, and only then writes the joined text into the
+/// file. In between nobody knows whether it will get there. So what is asked about the file as it
+/// is stands apart from what each attempt still hopes for, and an attempt that comes to nothing
+/// takes nothing with it but itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Noted {
+    /// What is asked about the file as it is, whatever becomes of the attempts.
+    settled: Questions,
+    /// In the order in which they asked. Each is here until the file has its text, or it is taken
+    /// back.
+    attempts: Vec<Attempt>,
+}
+
+/// The two versions of a note are being put together, and something is asked about them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Attempt {
+    id: Uuid,
+    /// The run of the program in which it was made. Nobody goes on with one of another run.
+    run: Uuid,
+    /// What was in the note here, and whether that was typed here.
+    ours: String,
+    is_typed: bool,
+    /// A hash of the other version, which is in the file until the joined text is.
+    theirs: String,
+    /// The joined text.
+    text: String,
+    asked: Vec<Question>,
+    /// The file has changed since, so that nobody counts on this one any more. Its text can come
+    /// all the same: two windows can both have looked at the file before either of them saved.
+    is_late: bool,
+    /// What it asks has been settled, for certain or as a guess. It is not guessed a second time, as
+    /// its questions can have ended since.
+    is_settled: bool,
+}
+
+/// How [`Noted`] is written down. A program from before the attempts were noted down reads and
+/// writes `list` and no more. Without an attempt that is all there is, as it was then.
+#[derive(Serialize, Deserialize)]
+struct NotedFile {
+    #[serde(flatten)]
+    list: Questions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noted: Option<Noted>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,12 +142,148 @@ impl Questions {
         });
     }
 
+    /// Each takes the place of one that was asked about the same paragraph before.
     fn add(&mut self, new: Vec<Question>) {
         let is_asked_anew =
             |known: &Question| new.iter().any(|new| new.place.start == known.place.start);
         self.open.retain(|known| !is_asked_anew(known));
         self.open.extend(new);
         self.open.sort_by_key(|question| question.place.start);
+    }
+}
+
+impl Attempt {
+    /// Makes of what is asked about a file what is asked once this text is in it.
+    fn add_to(&self, questions: &mut Questions) {
+        let mut direct = questions.clone();
+        direct.follow(&self.text, By::SomebodyElse);
+        let by = if self.is_typed {
+            By::Student
+        } else {
+            By::SomebodyElse
+        };
+        questions.follow(&self.ours, by);
+        questions.follow(&self.text, By::SomebodyElse);
+        // The page can be older than the file, and lack a paragraph that is asked about there.
+        direct
+            .open
+            .retain(|question| !questions.open.iter().any(|open| open.is(question)));
+        questions.open.extend(direct.open);
+        questions.add(self.asked.clone());
+    }
+
+    /// What it asks about paragraphs that stand in `text`, and are not the other version there.
+    fn asked_in(&self, text: &str) -> Vec<Question> {
+        let mut questions = Questions {
+            text: self.text.clone(),
+            open: self.asked.clone(),
+        };
+        questions.follow(text, By::Student);
+        questions.open
+    }
+}
+
+impl Noted {
+    fn read(json: &str) -> serde_json::Result<Self> {
+        let NotedFile { list, noted } = serde_json::from_str(json)?;
+        let mut noted = noted.unwrap_or(Self {
+            settled: list,
+            attempts: Vec::new(),
+        });
+        for question in &mut noted.settled.open {
+            question.original_start.get_or_insert(question.place.start);
+        }
+        Ok(noted)
+    }
+
+    fn write(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&NotedFile {
+            list: self.list(),
+            noted: (!self.attempts.is_empty()).then(|| self.clone()),
+        })
+    }
+
+    /// The one place that says what is asked: what is settled, and on top of it each attempt that
+    /// is under way.
+    fn list(&self) -> Questions {
+        let mut list = self.settled.clone();
+        for attempt in self.attempts.iter().filter(|attempt| !attempt.is_late) {
+            attempt.add_to(&mut list);
+        }
+        list
+    }
+
+    /// The names of the kept versions that any of it is about.
+    fn kept(&self) -> impl Iterator<Item = &str> {
+        let asked = self.attempts.iter().flat_map(|attempt| &attempt.asked);
+        let questions = self.settled.open.iter().chain(asked);
+        questions.map(|question| question.kept.as_str())
+    }
+
+    /// The file has `text` now, saved by a page or read from it. What an attempt asks is settled
+    /// when its text is saved. `run` is this run of the program.
+    fn follow(&mut self, text: &str, by: By, run: Uuid) {
+        let hash = hash(text.as_bytes());
+        // Nobody can say any more what became of one of another run, so the file has to.
+        let is_over = |attempt: &Attempt| attempt.run != run;
+        let mut is_that_of_an_attempt = false;
+        for attempt in &mut self.attempts {
+            if attempt.text == text && (by == By::Student || is_over(attempt)) {
+                attempt.add_to(&mut self.settled);
+                attempt.is_settled = true;
+                is_that_of_an_attempt = true;
+            }
+        }
+        // Until the joined text is written, what was there is no answer to anything. Once it is
+        // there, whoever has written it says so.
+        let is_awaited = |attempt: &Attempt| {
+            !is_over(attempt) && (attempt.theirs == hash || attempt.text == text)
+        };
+        if by == By::SomebodyElse && self.attempts.iter().any(is_awaited) {
+            return;
+        }
+        self.settled.follow(text, by);
+        for attempt in &mut self.attempts {
+            // The page can have been written on before it was saved. Then the paragraphs say whose
+            // text it can be: rather one question too many than one too few.
+            let can_be_saved = if is_over(attempt) {
+                !attempt.is_late
+            } else {
+                by == By::Student
+            };
+            if !is_that_of_an_attempt && can_be_saved && !attempt.is_settled {
+                let asked = attempt.asked_in(text);
+                attempt.is_settled = !asked.is_empty();
+                self.settled.add(asked);
+            }
+            attempt.is_late |= attempt.theirs != hash;
+        }
+        self.attempts.retain(|attempt| !is_over(attempt));
+        // One page has saved. Another one with the same text can still do so.
+        let mut attempts = self.attempts.iter();
+        if by == By::Student
+            && let Some(saved) = attempts.position(|attempt| attempt.text == text)
+        {
+            self.attempts.remove(saved);
+        }
+        // Else each saving would be a change of the list, with nothing in it.
+        if self.settled.open.is_empty() {
+            self.settled.text.clear();
+        }
+    }
+}
+
+/// One time that was asked, as [`Store::did_not_ask`] needs it to take back that and no more.
+#[derive(Clone)]
+pub struct Asked {
+    attempt: Uuid,
+    note: PathBuf,
+}
+
+impl Asked {
+    /// The name the note had then.
+    pub fn note(&self) -> &Path {
+        &self.note
     }
 }
 
@@ -113,42 +304,27 @@ pub struct Asking<'a> {
 impl Store {
     /// As it was noted down last.
     pub async fn questions(&self, fs: &dyn Fs, note: &Path) -> Result<Questions> {
+        Ok(self.noted(fs, note).await?.list())
+    }
+
+    async fn noted(&self, fs: &dyn Fs, note: &Path) -> Result<Noted> {
         match self.seen(fs, note, QUESTIONS).await? {
-            Some(json) => {
-                let mut questions: Questions = serde_json::from_str(&json)
-                    .with_context(|| format!("what is asked about {note:?} cannot be read"))?;
-                for question in &mut questions.open {
-                    question.original_start.get_or_insert(question.place.start);
-                }
-                Ok(questions)
-            }
-            None => Ok(Questions::default()),
+            Some(json) => Noted::read(&json)
+                .with_context(|| format!("what is asked about {note:?} cannot be read")),
+            None => Ok(Noted::default()),
         }
     }
 
     /// Writes down what is asked, and all that is needed to have the other version back. The file
-    /// may be written only when this has succeeded. Resolves to what was noted down before, for
-    /// [`Self::did_not_ask`].
-    pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Questions> {
+    /// may be written only when this has succeeded. Resolves to what [`Self::did_not_ask`] takes
+    /// back.
+    pub async fn ask(&self, fs: &dyn Fs, asking: Asking<'_>) -> Result<Asked> {
         let Asking { note, .. } = asking;
         let theirs = asking.theirs.as_bytes();
         let kept = self.keep_other_version(fs, note, theirs, None).await?;
         let _reading = kept.while_reading(fs).await?;
         let kept = name_of(&kept);
-        let _change = self.asking.lock().await;
-        let before = self.questions(fs, note).await?;
-        let mut questions = before.clone();
-        if !questions.open.is_empty() {
-            let by = if asking.is_typed {
-                By::Student
-            } else {
-                By::SomebodyElse
-            };
-            questions.follow(asking.ours, by);
-        }
-        questions.follow(&asking.apart.text, By::SomebodyElse);
-        questions.text.clone_from(&asking.apart.text);
-        let new = asking.apart.contested.iter().map(|contested| Question {
+        let asked = asking.apart.contested.iter().map(|contested| Question {
             place: contested.place.clone(),
             original_start: Some(contested.place.start),
             theirs: contested.theirs.clone(),
@@ -156,45 +332,77 @@ impl Store {
             written: asking.written,
             kept: kept.clone(),
         });
-        questions.add(new.collect());
+        let attempt = Attempt {
+            id: Uuid::new_v4(),
+            run: self.run,
+            ours: asking.ours.to_string(),
+            is_typed: asking.is_typed,
+            theirs: hash(theirs),
+            text: asking.apart.text.clone(),
+            asked: asked.collect(),
+            is_late: false,
+            is_settled: false,
+        };
+        let asked = Asked {
+            attempt: attempt.id,
+            note: note.to_path_buf(),
+        };
+        let _asking = self.asking.lock().await;
+        let mut noted = self.noted(fs, note).await?;
+        if noted.attempts.len() == ATTEMPTS_AT_MOST {
+            noted.attempts.remove(0);
+        }
+        noted.attempts.push(attempt);
         // One that was there before can be tidied away until it is noted down that it is needed.
-        let tidying = self.changes.lock().await;
+        let _tidying = self.changes.lock().await;
         let is_there = fs.is_file(&self.folder_of(note).join(&kept)).await;
         ensure!(
             is_there,
             "the other version of {note:?} is not kept any more"
         );
-        self.write_questions(fs, note, &questions, true).await?;
-        drop(tidying);
-        let mut giving_way = self.giving_way.lock().await;
-        giving_way.insert(note.to_path_buf(), hash(theirs));
-        Ok(before)
+        self.write_noted(fs, note, &noted, true).await?;
+        Ok(asked)
     }
 
-    /// The joined text did not come into the file after all.
-    pub async fn did_not_ask(&self, fs: &dyn Fs, note: &Path, before: &Questions) -> Result<()> {
-        let _change = self.asking.lock().await;
-        self.giving_way.lock().await.remove(note);
-        self.write_questions(fs, note, before, false).await
+    /// The joined text did not come into the file after all. What has been asked or answered since
+    /// stays. `now_at` is the name the note has now, as far as the caller knows.
+    pub async fn did_not_ask(&self, fs: &dyn Fs, asked: &Asked, now_at: &Path) -> Result<()> {
+        let _asking = self.asking.lock().await;
+        // The store may not have heard of the new name yet.
+        for name in [asked.note.as_path(), now_at] {
+            let mut noted = self.noted(fs, name).await?;
+            let is_it = |attempt: &Attempt| attempt.id == asked.attempt;
+            if noted.attempts.iter().any(is_it) {
+                noted.attempts.retain(|attempt| !is_it(attempt));
+                return self.write_noted(fs, name, &noted, false).await;
+            }
+        }
+        Ok(())
     }
 
-    /// What is still asked now that somebody else has put `file` into the note.
-    pub async fn questions_in(&self, fs: &dyn Fs, note: &Path, file: &str) -> Result<Questions> {
-        // A page writes the note first and then says what became of the questions.
-        self.wait_until_saved(fs, note).await;
-        let giving_way = self.giving_way.lock().await.get(note).cloned();
-        let is_giving_way = giving_way.is_some_and(|theirs| theirs == hash(file.as_bytes()));
+    /// What is still asked now that a page has read `read` in the file of the note, where somebody
+    /// else has put it.
+    ///
+    /// The page can have taken its time. If the file has another text by now, what was read says
+    /// nothing any more: whoever has written the new one, or reads it, says what becomes of the
+    /// questions.
+    pub async fn questions_in(&self, fs: &dyn Fs, note: &Path, read: &str) -> Result<Questions> {
+        let file = where_it_leads(fs, note).await?;
+        // A page writes the note first and then says what became of the questions. Until this is
+        // noted down, none does so.
+        let last_saved = self.last_saved(&file).await;
+        let _saved = last_saved.lock().await;
+        let is_still_there = text_in(fs, &file).await.is_some_and(|text| text == read);
         // Both versions stand in the file for the moment in which they are taken apart.
-        if is_giving_way || join::has_marks(file) {
+        if !is_still_there || join::has_marks(read) {
             return self.questions(fs, note).await;
         }
-        self.follow_questions(fs, note, file, By::SomebodyElse)
+        self.follow_questions(fs, note, read, By::SomebodyElse)
             .await
     }
 
     /// A page has put `text` into the file.
     pub(crate) async fn questions_saved(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
-        self.giving_way.lock().await.remove(note);
         let follow = self.follow_questions(fs, note, text, By::Student);
         follow.await.map(drop)
     }
@@ -206,23 +414,29 @@ impl Store {
         text: &str,
         by: By,
     ) -> Result<Questions> {
-        let _change = self.asking.lock().await;
-        let before = self.questions(fs, note).await?;
-        if before.open.is_empty() || before.text == text {
-            return Ok(before);
+        let _asking = self.asking.lock().await;
+        let before = self.noted(fs, note).await?;
+        // Nothing is asked about most notes, and this is done with every saving.
+        if before == Noted::default() {
+            return Ok(before.settled);
         }
-        let mut after = before.clone();
-        after.follow(text, by);
-        self.write_questions(fs, note, &after, false).await?;
-        Ok(after)
+        let mut noted = before.clone();
+        noted.follow(text, by, self.run);
+        if noted != before {
+            self.write_noted(fs, note, &noted, false).await?;
+        }
+        Ok(noted.list())
     }
 
     /// The paragraph stays as it is.
     pub async fn answer(&self, fs: &dyn Fs, note: &Path, question: &Question) -> Result<()> {
-        let _change = self.asking.lock().await;
-        let mut questions = self.questions(fs, note).await?;
-        questions.open.retain(|open| !open.is(question));
-        self.write_questions(fs, note, &questions, false).await
+        let _asking = self.asking.lock().await;
+        let mut noted = self.noted(fs, note).await?;
+        noted.settled.open.retain(|open| !open.is(question));
+        for attempt in &mut noted.attempts {
+            attempt.asked.retain(|open| !open.is(question));
+        }
+        self.write_noted(fs, note, &noted, false).await
     }
 
     /// An answer was taken back. `page` is what is on the page now, and has the paragraph at the
@@ -244,19 +458,17 @@ impl Store {
         let last_saved = self.last_saved(&file).await;
         let _saved = last_saved.lock().await;
         let mut text = page.to_string();
-        if let Ok(mut file) = fs.load(&file).await {
-            LineEnding::normalize(&mut file);
-            if let Some(place) = join::follow(page, &file, &question.place) {
-                question.place = place;
-                text = file;
-            }
+        if let Some(file) = text_in(fs, &file).await
+            && let Some(place) = join::follow(page, &file, &question.place)
+        {
+            question.place = place;
+            text = file;
         }
-        let _change = self.asking.lock().await;
-        let mut questions = self.questions(fs, note).await?;
-        questions.follow(&text, By::Student);
-        questions.text = text;
-        questions.add(vec![question]);
-        self.write_questions(fs, note, &questions, true).await
+        let _asking = self.asking.lock().await;
+        let mut noted = self.noted(fs, note).await?;
+        noted.settled.follow(&text, By::Student);
+        noted.settled.add(vec![question]);
+        self.write_noted(fs, note, &noted, true).await
     }
 
     /// Without a word, as the student knows of both.
@@ -272,20 +484,24 @@ impl Store {
             .await
     }
 
-    async fn write_questions(
+    async fn write_noted(
         &self,
         fs: &dyn Fs,
         note: &Path,
-        questions: &Questions,
+        noted: &Noted,
         is_new: bool,
     ) -> Result<()> {
         let path = self.seen_path(note, QUESTIONS);
-        if questions.open.is_empty() {
+        if noted.kept().next().is_none() {
             return remove(fs, &path).await;
         }
         self.make_folder_of_seen(fs).await?;
-        let text = serde_json::to_vec(questions)?;
-        write_flushed(fs, &path, &text, is_new).await
+        write_flushed(fs, &path, &noted.write()?, is_new).await
+    }
+
+    pub(crate) async fn is_asked_about(&self, fs: &dyn Fs, kept: &Kept) -> Result<bool> {
+        let noted = self.noted(fs, &kept.note).await?;
+        Ok(noted.kept().any(|name| name == name_of(kept)))
     }
 
     /// The names of the kept versions that a question is still about. Fails if one of them cannot
@@ -295,13 +511,20 @@ impl Store {
         let mut names = HashSet::default();
         for name in names_in(fs, &folder).await? {
             if is_of_questions(Path::new(&name)) {
-                let questions: Questions =
-                    serde_json::from_str(&fs.load(&folder.join(name)).await?)?;
-                names.extend(questions.open.into_iter().map(|question| question.kept));
+                let noted = Noted::read(&fs.load(&folder.join(name)).await?)?;
+                names.extend(noted.kept().map(str::to_string));
             }
         }
         Ok(names)
     }
+}
+
+/// As a page has it that reads the file.
+async fn text_in(fs: &dyn Fs, file: &Path) -> Option<String> {
+    let bytes = fs.load_bytes(file).await.ok()?;
+    let mut text = file_content::decode_text(bytes).ok()?.text;
+    LineEnding::normalize(&mut text);
+    Some(text)
 }
 
 /// Such a file is there until there is an answer, however long that takes.

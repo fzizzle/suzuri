@@ -21,6 +21,11 @@ pub(super) async fn act(
     let cell = kind == Cell;
     let name = kind == Name;
     match way {
+        Click => {
+            let at = on_words("Top.", desk);
+            desk.cx.simulate_click(at, Default::default());
+            desk.settle(300);
+        }
         UndoCell => {
             desk.one_key("tab");
             desk.settle(150);

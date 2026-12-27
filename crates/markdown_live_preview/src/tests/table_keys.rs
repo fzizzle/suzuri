@@ -466,7 +466,7 @@ async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
         draw(&mut vault);
         let expected = NOTE.replace(cell, if from == above { "xa" } else { "4x" });
         assert_eq!(
-            super::deleting::saved(&mut vault).await,
+            super::deleting::save_and_read(&mut vault).await,
             expected,
             "{}",
             step.name()
@@ -486,7 +486,7 @@ async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
         let written = if from == above { "z" } else { "\nz\n" };
         expected.insert_str(from, written);
         assert_eq!(
-            super::deleting::saved(&mut vault).await,
+            super::deleting::save_and_read(&mut vault).await,
             expected,
             "{}",
             back.name()
@@ -510,7 +510,7 @@ async fn the_arrow_keys_enter_and_leave_a_table(cx: &mut TestAppContext) {
     let mut expected = NOTE.to_string();
     expected.insert_str(below, "\ny\n");
     assert_eq!(
-        super::deleting::saved(&mut vault).await,
+        super::deleting::save_and_read(&mut vault).await,
         expected.replace("b", "xb")
     );
 }
@@ -784,7 +784,7 @@ async fn writing_bars_in_a_cell_keeps_them_inside_the_cell(cx: &mut TestAppConte
         vault.cx.dispatch_action(editor::actions::Tab);
         draw(&mut vault);
         let expected = NOTE.replace("2 |", &format!("2{saved} |"));
-        assert_eq!(super::before_edit::saved_note(&mut vault).await, expected);
+        assert_eq!(super::deleting::save_and_read(&mut vault).await, expected);
         click(&mut vault, "mdlp-cell-0-1");
         vault
             .cx
@@ -793,7 +793,7 @@ async fn writing_bars_in_a_cell_keeps_them_inside_the_cell(cx: &mut TestAppConte
         vault.cx.dispatch_action(Backspace);
         vault.cx.dispatch_action(editor::actions::Tab);
         draw(&mut vault);
-        assert_eq!(super::before_edit::saved_note(&mut vault).await, expected);
+        assert_eq!(super::deleting::save_and_read(&mut vault).await, expected);
     }
 }
 
@@ -910,7 +910,7 @@ async fn clicking_a_table_closes_the_open_formula(cx: &mut TestAppContext) {
     vault.cx.dispatch_action(Newline);
     draw(&mut vault);
     assert_eq!(
-        super::deleting::saved(&mut vault).await,
+        super::deleting::save_and_read(&mut vault).await,
         source.replace("| 1 |", "| new |")
     );
     assert!(
@@ -1231,7 +1231,7 @@ async fn moving_past_a_second_header_preserves_the_rows_above(cx: &mut TestAppCo
     vault.cx.dispatch_action(MoveDown);
     draw(&mut vault);
     assert_eq!(
-        super::deleting::saved(&mut vault).await,
+        super::deleting::save_and_read(&mut vault).await,
         source.replace("3", "x3")
     );
 }
