@@ -12643,14 +12643,18 @@ fn parse_frontmatter_properties(source: &str) -> Vec<FrontmatterProperty> {
         {
             continue;
         }
+        let plain = || line.find(':').or_else(|| line.find('='));
         let separator = if line.starts_with('"') {
             let mut quoted = serde_json::Deserializer::from_str(line).into_iter::<String>();
-            quoted.next().and_then(Result::ok).and_then(|_| {
+            if matches!(quoted.next(), Some(Ok(_))) {
                 let end = quoted.byte_offset();
                 line[end..].find([':', '=']).map(|at| end + at)
-            })
+            } else {
+                // Keep a half-written name readable while its quote is open.
+                plain()
+            }
         } else {
-            line.find(':').or_else(|| line.find('='))
+            plain()
         };
         let Some(separator) = separator else {
             continue;

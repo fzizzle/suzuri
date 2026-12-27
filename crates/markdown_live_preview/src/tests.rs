@@ -737,6 +737,7 @@ fn test_parse_frontmatter_properties() {
           - alpha
           - "beta"
         aliases: [one, two]
+        "unfinished: readable
         ---"#};
 
     let properties = parse_frontmatter_properties(source);
@@ -744,7 +745,7 @@ fn test_parse_frontmatter_properties() {
         .iter()
         .map(|property| (property.key.as_str(), &property.value))
         .collect();
-    assert_eq!(properties.len(), 7);
+    assert_eq!(properties.len(), 8);
 
     let scalar = |value: &FrontmatterValue| match value {
         FrontmatterValue::Scalar(text) => text.clone(),
@@ -763,6 +764,8 @@ fn test_parse_frontmatter_properties() {
     assert_eq!(scalar(by_key[4].1), "");
     assert_eq!(list(by_key[5].1), vec!["alpha", "beta"]);
     assert_eq!(list(by_key[6].1), vec!["one", "two"]);
+    assert_eq!(by_key[7].0, r#""unfinished"#);
+    assert_eq!(scalar(by_key[7].1), "readable");
 
     // The value span starts right after the separator and covers the raw
     // (quoted) text, so an in-place rewrite replaces exactly the value.
