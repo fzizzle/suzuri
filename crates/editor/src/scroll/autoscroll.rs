@@ -546,6 +546,8 @@ impl Editor {
 
     pub fn request_autoscroll(&mut self, autoscroll: Autoscroll, cx: &mut Context<Self>) {
         self.leave_opened_place(); // SUZURI
+        #[cfg(any(test, feature = "test-support"))]
+        crate::page_counts::asked_to_scroll(cx.entity_id()); // SUZURI
         self.scroll_manager.autoscroll_request = Some((autoscroll, true));
         cx.notify();
     }

@@ -9376,6 +9376,8 @@ impl Element for EditorElement {
             });
         }
         let _prepaint_depth_guard = request_layout.increment_prepaint_depth();
+        #[cfg(any(test, feature = "test-support"))]
+        crate::page_counts::laid_out(); // SUZURI
         let text_style = TextStyleRefinement {
             font_size: Some(self.style.text.font_size),
             line_height: Some(self.style.text.line_height),
@@ -10183,6 +10185,14 @@ impl Element for EditorElement {
                     } = blocks;
                     // SUZURI: `measured_blocks`, see `row_layout`.
                     if resized_blocks.is_some() || !measured_blocks.is_empty() {
+                        #[cfg(any(test, feature = "test-support"))]
+                        {
+                            let resized = resized_blocks.iter().flat_map(HashMap::keys);
+                            let changed = resized
+                                .chain(measured_blocks.keys())
+                                .collect::<HashSet<_>>();
+                            crate::page_counts::new_heights(self.editor.entity_id(), changed.len());
+                        }
                         let autoscroll = autoscroll_request.map(|(autoscroll, _)| autoscroll);
                         let resize = move |editor: &mut Editor, cx: &mut Context<Editor>| {
                             if !measured_blocks.is_empty() {

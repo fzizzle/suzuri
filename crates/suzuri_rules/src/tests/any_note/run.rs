@@ -1,6 +1,7 @@
 //! One run: the steps on a note in a window, and what is asked after each.
 
 mod input;
+mod watched;
 
 use std::{
     collections::BTreeSet,
@@ -10,19 +11,21 @@ use std::{
 };
 
 use editor::{
-    Editor,
+    DrawnText, Editor,
     display_map::{Block, DisplayRow, DisplaySnapshot},
 };
 use gpui::{
-    App, Bounds, Entity, Focusable as _, ForegroundExecutor, Keystroke, Modifiers, MouseButton,
-    MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher,
-    UpdateGlobal as _, point, px,
+    App, Bounds, Entity, EntityId, Focusable as _, ForegroundExecutor, Keystroke, Modifiers,
+    MouseButton, MouseMoveEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    TestDispatcher, UpdateGlobal as _, point, px,
 };
 use markdown_live_preview::{
     LayerOwner, covered_from, has_page_layer,
     reading::{ToggleReadingMode, is_reading},
 };
-use multi_buffer::{MultiBufferOffset, ToOffset as _};
+use multi_buffer::{
+    Anchor, MultiBufferOffset, MultiBufferPoint, MultiBufferRow, ToOffset as _, ToPoint as _,
+};
 use project::{FakeFs, Fs as _};
 use serde_json::json;
 use settings::{RootUserSettings as _, SettingsStore};
@@ -31,7 +34,9 @@ use workspace::Workspace;
 
 use input::Frames;
 
-use super::{Find, Kind, Moved, Run, STUCK, Said, Step, Tally, known, notes};
+use watched::Watched;
+
+use super::{Find, Kind, Moved, Played, Run, STUCK, Said, Step, Tally, known, notes};
 use crate::tests::{desk::Desk, every_key};
 
 pub(super) fn play(run: &Run, said: Sender<Said>) {
@@ -45,8 +50,13 @@ pub(super) fn play(run: &Run, said: Sender<Said>) {
     executor.block_test(async {
         let mut world = World::open(run, &mut cx).await;
         let find = world.all(run, &said).await.err();
-        let tally = std::mem::take(&mut world.tally);
-        said.send(Said::Done(find, tally)).ok();
+        let played = Played {
+            find,
+            tally: std::mem::take(&mut world.tally),
+            seen: std::mem::take(&mut world.watched.seen),
+            text: world.text(),
+        };
+        said.send(Said::Done(played)).ok();
     });
     cx.run_until_parked();
     cx.update(|cx| {
@@ -60,8 +70,12 @@ pub(super) fn play(run: &Run, said: Sender<Said>) {
 }
 
 /// Where the text of the page was drawn: the rows by the place in the note where they start.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Drawn {
+    editor: EntityId,
+    /// Can say of any text where it is in this frame.
+    text: DrawnText,
+    cursor: Anchor,
     is_reading: bool,
     /// Counts what was written in the text. With other text a page may well be another.
     edits: usize,
@@ -93,17 +107,14 @@ fn widgets_of(map: &DisplaySnapshot) -> Vec<Widget> {
                 return None;
             };
             let start = custom.start().to_offset(text).0;
-            let from_start = text
-                .text_for_range(MultiBufferOffset(start)..text.len())
-                .collect::<String>();
-            let to_end = custom.end().to_offset(text).0.saturating_sub(start);
-            let line_end = from_start[to_end..]
-                .find('\n')
-                .map_or(from_start.len(), |at| to_end + at);
+            let last_row = custom.end().to_point(text).row;
+            let line_end = MultiBufferPoint::new(last_row, text.line_len(MultiBufferRow(last_row)));
+            let line_end = text.point_to_offset(line_end).max(MultiBufferOffset(start));
+            let lines = text.text_for_range(MultiBufferOffset(start)..line_end);
             Some(Widget {
                 start,
                 height: block.height(),
-                lines: from_start[..line_end].to_string(),
+                lines: lines.collect(),
             })
         })
         .collect()
@@ -196,6 +207,7 @@ struct World {
     frames: Frames,
     /// Each frame that followed an input of this step, with the one after it.
     pairs: Vec<(Drawn, Drawn)>,
+    watched: Watched,
     tally: Tally,
 }
 
@@ -233,6 +245,11 @@ impl World {
         for (name, bytes) in notes::pictures() {
             std::fs::write(folder.join(name), bytes).expect("a picture");
         }
+        if run.watched.is_some() {
+            // No note shows it, so it is always new. It is not there for a random run, where it
+            // would be one more file to choose from.
+            std::fs::write(folder.join("new.png"), notes::ROD).expect("a picture");
+        }
         let fs = FakeFs::new(cx.executor());
         fs.create_dir(&folder).await.expect("the folder");
         for (name, bytes) in notes::beside() {
@@ -264,6 +281,7 @@ impl World {
             plain_keys,
             frames: Frames::default(),
             pairs: Vec::new(),
+            watched: Watched::default(),
             tally: Tally::new(),
         }
     }
@@ -286,13 +304,15 @@ impl World {
                 message,
                 moved: None,
             };
-            self.back_to_the_note().await;
+            self.back_to_the_note(run.parses_late).await;
+            self.watch(run, index);
             let was_reading = self.is_reading();
             self.act(*step).await.map_err(|(kind, why)| at(kind, why))?;
             self.count_what_opened(*step);
             self.stands_still(run, index, was_reading)?;
             self.wait();
             self.stands_still(run, index, was_reading)?;
+            self.has_watched(run, index)?;
             self.is_written()
                 .await
                 .map_err(|why| at(Kind::NotInFile, why))?;
@@ -313,6 +333,10 @@ impl World {
 
     /// A page that moved is as sound as before, so a long run goes on past a move that is known.
     fn go_on(&mut self, run: &Run, find: Find) -> Result<(), Find> {
+        if run.watched.is_some() && find.kind == Kind::Jump {
+            self.watched.moved.push(find.message);
+            return Ok(());
+        }
         match known::excused(run, &find) {
             Some(name) if find.kind == Kind::Jump => {
                 eprintln!("seed {} step {}: known, {name}", run.seed, find.step);
@@ -402,7 +426,7 @@ impl World {
     }
 
     /// A click may have opened another note, and a key may have closed this one.
-    async fn back_to_the_note(&mut self) {
+    async fn back_to_the_note(&mut self, parses_late: bool) {
         match self.shown() {
             Some(editor) => self.desk.editor = editor,
             None => {
@@ -415,7 +439,7 @@ impl World {
         self.desk.editor.update(&mut self.desk.cx, |editor, cx| {
             let buffer = editor.buffer().read(cx).as_singleton().expect("one note");
             buffer.update(cx, |buffer, _| {
-                buffer.set_sync_parse_timeout(Some(STUCK));
+                buffer.set_sync_parse_timeout((!parses_late).then_some(STUCK));
             });
         });
         self.desk.frame();
@@ -563,7 +587,7 @@ impl World {
                     }
                 }
                 let _arrival = self.follow_arrival();
-                self.back_to_the_note().await;
+                self.back_to_the_note(false).await;
                 // While a note opens it is read bit by bit, and nobody has a place in it yet.
                 self.frames.take();
             }
@@ -625,6 +649,18 @@ impl World {
                     self.action(ToggleReadingMode);
                 }
             }
+            Step::Place(name) => {
+                let place = self.desk.cx.debug_bounds(name);
+                let place = place.unwrap_or_else(|| panic!("{name} is not on the screen"));
+                self.click(point(place.left() + px(14.), place.center().y));
+            }
+            Step::Narrower => self.make_narrower(),
+            Step::Paste(text) => {
+                self.desk
+                    .cx
+                    .write_to_clipboard(gpui::ClipboardItem::new_string(text.into()));
+                self.press("ctrl-v");
+            }
         }
         Ok(())
     }
@@ -652,14 +688,19 @@ impl World {
         // runs on this thread in a test and is done first.
         self.desk.cx.run_until_parked();
         let editor = self.shown();
-        let (taken, drawn) = self.desk.cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
+        let (asked, taken, drawn) = self.desk.cx.update(|window, cx| {
+            let asked = window.simulate_next_frame(cx);
             window.refresh();
             let started = Instant::now();
             window.draw(cx).clear(cx);
             let taken = started.elapsed();
-            (taken, editor.and_then(|editor| on_screen(editor.read(cx))))
+            (
+                asked,
+                taken,
+                editor.and_then(|editor| on_screen(&editor, cx)),
+            )
         });
+        self.watched.on_frame(asked, taken);
         if super::number("ANY_NOTE_RUNS").is_some() && taken > Duration::from_secs(2) {
             return Err((Kind::Slow, format!("a frame took {taken:?}")));
         }
@@ -669,7 +710,7 @@ impl World {
     /// What is on the screen. Nothing is drawn for it.
     fn now(&mut self) -> Option<Drawn> {
         let editor = self.shown()?;
-        editor.read_with(&self.desk.cx, |editor, _| on_screen(editor))
+        self.desk.cx.read(|cx| on_screen(&editor, cx))
     }
 
     /// Compares the first frame after each input, the one that a person sees first, with what
@@ -700,6 +741,7 @@ impl World {
                     was_reading,
                 )?;
             }
+            self.watched.keep(later.as_ref());
             earlier = later;
         }
         Ok(())
@@ -735,7 +777,9 @@ impl World {
             self.desk.frame();
         }
         for _ in 0..40 {
-            if self.desk.frame() == 0 {
+            let asked = self.desk.frame();
+            self.watched.on_frame(asked, Duration::ZERO);
+            if asked == 0 {
                 break;
             }
             self.desk.cx.executor().advance_clock(VSYNC);
@@ -813,7 +857,9 @@ fn shown(workspace: &Entity<Workspace>, note: &Path, cx: &App) -> Option<Entity<
 }
 
 /// Where the text is in the frame that was drawn last.
-fn on_screen(editor: &Editor) -> Option<Drawn> {
+fn on_screen(editor: &Entity<Editor>, cx: &App) -> Option<Drawn> {
+    let id = editor.entity_id();
+    let editor = editor.read(cx);
     let drawn = editor.drawn_text()?;
     let snapshot = drawn.snapshot();
     let mut rows = Vec::new();
@@ -827,6 +873,9 @@ fn on_screen(editor: &Editor) -> Option<Drawn> {
         row.0 += 1;
     }
     Some(Drawn {
+        editor: id,
+        cursor: editor.selections.newest_anchor().head(),
+        text: drawn.clone(),
         is_reading: is_reading(editor),
         edits: snapshot.buffer_snapshot().edit_count(),
         found: editor
@@ -921,6 +970,18 @@ fn written_elsewhere(text: &str, way: u8) -> String {
             lines.concat()
         }
         4 => text.replace("\r\n", "\n").replace('\n', "\r\n"),
+        // Above all of the text, but behind the properties. No random run takes it.
+        6 => {
+            let has_properties = lines.first().is_some_and(|line| line.trim_end() == "---");
+            let end = lines
+                .iter()
+                .skip(1)
+                .position(|line| line.trim_end() == "---");
+            let count = end.filter(|_| has_properties).map_or(0, |end| end + 2);
+            let (properties, rest) = lines.split_at(count);
+            let (properties, rest) = (properties.concat(), rest.concat());
+            format!("{properties}\nWritten above elsewhere.\n\n{rest}")
+        }
         _ => String::new(),
     }
 }
