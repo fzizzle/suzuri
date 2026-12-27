@@ -54,7 +54,6 @@ impl Start {
 pub(super) enum Change<'a> {
     Write(&'a str, &'a str),
     Delete(&'a str),
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     Rename(&'a str, &'a str),
 }
 
@@ -480,7 +479,6 @@ impl App {
     }
 
     /// The next file that is written has a time this long ago.
-    #[expect(dead_code, reason = "for the rows that are still to come")]
     pub(super) fn clock_back(&self, hours: u64) {
         let then = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
         self.fs.set_next_mtime(then);

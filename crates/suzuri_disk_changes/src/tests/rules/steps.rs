@@ -11,10 +11,10 @@
 
 use super::super::*;
 use super::program::{App, Change, Start};
-use anyhow::{bail, ensure};
+use anyhow::{Context as _, bail, ensure};
 use collections::HashSet;
 use suzuri_kept::Why;
-use workspace::{ActivatePaneLeft, ActivatePaneRight};
+use workspace::{ActivatePaneLeft, ActivatePaneRight, ClearAllNotifications};
 
 pub(super) const STRIP: &str = "suzuri-not-being-saved";
 pub(super) const LINE: &str = "suzuri-kept";
@@ -30,6 +30,8 @@ pub(super) mod keys {
     pub const NEW_PAGE: &str = "secondary-n";
     pub const SPLIT: &str = "secondary-\\";
     pub const READ: &str = "secondary-e";
+    pub const UNDO: &str = "secondary-z";
+    pub const REDO: &str = "secondary-shift-z";
     #[cfg(not(target_os = "macos"))]
     pub const TOP: &str = "ctrl-home";
     #[cfg(target_os = "macos")]
@@ -77,6 +79,8 @@ pub(super) enum Step {
     End(&'static str),
     /// Types on a page that takes nothing.
     InVain(&'static str),
+    /// Takes the messages in the corner away.
+    SweepsMessages,
     /// Clicks what has this selector, such as a cell of a table.
     Click(&'static str),
     /// A lock and a letter in the same moment: the letter cannot go into the note.
@@ -90,10 +94,21 @@ pub(super) enum Step {
     Elsewhere(&'static str, &'static str, &'static str),
     Writes(&'static str, &'static str),
     Deletes(&'static str),
+    Renames(&'static str, &'static str),
+    /// The person deletes the note in the program.
+    DeletesHere(&'static str),
+    /// What is written next has the very time of this file, or a time so many hours ago.
     SameTime(&'static str),
+    HoursAgo(u64),
+    /// Each file that is written takes so many thousandths of a second to be on the disk.
+    SavingTakes(u64),
+    /// Two files cannot change places on this drive, so a note is written over.
+    WrittenOver,
     HoldNews(bool),
     FilesFull(bool),
     ReadOnly(Option<&'static str>),
+    /// These words, which nobody typed here, have to stay in reach too, from now on.
+    Stays(&'static str),
     /// The person threw these words away, by an answer.
     GivesUp(&'static str),
     Quit,
@@ -107,6 +122,14 @@ pub(super) enum Step {
     NoFile(&'static str),
     PutAside(&'static str, Why, &'static str),
     NothingPutAside(&'static str),
+    /// Every page of this file is as the file.
+    Saved(&'static str),
+    /// These words are on the page in front, or the program says that there is something else.
+    OnPageOrTold(&'static str),
+    /// These words stand once on the page in front.
+    Once(&'static str),
+    /// A line says that a version is kept, for this reason.
+    TellsOf(Why),
     Tabs(&'static [&'static str]),
     Asks(&'static str),
     Shows(&'static str),
@@ -258,6 +281,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             app.type_text(word);
             ensure!(app.all_pages() == before, "the page took \"{word}\"");
         }
+        SweepsMessages => app.command(Box::new(ClearAllNotifications)),
         Click(selector) => {
             ensure!(app.shows(selector), "nothing with \"{selector}\" is drawn");
             app.click(selector);
@@ -291,10 +315,16 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
             app.other_program(Change::Write(name, text));
         }
         Deletes(name) => app.other_program(Change::Delete(name)),
+        Renames(old, new) => app.other_program(Change::Rename(old, new)),
+        DeletesHere(name) => app.delete_here(name),
         SameTime(name) => app.same_time_as(name),
+        HoursAgo(hours) => app.clock_back(hours),
+        SavingTakes(time) => app.saving_takes(Duration::from_millis(time)),
+        WrittenOver => app.cannot_change_places(),
         HoldNews(is_held) => app.hold_news(is_held),
         FilesFull(is_full) => app.files_full(is_full),
         ReadOnly(name) => app.read_only(name),
+        Stays(word) => look.written.push(word),
         GivesUp(word) => {
             ensure!(look.written.contains(&word), "\"{word}\" was never written");
             look.written.retain(|written| *written != word);
@@ -350,6 +380,38 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
         NothingPutAside(name) => {
             let kept = app.put_aside(name);
             ensure!(kept.is_empty(), "kept of {name}: {kept:?}");
+        }
+        Saved(name) => {
+            let file = lines(&app.file(name));
+            let pages = app.all_pages();
+            ensure!(
+                pages.iter().any(|page| page.0 == name),
+                "no page of {name}, only {pages:?}"
+            );
+            for (_, page) in pages.iter().filter(|page| page.0 == name) {
+                ensure!(
+                    page == &file,
+                    "a page of {name} has {page:?}, its file {file:?}"
+                );
+            }
+        }
+        OnPageOrTold(words) => {
+            let page = app.page();
+            ensure!(
+                page.contains(words) || says_something(app),
+                "{words:?} is not on the page, and nothing says so: {page:?}"
+            );
+        }
+        Once(words) => {
+            let times = app.page().matches(words).count();
+            ensure!(times == 1, "{words:?} stands {times} times on the page");
+        }
+        TellsOf(why) => {
+            let told = app.kept_lines();
+            ensure!(
+                told.iter().any(|kept| kept.why() == Some(why)),
+                "nothing is told of as {why:?}, only {told:?}"
+            );
         }
         Tabs(wanted) => {
             let tabs = app.tabs();
