@@ -524,9 +524,16 @@ impl World {
 
     /// Draws one frame and says where the text is.
     fn drawn(&mut self) -> Result<Option<Drawn>, (Kind, String)> {
-        let started = Instant::now();
-        self.desk.frame();
-        let taken = started.elapsed();
+        // Only the drawing is timed. What runs beside the window in the app, such as typesetting,
+        // runs on this thread in a test and is done first.
+        self.desk.cx.run_until_parked();
+        let taken = self.desk.cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.refresh();
+            let started = Instant::now();
+            window.draw(cx).clear(cx);
+            started.elapsed()
+        });
         if super::number("ANY_NOTE_RUNS").is_some() && taken > Duration::from_secs(2) {
             return Err((Kind::Slow, format!("a frame took {taken:?}")));
         }
