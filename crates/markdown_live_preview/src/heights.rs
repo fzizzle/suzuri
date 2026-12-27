@@ -12,10 +12,7 @@ pub(crate) use pages::{changed_pages, pages_arrived};
 use std::{any::TypeId, ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
-use editor::{
-    BlockSpace, Editor, RowExt as _,
-    display_map::{BlockId, CustomBlockId},
-};
+use editor::{BlockSpace, Editor, display_map::CustomBlockId};
 use gpui::{App, Context, Entity, Pixels, Subscription, Task, WeakEntity, Window, px, size};
 use markdown::Markdown;
 use math_render::NumbersPlace;
@@ -545,31 +542,6 @@ fn unread_cells(
         .filter(|cell| cell.read(cx).is_parsing())
         .cloned()
         .collect()
-}
-
-/// The body of the callout that starts at `start` turned out so many rows higher while it was laid
-/// out. The callout around that one learns it in the same layout, and so on outwards. Otherwise
-/// each of them would take a layout of its own.
-pub(crate) fn body_has_grown(outer: &WeakEntity<Editor>, start: Anchor, rows: f64, cx: &mut App) {
-    outer
-        .update(cx, |outer, cx| {
-            let map = outer.display_snapshot(cx);
-            let snapshot = map.buffer_snapshot();
-            let start = start.to_offset(snapshot);
-            let addon = outer.addon::<LivePreviewAddon>()?;
-            let mut blocks = addon.applied_blocks.iter();
-            let block = blocks
-                .find(|block| !block.below && block.range.start.to_offset(snapshot) == start)?
-                .block_id;
-            let top = outer.row_for_block(block, cx)?;
-            let mut at_top = map.blocks_in_range(top..top.next_row());
-            let (_, drawn) = at_top.find(|(_, drawn)| drawn.id() == BlockId::Custom(block))?;
-            let end = f64::from(top.0 + drawn.height());
-            let height = map.visual_y_for_row(end) - map.visual_y_for_row(f64::from(top.0));
-            outer.set_block_heights_ahead(HashMap::from_iter([(block, height + rows)]), cx);
-            Some(())
-        })
-        .ok();
 }
 
 /// Lines with formulas in them are wrapped where they will be wrapped when they are drawn. Until

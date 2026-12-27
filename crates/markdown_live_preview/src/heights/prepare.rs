@@ -3,8 +3,8 @@
 
 use super::*;
 use editor::{
-    BlockSize,
-    display_map::{Block, DisplayRow, DisplaySnapshot},
+    BlockSize, RowExt as _,
+    display_map::{Block, BlockId, DisplayRow, DisplaySnapshot},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -341,8 +341,12 @@ pub(super) fn prepare(
     })
 }
 
-#[cfg(test)]
 impl Heights {
+    pub(crate) fn measured_rows(&self, id: CustomBlockId) -> Option<u32> {
+        Some(self.measured.get(&id)?.rows.ceil() as u32)
+    }
+
+    #[cfg(test)]
     pub(crate) fn body_offset(&self, id: CustomBlockId) -> Option<Pixels> {
         Some(self.measured.get(&id)?.body.as_ref()?.top)
     }

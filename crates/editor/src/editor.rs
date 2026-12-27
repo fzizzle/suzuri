@@ -1491,7 +1491,6 @@ pub struct Editor {
     next_scroll_position: NextScrollCursorCenterTopBottom,
     addons: TypeIdHashMap<Box<dyn Addon>>,
     text_overlay: Option<TextOverlay>,       // SUZURI
-    frames_resizing_blocks: usize,           // SUZURI
     settling: settled_layout::Settling,      // SUZURI
     blocks_ahead: blocks_ahead::BlocksAhead, // SUZURI
     place: note_place::PlaceMemory,          // SUZURI
@@ -2896,7 +2895,6 @@ impl Editor {
             next_scroll_position: NextScrollCursorCenterTopBottom::default(),
             addons: Default::default(),
             text_overlay: None,               // SUZURI
-            frames_resizing_blocks: 0,        // SUZURI
             settling: Default::default(),     // SUZURI
             blocks_ahead: Default::default(), // SUZURI
             place: Default::default(),        // SUZURI

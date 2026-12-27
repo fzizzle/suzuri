@@ -287,6 +287,12 @@ fn check(row: &Row) -> Vec<String> {
     for (index, seen) in played.seen.iter().enumerate() {
         let step = run.steps[index];
         say_counts(row, index, step, seen);
+        if seen.new_heights != 0 {
+            wrong.push(format!(
+                "{}, step {index}: {} widget heights changed in layout",
+                row.what, seen.new_heights
+            ));
+        }
         if seen.layouts_at_rest != 1 {
             let count = seen.layouts_at_rest;
             wrong.push(format!(

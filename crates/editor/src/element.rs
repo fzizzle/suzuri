@@ -7965,16 +7965,6 @@ pub(crate) struct LineWithInvisibles {
     line_height: Pixels,
 }
 
-// SUZURI: See `BlockSpace::prepare_lines`.
-impl LineWithInvisibles {
-    pub(crate) fn renderer_widths(&self) -> impl Iterator<Item = (ChunkRendererId, Pixels)> + '_ {
-        self.fragments.iter().filter_map(|fragment| match fragment {
-            LineFragment::Element { id, size, .. } => Some((*id, size.width)),
-            LineFragment::Text(_) => None,
-        })
-    }
-}
-
 enum LineFragment {
     Text(ShapedLine),
     Element {
@@ -8032,6 +8022,14 @@ impl MinContrast {
 }
 
 impl LineWithInvisibles {
+    // SUZURI: See `BlockSpace::prepare_lines`.
+    pub(crate) fn renderer_widths(&self) -> impl Iterator<Item = (ChunkRendererId, Pixels)> + '_ {
+        self.fragments.iter().filter_map(|fragment| match fragment {
+            LineFragment::Element { id, size, .. } => Some((*id, size.width)),
+            LineFragment::Text(_) => None,
+        })
+    }
+
     fn from_chunks<'a, 'style>(
         chunks: impl Iterator<Item = HighlightedChunk<'a>>,
         style_for_row: impl Fn(usize) -> Cow<'style, EditorStyle>,
@@ -9127,9 +9125,6 @@ impl EditorElement {
     }
 }
 
-// SUZURI: See where the prepaint depth is used up.
-const MAX_FRAMES_RESIZING_BLOCKS: usize = 10;
-
 #[derive(Default)]
 pub struct EditorRequestLayoutState {
     // We use prepaint depth to limit the number of times prepaint is
@@ -9954,7 +9949,9 @@ impl Element for EditorElement {
                     let renderer_widths_changed = !is_minimap
                         && request_layout.has_remaining_prepaint_depth()
                         && self.editor.update(cx, |editor, cx| {
-                            let widths = line_layouts.iter().flat_map(LineWithInvisibles::renderer_widths);
+                            let widths = line_layouts
+                                .iter()
+                                .flat_map(LineWithInvisibles::renderer_widths);
                             editor.update_renderer_widths(widths, cx)
                         });
                     if renderer_widths_changed {
@@ -10128,27 +10125,10 @@ impl Element for EditorElement {
                                 window,
                                 cx,
                             );
-                        } else {
-                            // SUZURI: A full page of widgets that are lower than was thought takes
-                            // more passes than there are, since each one brings up more of them. The
-                            // rest is left to another layout, where Zed drops it and panics in a
-                            // debug build. It ends after some, in case two heights take turns.
-                            let frames = self.editor.update(cx, |editor, _| {
-                                editor.frames_resizing_blocks += 1;
-                                editor.frames_resizing_blocks
-                            });
-                            if frames <= MAX_FRAMES_RESIZING_BLOCKS {
-                                let editor = self.editor.clone();
-                                if editor.read(cx).lays_out_again() {
-                                    editor.update(cx, resize);
-                                } else {
-                                    cx.defer(move |cx| editor.update(cx, resize));
-                                }
-                            }
+                        } else if self.editor.read(cx).settling.may_retry() {
+                            // SUZURI: The changed map tells settled_layout to try again.
+                            self.editor.update(cx, resize);
                         }
-                    } else {
-                        self.editor
-                            .update(cx, |editor, _| editor.frames_resizing_blocks = 0);
                     }
 
                     let sticky_buffer_header = if self.should_show_buffer_headers() {

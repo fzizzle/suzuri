@@ -9,7 +9,7 @@ use gpui::{Bounds, Pixels, px, size};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 
 use super::{Drawn, Find, Run, VSYNC, Widget, World};
-use crate::tests::any_note::{Seen, Stays};
+use crate::tests::any_note::{Kind, Seen, Stays};
 
 /// A page that still asks for frames after so many does not come to rest.
 const RESTLESS: usize = 120;
@@ -210,6 +210,20 @@ impl World {
     /// After the step, with nothing on its way any more.
     pub(super) fn has_watched(&mut self, run: &Run, step: usize) -> Result<(), Find> {
         let Some(stays) = run.watched.as_ref().and_then(|stays| stays.get(step)) else {
+            // The random runs do not collect a table, but they exercise
+            // the same rule as the recorded steps. Include nested editors.
+            let late: usize = page_counts::take()
+                .values()
+                .map(|counts| counts.new_heights)
+                .sum();
+            if late != 0 {
+                return Err(Find {
+                    kind: Kind::Jump,
+                    step,
+                    message: format!("{late} widget heights changed in layout"),
+                    moved: None,
+                });
+            }
             return Ok(());
         };
         let mut moved = std::mem::take(&mut self.watched.moved);

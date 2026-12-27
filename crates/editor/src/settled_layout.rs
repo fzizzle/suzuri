@@ -1,9 +1,6 @@
-//! SUZURI: a page of widgets is shown only once its layout is that of the page as it is by then.
-//!
-//! How high a widget is and where a text is on the screen is known after a layout, and either can
-//! move the page. Corrected in the next frame, that is seen as a jump. So whatever learns such a
-//! thing acts within the layout, which is then thrown away and done again. Nothing has to know what
-//! has moved: the layout is compared with the page.
+//! SUZURI: Repeat a layout when an add-on moved the page after layout or
+//! an ordinary editor block changed the row map. Notes prepare their own
+//! widget heights before scrolling.
 
 use gpui::{App, Context, Entity, Window};
 
@@ -12,7 +9,7 @@ use crate::{
     scroll::{Autoscroll, ScrollAnchor},
 };
 
-/// A box in a box in a box takes one for each. Nearly always the first one is right.
+/// Leave room for another block owner and for scroll requests made after layout.
 const LAYOUTS_PER_FRAME: usize = 8;
 /// In case two heights take turns.
 const MAX_FRAMES_UNSETTLED: usize = 10;
@@ -21,19 +18,18 @@ pub type AfterLayout = fn(&Entity<Editor>, &mut Window, &mut App);
 
 #[derive(Default)]
 pub(crate) struct Settling {
-    has_new_height: bool,
     frames_unsettled: usize,
 }
 
-impl Editor {
-    /// Something drawn in the text is not as high as the layout that is under way has it.
-    pub fn height_changed_in_layout(&mut self) {
-        self.settling.has_new_height = true;
+impl Settling {
+    pub(crate) fn may_retry(&self) -> bool {
+        self.frames_unsettled < MAX_FRAMES_UNSETTLED
     }
+}
 
-    /// Whether what is found out while the editor is laid out counts for the same frame.
-    pub(crate) fn lays_out_again(&self) -> bool {
-        self.after_layout().is_some() && self.settling.frames_unsettled < MAX_FRAMES_UNSETTLED
+impl Editor {
+    fn lays_out_again(&self) -> bool {
+        self.after_layout().is_some() && self.settling.may_retry()
     }
 
     fn after_layout(&self) -> Option<AfterLayout> {
@@ -43,12 +39,11 @@ impl Editor {
     /// Whether the last layout is still right. When it is not, the next one is asked for what
     /// this one was asked for.
     fn is_settled(&mut self, asked: Option<(Autoscroll, bool)>, cx: &mut Context<Self>) -> bool {
-        let has_new_height = std::mem::take(&mut self.settling.has_new_height);
         let Some(map) = self.last_position_map.clone() else {
             return true;
         };
         let snapshot = self.display_snapshot(cx);
-        let has_new_rows = has_new_height || snapshot.rows_id() != map.snapshot.rows_id();
+        let has_new_rows = snapshot.rows_id() != map.snapshot.rows_id();
         let is_scrolled =
             self.vertical_anchor(cx) != upright(map.snapshot.scroll_anchor.scroll_anchor);
         let is_past_end = self.scroll_position(cx).y > map.scroll_max.y + 1e-6;
@@ -175,7 +170,11 @@ mod tests {
 
     fn finds_another_height(editor: &Entity<Editor>, _: &mut Window, cx: &mut App) {
         count(editor, cx);
-        editor.update(cx, |editor, _| editor.height_changed_in_layout());
+        editor.update(cx, |editor, cx| {
+            let count = editor.addon::<Restless>().expect("it acts").layouts.get();
+            let height = 1. + (count % 2) as f32;
+            editor.set_opening(Some((multi_buffer::Anchor::Min, height)), cx);
+        });
     }
 
     /// Whatever goes on in the layouts of a page, it comes to rest. After the next key it is laid out

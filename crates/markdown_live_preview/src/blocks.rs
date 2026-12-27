@@ -239,16 +239,21 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect::<HashMap<_, _>>();
 
     // The cells of a table that is still there, drawn again or not.
-    let table_starts = markers
+    let mut tables = markers
         .blocks
         .iter()
         .filter(|marker| matches!(marker.kind, BlockRenderKind::Table(_)))
-        .map(|marker| marker.range.start.to_offset(&snapshot))
-        .collect::<HashSet<_>>();
+        .map(|marker| {
+            (
+                marker.range.start.to_offset(&snapshot),
+                marker.height_estimate,
+            )
+        })
+        .collect::<HashMap<_, _>>();
     let mut table_cells = table_cells
         .into_iter()
         .map(|(start, cells)| (start.to_offset(&snapshot), cells))
-        .filter(|(start, _)| table_starts.contains(start))
+        .filter(|(start, _)| tables.contains_key(start))
         .collect::<HashMap<_, _>>();
 
     // Session restore can resurrect concealments saved as folds by older
@@ -869,6 +874,20 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
             continue;
         }
 
+        // A cell editor can ask for its place between insertion and the
+        // next layout. Start with the previous measurement, adjusted only
+        // for rows added or removed. The new block gets its own measurement.
+        if matches!(applied.kind, BlockRenderKind::Table(_))
+            && let Some(estimate) = tables.get_mut(&applied.range.start.to_offset(&snapshot))
+            && let Some(rows) = editor
+                .addon::<LivePreviewAddon>()
+                .and_then(|addon| addon.heights.measured_rows(applied.block_id))
+        {
+            *estimate = (rows + *estimate)
+                .saturating_sub(applied.height_estimate)
+                .max(1);
+        }
+
         block_ids_to_remove.insert(applied.block_id);
     }
 
@@ -938,6 +957,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                     diagrams.rows(&weak_editor, page.as_ref(), cx)
                 })
             }
+            BlockRenderKind::Table(_) => tables[&marker.range.start.to_offset(&snapshot)],
             _ => marker.height_estimate,
         };
         let mut block_math = Vec::new();

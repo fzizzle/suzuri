@@ -6,7 +6,7 @@ use crate::{
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
     formulas::awaits_formulas,
-    frame_wait, frames_page, heights, leave_formula_cursor,
+    frame_wait, frames_page, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
     reading::{self, page::Look},
@@ -744,10 +744,8 @@ impl CalloutBodyEditor {
     }
 }
 
-/// Draws a callout's body, and has the note laid out again when drawing it
-/// changed its height. The body's own widgets are measured while it is
-/// prepainted, by which time the block around it has been given the height they
-/// were estimated to need.
+/// Prepare the body before its child reports a height to the surrounding block.
+/// Prepaint only records the body that was actually drawn.
 pub(super) struct CalloutBodyElement {
     width: Pixels,
     editor: Entity<Editor>,
@@ -755,19 +753,6 @@ pub(super) struct CalloutBodyElement {
     /// The editor that the callout or the quote is in.
     outer: WeakEntity<Editor>,
     places: Arc<parking_lot::Mutex<page::Places>>,
-}
-
-/// In rows, far less than a pixel. Heights go to the editor and back in pixels.
-const ROUNDING: f64 = 0.01;
-
-impl CalloutBodyElement {
-    /// In rows, of which some are higher than others.
-    fn height(&self, cx: &mut App) -> f64 {
-        self.editor.update(cx, |editor, cx| {
-            let map = editor.display_snapshot(cx);
-            map.visual_y_for_row(f64::from(map.max_point().row().0) + 1.)
-        })
-    }
 }
 
 impl gpui::Element for CalloutBodyElement {
@@ -811,18 +796,7 @@ impl gpui::Element for CalloutBodyElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         page::record_body(&self.places, self.outer.entity_id(), &self.editor);
-        let measured = self.height(cx);
         self.child.prepaint(window, cx);
-        let grown = self.height(cx) - measured;
-        if grown.abs() > ROUNDING {
-            let body = self.editor.downgrade();
-            if let Some(parent) = callout_parent(&body, cx) {
-                heights::body_has_grown(&parent.editor, parent.range.start, grown, cx);
-            }
-            note_editor(&body, cx)
-                .update(cx, |note, _| note.height_changed_in_layout())
-                .log_err();
-        }
     }
 
     fn paint(

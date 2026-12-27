@@ -83,9 +83,9 @@ Files: `crates/editor/src/display_map/row_layout.rs`, `crates/editor/src/display
 
 ### Blocks are measured before they are drawn
 
-Blocks are measured before they are drawn, a few milliseconds a frame while the page is still, so that the places of what is further down are right from the start. A formula tells its height as soon as it is typeset, which begins with the ones nearest to the window. What is on the screen stays, because the scroll position goes with its line. `test_formulas_count_with_their_height_before_they_are_drawn`, `test_callouts_and_tables_are_measured_before_they_are_drawn` and `test_the_screen_stays_when_heights_above_become_known` fail if a merge drops it
+Before the editor computes its scroll limits, the note measures the blocks near the window and the place it is going to. A box measures its own contents before reporting its height. A few milliseconds each frame go to the rest. The same text width and row rounding apply when drawing. `nested_heights_before_scroll`, `test_formulas_count_with_their_height_before_they_are_drawn`, `test_callouts_and_tables_are_measured_before_they_are_drawn` and `test_the_screen_stays_when_heights_above_become_known` fail if a merge drops it
 
-Files: `crates/editor/src/blocks_ahead.rs`, `crates/editor/src/element.rs` (the tagged part at the end of `render_blocks`), `crates/editor/src/display_map/row_layout.rs` (`set_block_heights_ahead`), `block_map.rs` (`custom_block_rows`), `fold_map.rs` and `wrap_map.rs` (widths of formulas in a line, told by an owner), `crates/markdown_live_preview/src/heights.rs` (what is measured how)
+Files: `crates/editor/src/blocks_ahead.rs`, `crates/editor/src/editor.rs` (`Addon::before_layout`), `crates/editor/src/element.rs` (`prepaint`, `renderer_widths`, `render_block`), `crates/editor/src/display_map/row_layout.rs` (`set_block_heights_ahead`), `block_map.rs` (`custom_block_rows`), `fold_map.rs` and `wrap_map.rs` (widths of marks in a line), `crates/markdown_live_preview/src/heights.rs` and its modules
 
 ### One baseline for a row
 
@@ -179,7 +179,7 @@ Files: `crates/editor/src/editor.rs` (`Addon::context_menu`), `crates/editor/src
 
 ### A note is shown only once its layout is right
 
-How high a widget is, and with it where a text is on the screen, is known after a layout. Put right in the next frame, that is seen as a page that jumps. So a note is laid out up to eight times before it is shown, until nothing has moved any more: no other height, no other place of the page, no page past its end. A layout that found new heights is asked for the same autoscroll again, which Zed drops. All of ours that moves the page for something drawn does it in `Addon::after_layout`, by `reading::arrive` in `crates/markdown_live_preview/src/reading/arrival.rs`, and never by `on_next_frame` or `cx.defer`. Only an editor with such an addon is laid out again. What is new is waited for in the same frame, ten milliseconds in all (`frame_wait.rs`). The text at the top of a page that begins in the middle of a callout or an embedded note is held by `reading/stays.rs`, since such a widget is one line to the editor. After ten frames that did not settle it stops, in case two heights take turns
+A scroll request after layout or a change to the row map by another block owner can still require a new layout. An editor with an after-layout callback can try up to eight times in a frame. When rows change it repeats the original request to scroll. All of ours that moves the page for something drawn does it in `Addon::after_layout`, by `reading::arrive` in `crates/markdown_live_preview/src/reading/arrival.rs`, and never by `on_next_frame` or `cx.defer`. Only an editor with such an addon is laid out again. What is new is waited for in the same frame, ten milliseconds in all (`frame_wait.rs`). The text at the top of a page that begins in the middle of a callout or an embedded note is held by `reading/stays.rs`, since such a widget is one line to the editor. After ten frames that did not settle it stops, in case two heights take turns
 
 Files: `crates/editor/src/settled_layout.rs`, `crates/editor/src/element.rs` (the first lines of `prepaint`, `is_settling`, the end of the prepaint depth), `crates/editor/src/scroll.rs` (`autoscroll_request`), `crates/editor/src/editor.rs` (`Addon::after_layout`, `settling`), `crates/editor/src/display_map/row_layout.rs` (`keep_opening_height`), `crates/markdown_live_preview/src/callout_block.rs` (`CalloutBodyElement`), `crates/suzuri_clock/src/exam.rs`
 
@@ -187,9 +187,9 @@ What that takes is counted for tests in `crates/editor/src/page_counts.rs`, from
 
 ### Many widgets on a page that get their real height at once
 
-Widgets that get their real height on a page need more passes than one frame has when many are lower than was thought, each pass bringing up more of them. The rest goes to the next frame, with the exact heights of a page; Zed drops it, and panics in a debug build on opening such a note in a tall window. `test_a_page_of_widgets_lower_than_thought` crashes if a merge drops it
+Other owners of blocks can still discover their height during layout. When a screen of such blocks shrinks, each pass can bring up more of them. At the end of Zed's prepaint depth, apply the last sizes and let the changed row map request another attempt within the same limit. `test_a_page_of_widgets_lower_than_thought` and `test_a_page_comes_to_rest` exercise the two limits
 
-Files: `crates/editor/src/element.rs` (the end of the prepaint depth, `MAX_FRAMES_RESIZING_BLOCKS`), `crates/editor/src/editor.rs` (`frames_resizing_blocks`)
+Files: `crates/editor/src/element.rs` (the end of the prepaint depth), `crates/editor/src/settled_layout.rs` (`may_retry`)
 
 ### Lines selected with the mouse stay as they are when the button is let go
 
