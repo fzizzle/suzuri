@@ -102,13 +102,17 @@ def changed_since(revision):
     return [file for file in files.split("\0") if file]
 
 
-def crates_to_test(files, everyone):
-    """The changed crates, and all to test: these and the fork's own that use them, or everyone who does."""
+def workspace_packages():
     metadata = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout
-    packages = {package["name"]: package for package in json.loads(metadata)["packages"]}
+    return {package["name"]: package for package in json.loads(metadata)["packages"]}
+
+
+def crates_to_test(files, everyone):
+    """The changed crates, and all to test: these and the fork's own that use them, or everyone who does."""
+    packages = workspace_packages()
     # A crate's FORK.md describes it and is no part of it.
     code = [ROOT / file for file in files if Path(file).name != "FORK.md"]
     changed = {
@@ -230,9 +234,15 @@ def lint(changed):
     problems = []
     if cargo("fmt", "--all", "--", "--check"):
         problems.append("Formatting: run cargo fmt --all")
-    # Only what Cargo.toml denies stops a change. The rest is shown.
-    if changed and cargo("clippy", "--locked", *packages(changed), "--all-targets", "--keep-going"):
-        problems.append("Clippy found an error, see above.")
+    if changed:
+        # A crate that is checked without the others needs the helpers of its tests turned on, or some,
+        # such as workspace, do not compile.
+        known = workspace_packages()
+        helpers = [f"{name}/test-support" for name in changed if "test-support" in known[name]["features"]]
+        options = ["--features", ",".join(helpers)] if helpers else []
+        # Only what Cargo.toml denies stops a change. The rest is shown.
+        if cargo("clippy", "--locked", *packages(changed), "--all-targets", "--keep-going", *options):
+            problems.append("Clippy found an error, see above.")
     # The tests turn on helpers that the app does not have.
     if IS_GITHUB and cargo("check", "--locked", "-p", "zed"):
         problems.append("The app does not compile without the helpers of the tests.")
