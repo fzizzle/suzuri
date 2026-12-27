@@ -64,7 +64,7 @@ slow-timeout = { period = "300s", terminate-after = 1 }
 
 # SUZURI: Each goes through all keys in a drawn note.
 [[profile.default.overrides]]
-filter = 'package(suzuri_disk_changes) and test(every_key)'
+filter = 'package(suzuri_rules) and test(every_key)'
 slow-timeout = { period = "300s", terminate-after = 1 }
 
 # SUZURI: Types some 150 letters into a drawn note for each of four seeds; nearly all its time is the drawing.

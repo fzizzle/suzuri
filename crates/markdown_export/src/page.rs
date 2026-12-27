@@ -80,7 +80,7 @@ pub(crate) async fn typeset_with(page: Page, tools: Tools) -> Result<()> {
         &page.text.pictures,
         &page.directory,
         staging.path(),
-        &page.text.svg_renderer,
+        Some(&page.text.svg_renderer),
     )?;
     for file in &page.files {
         std::fs::write(staging.path().join(&file.name), &file.content)

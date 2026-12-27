@@ -159,6 +159,7 @@ fn markdown_path(editor: &Editor, cx: &App) -> Option<PathBuf> {
 
 /// Everything one export needs, gathered while the main thread still has the
 /// project to read it from.
+#[derive(Clone)]
 struct Request {
     note: PathBuf,
     format: Format,
@@ -196,7 +197,7 @@ fn export(
             Toast::new(NotificationId::unique::<ExportToast>(), message).on_click(
                 "Install",
                 move |window, cx| {
-                    let request = request.clone_for_retry();
+                    let request = request.clone();
                     handle
                         .update(cx, |_, cx| {
                             run(request, window, cx);
@@ -209,26 +210,6 @@ fn export(
         return;
     }
     run(request, window, cx);
-}
-
-impl Request {
-    /// The toast's Install button fires after the borrow that built this is
-    /// gone, so the request has to be owned by the callback.
-    fn clone_for_retry(&self) -> Self {
-        Self {
-            note: self.note.clone(),
-            format: self.format,
-            source: self.source.clone(),
-            drawings: self.drawings.clone(),
-            pictures: self.pictures.clone(),
-            output: self.output.clone(),
-            resource_directory: self.resource_directory.clone(),
-            bibliography: self.bibliography.clone(),
-            csl: self.csl.clone(),
-            pdf_engine: self.pdf_engine.clone(),
-            missing_embeds: self.missing_embeds.clone(),
-        }
-    }
 }
 
 fn build_request(
@@ -331,11 +312,16 @@ fn run(request: Request, window: &mut Window, cx: &mut Context<Workspace>) {
             let (drawings, note) = (request.drawings.clone(), request.note.clone());
             let records = records.clone();
             cx.background_spawn(async move {
-                output::place(format, &output, &drawings, &note, &records)
+                let there = output::as_it_is(format, &output, &drawings, &note);
+                let place = output::place(format, &output, &drawings, &note, &records);
+                (place, there)
             })
         };
-        let output = match find_place(cx).await {
-            Place::Ours(output) => output,
+        // What the user chose to replace, as it was when they were asked.
+        let mut replaced = Vec::new();
+        let (place, there) = find_place(cx).await;
+        let output = match place {
+            Place::Ours(output) => Some(output),
             Place::Taken { name, .. } => {
                 let answer = cx.update(|window, cx| {
                     window.prompt(
@@ -351,18 +337,32 @@ fn run(request: Request, window: &mut Window, cx: &mut Context<Workspace>) {
                 })?;
                 match answer.await {
                     // Something may have come there while the question was open.
-                    Ok(0) => match find_place(cx).await {
-                        Place::Ours(output) | Place::Taken { beside: output, .. } => output,
+                    Ok(0) => match find_place(cx).await.0 {
+                        Place::Ours(output) | Place::Taken { beside: output, .. } => Some(output),
+                        Place::Nowhere => None,
                     },
-                    Ok(1) => request.output.clone(),
+                    Ok(1) => {
+                        replaced = there;
+                        Some(request.output.clone())
+                    }
                     _ => return Ok(()),
                 }
             }
+            Place::Nowhere => None,
+        };
+        let Some(output) = output else {
+            let name = request.output.file_name().unwrap_or_default();
+            let message = format!(
+                "Export failed. There is no free name beside “{}”. Is its folder still there?",
+                name.to_string_lossy()
+            );
+            return workspace.update(cx, |workspace, cx| show_toast(workspace, &message, cx));
         };
         workspace.update_in(cx, |workspace, window, cx| {
             write(
                 workspace,
                 Request { output, ..request },
+                replaced,
                 records,
                 window,
                 cx,
@@ -375,6 +375,7 @@ fn run(request: Request, window: &mut Window, cx: &mut Context<Workspace>) {
 fn write(
     workspace: &mut Workspace,
     request: Request,
+    replaced: Vec<(PathBuf, String)>,
     records: KeyValueStore,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -410,7 +411,8 @@ fn write(
     };
     let task = cx.background_spawn(async move {
         let tools = pandoc::ensure_tools(format, &pdf_engine, http).await?;
-        let written = pandoc::convert(conversion, tools).await?;
+        let may_write = |file: &Path| output::may_write(file, &note, &records, &replaced);
+        let written = pandoc::convert(conversion, tools, may_write).await?;
         // The document is there. Without this the next export only asks again.
         output::remember(&written, &note, &records).await.log_err();
         anyhow::Ok(())
@@ -475,6 +477,8 @@ fn announce_success(
             summarize(missing_embeds)
         )
     };
+    #[cfg(test)]
+    cx.default_global::<tests::Said>().0.push(message.clone());
     let reveal = output.to_path_buf();
     workspace.show_toast(
         Toast::new(NotificationId::unique::<ExportToast>(), message)
@@ -539,6 +543,10 @@ fn open_pdf_in_split(
 }
 
 fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
+    #[cfg(test)]
+    cx.default_global::<tests::Said>()
+        .0
+        .push(message.to_string());
     workspace.show_toast(
         Toast::new(NotificationId::unique::<ExportToast>(), message.to_string()),
         cx,
@@ -723,11 +731,351 @@ mod tests {
         );
     }
 
-    /// A document of somebody else has the name an export takes: the teacher's
-    /// beside the student's note. Goes through Pandoc.
+    /// What the export has said on screen, in order.
+    #[derive(Default)]
+    pub struct Said(pub Vec<String>);
+
+    impl gpui::Global for Said {}
+
+    fn dispatch(format: Format, cx: &mut gpui::VisualTestContext) {
+        match format {
+            Format::Pdf => cx.dispatch_action(ExportToPdf),
+            Format::Docx => cx.dispatch_action(ExportToDocx),
+            Format::Html => cx.dispatch_action(ExportToHtml),
+            Format::Latex => cx.dispatch_action(ExportToLatex),
+            Format::Epub => cx.dispatch_action(ExportToEpub),
+        }
+    }
+
+    fn last_said(cx: &gpui::VisualTestContext) -> String {
+        cx.read(|cx| {
+            cx.try_global::<Said>()
+                .and_then(|said| said.0.last().cloned())
+        })
+        .unwrap_or_default()
+    }
+
+    /// Pandoc takes its time, which the clock of a test knows nothing of.
+    fn wait(cx: &mut gpui::VisualTestContext, done: impl Fn(&gpui::VisualTestContext) -> bool) {
+        for _ in 0..1500 {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("nothing happened, last said: {:?}", last_said(cx));
+    }
+
+    /// Waits for what an export says when it is over.
+    fn ended(cx: &mut gpui::VisualTestContext) -> String {
+        wait(cx, |cx| {
+            let said = last_said(cx);
+            !said.is_empty() && !said.starts_with("Exporting")
+        });
+        last_said(cx)
+    }
+
+    /// Starts an export and forgets what the one before it said.
+    fn start(format: Format, cx: &mut gpui::VisualTestContext) {
+        cx.update(|_, cx| cx.set_global(Said::default()));
+        dispatch(format, cx);
+    }
+
+    /// What a reader of the exported document finds in it, and the drawings it holds.
+    fn read_back(document: &Path) -> (String, String) {
+        if document.extension() != Some("docx".as_ref()) {
+            let text = std::fs::read_to_string(document).unwrap_or_default();
+            return (text, String::new());
+        }
+        let media = tempfile::tempdir().expect("a folder");
+        let mut pandoc = util::command::new_command("pandoc");
+        pandoc
+            .arg(document)
+            .args(["--to", "markdown", "--extract-media"])
+            .arg(media.path());
+        let output = smol::block_on(pandoc.output()).expect("Pandoc reads it");
+        let drawings = std::fs::read_dir(media.path().join("media"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .collect();
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            drawings,
+        )
+    }
+
+    /// A program that a test needs. Where it is missing the test says so, and with
+    /// `SUZURI_NEEDS_TOOLS`, as on the machine that checks, it fails.
+    pub(crate) fn tool(name: &str) -> Option<PathBuf> {
+        let found = which::which(name).ok().or_else(|| {
+            typeset_preview::provisioned_typst_path()
+                .filter(|path| name == "typst" && path.exists())
+        });
+        if found.is_none() {
+            assert!(
+                std::env::var_os("SUZURI_NEEDS_TOOLS").is_none(),
+                "not tried: no {name}"
+            );
+            eprintln!("not tried: no {name}");
+        }
+        found
+    }
+
+    const DARK_PAGE_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='160' height='80'>\
+        <line x1='10' y1='30' x2='150' y2='30' stroke='#e4e3ec' stroke-width='4'/></svg>";
+
+    /// The notes beside the one that is exported: one to embed, and pictures and a page whose
+    /// names hold dollar signs.
+    fn files_beside_the_note(folder: &Path) {
+        for (name, content) in [
+            ("Other.md", "## The $z$ case\n\n$$\nw\n- v\n$$\n"),
+            ("fig.svg", DARK_PAGE_SVG),
+            ("the $k$ case.svg", DARK_PAGE_SVG),
+            (
+                "the $k$ case.html",
+                "<script id=\"frames\" type=\"application/json\">{\"label\": \"a\", \"values\": [0], \
+                 \"start\": 0, \"svgs\": [\"<svg viewBox='0 0 2 1'/>\"]}</script>",
+            ),
+        ] {
+            std::fs::write(folder.join(name), content).expect("a file beside the note");
+        }
+    }
+
+    /// Formulas, code and the names of files reach Pandoc as they are written. Looks at the very
+    /// text that Pandoc gets, so it needs no Pandoc.
+    fn formulas_and_code_are_handed_over_as_written() {
+        let folder = tempfile::tempdir().expect("a folder");
+        files_beside_the_note(folder.path());
+        let vault = ProjectVault::for_directory(folder.path());
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(assets::Assets));
+
+        // A note, and what Pandoc is given holds word for word.
+        let notes: &[(&str, &[&str])] = &[
+            ("$$\na\n- b\n+ c\n$$\n", &["$$\na\n- b\n+ c\n$$"]),
+            ("As follows\n\\[\nx\n- y\n\\]\n", &["$$\nx\n- y\n$$"]),
+            ("> $$\n> p\n> - q\n> $$\n", &["> $$\n> p\n> - q\n> $$"]),
+            ("$$\nm\n$$\n- one\n", &["$$\nm\n$$\n\n- one"]),
+            (
+                "$[[1,2],[3,4]]$ and $a~b~c$\n",
+                &["$[[1,2],[3,4]]$", "$a~b~c$"],
+            ),
+            ("Costs $5 and [[x]] is $6\n", &["Costs $5 and x is $6"]),
+            (
+                "> [!note] The $x_1$ case\n\n[[Elsewhere|$y_2$]]\n",
+                &["**The $x_1$ case**", "$y_2$"],
+            ),
+            (
+                "![[Other#The $z$ case]]\n",
+                &["## The $z$ case\n\n$$\nw\n- v\n$$"],
+            ),
+            (
+                "`[[w]] #t ~x~ @k`\n\n> [!tip] About `a_b`\n\n[[n|`c_d`]]\n\n\
+                 ~~~\n> [!note] ![[Other]]\n~~~\n",
+                &[
+                    "`[[w]] #t ~x~ @k`",
+                    "`a_b`",
+                    "`c_d`",
+                    "~~~\n> [!note] ![[Other]]\n~~~",
+                ],
+            ),
+            // Between HTML tags Pandoc reads markdown.
+            (
+                "<br>\n$u~v~w$\n`[[h]] #i @j`\n",
+                &["$u~v~w$", "`[[h]] #i @j`"],
+            ),
+            ("<br>\n```\n[[a]] ~b~\n```\n", &["```\n[[a]] ~b~\n```"]),
+            (
+                "<details>\n<summary>Answer</summary>\n```python\nx = [[1, 2]]\na ~b~ @c\n\n\
+                 - [[y]] #z\n```\n</details>\n\n[[after]]\n",
+                &[
+                    "```python\nx = [[1, 2]]\na ~b~ @c\n\n- [[y]] #z\n```",
+                    "</details>\n\nafter",
+                ],
+            ),
+            (
+                "<div>\nTry\n```\n#tag [[x]]\n- y\n```\n</div>\n",
+                &["```\n#tag [[x]]\n- y\n```"],
+            ),
+            (
+                "<table>\n  <tr>\n    <td>See [[Gauss points|the note]] $a~b~c$</td>\n  </tr>\n\
+                 </table>\n",
+                &["<td>See the note $a~b~c$</td>"],
+            ),
+            (
+                "<!-- `[[v]]`\n```\n-->\n<!-- c --> $a~b~c$\n\n<pre>\n[[y]] $a~b~\n</pre>\n\n\
+                 See [[z]]\n",
+                &[
+                    "<!-- `[[v]]`\n```\n-->",
+                    "<!-- c --> $a~b~c$",
+                    "<pre>\n[[y]] $a~b~\n</pre>",
+                    "See z",
+                ],
+            ),
+            (
+                "<div>\n    x = [[1]] ~b~\n</div>\n\n- <div>\n  ```\n  [[a]]\n\n  [[b]]\n  ```\n  \
+                 </div>\n",
+                &["\n    x = [[1]] ~b~\n", "  ```\n  [[a]]\n\n  [[b]]\n  ```"],
+            ),
+            // The picture is fitted, not the examples of it.
+            (
+                "`![a](fig.svg)`\n\n```\n![a](fig.svg)\n- [[x]]\n```\n\n![a](fig.svg)\n",
+                &[
+                    "`![a](fig.svg)`",
+                    "```\n![a](fig.svg)\n- [[x]]\n```\n\n![a](suzuri-picture-1.svg)",
+                ],
+            ),
+            // Dollar signs in the name of a file are part of the name.
+            ("![[the $k$ case.svg]]\n", &["![](suzuri-picture-1.svg)"]),
+            ("![[the $k$ case.html]]\n", &["![](suzuri-drawing-1.svg)"]),
+            (
+                "![[the $a~b$ case.png|300]]\n\n![[the $a b$ talk.mp4|as $x_1$]]\n",
+                &[
+                    "![](the%20$a~b$%20case.png){width=300}",
+                    "[as $x_1$](the%20$a%20b$%20talk.mp4)",
+                ],
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (note, expected) in notes {
+            let processed =
+                preprocess::preprocess(note, Some(folder.path()), &vault, &Default::default());
+            let staging = tempfile::tempdir().expect("a staging folder");
+            let handed = pandoc::stage_drawings(
+                &processed.text,
+                &processed.drawings,
+                folder.path(),
+                staging.path(),
+                None,
+            )
+            .and_then(|text| {
+                pandoc::stage_pictures(
+                    &text,
+                    &processed.pictures,
+                    folder.path(),
+                    staging.path(),
+                    Some(&renderer),
+                )
+            });
+            match handed {
+                Ok((handed, _)) => wrong.extend(
+                    expected
+                        .iter()
+                        .filter(|expected| !handed.contains(**expected))
+                        .map(|expected| format!("{note:?} lost {expected:?}:\n{handed}")),
+                ),
+                Err(error) => wrong.push(format!("{note:?}: {error:#}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    /// The last good export stays whole whatever goes wrong afterwards, and a new one takes its
+    /// place as a whole.
+    fn the_last_good_export_is_kept() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let week = folder.path().join("week");
+        std::fs::create_dir(&week).expect("a folder in it");
+        let exported = week.join("L05.html");
+        std::fs::write(&exported, "the last good one").expect("an export");
+        let made = folder.path().join("made");
+        std::fs::write(&made, "the new one").expect("a document");
+        let held = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+        let names = || {
+            std::fs::read_dir(&week)
+                .expect("the folder")
+                .map(|entry| entry.expect("a file").file_name())
+                .collect::<Vec<_>>()
+        };
+
+        // Pandoc stops in the middle of the document.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let pandoc = folder.path().join("pandoc");
+            std::fs::write(
+                &pandoc,
+                "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n\
+                 [ \"$1\" = --output ] && printf half > \"$2\"\nshift\ndone\nexit 1\n",
+            )
+            .expect("a made-up Pandoc");
+            std::fs::set_permissions(&pandoc, std::fs::Permissions::from_mode(0o755))
+                .expect("it can be run");
+            let conversion = pandoc::Conversion {
+                format: Format::Html,
+                source: "# New\n".to_string(),
+                drawings: Vec::new(),
+                pictures: Vec::new(),
+                svg_renderer: gpui::SvgRenderer::new(std::sync::Arc::new(assets::Assets)),
+                output: exported.clone(),
+                resource_directory: week.clone(),
+                bibliography: None,
+                csl: None,
+                pdf_engine: DEFAULT_PDF_ENGINE.to_string(),
+            };
+            let tools = pandoc::Tools {
+                pandoc,
+                pdf_engine: None,
+            };
+            let converted = smol::block_on(pandoc::convert(conversion, tools, |_| true));
+            assert!(converted.is_err());
+            assert_eq!(held(&exported), "the last good one");
+            assert_eq!(names(), ["L05.html"]);
+        }
+
+        // Putting it in place fails: where the folder of a drawing should be there is a file.
+        let in_the_way = folder.path().join("L05-drawings");
+        std::fs::write(&in_the_way, "no folder").expect("a file");
+        let finished = [
+            (made.clone(), in_the_way.join("drawing.svg")),
+            (made.clone(), exported.clone()),
+        ];
+        assert!(output::put(&finished, &week, |_| true).is_err());
+        assert_eq!(held(&exported), "the last good one");
+        assert_eq!(names(), ["L05.html"]);
+
+        // The old file is replaced, never written into: its other name still holds all of it.
+        let other_name = folder.path().join("kept");
+        std::fs::hard_link(&exported, &other_name).expect("a second name");
+        let finished = [(made.clone(), exported.clone())];
+        output::put(&finished, &week, |_| true).expect("it is put");
+        assert_eq!(held(&exported), "the new one");
+        assert_eq!(held(&other_name), "the last good one");
+
+        // A link stays, and the file it leads to is written, which keeps its rights.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let shared = folder.path().join("shared.pdf");
+            std::fs::write(&shared, "of last week").expect("a file");
+            std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o640))
+                .expect("its rights");
+            let link = week.join("L05.pdf");
+            std::os::unix::fs::symlink(&shared, &link).expect("a link");
+            let finished = [(made, link.clone())];
+            let written = output::put(&finished, &week, |_| true).expect("it is put");
+            assert_eq!(written, [link.clone()]);
+            assert!(link.is_symlink(), "the link stays");
+            assert_eq!(held(&shared), "the new one");
+            let rights = std::fs::metadata(&shared).expect("there").permissions();
+            assert_eq!(rights.mode() & 0o777, 0o640);
+        }
+    }
+
+    /// An export writes no file that was not agreed to, keeps the last good one when it fails,
+    /// and changes no formula and no code. What needs no program comes first; the export actions
+    /// themselves go through Pandoc.
     #[gpui::test]
-    async fn a_file_that_is_no_export_is_asked_about(cx: &mut gpui::TestAppContext) {
-        if which::which("pandoc").is_err() {
+    async fn an_export_writes_what_was_agreed_to_with_formulas_and_code_as_written(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        formulas_and_code_are_handed_over_as_written();
+        the_last_good_export_is_kept();
+        if tool("pandoc").is_none() {
             return;
         }
         cx.executor().allow_parking();
@@ -742,9 +1090,10 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         // The project knows the folder by the name it has without links.
         let root = folder.path().canonicalize().expect("its name");
-        let written = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
-        std::fs::write(root.join("L05.md"), "# Gauss points\n").expect("a note");
-        std::fs::write(root.join("L05.html"), "of the teacher").expect("a file");
+        let week = root.join("week");
+        std::fs::create_dir(&week).expect("a folder in it");
+        std::fs::write(week.join("L05.md"), "# Gauss points\n").expect("a note");
+        files_beside_the_note(&week);
 
         let fs = fs::RealFs::new(None, cx.executor());
         let project = Project::test(fs, [root.as_path()], cx).await;
@@ -753,53 +1102,153 @@ mod tests {
         let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
         workspace
             .update_in(cx, |workspace, window, cx| {
-                workspace.open_abs_path(root.join("L05.md"), Default::default(), window, cx)
+                workspace.open_abs_path(week.join("L05.md"), Default::default(), window, cx)
             })
             .await
             .expect("the note opens");
         cx.run_until_parked();
-        // Pandoc takes its time, which the clock of a test knows nothing of.
-        let wait = |cx: &mut gpui::VisualTestContext,
-                    done: &dyn Fn(&gpui::VisualTestContext) -> bool| {
-            for _ in 0..1500 {
-                cx.run_until_parked();
-                if done(cx) {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            panic!("nothing happened");
-        };
-
-        cx.dispatch_action(ExportToHtml);
-        wait(cx, &|cx| cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert_eq!(written("L05.html"), "of the teacher");
-
-        cx.dispatch_action(ExportToHtml);
-        wait(cx, &|cx| cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Keep both");
-        wait(cx, &|_| written("L05 2.html").contains("</html>"));
-        assert_eq!(written("L05.html"), "of the teacher");
-
-        // The same note again: its own document follows it, without a question.
-        wait(cx, &|cx| {
-            let records = cx.read(KeyValueStore::global);
-            output::is_remembered(&root.join("L05 2.html"), &root.join("L05.md"), &records)
-        });
-        workspace.update_in(cx, |workspace, window, cx| {
-            let editor = workspace.active_item_as::<Editor>(cx).expect("the note");
-            editor.update(cx, |editor, cx| {
-                editor.set_text("# Shape functions\n", window, cx)
+        let write_note = |text: &str, cx: &mut gpui::VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                let editor = workspace.active_item_as::<Editor>(cx).expect("the note");
+                editor.update(cx, |editor, cx| editor.set_text(text, window, cx));
             });
-        });
-        cx.dispatch_action(ExportToHtml);
-        wait(cx, &|cx| {
-            assert!(!cx.has_pending_prompt());
-            written("L05 2.html").contains("Shape functions")
-        });
-        assert_eq!(written("L05.html"), "of the teacher");
-        assert!(!root.join("L05 3.html").exists());
+        };
+        let mut wrong = Vec::new();
+
+        // A note, what it is exported to, and what the document holds word for word. Only that
+        // Pandoc reads what it is handed as it was meant.
+        let notes: &[(&str, Format, &[&str])] = &[
+            (
+                "$$\na\n- b\n+ c\n$$\n\n$a~b~c$\n\n> [!note] The $x_1$ case\n",
+                Format::Latex,
+                &["a\n- b\n+ c", "\\(a~b~c\\)", "\\(x_1\\)"],
+            ),
+            (
+                "`![a](fig.svg)`\n\n<details>\n```\n[[x]]\n```\n</details>\n\n![a](fig.svg)\n",
+                Format::Docx,
+                &["`![a](fig.svg)`", "    [[x]]", ".svg)"],
+            ),
+            ("![[the $k$ case.svg]]\n", Format::Docx, &[".svg)"]),
+        ];
+        for (note, format, expected) in notes {
+            write_note(note, cx);
+            start(*format, cx);
+            let said = ended(cx);
+            let (document, drawings) =
+                read_back(&week.join("L05").with_extension(format.extension()));
+            for expected in *expected {
+                if !document.contains(expected) {
+                    wrong.push(format!("{note:?} lost {expected:?} ({said}):\n{document}"));
+                }
+            }
+            if drawings.contains("#e4e3ec") {
+                wrong.push(format!("{note:?} shows the drawing for a dark page"));
+            }
+        }
+
+        // A file of somebody else has the name an export takes.
+        let html = week.join("L05.html");
+        let beside = week.join("L05 2.html");
+        let written = |file: &Path| std::fs::read_to_string(file).unwrap_or_default();
+        let mut expect = |situation: &str, file: &Path, holds: &str| {
+            let found = written(file);
+            if !found.contains(holds) {
+                wrong.push(format!(
+                    "{situation}: {} holds {found:.200}",
+                    file.display()
+                ));
+            }
+        };
+        let answer = |answer: &str, cx: &mut gpui::VisualTestContext| {
+            wait(cx, |cx| cx.has_pending_prompt());
+            cx.simulate_prompt_answer(answer);
+        };
+        write_note("# Gauss points\n", cx);
+        std::fs::write(&html, "of the teacher").expect("a file");
+        start(Format::Html, cx);
+        answer("Cancel", cx);
+        cx.run_until_parked();
+        expect("cancelled", &html, "of the teacher");
+
+        start(Format::Html, cx);
+        answer("Keep both", cx);
+        ended(cx);
+        expect("keep both", &html, "of the teacher");
+        expect("keep both", &beside, "Gauss points");
+
+        write_note("# Shape functions\n", cx);
+        start(Format::Html, cx);
+        ended(cx);
+        assert!(
+            !cx.has_pending_prompt(),
+            "its own export is not asked about"
+        );
+        expect("exported again", &beside, "Shape functions");
+
+        std::fs::remove_file(&beside).expect("removed");
+        start(Format::Html, cx);
+        wait(cx, |cx| cx.has_pending_prompt());
+        std::fs::write(&html, "of the teacher, mended").expect("a file");
+        cx.simulate_prompt_answer("Replace");
+        ended(cx);
+        expect("changed while asked", &html, "of the teacher, mended");
+
+        std::fs::write(&html, "of the teacher again").expect("a file");
+        start(Format::Html, cx);
+        answer("Replace", cx);
+        ended(cx);
+        expect("replaced", &html, "Shape functions");
+
+        // Something comes there while Pandoc is at work: onto a free name, and onto the note's
+        // own export.
+        for (situation, has_own_export) in [("came meanwhile", false), ("changed meanwhile", true)]
+        {
+            std::fs::remove_file(&html).expect("removed");
+            if has_own_export {
+                start(Format::Html, cx);
+                ended(cx);
+            }
+            start(Format::Html, cx);
+            wait(cx, |cx| last_said(cx).starts_with("Exporting"));
+            std::fs::write(&html, "by hand").expect("a file");
+            let said = ended(cx);
+            assert!(said.contains("L05.html"), "{situation}: {said}");
+            expect(situation, &html, "by hand");
+        }
+
+        let mut names = std::fs::read_dir(&week)
+            .expect("the folder")
+            .map(|entry| {
+                entry
+                    .expect("a file")
+                    .file_name()
+                    .into_string()
+                    .expect("a name")
+            })
+            .collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "L05.docx",
+                "L05.html",
+                "L05.md",
+                "L05.tex",
+                "Other.md",
+                "fig.svg",
+                "the $k$ case.html",
+                "the $k$ case.svg",
+            ]
+        );
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+
+        // The folder of the note has become a file.
+        std::fs::rename(&week, root.join("moved")).expect("moved away");
+        std::fs::write(&week, "no folder").expect("a file");
+        write_note("# Gauss points\n", cx);
+        start(Format::Html, cx);
+        let said = ended(cx);
+        assert!(said.contains("L05"), "{said}");
+        assert_eq!(written(&week), "no folder");
     }
 }

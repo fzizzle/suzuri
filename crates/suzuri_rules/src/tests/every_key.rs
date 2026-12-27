@@ -1,13 +1,25 @@
 //! Every key in a note, with all that the app lays over one. A listener that takes a key and does
 //! nothing with it keeps it from what lies under it, and nobody sees why.
 
-use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
+use std::{
+    cell::RefCell, collections::BTreeSet, ops::Range, path::PathBuf, rc::Rc, time::Duration,
+};
 
-use gpui::{Action, ClipboardItem, Focusable as _, Keystroke, WeakEntity};
+use editor::{Editor, MultiBufferOffset, SelectionEffects, scroll::Autoscroll};
+use gpui::{
+    Action, AppContext as _, ClipboardItem, Entity, Focusable as _, Global, Keystroke,
+    TestAppContext, UpdateGlobal as _, VisualTestContext, WeakEntity, px,
+};
 use markdown_live_preview::{covered_from, reading::ToggleReadingMode};
 use multi_buffer::ToOffset as _;
+use project::{FakeFs, RealFs};
+use serde_json::json;
+use settings::SettingsStore;
+use suzuri_disk_changes::watch_notes;
+use util::{path, test::TempTree};
+use workspace::CloseIntent;
 
-use super::{arrivals::Desk, *};
+use super::desk::{Desk, SETTLED, file, page, prepare_to_close, wait, write};
 
 const KEYS: &[&str] = &[
     "tab",
@@ -61,7 +73,6 @@ fn init(is_plain: bool, cx: &mut TestAppContext) {
         command_palette_hooks::init(cx);
         editor::init(cx);
         search::init(cx);
-        cx.set_global(Keepers::default());
         if !is_plain {
             markdown_live_preview::init(cx);
             markdown_export::init(cx);
@@ -295,7 +306,8 @@ impl Pair {
             write(&ours.editor, "word", "ward", &mut ours.cx);
             ours.comes_in(&self.note.replace("word", "wort")).await;
             wait(SETTLED, &ours.cx);
-            assert_ne!(ours.asks(), Default::default());
+            ours.frame();
+            assert!(ours.cx.debug_bounds("suzuri-double-stroke").is_some());
         }
         if !self.is_drawn {
             ours.does(markdown_live_preview::ToggleLivePreview);
@@ -699,8 +711,6 @@ async fn check(enter: fn(&mut Desk), nothing: &[&str], cx: &mut TestAppContext) 
     let place = note.find("rod is").unwrap();
     let mut found = Vec::new();
     for key in KEYS {
-        // Else a sheet of the last window is there again.
-        cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
         let mut desk = open(&note, cx).await;
         desk.select(&[place..place]);
         let before = desk.look();

@@ -13,6 +13,7 @@
 | `suzuri_lamp`, `suzuri_evening` | Light of the page, Good Night |
 | `pdf_viewer`, `typeset_preview`, `json_canvas` | Other files beside a note |
 | `suzuri_update`, `suzuri_recovery`, `suzuri_migration` | Updates, crashes, own folders |
+| `suzuri_rules` | What a person can count on, rule by rule, tried with the whole app. Start here with a fault |
 
 Every other crate in `crates/` is Zed's.
 
@@ -187,6 +188,14 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 **`crates/suzuri_recovery/FORK.md`**
 
 - Crash recovery
+
+**`crates/suzuri_rules/FORK.md`**
+
+- The rule tests and the everyday notes
+- Rules 1 to 7: typing, keys and saving
+- Rules 8 to 12: closing, restarting and files
+- Rules 13 to 18: covered words, exams and answers
+- Rules 19 to 25: the page, the menu and the whole app
 
 **`crates/suzuri_stand/FORK.md`**
 

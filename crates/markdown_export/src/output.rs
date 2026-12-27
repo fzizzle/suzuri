@@ -2,10 +2,13 @@
 //! else's work: a teacher's `L05.pdf` lies beside the student's `L05.md`. An
 //! export only replaces what an earlier export of the same note wrote, as long
 //! as nobody has changed it since. Anything else is for the user to decide.
+//!
+//! The document is made elsewhere and put here when it is whole. That takes a
+//! while, so [`put`] looks again before it writes over anything.
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use db::kvp::KeyValueStore;
 use sha2::{Digest as _, Sha256};
 use util::ResultExt as _;
@@ -21,6 +24,8 @@ pub enum Place {
     Ours(PathBuf),
     /// The file called `name` is in the way. Beside it there is room.
     Taken { name: String, beside: PathBuf },
+    /// Neither there nor under a number, as when the folder has become a file.
+    Nowhere,
 }
 
 /// Where the document goes when it should go to `output`. Reads the files that
@@ -36,8 +41,7 @@ pub fn place(
     let State::Foreign(foreign) = state(output) else {
         return Place::Ours(output.to_path_buf());
     };
-    let mut number = 2;
-    loop {
+    for number in 2..1000 {
         let beside = suzuri_notes::numbered_path(output, number);
         match state(&beside) {
             // The user chose to keep both when the note was exported before.
@@ -50,9 +54,93 @@ pub fn place(
                     beside,
                 };
             }
-            State::Foreign(_) => number += 1,
+            State::Foreign(_) => {}
         }
     }
+    Place::Nowhere
+}
+
+/// What is at the places an export to `output` writes to: what the user means who says Replace.
+pub fn as_it_is(
+    format: Format,
+    output: &Path,
+    drawings: &[Drawing],
+    note: &Path,
+) -> Vec<(PathBuf, String)> {
+    files(format, output, drawings)
+        .into_iter()
+        .filter_map(|file| {
+            let found = record(&file, note).ok()?;
+            Some((file, found))
+        })
+        .collect()
+}
+
+/// Whether an export of `note` may write over `file` now: nothing is there, an export of the note
+/// wrote it, or it is still what the user chose to replace.
+pub fn may_write(
+    file: &Path,
+    note: &Path,
+    records: &KeyValueStore,
+    replaced: &[(PathBuf, String)],
+) -> bool {
+    match State::of(&[file.to_path_buf()], note, records) {
+        State::Free | State::Own => true,
+        State::Foreign(_) => record(file, note).is_ok_and(|now| {
+            replaced
+                .iter()
+                .any(|(path, then)| path == file && *then == now)
+        }),
+    }
+}
+
+/// Puts each finished file at its place, by way of a file in the same folder, or in `beside` while
+/// there is none, so that what is there stays whole until the new one is. A link stays, and the
+/// file it leads to is written. When all are ready `may_write` is asked about every place, and one
+/// "no" leaves all of them as they are. Says which files it wrote.
+pub fn put(
+    finished: &[(PathBuf, PathBuf)],
+    beside: &Path,
+    may_write: impl Fn(&Path) -> bool,
+) -> Result<Vec<PathBuf>> {
+    let mut ready = Vec::new();
+    for (made, place) in finished {
+        let writing = || format!("writing {}", place.display());
+        let target = place.canonicalize().unwrap_or_else(|_| place.clone());
+        let folder = target.parent().filter(|folder| folder.is_dir());
+        let waiting = tempfile::Builder::new()
+            .prefix(".suzuri-export-")
+            .tempfile_in(folder.unwrap_or(beside))
+            .with_context(writing)?
+            .into_temp_path();
+        std::fs::copy(made, &waiting).with_context(writing)?;
+        // It keeps the rights of the file whose place it takes.
+        if let Ok(there) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&waiting, there.permissions()).with_context(writing)?;
+        }
+        ready.push((waiting, target, place));
+    }
+    if let Some((.., place)) = ready.iter().find(|(.., place)| !may_write(place)) {
+        let name = place.file_name().unwrap_or_default().to_string_lossy();
+        match std::fs::read(place) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                bail!("“{name}” cannot be written over: {error}");
+            }
+            _ => bail!(
+                "“{name}” came or changed while exporting. It was left as it is. Export again."
+            ),
+        }
+    }
+    let mut written = Vec::new();
+    for (waiting, target, place) in ready {
+        let writing = || format!("writing {}", place.display());
+        if let Some(folder) = place.parent() {
+            std::fs::create_dir_all(folder).with_context(writing)?;
+        }
+        waiting.persist(target).with_context(writing)?;
+        written.push(place.clone());
+    }
+    Ok(written)
 }
 
 /// Remembers that an export of `note` wrote `files`.
@@ -111,11 +199,6 @@ fn is_own(file: &Path, note: &Path, records: &KeyValueStore) -> bool {
             .log_err()
             .is_some_and(|now| now == written)
     })
-}
-
-#[cfg(test)]
-pub fn is_remembered(file: &Path, note: &Path, records: &KeyValueStore) -> bool {
-    is_own(file, note, records)
 }
 
 fn key(file: &Path) -> String {
