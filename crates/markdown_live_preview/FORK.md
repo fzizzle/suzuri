@@ -154,8 +154,9 @@ the next start, and writing the words or giving them up clears it.
 
 `field_source::refusal` checks whether a field or control can write now. A lock, an exam or a
 paper cover prevents both. On a page being read only a task can be ticked. A reader's sheet
-keeps fields closed in its own view. Controls use `cell_steps::change_note`, which checks again
-when the change is made, leaves the current field and records one undo step. Growing a table
+keeps fields below its edge closed. A successful edit above the edge lifts the sheet in the
+writing column. Other columns keep their sheets. Controls use `cell_steps::change_note`, which
+checks again when the change is made, leaves the current field and records one undo step. Growing a table
 and pasting into it share that step, as do the movements of a picture's resize handle.
 
 Escape restores the words from when the field opened or from the last manual save in that field.
@@ -165,7 +166,9 @@ When Escape changes the note, it makes one edit of its own, so Undo brings the w
 Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
 beside the table or properties and keeps the page still for a command. Undo and a new paragraph
 use `put_cursor` to bring their destination into view. Once a field's own undo history runs out,
-`cell_steps` can undo a note step only if this view owns the whole step.
+`cell_steps` can undo a note step only if this view owns the whole step. This applies to cells,
+property values and new property names. The note itself has the shared buffer's history.
+`undo_takes_back_my_last_step_and_only_that` checks the whole text after Undo and Redo.
 
 ## Tests
 
