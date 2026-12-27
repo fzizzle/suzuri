@@ -1,0 +1,2 @@
+# A note keeps its line ends.
+*.md -text

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">
+  <rect x="60" y="45" width="200" height="30" fill="none" stroke="black" stroke-width="2"/>
+  <path d="M60 60 H10 M20 52 L10 60 L20 68 M260 60 H310 M300 52 L310 60 L300 68" fill="none" stroke="black" stroke-width="2"/>
+  <text x="160" y="100" text-anchor="middle" font-size="16">a bar pulled at both ends</text>
+</svg>
