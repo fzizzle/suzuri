@@ -17,6 +17,7 @@
 //! `TWO_PENS_RUNS=200000 TWO_PENS_SEED=1` makes a long run of it. A run that fails prints its seed
 //! and the fewest steps that fail in the same way.
 
+use super::rules::program::{Random, number_from};
 use collections::HashSet;
 use imara_diff::{Algorithm, Diff, InternedInput};
 use std::ops::Range;
@@ -1063,18 +1064,6 @@ impl World {
     }
 }
 
-pub(super) struct Random(pub(super) u64);
-
-impl Random {
-    pub(super) fn below(&mut self, below: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((value ^ (value >> 31)) % below as u64) as usize
-    }
-}
-
 fn steps(seed: u64) -> Vec<Step> {
     let mut random = Random(seed);
     (0..12 + random.below(50))
@@ -1152,10 +1141,6 @@ fn made_small(care: Care, seed: u64, mut steps: Vec<Step>) -> (Vec<Step>, String
     }
     let failure = run(care, seed, &steps).1.unwrap_or_default();
     (steps, failure)
-}
-
-pub(super) fn number_from(name: &str, otherwise: u64) -> u64 {
-    std::env::var(name).map_or(otherwise, |value| value.parse().unwrap())
 }
 
 /// The first seed that fails, and why, or how often it was joined and asked.

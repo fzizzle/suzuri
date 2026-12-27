@@ -10,6 +10,10 @@ The crate has tests only, each with the whole app put together: `script/suzuri-c
 kept versions, never those of the app; `src/tests/every_key.rs` and `every_key/fields.rs` press the keys. Its tests may
 name any crate, so `suzuri_disk_changes` needs no study tool for its own.
 
+What takes a new start, a crash or a quit is tried with the program of
+`sdc/tests/rules/program.rs` instead: each start is a new program with only the disk and the
+database of the one before.
+
 `notes/everyday/` has eight made-up notes to try each version with: a long one with many formulas,
 tables, properties in every form, pictures with a drawing and an embed, callouts and quotes in one
 another, Windows line ends, one very long line, an empty one.
@@ -28,8 +32,8 @@ the rule; "in part" names tests that try some of it.
 | 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
 | 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | none yet | none yet; in part: the tests of boxes and embeds in `mlp/tests` |
-| 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
-| 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | none yet; in part: `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
+| 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `a_change_elsewhere_is_joined_or_asked` in `sdc/tests/rules/versions.rs`, begun; `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
+| 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | `what_is_typed_is_in_the_file` in `sdc/tests/rules/written.rs`, begun; also `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
 
 ## Rules 8 to 12: closing, restarting and files
 

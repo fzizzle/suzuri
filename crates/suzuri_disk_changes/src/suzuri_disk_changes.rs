@@ -66,7 +66,11 @@ const PATIENCE: Duration = Duration::from_secs(5);
 const AUTOSAVE_GRACE: Duration = Duration::from_secs(2);
 
 pub fn init(cx: &mut App) {
-    let folder = paths::data_dir().join("kept versions");
+    init_keeping_in(paths::data_dir().join("kept versions"), cx);
+}
+
+/// `init` with the kept versions in `folder`. Tests give a folder of their own.
+fn init_keeping_in(folder: PathBuf, cx: &mut App) {
     KeptVersions::init(folder, <dyn Fs>::global(cx), cx);
     kept::clean_up(cx);
     watch_notes(cx);
@@ -1658,9 +1662,7 @@ impl Keeper {
                     let (label, answer) = answer;
                     div()
                         .flex_none()
-                        .when(index == 0, |this| {
-                            this.debug_selector(|| "suzuri-not-being-saved-answer".into())
-                        })
+                        .debug_selector(|| format!("suzuri-answer-{label}"))
                         .child(
                             Button::new(label, label)
                                 .label_size(LabelSize::Small)
