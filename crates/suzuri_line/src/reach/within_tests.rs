@@ -661,6 +661,30 @@ async fn test_a_pdf_that_is_found_by_its_name(cx: &mut TestAppContext) {
     });
 }
 
+/// Its formula needs the sheet that the note links to, and nothing else.
+const SLUICE_NOTE: &str = "# Sluice\n\nThe sheet is [[Kilns.pdf#page=2|sheet 4]].\n\n\
+                           The push on the gate:\n\n$$F = \\rho g h A$$\n";
+
+#[gpui::test]
+async fn test_a_held_space_offers_to_ask_where_the_sheet_cannot_be_read(cx: &mut TestAppContext) {
+    let files = [
+        ("Note.study", r#"{"study": 1}"#.into()),
+        ("Kilns.pdf", b"Nothing that is a PDF".to_vec()),
+    ];
+    let mut desk = Desk::new(SLUICE_NOTE, &files, 1280., cx).await;
+    desk.cx
+        .update(|_, cx| suzuri_study::on_ask_row(cx, Rc::new(|_, _, _, _| {})));
+    desk.rest_at("$$F");
+    let at = desk.cx.update(|window, _| window.mouse_position());
+    desk.cx.simulate_click(at, Modifiers::none());
+    desk.wait(1000);
+    desk.hold();
+    assert!(desk.ready().is_empty(), "{:?}", desk.ready());
+    assert!(desk.cx.debug_bounds("study-ask").is_some());
+    desk.let_go();
+    assert!(desk.cx.debug_bounds("study-ask").is_none());
+}
+
 const GATE_NOTE: &str = "# Sluice\n\n## Exercise 1\n\nThe gate is under water.\n\n\
                          The push on it:\n\n$$F = \\rho g h A$$\n";
 

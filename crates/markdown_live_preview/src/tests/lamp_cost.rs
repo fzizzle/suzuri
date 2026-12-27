@@ -197,7 +197,7 @@ async fn test_a_step_of_the_lamp_recolours_the_reasons_of_a_book(cx: &mut TestAp
     let last_sign = |vault: &mut Vault| {
         let formulas = vault
             .cx
-            .update(|_, cx| crate::formulas_on_page(&editor, cx));
+            .update(|_, cx| crate::page::formulas_on_page(&editor, cx));
         let cut = formulas
             .into_iter()
             .find(|formula| formula.source.contains(r"\\"))

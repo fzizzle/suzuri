@@ -194,7 +194,7 @@ impl Travel {
         self.journey.as_ref()?.home
     }
 
-    pub(super) fn aim(&self) -> Option<Spot> {
+    fn aim(&self) -> Option<Spot> {
         self.journey.as_ref().map(|journey| journey.to)
     }
 

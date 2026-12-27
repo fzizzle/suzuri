@@ -10,8 +10,7 @@ use crate::{
         clear_cell_press, extend_cell_selection, middle_click_text, record_drag_source,
         set_drop_boundary, start_cell_edit, write_in_cell,
     },
-    column,
-    column::TextRoom,
+    column::{self, TextRoom},
     field_source,
     formulas::{
         InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, math_source_fallback,
@@ -23,8 +22,8 @@ use crate::{
     number_check, page,
     pictures::{EmptyDragPreview, resolve_image_source},
     property_card::is_locked,
-    reading,
     reading::{
+        self,
         measures::{Measures, TABLE_HEADER_WEIGHT},
         page::Look,
     },
@@ -48,15 +47,15 @@ use util::ResultExt as _;
 /// Table identity is an anchor resolved at drop time: the payload and the
 /// drop target are captured on different frames, so raw offsets diverge as
 /// soon as anything edits the buffer.
-pub(super) struct TableRowDrag {
-    pub(super) table_start: Anchor,
-    pub(super) row: usize,
+struct TableRowDrag {
+    table_start: Anchor,
+    row: usize,
 }
 
 /// Payload for dragging a column handle to reorder columns within one table.
-pub(super) struct TableColumnDrag {
-    pub(super) table_start: Anchor,
-    pub(super) column: usize,
+struct TableColumnDrag {
+    table_start: Anchor,
+    column: usize,
 }
 
 /// A table column's measured size in pixels.
@@ -76,7 +75,7 @@ pub(super) struct TableColumnMetrics {
     pub(super) length: f32,
 }
 
-pub(super) const MAX_TABLE_COLUMN_CHARACTERS: f32 = 60.;
+const MAX_TABLE_COLUMN_CHARACTERS: f32 = 60.;
 
 impl TableColumnMetrics {
     /// Makes room for the measured text of one more cell of the column.
@@ -289,7 +288,7 @@ pub(super) enum CellPiece {
 impl CellPiece {
     /// Whether no line may begin with this piece, as it is a formula and the bracket before it is
     /// `before`, or the other way round.
-    pub(super) fn holds_to(&self, before: &CellPiece) -> bool {
+    fn holds_to(&self, before: &CellPiece) -> bool {
         match (before, self) {
             (
                 Self::Text {
@@ -313,7 +312,7 @@ impl CellPiece {
 
     /// Whether there is a space between the piece at `index` and the next one. It goes with this
     /// piece, so that a line which the next one begins does not stand in.
-    pub(super) fn is_space_after(pieces: &[Self], index: usize) -> bool {
+    fn is_space_after(pieces: &[Self], index: usize) -> bool {
         let Some(next) = pieces.get(index + 1) else {
             return false;
         };
@@ -512,21 +511,21 @@ pub(super) fn render_cell_pieces(
 
 /// The handles of the columns stand in one above the table, and the button that adds a row in one
 /// below it, so that there is as much room above as below.
-pub(super) const TABLE_STRIP_HEIGHT: gpui::Pixels = gpui::px(16.);
+const TABLE_STRIP_HEIGHT: gpui::Pixels = gpui::px(16.);
 
 /// Of the buttons to the right of it.
-pub(super) const TABLE_BUTTONS_WIDTH: gpui::Pixels = gpui::px(22.);
+const TABLE_BUTTONS_WIDTH: gpui::Pixels = gpui::px(22.);
 
 /// Cached shaped pixel widths of a table's columns while writing, so a
 /// proportional font does not wrap a short unit because `'0'` is narrower than
 /// `W` or `m`.
 #[derive(Default)]
-pub(super) struct WritingTableColumns(
+struct WritingTableColumns(
     parking_lot::Mutex<Option<((SharedString, gpui::Pixels, usize), Vec<TableColumnMetrics>)>>,
 );
 
 impl WritingTableColumns {
-    pub(super) fn get<'a>(
+    fn get<'a>(
         &self,
         rows: impl Iterator<Item = &'a Vec<Vec<CellPiece>>> + Clone,
         window: &Window,
@@ -1355,6 +1354,8 @@ pub(super) fn render_table_block(
                     // The table swallows mouse downs, so nothing else gives
                     // the main editor focus for Copy/Cut/Delete to reach it.
                     refocus_main_editor(editor, window, cx);
+                    let selection =
+                        TableUnitSelection::new(editor, unit_table_range.clone(), unit, cx);
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.selected_cells = None;
                         let already = addon
@@ -1363,10 +1364,7 @@ pub(super) fn render_table_block(
                             .is_some_and(|selection| selection.unit == unit);
                         // The first click of two has selected it.
                         let is_selected = !already || event.click_count > 1;
-                        addon.selected_table_unit = is_selected.then(|| TableUnitSelection {
-                            table_range: unit_table_range.clone(),
-                            unit,
-                        });
+                        addon.selected_table_unit = is_selected.then_some(selection);
                     }
                     cx.notify();
                 })
@@ -1672,12 +1670,16 @@ pub(super) fn render_table_block(
                                         change,
                                         cx,
                                     );
+                                    let selection = new_unit.map(|unit| {
+                                        TableUnitSelection::new(
+                                            editor,
+                                            action_range.clone(),
+                                            unit,
+                                            cx,
+                                        )
+                                    });
                                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                                        addon.selected_table_unit =
-                                            new_unit.map(|unit| TableUnitSelection {
-                                                table_range: action_range.clone(),
-                                                unit,
-                                            });
+                                        addon.selected_table_unit = selection;
                                     }
                                     cx.notify();
                                 })
@@ -1750,13 +1752,12 @@ pub(super) fn render_table_block(
                         _ => return,
                     };
                     apply_table_structural_change(editor, &container_table_range, change, cx);
+                    let selection =
+                        TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
                     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                         addon.drag_source = None;
                         addon.drop_boundary = None;
-                        addon.selected_table_unit = Some(TableUnitSelection {
-                            table_range: container_table_range.clone(),
-                            unit,
-                        });
+                        addon.selected_table_unit = Some(selection);
                     }
                     cx.notify();
                 })

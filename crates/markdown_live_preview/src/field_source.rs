@@ -2,8 +2,10 @@
 //! note before the next key, which might close the tab without a focus change.
 
 use crate::{
-    ActivePropertyEdit, ActiveTableCell, LivePreviewAddon, PropertyEditTarget, cell_bars,
-    fill_field, parse_table_at, resolve_property_value_span,
+    LivePreviewAddon, cell_bars,
+    cells::{ActiveTableCell, fill_field},
+    property_card::{ActivePropertyEdit, PropertyEditTarget, resolve_property_value_span},
+    tables::parse_table_at,
 };
 use editor::{Editor, EditorEvent};
 use gpui::{App, Context, Entity, Focusable as _, Subscription, Window};
@@ -13,6 +15,7 @@ use multi_buffer::{
 };
 use std::ops::Range;
 use text::Point;
+use workspace::{FormatAndSave, Save, SaveAll, SaveAs, SaveIntent, SaveWithoutFormat};
 
 pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
     !editor.read_only(cx)
@@ -20,7 +23,7 @@ pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.sheet.is_none())
         && !crate::page_layer::is_partly_off_page(editor)
-        && !crate::note_is_covered(editor, cx)
+        && !crate::other_views::note_is_covered(editor, cx)
 }
 
 /// A click or a motion chooses the next place. A command has no such place.
@@ -83,7 +86,7 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         }
     }
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
-    let (mut source, key) = if let Some(cell) = addon.active_cell.take() {
+    let (source, key) = if let Some(cell) = addon.active_cell.take() {
         (cell.source, None)
     } else {
         let property = addon.active_property.take()?;
@@ -96,7 +99,7 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         addon.cursor_left_behind = true;
     }
     if cancel && can_write(editor, cx) {
-        source.restore(editor.buffer(), cx);
+        source.restore(editor, cx);
     }
     editor.forget_focused_descendant();
     cx.notify();
@@ -118,9 +121,14 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
     let writable = can_write(editor, cx);
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
     let written = if let Some(cell) = &mut addon.active_cell {
-        crate::write_active_cell(cell, &buffer, writable, cx)
+        crate::cells::write_active_cell(cell, &buffer, writable, cx)
     } else {
-        crate::write_active_value(addon.active_property.as_mut()?, &buffer, writable, cx)
+        crate::property_card::write_active_value(
+            addon.active_property.as_mut()?,
+            &buffer,
+            writable,
+            cx,
+        )
     }?;
     if let Written::Step(step) = written {
         crate::cell_steps::remember(editor, Some(step), cx);
@@ -174,7 +182,7 @@ pub(super) fn retire(
         put_beside(editor, end.to_point(&snapshot).row, true, how, window, cx);
     }
     if focused {
-        crate::refocus_main_editor(editor, window, cx);
+        crate::callout_block::refocus_main_editor(editor, window, cx);
     }
     Some(left)
 }
@@ -247,6 +255,46 @@ pub(super) fn put_cursor(
     return_keys_to_cursor(editor);
 }
 
+/// Only an explicit save starts another visit. By the time the file is written
+/// the writer may already have typed more in this field.
+fn save_by_hand(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if write(editor, cx).is_none() {
+        return;
+    }
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    let (source, span, field) = if let Some(cell) = &mut addon.active_cell {
+        // An empty first cell may have acquired a leading table separator.
+        (&mut cell.source, cell.cell_range.clone(), &cell.editor)
+    } else if let Some(property) = &mut addon.active_property {
+        let span = property.source.span.clone();
+        (&mut property.source, span, &property.editor)
+    } else {
+        return;
+    };
+    *source = FieldSource::new(
+        &snapshot,
+        span.start.to_offset(&snapshot)..span.end.to_offset(&snapshot),
+    );
+    field.update(cx, |field, cx| field.finalize_last_transaction(cx));
+}
+
+fn on_save<A: gpui::Action>(
+    field: &Entity<Editor>,
+    intent: fn(&A) -> Option<SaveIntent>,
+    cx: &mut Context<Editor>,
+) -> Subscription {
+    let save = cx.listener(move |editor, action: &A, _, cx| {
+        cx.propagate();
+        if !matches!(intent(action), Some(SaveIntent::Skip | SaveIntent::Close)) {
+            save_by_hand(editor, cx);
+        }
+    });
+    field.update(cx, |field, _| field.register_action(save))
+}
+
 /// Both kinds of field have the same lifetime. A blur of the previous field
 /// may arrive after Tab has opened the next one.
 pub(super) fn watch(
@@ -256,13 +304,18 @@ pub(super) fn watch(
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
     vec![
+        on_save(field, |action: &Save| action.save_intent, cx),
+        on_save(field, |action: &SaveAll| action.save_intent, cx),
+        on_save(field, |_: &SaveWithoutFormat| None, cx),
+        on_save(field, |_: &FormatAndSave| None, cx),
+        on_save(field, |_: &SaveAs| None, cx),
         cx.on_focus(&editor.focus_handle(cx), window, |editor, _, cx| {
             leave(editor, Exit::Move, cx);
         }),
         cx.observe_in(&cx.entity(), window, |editor, _, window, cx| {
             check(editor, window, cx)
         }),
-        cx.observe_global_in::<crate::NoteCovers>(window, check),
+        cx.observe_global_in::<crate::other_views::NoteCovers>(window, check),
         cx.subscribe_in(
             field,
             window,
@@ -341,8 +394,15 @@ impl FieldSource {
             return None;
         }
         if replacement == self.original {
-            self.restore(buffer, cx);
-            return (self.text == replacement).then_some(Written::Already);
+            // Undo inside the field has already taken its letters back. Remove
+            // their mirror too, so another Undo can reach the preceding step.
+            buffer.update(cx, |buffer, cx| {
+                for transaction in self.transactions.drain(..).rev() {
+                    buffer.undo_transaction(transaction, cx);
+                }
+            });
+            self.text = replacement;
+            return Some(Written::Already);
         }
         buffer.update(cx, |buffer, cx| {
             // Keep one undo step per visit. Never group across another view's edit.
@@ -368,16 +428,20 @@ impl FieldSource {
         })
     }
 
-    fn restore(&mut self, buffer: &Entity<MultiBuffer>, cx: &mut Context<Editor>) {
-        if self.transactions.is_empty() || self.place(&buffer.read(cx).snapshot(cx)).is_none() {
+    /// Escape is a new edit. Undoing the visit here would put the words
+    /// on the redo stack, where the next letter would erase them.
+    fn restore(&self, editor: &mut Editor, cx: &mut Context<Editor>) {
+        if self.text == self.original {
             return;
         }
-        buffer.update(cx, |buffer, cx| {
-            for transaction in self.transactions.drain(..).rev() {
-                buffer.undo_transaction(transaction, cx);
-            }
+        let Some(span) = self.place(&editor.buffer().read(cx).snapshot(cx)) else {
+            return;
+        };
+        editor.finalize_last_transaction(cx);
+        crate::cell_steps::edit(editor, cx, |buffer, cx| {
+            buffer.edit([(span, self.original.as_str())], None, cx);
         });
-        self.text.clone_from(&self.original);
+        editor.finalize_last_transaction(cx);
     }
 }
 

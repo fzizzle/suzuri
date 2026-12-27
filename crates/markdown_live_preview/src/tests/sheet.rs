@@ -775,7 +775,7 @@ async fn test_the_formula_with_the_cursor_can_be_kept_drawn(cx: &mut TestAppCont
     set_cursor(&mut cx, Point::new(3, 0));
     let opened = page(&mut cx);
     assert_ne!(opened, drawn);
-    cx.update_editor(|editor, _, cx| crate::keep_drawn_at_cursor(editor, cx));
+    cx.update_editor(|editor, _, cx| crate::sheet::keep_drawn_at_cursor(editor, cx));
     assert_eq!(page(&mut cx), drawn);
     set_cursor(&mut cx, Point::new(3, 0));
     assert_eq!(page(&mut cx), opened);
@@ -1203,18 +1203,18 @@ async fn test_a_joined_change_and_a_sheet_put_aside(cx: &mut TestAppContext) {
         cx.update_buffer(|buffer, cx| {
             let end = buffer.len();
             buffer.edit([(end..end, words)], None, cx);
-            crate::came_from_elsewhere(cx.entity_id(), buffer.version(), cx);
+            crate::sheet::came_from_elsewhere(cx.entity_id(), buffer.version(), cx);
         });
         cx.executor().run_until_parked();
     };
     joined(&mut cx, "\n\nsecret four");
     assert_covered(&mut cx, "one");
 
-    cx.update_editor(|editor, window, cx| crate::put_sheet_aside(editor, window, cx));
+    cx.update_editor(|editor, window, cx| crate::sheet::put_sheet_aside(editor, window, cx));
     cx.executor().run_until_parked();
     joined(&mut cx, "\n\nsecret five");
     comes_in(&mut cx, "one", "zero\n\none");
-    cx.update_editor(|editor, window, cx| crate::lay_sheet_again(editor, window, cx));
+    cx.update_editor(|editor, window, cx| crate::sheet::lay_sheet_again(editor, window, cx));
     cx.executor().run_until_parked();
     assert_covered(&mut cx, "one");
     assert_eq!(covered(&mut cx).map(|point| point.row), Some(4));

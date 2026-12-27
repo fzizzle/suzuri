@@ -12,8 +12,10 @@ use text::Point;
 
 use super::{is_or_will_be_read, place};
 use crate::{
-    InlineKind, LinkDestination, LivePreviewAddon, MarkerSet, note_editor, open_link,
-    unfold_callouts_around,
+    LivePreviewAddon,
+    callout_block::{note_editor, unfold_callouts_around},
+    links::open_link,
+    markers::{InlineKind, LinkDestination, MarkerSet},
 };
 
 /// What the text at `offset` leads to.

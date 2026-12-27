@@ -182,26 +182,146 @@ async fn quit_with_a_second_cell_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn escape_after_autosave_gives_up_the_whole_visit(cx: &mut TestAppContext) {
+async fn escape_in_a_field_stops_at_the_last_manual_save_and_can_be_undone(
+    cx: &mut TestAppContext,
+) {
     save_after_delay(cx);
-    for field in [
-        "mdlp-cell-0-0",
-        "mdlp-property-field-0",
-        "mdlp-add-property",
+    // Keep Markdown's trailing spaces. Otherwise saving a new name adds a formatting step.
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings
+                    .project
+                    .all_languages
+                    .defaults
+                    .remove_trailing_whitespace_on_save = Some(false);
+            });
+        });
+    });
+    let pause = |desk: &mut Desk| {
+        desk.cx.run_until_parked();
+        wait(Duration::from_millis(1400), &desk.cx);
+    };
+    let mut faults = vec![];
+    for (field, initial, old, with_words, below) in [
+        ("mdlp-cell-0-0", "1", "| 1 |", "| 1@ |", "After it."),
+        ("mdlp-property-field-0", "Rods", "Rods", "Rods@", "- one"),
+        ("mdlp-add-property", "", "Rods\n", "Rods\n@: \n", "- one"),
     ] {
-        let mut desk = open(FIELDS, cx).await;
-        desk.click(field);
-        desk.one_key("end");
-        desk.one_key("x");
-        desk.pause(1400);
-        assert!(file(&desk.fs).await.contains('x'));
-        assert!(desk.look().field.is_some());
-        desk.one_key("y");
-        desk.one_key("escape");
-        desk.pause(1400);
-        assert_eq!(desk.look().text, FIELDS);
-        assert_eq!(file(&desk.fs).await, FIELDS);
+        let note = |words: &str| {
+            if words.is_empty() {
+                FIELDS.to_owned()
+            } else {
+                FIELDS.replace(old, &with_words.replace('@', words))
+            }
+        };
+        for (way, keys, kept, undone) in [
+            ("unsaved", "x y", "", "xy"),
+            ("autosaved", "x wait y", "", "xy"),
+            ("saved", "x ctrl-s", "x", ""),
+            ("continued", "x ctrl-s y", "x", "xy"),
+            ("after typing", "x y", "", "xy"),
+            ("twice", "x ctrl-s y ctrl-s z", "xy", "xyz"),
+            ("save all", "x all y", "x", "xy"),
+            ("without formatting", "x plain y", "x", "xy"),
+            ("with formatting", "x format y", "x", "xy"),
+        ] {
+            let mut desk = open(FIELDS, cx).await;
+            // As in the app, letters typed together and their new paragraph form one step.
+            desk.editor.update(&mut desk.cx, |editor, cx| {
+                editor.buffer().update(cx, |buffer, cx| {
+                    buffer.set_group_interval(Duration::from_secs(5), cx)
+                });
+            });
+            desk.click(field);
+            desk.one_key("end");
+            let mut typed = String::new();
+            for key in keys.split_whitespace() {
+                match key {
+                    "wait" => pause(&mut desk),
+                    "all" => desk.does(workspace::SaveAll { save_intent: None }),
+                    "plain" => desk.does(workspace::SaveWithoutFormat),
+                    "format" => desk.does(workspace::FormatAndSave),
+                    "ctrl-s" => {
+                        desk.one_key(key);
+                        desk.pause(100);
+                    }
+                    _ => {
+                        desk.one_key(key);
+                        typed.push_str(key);
+                        continue;
+                    }
+                }
+                let saved = file(&desk.fs).await;
+                if saved != note(&typed) {
+                    faults.push(format!("{field} {way} after {key}: {saved:?}"));
+                }
+                if way == "continued" && field == "mdlp-cell-0-0" {
+                    desk.click(field);
+                    desk.one_key("end");
+                }
+            }
+            let seen = desk.look();
+            let words = format!("{initial}{typed}");
+            let end = words.len();
+            if seen.field != Some((words, vec![end..end])) || seen.text != note(&typed) {
+                faults.push(format!("{field} {way} before Escape: {seen:?}"));
+            }
+            desk.one_key("escape");
+            pause(&mut desk);
+            let seen = desk.look();
+            let saved = file(&desk.fs).await;
+            let expected = note(kept);
+            let cursor = expected.find(below).unwrap() - 1;
+            if seen.text != expected
+                || saved != expected
+                || seen.field.is_some()
+                || seen.selections != [cursor..cursor]
+            {
+                faults.push(format!("{field} {way} Escape: {seen:?}, file {saved:?}"));
+            }
+            if way == "after typing" {
+                desk.one_key("a");
+                desk.one_key("b");
+                let after = desk.look();
+                desk.one_key("ctrl-z");
+                if !after.text.contains("ab") || desk.look().text != expected {
+                    faults.push(format!("{field} undoing the letters after Escape"));
+                }
+            }
+            // With no new words since Save, Escape adds no step. Undo then takes back Save's words.
+            desk.one_key("ctrl-z");
+            pause(&mut desk);
+            let seen = desk.look();
+            let saved = file(&desk.fs).await;
+            let expected = note(undone);
+            if seen.text != expected || saved != expected {
+                faults.push(format!(
+                    "{field} {way} Undo: {:?}, file {saved:?}",
+                    seen.text
+                ));
+            }
+            desk.one_key("q");
+            let written = if field == "mdlp-cell-0-0" {
+                expected.replace("After it.", "q\n\nAfter it.")
+            } else {
+                expected.replace("---\n\n- one", "---\nq\n- one")
+            };
+            let seen = desk.look();
+            desk.one_key("ctrl-z");
+            if seen.text != written || desk.look().text != expected {
+                faults.push(format!("{field} {way} typing below and undoing: {seen:?}"));
+            }
+            if kept != typed {
+                desk.one_key("ctrl-z");
+                if desk.look().text != note(kept) {
+                    faults.push(format!("{field} {way} undoing the visit"));
+                }
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
     }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 #[gpui::test]
@@ -338,17 +458,20 @@ async fn outside_field_change(cx: &mut TestAppContext) {
             "{field}"
         );
         desk.one_key("y");
+        let written = outside.replace(&fresh, &format!("{fresh}y"));
+        assert_eq!(desk.look().text, written, "{field}");
+        desk.one_key("ctrl-s");
+        until(&mut desk, |_| fs::read_to_string(&path).unwrap() == written).await;
+        // The outside words and the letter saved by hand both precede this visit.
+        desk.one_key("z");
         assert_eq!(
             desk.look().text,
-            outside.replace(&fresh, &format!("{fresh}y")),
+            outside.replace(&fresh, &format!("{fresh}yz")),
             "{field}"
         );
-        desk.one_key("ctrl-s");
-        let written = desk.look().text;
-        until(&mut desk, |_| fs::read_to_string(&path).unwrap() == written).await;
         desk.one_key("escape");
-        assert_eq!(desk.look().text, outside, "{field}");
-        until(&mut desk, |_| fs::read_to_string(&path).unwrap() == outside).await;
+        assert_eq!(desk.look().text, written, "{field}");
+        until(&mut desk, |_| fs::read_to_string(&path).unwrap() == written).await;
     }
 }
 

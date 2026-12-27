@@ -988,13 +988,13 @@ async fn ask_me_later_stays_with_the_chosen_row(cx: &mut TestAppContext) {
     vault.cx.update(|window, cx| {
         let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
         let at = snapshot.anchor_after(Point::new(SECOND_STEP_ROW, 2));
-        assert!(crate::choose_row(&note, at..at, window, cx));
+        assert!(crate::reading::choose_row(&note, at..at, window, cx));
     });
     frames(&mut vault);
     let before = position(&mut vault).0;
     keys(&mut vault, "shift-f7");
     let field = vault.cx.debug_bounds(BOX).expect("a question");
-    let formulas = vault.cx.read(|cx| crate::formulas_on_page(&note, cx));
+    let formulas = vault.cx.read(|cx| crate::page::formulas_on_page(&note, cx));
     assert!(
         field.top() >= formulas[0].picture.bottom(),
         "{field:?} below {:?}",
@@ -1088,7 +1088,10 @@ fn choose(text: &str, vault: &mut Vault<'_>) {
         let snapshot = note.read(cx).buffer().read(cx).snapshot(cx);
         let offset = snapshot.text().find(text).expect("in the note");
         let at = snapshot.anchor_after(MultiBufferOffset(offset));
-        assert!(crate::choose_row(&note, at..at, window, cx), "{text}");
+        assert!(
+            crate::reading::choose_row(&note, at..at, window, cx),
+            "{text}"
+        );
     });
     super::reading_behaviour::frames(vault);
 }
@@ -1274,7 +1277,7 @@ async fn the_box_keeps_away_from_the_foot_of_a_formula(cx: &mut TestAppContext) 
     let editor = vault.editor.clone();
     let formula = vault
         .cx
-        .update(|_, cx| crate::formulas_on_page(&editor, cx)[0].picture);
+        .update(|_, cx| crate::page::formulas_on_page(&editor, cx)[0].picture);
     assert!(
         field.top() >= formula.bottom() + px(6.),
         "{field:?} under {formula:?}"

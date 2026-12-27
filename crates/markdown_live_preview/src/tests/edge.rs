@@ -666,7 +666,7 @@ async fn test_text_that_is_shown_without_the_cursor_is_uncovered(cx: &mut TestAp
         active(vault).update(vault.cx, |editor, cx| {
             let snapshot = editor.buffer().read(cx).snapshot(cx);
             let range = snapshot.anchor_before(from)..snapshot.anchor_after(to);
-            crate::uncover(editor, range, cx);
+            crate::reading::uncover(editor, range, cx);
             crate::reading::covers_lines(editor)
         })
     };

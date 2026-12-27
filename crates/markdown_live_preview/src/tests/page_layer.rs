@@ -2,10 +2,9 @@ use std::cell::{Cell, RefCell};
 
 use super::*;
 use crate::{
-    FormulaText, LayerElements, LayerOwner, PageLayer, TextPart, display_formula,
-    page_layer::covered_foot,
+    formula_text::{FormulaText, TextPart, display_formula, set_layer_formulas},
+    page_layer::{LayerElements, LayerOwner, PageLayer, covered_foot, set_page_layer, text_column},
     question_strip::{Strip, show_asked_again},
-    set_layer_formulas, set_page_layer, text_column,
 };
 use editor::{SelectionEffects, TextOverlayContext, actions::Cancel};
 use gpui::{Bounds, px};
@@ -1053,7 +1052,7 @@ async fn test_a_layer_can_keep_a_part_of_the_note_off_the_page(cx: &mut TestAppC
                     ..snapshot.anchor_after(MultiBufferOffset(range.end))
             };
             let hidden = ranges.iter().map(anchors).collect();
-            crate::hide_on_page(editor, hidden, window, cx);
+            crate::page_layer::hide_on_page(editor, hidden, window, cx);
         });
         draw(cx);
     };
@@ -1084,7 +1083,7 @@ async fn test_a_kept_formula_is_as_wide_as_its_picture(cx: &mut TestAppContext) 
     });
     draw(&mut cx);
     let width = |latex: &str, cx: &mut EditorTestContext| {
-        let formula = cx.update(|_, cx| crate::cached_display_formula(latex, cx));
+        let formula = cx.update(|_, cx| crate::formula_text::cached_display_formula(latex, cx));
         formula.expect("it is typeset").width_em
     };
     let (plain, numbered) = (width(plain, &mut cx), width(numbered, &mut cx));

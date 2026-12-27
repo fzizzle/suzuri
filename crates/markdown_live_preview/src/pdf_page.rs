@@ -33,11 +33,12 @@ use project::{FS_WATCH_LATENCY, Fs, PathChange, UpdatedEntriesSet, Worktree};
 use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
 
-use super::{
-    BlockRenderKind, LinkDestination, LivePreviewAddon,
+use crate::{
+    LivePreviewAddon,
+    callout_block::note_editor,
     column::TextRoom,
+    markers::{BlockRenderKind, LinkDestination},
     missing_links::say_missing,
-    note_editor,
     note_files::{self, Lookup, OpenIn},
     page, reading, reveal_source_on_mouse_down,
 };

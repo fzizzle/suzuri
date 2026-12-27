@@ -60,6 +60,8 @@ jobs:
         with:
           shared-key: check-tests
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 }}
+          # A red test at night says nothing against what was built.
+          cache-on-failure: true
       - &nextest
         uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:
@@ -115,6 +117,22 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - *compared
       - run: script/suzuri-check lint $SINCE
+
+  # Some lines are compiled for the Mac only, and the jobs above never see them.
+  mac:
+    if: github.repository == 'fzizzle/suzuri'
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - name: Select Xcode 26
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: check-mac
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check --locked -p zed
+      - run: cargo check --locked -p suzuri_rules --tests
 
   # The tests that measure time, only when called at night.
   time:

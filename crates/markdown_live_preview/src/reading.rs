@@ -37,8 +37,8 @@ use gpui::{
 use multi_buffer::Anchor;
 
 use crate::{
-    LivePreviewAddon, MarkdownLivePreviewSettings, column, page_layer, recompute,
-    set_callout_parent,
+    LivePreviewAddon, callout_block::set_callout_parent, column,
+    note_style::MarkdownLivePreviewSettings, page_layer, recompute,
 };
 use settings::Settings as _;
 use workspace::Workspace;
@@ -376,7 +376,7 @@ pub fn follow_window(editor: &mut Editor, window: &mut Window, cx: &mut Context<
 /// Switches the window of a note between reading and writing.
 fn toggle(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     // The other columns must not turn to reading if this one cannot.
-    if crate::leave_note_field(editor, window, cx).is_none() {
+    if crate::cells::leave_note_field(editor, window, cx).is_none() {
         return;
     }
     let Some(addon) = editor

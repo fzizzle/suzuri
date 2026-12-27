@@ -3,8 +3,7 @@
 use crate::{
     column::TextRoom,
     markers::{BlockRenderKind, InlineKind, InlineMarker, MarkerSet, ReferencesNote},
-    reading,
-    reading::{measures::Measures, page::Look},
+    reading::{self, measures::Measures, page::Look},
     reveal_source_on_mouse_down,
 };
 use citations::Bibliography;
@@ -15,7 +14,7 @@ use std::{ops::Range, sync::Arc};
 use ui::prelude::*;
 
 /// Of the headings these lists are written under, as a rule.
-pub(super) const REFERENCES_LEVEL: u8 = 2;
+const REFERENCES_LEVEL: u8 = 2;
 
 pub(super) fn render_references_block(
     editor: WeakEntity<Editor>,
@@ -377,4 +376,4 @@ mod citation_group {
 }
 
 /// How much of the buffer's head is scanned for a frontmatter `csl:` key.
-pub(super) const FRONTMATTER_SCAN_BYTES: usize = 4096;
+const FRONTMATTER_SCAN_BYTES: usize = 4096;

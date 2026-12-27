@@ -17,11 +17,11 @@ use math_render::RowKind;
 use multi_buffer::{
     MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
 };
-use text::{Point, SelectionGoal};
+use text::{Point, Selection, SelectionGoal};
 use zed_actions::editor::{MoveDown, MoveUp};
 
-use super::{Carried, OpenFormula, PlaceInNote, Selected, is_on, selected};
-use crate::{BlockRenderKind, LivePreviewAddon};
+use super::{Carried, OpenFormula, PlaceInNote, Selected, WrittenPair, is_on, selected};
+use crate::{LivePreviewAddon, markers::BlockRenderKind};
 
 /// The listeners that come before all others of the note.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {
@@ -133,8 +133,37 @@ fn go_to(
     };
     // It is known only once it is drawn where on the page the cursor is.
     formula.motion.borrow_mut().scrolls_to_cursor = true;
-    editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-        selections.select_ranges([tail..head]);
+    move_selection(
+        editor,
+        tail,
+        head,
+        SelectionEffects::no_scroll(),
+        window,
+        cx,
+    );
+}
+
+/// Moves the one selection without making another of it: the editor keeps the brackets it closed
+/// itself by the selection they were typed with, and would write them a second time. It is set also
+/// where its offset stays, or it could stay tied to text that was deleted, and the mark of a dead
+/// key would not be replaced.
+fn move_selection(
+    editor: &mut Editor,
+    tail: MultiBufferOffset,
+    head: MultiBufferOffset,
+    effects: SelectionEffects,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    editor.change_selections(effects, window, cx, |selections| {
+        let id = selections.newest_anchor().id;
+        selections.select(vec![Selection {
+            id,
+            start: tail.min(head),
+            end: tail.max(head),
+            reversed: head < tail,
+            goal: SelectionGoal::None,
+        }]);
     });
 }
 
@@ -461,6 +490,10 @@ fn start_next_row(editor: &mut Editor, window: &mut Window, cx: &mut Context<Edi
     let Some(formula) = open(editor) else {
         return false;
     };
+    // There is no row to carry on from here, and Enter only starts a line.
+    if formula.cursor_splits_row_break {
+        return false;
+    }
     let is_unwritten = formula.unwritten_row(&snapshot) == Some(formula.open);
     let is_behind_break = is_behind_row_break(editor, formula, &snapshot);
     let from = formula.open - usize::from(is_behind_break);
@@ -783,9 +816,7 @@ fn replace_range(
             )],
             cx,
         );
-        editor.change_selections(Default::default(), window, cx, |selections| {
-            selections.select_ranges([place..place]);
-        });
+        move_selection(editor, place, place, Default::default(), window, cx);
     });
 }
 
@@ -823,6 +854,17 @@ pub(crate) fn type_in_row(
     let (before, after) = (&row.text[..start], &row.text[end..]);
     let at = formula.offset_in_note(formula.open, start, &snapshot);
     let selected = end - start;
+    if selected == 0
+        && let Some(standing) = formula.standing_closer(typed, before, after, at, &snapshot)
+    {
+        // Nothing is written where the very same stands already, so Undo has no step of it.
+        if after[..standing] == *typed {
+            replace_range(editor, at..at, "", standing, window, cx);
+        } else {
+            replace_range(editor, at..at + standing, typed, typed.len(), window, cx);
+        }
+        return true;
+    }
     if is_in_text_command(before) {
         return false;
     }
@@ -845,18 +887,149 @@ pub(crate) fn type_in_row(
                 .any(|command| before.ends_with(command))
             && !after.trim_start().starts_with('{') =>
         {
-            replace_range(editor, at..at, "{}{}", 1, window, cx);
+            let pairs = [(at, at + 1..at + 2), (at + 2, at + 3..at + 4)];
+            write_pairs(editor, at, "{}{}", &pairs, window, cx);
         }
         // From the first argument, which is closed, into the second.
-        "{" if selected == 0 && before.ends_with('}') && after.starts_with("{}") => {
+        "{" if selected == 0 && before.trim_end().ends_with('}') && after.starts_with("{}") => {
             replace_range(editor, at..at, "", 1, window, cx);
         }
-        "(" if selected == 0 && before.ends_with(r"\left") => {
-            replace_range(editor, at..at, r"(\right)", 1, window, cx);
+        // Not where its `\right` still stands, as after the bracket alone was deleted.
+        "(" if selected == 0
+            && before.ends_with(r"\left")
+            && !unclosed(&[before, typed, after].concat(), r"\left", r"\right").is_empty() =>
+        {
+            let opener = at - r"\left".len();
+            let pairs = [(opener, at + 1..at + 1 + WRITTEN_RIGHT.len())];
+            write_pairs(editor, at, &format!("({WRITTEN_RIGHT}"), &pairs, window, cx);
         }
         _ => return false,
     }
     true
+}
+
+/// What the row writes to close `\left(`.
+const WRITTEN_RIGHT: &str = r"\right)";
+
+/// Writes what closes a pair without being asked, with the cursor behind the first sign of `text`,
+/// and keeps where each of the `pairs` opens and what closes it.
+fn write_pairs(
+    editor: &mut Editor,
+    at: usize,
+    text: &str,
+    pairs: &[(usize, std::ops::Range<usize>)],
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    replace_range(editor, at..at, text, 1, window, cx);
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let written = pairs.iter().map(|(opener, closer)| WrittenPair {
+        opener: snapshot.anchor_after(MultiBufferOffset(*opener)),
+        closer: snapshot.anchor_after(MultiBufferOffset(closer.start))
+            ..snapshot.anchor_before(MultiBufferOffset(closer.end)),
+    });
+    if let Some(formula) = editor
+        .addon_mut::<LivePreviewAddon>()
+        .and_then(|addon| addon.open_row.open_mut())
+    {
+        formula.written.extend(written);
+    }
+}
+
+impl OpenFormula {
+    /// How much at the cursor, which is at `at` in the note, is a closing sign that gives way to
+    /// `typed`, the closing sign somebody types themselves. It does if it closes what is open before
+    /// the cursor, and the typed one beside it would be one too many: the row wrote it for that very
+    /// pair, or the row has nothing left open without what is typed. Else it stays, and `typed` is
+    /// written, because it is missing.
+    ///
+    /// The editor steps over only what it closed itself, and it no longer knows that after a dead
+    /// key.
+    fn standing_closer(
+        &self,
+        typed: &str,
+        before: &str,
+        after: &str,
+        at: usize,
+        snapshot: &MultiBufferSnapshot,
+    ) -> Option<usize> {
+        // Each closing sign with what it closes, what the row writes of it, and what one of
+        // another's has in front of its sign.
+        let (open, close, before, written, lead) = if typed == "}" {
+            if is_escaped(before, before.len()) {
+                return None;
+            }
+            ("{", "}", before, "}", "")
+        } else {
+            // The sign of `\right`. A letter is the rest of a longer word, as in `\rightarrow`.
+            let sign = typed.chars().next()?;
+            let before = before.trim_end();
+            if sign.is_alphanumeric()
+                || sign.is_whitespace()
+                || tex_tokens(before).last() != Some(r"\right")
+            {
+                return None;
+            }
+            let before = &before[..before.len() - r"\right".len()];
+            (r"\left", r"\right", before, WRITTEN_RIGHT, r"\right")
+        };
+        let opener = self.offset_in_note(self.open, unclosed(before, open, close).pop()?, snapshot);
+        // What the row wrote gives way to any sign, as in `(0, 1]`.
+        let is_written_for_it = after.starts_with(written)
+            && self.written.iter().any(|pair| {
+                pair.opener.to_offset(snapshot).0 == opener
+                    && pair.closer.start.to_offset(snapshot).0 == at
+                    && pair.closer.end.to_offset(snapshot).0 == at + written.len()
+            });
+        if is_written_for_it {
+            return Some(written.len());
+        }
+        // Another's gives way only to the very same sign. One such as `\}` or `\rangle` is not known
+        // at its `\`, which is typed as any other letter.
+        let is_same = after
+            .strip_prefix(lead)
+            .is_some_and(|sign| tex_tokens(sign).next() == Some(typed));
+        let is_complete = || unclosed(&[before, after].concat(), open, close).is_empty();
+        (is_same && is_complete()).then_some(lead.len() + typed.len())
+    }
+}
+
+/// Where each `open` of `text` is that nothing closes, the innermost last.
+fn unclosed(text: &str, open: &str, close: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut offset = 0;
+    for token in tex_tokens(text) {
+        if token == open {
+            found.push(offset);
+        } else if token == close {
+            found.pop();
+        }
+        offset += token.len();
+    }
+    found
+}
+
+/// The commands, such as `\left` or `\{`, and the single signs of `text`.
+fn tex_tokens(mut text: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        let mut characters = text.chars();
+        let first = characters.next()?;
+        let mut length = first.len_utf8();
+        if first == '\\' {
+            let rest = characters.as_str();
+            let name = rest.len()
+                - rest
+                    .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+                    .len();
+            length += match name {
+                0 => characters.next().map_or(0, char::len_utf8),
+                _ => name,
+            };
+        }
+        let (token, rest) = text.split_at(length);
+        text = rest;
+        Some(token)
+    })
 }
 
 /// Whether what is written next is words, as in `\text{…}`.

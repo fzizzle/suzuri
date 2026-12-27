@@ -7,7 +7,10 @@ use gpui::{App, Focusable as _};
 use multi_buffer::ToOffset as _;
 
 use crate::{
-    BlockRenderKind, InlineKind, LivePreviewAddon, page_layer, selection_offset_ranges, still_page,
+    LivePreviewAddon,
+    blocks::selection_offset_ranges,
+    markers::{BlockRenderKind, InlineKind},
+    page_layer, still_page,
 };
 
 pub(crate) fn init(cx: &mut App) {

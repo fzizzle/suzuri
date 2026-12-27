@@ -6,18 +6,35 @@ Read the entry you need, not the whole file. It describes; the code decides.
 
 The live preview is an **`Editor` addon** that drives existing editor primitives. Its state, what
 is registered and the order of the steps are in `src/markdown_live_preview.rs`; each subject has a
-file of its own beside it (see "Which file holds what").
+file of its own beside it (see "Which file holds what"). A program file
+takes a name from the file that has it, never through the root: it names that file at its head, or in
+a path written out where the name is used. The root's block of `pub use` is for other crates. In this
+one the root's own code uses some of it, and the tests get it with `use super::*`. Beyond that block
+the root imports only what its own code uses; what the tests take besides is named in `src/tests.rs`
+or in the test file.
 
 **Registration.** `init(cx)` calls `cx.observe_new(register_editor)`, so every `Editor`
 gets a `LivePreviewAddon` if its buffer is markdown. Per-editor state (selected image,
 active table cell, drag state, explicitly source-revealed block) lives on that addon and
 is reached with `editor.addon_mut::<LivePreviewAddon>()`.
 
-**The cycle.** On buffer edit / selection change:
-`extract_markers` walks the tree-sitter tree (`Markdown` + `Markdown-Inline` grammars) into
-a `MarkerSet` of `InlineMarker`s and `BlockMarker`s → `recompute` →
-`apply_emphasis_highlights` + `apply_heading_line_styles` + `apply_decorations`.
-`apply_decorations` writes four kinds of decoration:
+**The cycle.** Three events determine where the next key goes.
+
+- On an edit, `cells::text_changed` ends a selection of cells, a row or a column if its edit count
+  is out of date. A step at this view's cursor gives it the keys, including Undo and Redo. An
+  outside edit under a selection leaves the keys with nobody. Clearing cells records the new
+  count to keep them selected. Pasting cells selects the rectangle just written.
+- Moving the note's cursor ends the selection and gives the cursor the keys. It can start a drawing
+  with the previous marks while the parser is still reading the note.
+- At the end of `apply_decorations`, only `cells::page_drawn` checks the drawn blocks to decide
+  where keys go. It returns them to the cursor if the selected table now shows as source and both
+  the marks and the selection belong to the current text. With no marks (preview off or a diff
+  hunk open) it clears the selection and returns the keys too. A gap while blocks are being
+  replaced changes nothing.
+
+On a new reading, `recompute` calls `extract_markers` to turn the Markdown and Markdown-Inline
+trees into a `MarkerSet` of `InlineMarker`s and `BlockMarker`s. It calls `apply_emphasis_highlights`,
+`apply_heading_line_styles` and then `apply_decorations`, which writes four kinds of decoration.
 
 1. **Concealments** — `editor.set_concealments(owner, ..)` hides syntax markers (`**`, `` ` ``,
    link targets, list bullets, heading prefixes). This is a *rendering-only* mechanism added
@@ -85,8 +102,12 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 
 A field has its own cursor and undo history. Each edit also reaches the note so that saving or
 closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
-last change, the field stays open. Escape gives up the visit, and an outside edit that removes
-the source leaves the note's old cursor unable to take letters.
+last change, the field stays open. An outside edit that removes the source leaves the note's old
+cursor unable to take letters.
+
+Escape restores the words from when the field opened or from the last manual save in that field.
+A save command starts a new visit without moving the cursor. Autosave leaves the visit open.
+When Escape changes the note, it makes one edit of its own, so Undo brings the words back in one step.
 
 Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
 beside the table or properties and keeps the page still for a command. Undo and a new paragraph
@@ -168,7 +189,9 @@ Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_tex
 
 ## The open row: a formula on lines of its own is edited where it is drawn
 
-The open row: a formula on lines of its own is edited where it is drawn. The row with the cursor stays drawn, with its source in small letters under it and one cursor through both; every key is an ordinary edit of the note. Up and Down go from row to row, Tab and Shift+Tab to the end of the next row or the one before (and out of the formula at its ends; they write nothing), Enter carries the row down into a new one, Esc closes. A row that Enter made and nobody wrote in is taken out again, but only when what Enter wrote stands there to the letter, so that no text of a person or of another program goes with it. What cannot be mapped for certain (matrices, `cases`, macros with arguments, `split`, `\tag`, nested environments, several cursors, Vim and Helix) opens as source, as before. `markdown_live_preview.open_row` turns it off. To the editor a drawn block is one place, at its top, so the hook `Addon::cursor_in_block` says where the cursor in it is: scrolling, the window of an input method and the list of completions follow it, and the list goes below the row as long as a short one has room. A merge must keep the hook and its three uses, or the page no longer follows the cursor through a long derivation and the list covers the formula; and `open_row::refresh` has to run before a pass places the blocks. The tests in `tests/open_row.rs` fail if a merge drops any of it, above all `test_only_what_enter_wrote_is_taken_back`, `test_the_text_is_that_of_an_ordinary_editor`, `test_the_page_follows_the_cursor_through_a_long_derivation` and `test_completions_are_shown_below_the_open_row`. Pictures of it: the example `open_row` of `markdown_live_preview`, with a folder to put them in
+The open row: a formula on lines of its own is edited where it is drawn. The row with the cursor stays drawn, with its source in small letters under it and one cursor through both; every key is an ordinary edit of the note. Up and Down go from row to row, Tab and Shift+Tab to the end of the next row or the one before (and out of the formula at its ends; they write nothing), Enter carries the row down into a new one, Esc closes. A row that Enter made and nobody wrote in is taken out again, but only when what Enter wrote stands there to the letter, so that no text of a person or of another program goes with it. What cannot be mapped for certain (matrices, `cases`, macros with arguments, `split`, `\tag`, nested environments, several cursors, Vim and Helix) opens as source, as before. `markdown_live_preview.open_row` turns it off. A closing sign that the row writes itself, the `{}{}` behind `\frac` and the `\right)` behind `\left(`, does not stand there twice when the person types it too, as long as the formula stays open: theirs takes its place. No `\right)` is written where one still stands for that `\left`, as after its bracket alone was deleted. A typed `}` or `\right…` steps over the very same one of another's only where the row has nothing left open without it, so that a missing closing sign is always written; before a sign that begins with a `\`, such as `\right\}`, nothing of another's gives way, because it is not known at its first key (`standing_closer`). The editor steps over only the brackets it closed itself and knows them by the selection they were typed with, so the row moves that selection and never makes a new one. A row stays open while it is written, also where it does not read as one for a moment: with a brace that is still open, or with a `\` typed in front of a command, which reads as a row break until the next sign; Enter there only starts a line. A derivation put alone into a formula of one row closes the row.
+
+To the editor a drawn block is one place, at its top, so the hook `Addon::cursor_in_block` says where the cursor in it is: scrolling, the window of an input method and the list of completions follow it, and the list goes below the row as long as a short one has room. A merge must keep the hook and its three uses, or the page no longer follows the cursor through a long derivation and the list covers the formula; and `open_row::refresh` has to run before a pass places the blocks. The tests in `tests/open_row.rs` fail if a merge drops any of it, above all `test_only_what_enter_wrote_is_taken_back`, `test_the_text_is_that_of_an_ordinary_editor`, `test_the_page_follows_the_cursor_through_a_long_derivation` and `test_completions_are_shown_below_the_open_row`. Pictures of it: the example `open_row` of `markdown_live_preview`, with a folder to put them in
 
 Files: `crates/markdown_live_preview/src/open_row.rs` and `open_row/` (`keys.rs`, `picture.rs`), `crates/markdown_live_preview/examples/open_row.rs`, `crates/math_render/src/open_row.rs` (a row drawn by itself, and the place of the cursor at each sign); the hook in `crates/editor/src/editor.rs`, used in `scroll/autoscroll.rs`, `input.rs` and `element.rs` (`layout_cursor_popovers`)
 

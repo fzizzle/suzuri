@@ -692,9 +692,12 @@ fn first_table(addon: &LivePreviewAddon) -> Range<Anchor> {
 
 fn select_unit(unit: TableUnit, cx: &mut EditorTestContext) {
     cx.update_editor(|editor, _, cx| {
-        let addon = editor.addon_mut::<LivePreviewAddon>().expect("a note");
-        let table_range = first_table(addon);
-        addon.selected_table_unit = Some(TableUnitSelection { table_range, unit });
+        let table_range = first_table(editor.addon::<LivePreviewAddon>().expect("a note"));
+        let selection = TableUnitSelection::new(editor, table_range, unit, cx);
+        editor
+            .addon_mut::<LivePreviewAddon>()
+            .expect("a note")
+            .selected_table_unit = Some(selection);
         cx.notify();
     });
     draw(&mut cx.cx);

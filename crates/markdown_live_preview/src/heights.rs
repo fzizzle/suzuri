@@ -16,10 +16,12 @@ use math_render::NumbersPlace;
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 
 use crate::{
-    AppliedBlock, BlockRenderKind, InlineMathLayout, LivePreviewAddon, LivePreviewFoldTag,
-    MathCache, MathEntry, MathKey, diagram_tab,
+    LivePreviewAddon, LivePreviewFoldTag,
+    blocks::AppliedBlock,
+    diagram_tab,
     equation_numbers::room_for_formula,
-    fit_display_math,
+    formulas::{InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math},
+    markers::BlockRenderKind,
     reading::{
         book::{self, BlockHeight},
         is_reading,

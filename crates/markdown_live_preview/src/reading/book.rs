@@ -65,9 +65,14 @@ use super::{
     place,
 };
 use crate::{
-    BlockMarker, BlockRenderKind, InlineKind, InlineMathLayout, LivePreviewAddon, MarkerSet,
-    MathCache, MathEntry, MathKey, apply_decorations, equation_numbers, fit_display_math,
-    page_layer::OffPage, render_math_entry,
+    LivePreviewAddon,
+    blocks::apply_decorations,
+    equation_numbers,
+    formulas::{
+        InlineMathLayout, MathCache, MathEntry, MathKey, fit_display_math, render_math_entry,
+    },
+    markers::{BlockMarker, BlockRenderKind, InlineKind, MarkerSet},
+    page_layer::OffPage,
 };
 
 /// The quiet ink of the reasons. See [`super::page::DONE`].

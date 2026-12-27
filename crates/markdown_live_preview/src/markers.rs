@@ -19,6 +19,8 @@ use crate::{
 };
 
 pub(super) struct MarkerSet {
+    /// Which text these marks describe. None while the parser is still at work.
+    pub(super) edits: Option<usize>,
     /// The note as it was read around its empty table rows, if there are any.
     pub(super) read_again: Option<empty_rows::ReadAgain>,
     pub(super) inline: Vec<InlineMarker>,

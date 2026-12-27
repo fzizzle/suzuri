@@ -1298,11 +1298,11 @@ impl NoteStudy {
             .filter(|look| look.opened.is_some() && !cx.global::<Keys>().has_pointer_moved)
             .filter(|_| !is_chosen)
             .map(|look| look.stop);
-        let (own, stop, is_needing) = match fading {
-            Some(stop) => (Some(stop), Some(stop), true),
+        let (own, stop) = match fading {
+            Some(stop) => (Some(stop), Some(stop)),
             None => {
                 let meant = self.choose_with_elsewhere(row.as_ref(), window, cx);
-                (meant.own, meant.stop, meant.line.is_some())
+                (meant.own, meant.stop)
             }
         };
         if self.means_carried(own.as_ref(), row.as_ref(), window, cx) {
@@ -1312,19 +1312,14 @@ impl NoteStudy {
             return true;
         }
         let Some(stop) = stop else {
-            if row.is_some() {
+            // Where no row is meant, a held key can still ask about the same row as ?.
+            let row = row
+                .map(|meant| meant.row)
+                .or_else(|| default_study_row(&editor, cx).filter(|_| ask));
+            if let Some(row) = row {
                 self.drop_look(cx);
-                let silent = self.why_silent(row.filter(|_| !is_needing), cx);
-                self.wait_for_hold(silent, window, cx);
-                return true;
-            }
-            // Where nothing is ready, a held key can still ask about the same row as ?.
-            if ask
-                && !is_needing
-                && let Some(row) = default_study_row(&editor, cx)
-            {
-                self.drop_look(cx);
-                self.wait_for_hold(Some((row, unknown::Silence::Unknown)), window, cx);
+                let silence = self.why_silent(&row, &editor, cx);
+                self.wait_for_hold(Some((row, silence)), window, cx);
                 return true;
             }
             self.watch_keys(window, cx);
@@ -1593,7 +1588,8 @@ impl NoteStudy {
                 self.unknown_held += usize::from(silence == Silence::Unknown);
             }
             match silence {
-                Silence::Unknown => self.held_on_unknown(&row, cx),
+                Silence::Unknown => self.offer_to_ask(&row, unknown::NOTHING, cx),
+                Silence::Unshown => self.offer_to_ask(&row, unknown::UNSHOWN, cx),
                 Silence::Covered => self.say_nothing(&row, crate::UNDER_SHEET, false, cx),
                 Silence::AboveIsOff => self.held_without_above(&row, cx),
             }

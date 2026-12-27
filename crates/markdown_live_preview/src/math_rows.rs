@@ -5,7 +5,10 @@ use std::{collections::BTreeMap, ops::Range};
 
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _};
 
-use crate::{InlineKind, InlineMarker, MathKey};
+use crate::{
+    formulas::MathKey,
+    markers::{InlineKind, InlineMarker},
+};
 
 /// A formula in a line of text.
 #[derive(Clone)]

@@ -7,8 +7,9 @@ use super::reading_behaviour::{active, frame, frames, press, read, switch};
 use super::reading_page::assert_near;
 use super::*;
 use crate::{
-    LayerElements, LayerOwner, MeantBy, PageLayer, RowLine, bounds_of, choose_row, chosen_row,
-    row_meant, set_page_layer, thing_containing, was_pressed_when_chosen,
+    page::{bounds_of, thing_containing},
+    page_layer::{LayerElements, LayerOwner, PageLayer, RowLine, set_page_layer},
+    reading::{MeantBy, choose_row, chosen_row, row_meant, was_pressed_when_chosen},
 };
 use editor::TextOverlayContext;
 use gpui::{
@@ -47,7 +48,7 @@ fn at(vault: &mut Vault, text: &str) -> Anchor {
     })
 }
 
-fn thing(vault: &mut Vault, text: &str) -> crate::Thing {
+fn thing(vault: &mut Vault, text: &str) -> crate::page::Thing {
     let at = at(vault, text);
     let note = active(vault);
     vault
@@ -277,7 +278,7 @@ async fn test_the_line_comes_softly_or_at_once_with_less_motion(cx: &mut TestApp
     assert_eq!(lines(&mut vault), []);
     frames(&mut vault);
     active(&mut vault).read_with(vault.cx, |note, _| {
-        assert!(!crate::has_page_layer(note, LayerOwner::Row));
+        assert!(!crate::page_layer::has_page_layer(note, LayerOwner::Row));
     });
     vault
         .cx
@@ -338,13 +339,13 @@ fn hang_other(vault: &mut Vault, line: RowLine) -> Rc<Other> {
 fn lay_below(vault: &mut Vault, text: &str) {
     let below = at(vault, text);
     active(vault).update_in(vault.cx, |note, window, cx| {
-        crate::lay_sheet(note, below, window, cx);
+        crate::sheet::lay_sheet(note, below, window, cx);
     });
     frames(vault);
 }
 
 fn has_sheet(vault: &mut Vault) -> bool {
-    active(vault).read_with(vault.cx, |note, _| crate::sheet_is_laid(note))
+    active(vault).read_with(vault.cx, |note, _| crate::sheet::is_laid(note))
 }
 
 #[gpui::test]
@@ -512,17 +513,17 @@ async fn test_nothing_is_chosen_where_text_is_kept_away(cx: &mut TestAppContext)
         click_at(&mut vault, places[index]);
         assert_eq!(chosen(&mut vault).is_some(), is_shown, "row {index}");
         if is_shown {
-            active(&mut vault).update(vault.cx, crate::let_go_of_row);
+            active(&mut vault).update(vault.cx, crate::reading::let_go_of_row);
         }
         assert_eq!(choose(&mut vault, index), is_shown);
         assert_eq!(chosen(&mut vault).is_some(), is_shown, "row {index}");
         if is_shown {
-            active(&mut vault).update(vault.cx, crate::let_go_of_row);
+            active(&mut vault).update(vault.cx, crate::reading::let_go_of_row);
         }
         assert!(has_sheet(&mut vault));
     }
     active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        crate::lift_sheet(note, window, cx);
+        crate::sheet::lift_sheet(note, window, cx);
     });
     frames(&mut vault);
 
@@ -530,7 +531,7 @@ async fn test_nothing_is_chosen_where_text_is_kept_away(cx: &mut TestAppContext)
     let from = at(&mut vault, "Plain words.");
     let to = at(&mut vault, "p = q");
     active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        crate::hide_on_page(note, vec![from..to], window, cx);
+        crate::page_layer::hide_on_page(note, vec![from..to], window, cx);
         assert!(chosen_row(note).is_none(), "at once");
     });
     frames(&mut vault);
@@ -539,7 +540,7 @@ async fn test_nothing_is_chosen_where_text_is_kept_away(cx: &mut TestAppContext)
     assert_chosen(&mut vault, None);
     assert!(!choose(&mut vault, 1));
     active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        crate::hide_on_page(note, Vec::new(), window, cx);
+        crate::page_layer::hide_on_page(note, Vec::new(), window, cx);
     });
     frames(&mut vault);
     assert_chosen(&mut vault, None);
@@ -583,14 +584,14 @@ async fn test_a_row_that_is_chosen_comes_into_sight(cx: &mut TestAppContext) {
         let row = row(&mut vault, expected);
         let page = vault
             .cx
-            .update(|_, cx| crate::page_in_sight(&note, cx))
+            .update(|_, cx| crate::page::page_in_sight(&note, cx))
             .expect("it is drawn");
         assert!(page.top() <= row.top() && row.bottom() <= page.bottom());
         assert_eq!(lines(&mut vault).len(), 1);
         // What asks for what the reader is at gets it.
         let attention = vault
             .cx
-            .update(|_, cx| crate::thing_of_attention(&note, cx));
+            .update(|_, cx| crate::page::thing_of_attention(&note, cx));
         let snapshot = note.read_with(vault.cx, |note, cx| note.buffer().read(cx).snapshot(cx));
         let is_same = note.read_with(vault.cx, |note, _| {
             chosen_row(note)
@@ -889,7 +890,7 @@ async fn test_a_row_at_the_edge_comes_wholly_into_sight(cx: &mut TestAppContext)
         let note = active(vault);
         let page = vault
             .cx
-            .update(|_, cx| crate::page_in_sight(&note, cx))
+            .update(|_, cx| crate::page::page_in_sight(&note, cx))
             .expect("it is drawn");
         assert!(
             page.top() <= row.top() && row.bottom() <= page.bottom(),
@@ -910,7 +911,9 @@ async fn test_a_row_at_the_edge_comes_wholly_into_sight(cx: &mut TestAppContext)
             // A line more than it needs, but for the ends of the note.
             if scrolled(vault) != before && (1..23).contains(&index) {
                 let note = active(vault);
-                let page = vault.cx.update(|_, cx| crate::page_in_sight(&note, cx));
+                let page = vault
+                    .cx
+                    .update(|_, cx| crate::page::page_in_sight(&note, cx));
                 let page = page.expect("it is drawn");
                 let row = row(vault, &text);
                 let room = (row.top() - page.top()).min(page.bottom() - row.bottom());
@@ -933,7 +936,7 @@ async fn test_a_row_at_the_edge_comes_wholly_into_sight(cx: &mut TestAppContext)
 /// The first line under the sheet.
 fn first_covered(vault: &mut Vault) -> Option<String> {
     active(vault).update(vault.cx, |note, cx| {
-        let row = crate::covered_from(note, cx)?.row as usize;
+        let row = crate::sheet::covered_from(note, cx)?.row as usize;
         note.text(cx).lines().nth(row).map(str::to_string)
     })
 }
@@ -1076,7 +1079,7 @@ async fn test_down_uncovers_even_with_a_row_chosen(cx: &mut TestAppContext) {
     lay_below(&mut vault, "Plain words.");
     click(&mut vault, ROWS[0]);
     let covered = |vault: &mut Vault| {
-        active(vault).update(vault.cx, |note, cx| crate::covered_from(note, cx))
+        active(vault).update(vault.cx, |note, cx| crate::sheet::covered_from(note, cx))
     };
     let before = covered(&mut vault);
     assert!(before.is_some());
@@ -1319,7 +1322,7 @@ async fn the_sheet_from_the_line_can_be_clicked_for_one_more_row(cx: &mut TestAp
     let mut vault = open(cx).await;
     let below = at(&mut vault, ROWS[1]);
     active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        crate::cover_below(note, below, window, cx);
+        crate::sheet::cover_below(note, below, window, cx);
     });
     frames(&mut vault);
     assert_covered_from(&mut vault, ROWS[2]);

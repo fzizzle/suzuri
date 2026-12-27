@@ -15,14 +15,17 @@ use text::Point;
 use ui::prelude::*;
 
 use crate::{
-    BlockMarker, BlockRenderKind, EmbedState, LivePreviewAddon, MarkerSet, MathEntry,
+    LivePreviewAddon,
+    blocks::{rows_intersect, selection_offset_ranges, selection_row_ranges},
+    embeds::EmbedState,
     equation_numbers::{self, Stand},
-    fit_display_math,
     formula_ink::FormulaInk,
+    formulas::{MathEntry, fit_display_math},
+    markers::{BlockMarker, BlockRenderKind, MarkerSet},
     note_files::{Lookup, RESCAN_INTERVAL},
-    note_font, open_row,
+    note_style::note_font,
+    open_row,
     reading::{is_reading, page::Look},
-    rows_intersect, selection_offset_ranges, selection_row_ranges,
     sheet::{Sheet, keeps_page_drawn},
 };
 

@@ -45,19 +45,34 @@ run it for the fork: see "Commands" in `CLAUDE.md`.) None of
 them mean the merge is broken, and those in this table are the fork's own doing, so do not spend a
 merge chasing them.
 
-The lists that count are in `script/suzuri-check`. `FAIL_ANYWAY` holds one test of `agent_ui`, two
-of `git_ui` and two of `language`, which fail in the original too, and one of `workspace` (the third
-row below). A test there that passes again must leave the list: the script ends red until it does.
-`WITH_ZED_DEFAULTS` holds the 12 tests of the first two rows. The script runs them with those two
-settings as Zed has them, so they have to pass. Change the script and this table together:
+The lists that count are in `script/suzuri-check`; change the script and this text together.
 
-| Tests | Why |
+`FAIL_ANYWAY` holds two tests, which fail with the fork's settings and with Zed's.
+`language`'s `test_markdown_injections_with_same_start_and_different_ends` expects the LaTeX colors
+between dollars that the fork took out of `crates/grammars/src/markdown-inline/injections.scm`, so
+that prices are not colored as formulas. `workspace`'s `test_failed_close_window_resets_removing`
+does not answer what the fork asks when a save fails while a window closes, whether to close all the
+same (`ask_to_lose` in `crates/workspace/src/pane.rs`), so the window is still closing when it looks.
+The script runs both with either settings and ends red if one passes: then it leaves the list, or
+moves to `WITH_ZED_DEFAULTS`. One test of `language`,
+`test_bracket_colorization_indices_remain_stable_across_row_chunks`, failed only on a busy computer:
+it read the colors after the 10 ms that a buffer of a test waits for its parser. It now waits longer
+(marked `SUZURI:`).
+
+`WITH_ZED_DEFAULTS` holds 22 tests that load the shipped `assets/settings/default.json` and expect
+it as Zed has it. The script runs them with Zed's values, so they have to pass:
+
+| Tests | The fork's setting |
 | --- | --- |
-| 10 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all eleven pass. |
-| `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` | The fork docks the project panel left (`project_panel.dock` in `assets/settings/default.json`, #146). The first test hovers where the right dock would be, and the second asserts the right dock is open. Setting that default back to `"right"` makes both pass (the second also needs `"autosave": "off"`). |
-| `workspace tests::test_failed_close_window_resets_removing` | When a save fails while a window closes, the fork asks whether to close all the same (`ask_to_lose` in `crates/workspace/src/pane.rs`). The test does not answer that question, so the window is still closing when it looks. |
-| `client telemetry::tests::test_telemetry_flush_on_flush_interval`, `test_telemetry_flush_on_max_queue_size`, `test_report_remote_event_tags_origin` | The fork turns Zed's telemetry off (`telemetry.metrics` and `telemetry.diagnostics` in `assets/settings/default.json`), and these tests load the shipped defaults, so no event is ever queued. Setting `"metrics": true` there makes all three pass. |
-| `collab db_tests::*_postgres` (14) | Need a local Postgres; CI provisions one. |
+| 10 tests in `workspace` and `zed`, `project_panel tests::undo::undo_create_dirty_file`, `agent_ui` `test_accepted_assist_releases_buffer` | `autosave`: notes save themselves, so the prompt these tests wait for never comes, and what was changed is held until it is saved. |
+| `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` (one of the 10, it needs both), 2 tests of `agent_settings`, 1 of `sidebar`, 2 of `git_ui` | `dock`: the fork has the panels of files, outline, git and collaboration at the left and the agent at the right (#146), Zed the other way round. |
+| 3 tests in `client telemetry`, `remote_server` `test_remote_telemetry_event_forwarding` | `telemetry.metrics` is off, so no event is ever queued. |
+
+`NEEDS` holds the tests that need what not every computer has. Where it is missing the script leaves
+them out and says so: a graphics card (`gpui_wgpu`), a Postgres database on localhost (`collab`,
+`*_postgres`), and for one test of `sandbox` a system other than Linux, where Bubblewrap would have
+to start the test program inside the sandbox. GitHub's computers have neither card nor database, so
+nothing there tests these.
 
 Anything *else* that fails is worth investigating. Before blaming the merge, check whether
 the fork has any delta on the files involved: `git diff $(git merge-base upstream/main HEAD) HEAD -- <path>`.
@@ -184,6 +199,7 @@ the local copy once a merge brings the patch back as vendor code, and clear the 
 | Kernel picker showed a stale Python environment list: it was scanned once when the notebook opened, so a `.venv` created afterwards never appeared until the tab was reopened. The picker now rescans on open and updates in place. Since the 2026-12-08 merge the store observer lives inside upstream's lazily built picker ([zed#67825](https://github.com/zed-industries/zed/pull/67825)), so the local copy is no longer the PR's diff: rebuild a resubmission on #67825 | `crates/repl/src/components/kernel_options.rs`, `crates/repl/src/notebook/notebook_ui.rs`, `crates/zed/src/zed/quick_action_bar/repl_menu.rs` | [zed#64170](https://github.com/zed-industries/zed/pull/64170) (closed by us to fit the three-PR cap; to resubmit) |
 | Kernel picker buried the project's own `.venv` among global interpreters (sorted by ipykernel presence, then name). Environments inside the worktree now sort first. The cherry-pick's test fixture gained `can_install_ipykernel` to compile against the #63086 carry; take upstream's version when either lands | `crates/repl/src/kernels/mod.rs`, `crates/repl/src/components/kernel_options.rs` | [zed#64187](https://github.com/zed-industries/zed/pull/64187) (closed by us to fit the three-PR cap; to resubmit) |
 | Notebook and REPL image outputs (matplotlib charts) kept their pixel width, capped only by `repl.max_columns`, so a pane narrower than the image clipped it on the right instead of scaling it down. Carried as suzuri#74, the same diff squash-merged | `crates/repl/src/outputs/image.rs` | [zed#64349](https://github.com/zed-industries/zed/pull/64349) |
+| The app ended ("window not found") when a window closed before the `observe_new` observers of an entity it made had run. Now they get no window. Only this part of the upstream change: it also tells observers of reserved entities, which is left to the new Zed version. `entity_creation_survives_window_close_before_delivery` (gpui) fails without it | `crates/gpui/src/app.rs` | [gpui#890](https://github.com/zed-industries/gpui/pull/890), merged in GPUI's own repository |
 | Running a notebook cell while its kernel was still starting failed with "the kernel is still starting" and the request was dropped, so the cell never ran even once the kernel came up. The notebook now queues the request behind the launch task, a second copy of what `Session::execute` already does. **The PR was closed** (per-contributor PR limit), and the copy is exactly the duplication the redesign below removes, so it stays fork-local until then | `crates/repl/src/notebook/notebook_ui.rs` | [zed#64274](https://github.com/zed-industries/zed/pull/64274) (closed) |
 | Notebook kernels outlived their notebook: `start_kernel_tasks` held the session strongly from a detached task, so closing the tab could not drop the editor and the kernel's `Drop` never killed the process, and nothing killed it on quit either. **The PR was closed**: upstream wants kernel lifetime handled in one place rather than a second quit path bolted onto the notebook. The intended redesign moves the kernel lifecycle out of both `Session` and `NotebookEditor` into one UI-free entity that `ReplStore` tracks, to be proposed as a Zed Discussion before any code. When it lands, drop this row and #64274's and take upstream's files wholesale. The weak-handle half (`kernels/*.rs`) is design-neutral and can go upstream on its own | `crates/repl/src/kernels/mod.rs`, `native_kernel.rs`, `remote_kernels.rs`, `ssh_kernel.rs`, `wsl_kernel.rs`, `crates/repl/src/notebook/notebook_ui.rs` | [zed#64275](https://github.com/zed-industries/zed/pull/64275) (closed) |
 

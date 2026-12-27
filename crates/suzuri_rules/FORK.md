@@ -38,7 +38,7 @@ the rule; "in part" names tests that try some of it.
 | 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace` | none yet; in part: `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing`, `closing_during_a_save_asks_only_what_is_true`, `one_save_at_a_time_writes_into_a_file` |
 | 9 | After a restart all is as I left it | restoring in `crates/workspace` and `crates/editor` | none yet; in part: `sdc/tests/starts.rs` |
 | 10 | A message about a note is true while it shows | `crates/suzuri_disk_changes` | none yet; in part: `a_returned_note_is_no_longer_reported_as_deleted`, `a_note_deleted_for_a_moment_is_not_told` |
-| 11 | Trying something and then Escape leaves all as it was; confirming does it once | the control that offers it | none yet; in part: `escape_after_autosave_gives_up_the_whole_visit` |
+| 11 | Escape cancels what I tried. Confirming does it once. In a field, Escape stops at my last Ctrl+S and Undo brings back what it took. | `mlp/field_source.rs` for fields, the control that offers it elsewhere | in part: `escape_in_a_field_stops_at_the_last_manual_save_and_can_be_undone` |
 | 12 | Files that belong to a note go with it | `crates/project/src/suzuri_note.rs` | the tests named `study_move_` in `project_panel`, `suzuri_line` and `suzuri_study` |
 
 ## Rules 13 to 18: covered words, exams and answers

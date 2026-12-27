@@ -13,8 +13,7 @@ use crate::{
     markers::{BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LinkDestination, MarkerSet},
     reading,
     references::{citation_keys, is_quarto_cross_reference, is_references_heading},
-    sections,
-    sections::OwnSection,
+    sections::{self, OwnSection},
     still_page::LastDrawing,
     tables::{
         TableStructure, cell_math_ranges, continues_table, loose_dollars, parse_table_at,
@@ -23,7 +22,7 @@ use crate::{
 };
 use editor::Editor;
 use gpui::{App, SharedString};
-use language::LanguageName;
+use language::{LanguageName, ParseStatus};
 use math_render::MathStyle;
 use multi_buffer::{
     Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
@@ -262,6 +261,8 @@ pub(super) fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
     );
 
     Some(MarkerSet {
+        edits: (*buffer.parse_status().borrow() == ParseStatus::Idle)
+            .then_some(multibuffer_snapshot.edit_count()),
         read_again,
         inline,
         blocks,
@@ -292,7 +293,7 @@ pub(super) fn extract_markers(editor: &Editor, cx: &App) -> Option<MarkerSet> {
 
 // A drawing or comment may enclose other spans. Keep both ends in order
 // so later scans can find the first possible overlap by halves.
-pub(super) fn order_spans(spans: &mut Vec<Range<usize>>) {
+fn order_spans(spans: &mut Vec<Range<usize>>) {
     spans.sort_by_key(|range| range.start);
     spans.dedup_by(|next, previous| {
         if next.start >= previous.end {
@@ -314,7 +315,7 @@ pub(super) struct Extraction<'a> {
     /// Code blocks, `$` formulas and properties, where `%%` and `^id` are text.
     pub(super) literal_regions: Vec<Range<usize>>,
     /// Quotes and callouts, one in another as well.
-    pub(super) quotes: Vec<Range<usize>>,
+    quotes: Vec<Range<usize>>,
     /// `%%comments%%`, sorted and disjoint. They are in `code_spans` as well.
     pub(super) comments: Vec<Range<usize>>,
     /// See [`MarkerSet::hidden`].
@@ -323,40 +324,40 @@ pub(super) struct Extraction<'a> {
     pub(super) heading_regions: Vec<Range<usize>>,
     /// End row of the last table block pushed, for deduplicating table nodes
     /// that fall inside an already-claimed textual table.
-    pub(super) last_table_end_row: Option<u32>,
+    last_table_end_row: Option<u32>,
     pub(super) inline: Vec<InlineMarker>,
     pub(super) blocks: Vec<BlockMarker>,
     /// See [`MarkerSet::pictures`].
     pub(super) pictures: Vec<BlockMarker>,
     pub(super) references_heading: Option<Range<Anchor>>,
-    pub(super) strikethrough: Vec<Range<Anchor>>,
-    pub(super) italic: Vec<Range<Anchor>>,
-    pub(super) bold: Vec<Range<Anchor>>,
-    pub(super) false_emphasis: Vec<Range<Anchor>>,
-    pub(super) link_text: Vec<Range<Anchor>>,
+    strikethrough: Vec<Range<Anchor>>,
+    italic: Vec<Range<Anchor>>,
+    bold: Vec<Range<Anchor>>,
+    false_emphasis: Vec<Range<Anchor>>,
+    link_text: Vec<Range<Anchor>>,
     pub(super) definitions: Vec<String>,
-    pub(super) definition_ranges: Vec<Range<Anchor>>,
-    pub(super) ordered_markers: Vec<Range<Anchor>>,
+    definition_ranges: Vec<Range<Anchor>>,
+    ordered_markers: Vec<Range<Anchor>>,
     pub(super) list_items: Vec<reading::page::ListItem>,
-    pub(super) indented_code: Vec<Range<Anchor>>,
-    pub(super) citations: Vec<Range<Anchor>>,
-    pub(super) citation_groups: Vec<Range<Anchor>>,
-    pub(super) bare_citations: Vec<Range<Anchor>>,
-    pub(super) highlights: Vec<Range<Anchor>>,
-    pub(super) tags: Vec<Range<Anchor>>,
+    indented_code: Vec<Range<Anchor>>,
+    citations: Vec<Range<Anchor>>,
+    citation_groups: Vec<Range<Anchor>>,
+    bare_citations: Vec<Range<Anchor>>,
+    highlights: Vec<Range<Anchor>>,
+    tags: Vec<Range<Anchor>>,
     /// Inline code content (between the backticks), styled like the
     /// preview's pill: plain text color on a faint background.
-    pub(super) code: Vec<Range<Anchor>>,
+    code: Vec<Range<Anchor>>,
     /// Claimed `\(...\)` and `\[...\]` constructs, delimiters included,
     /// sorted and disjoint.
-    pub(super) bracket_math: Vec<Range<usize>>,
+    bracket_math: Vec<Range<usize>>,
     /// A Quarto document, whose `@fig-…`-style keys are cross-references
     /// that Quarto resolves, not citations.
-    pub(super) quarto: bool,
+    quarto: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BracketMathDelimiter {
+enum BracketMathDelimiter {
     OpenInline,
     CloseInline,
     OpenDisplay,
@@ -364,7 +365,7 @@ pub(super) enum BracketMathDelimiter {
 }
 
 /// Where a syntax node sits relative to the claimed bracket formulas.
-pub(super) enum BracketMathOverlap {
+enum BracketMathOverlap {
     Clear,
     Inside,
     Straddles,
@@ -374,7 +375,7 @@ pub(super) enum BracketMathOverlap {
 /// particular order. Working from the tree rather than the text means a
 /// formula's `\\[2pt]` line break is the escape `\\` followed by `[`, not an
 /// opening `\[`, and code spans and `$` math are skipped for free.
-pub(super) fn collect_math_delimiters(
+fn collect_math_delimiters(
     root: tree_sitter::Node,
     text: &str,
     delimiters: &mut Vec<(Range<usize>, BracketMathDelimiter)>,
@@ -423,7 +424,7 @@ pub(super) fn collect_math_delimiters(
 
 /// Whether a `$$…$$` holds more dollars: then its first pair is one that somebody has just begun in
 /// front of other formulas. Those in the braces of `\text{}` are part of the formula.
-pub(super) fn holds_other_formulas(formula: &str) -> bool {
+fn holds_other_formulas(formula: &str) -> bool {
     let Some(body) = formula
         .strip_prefix("$$")
         .and_then(|formula| formula.strip_suffix("$$"))
@@ -451,7 +452,7 @@ pub(super) fn holds_other_formulas(formula: &str) -> bool {
 impl<'a> Extraction<'a> {
     /// The LaTeX between two delimiters, without the marks of the quote it is
     /// written in. The text of a drawn callout has none of them either.
-    pub(super) fn formula_source(&self, range: Range<usize>) -> Option<Cow<'a, str>> {
+    fn formula_source(&self, range: Range<usize>) -> Option<Cow<'a, str>> {
         let source = self.text.get(range.clone())?;
         if !source.contains('\n') {
             return Some(Cow::Borrowed(source));
@@ -469,7 +470,7 @@ impl Extraction<'_> {
     /// A paragraph's line breaks that render as a space: not a hard break
     /// (two trailing spaces or a backslash), and not followed by a block
     /// quote marker, whose line keeps its own decoration.
-    pub(super) fn soft_breaks(&self) -> Vec<Range<Anchor>> {
+    fn soft_breaks(&self) -> Vec<Range<Anchor>> {
         let mut soft_breaks = Vec::new();
         for region in &self.prose_regions {
             let Some(prose) = self.text.get(region.clone()) else {
@@ -520,7 +521,7 @@ impl Extraction<'_> {
     /// In "$5 then $x$" the grammar used the opener of x to close the price.
     /// Read that line again from the disputed dollar before walking its syntax,
     /// so the next pair of misplaced delimiters cannot claim the same signs.
-    pub(super) fn retry_dollars(&mut self, mut starts: Vec<usize>) {
+    fn retry_dollars(&mut self, mut starts: Vec<usize>) {
         starts.sort_unstable();
         let mut through = 0;
         let mut found = Vec::new();
@@ -572,7 +573,7 @@ impl Extraction<'_> {
     /// becomes a centered block; mid-line `$$...$$` renders inline (in
     /// compact text style) because a block replacement would swallow its
     /// neighbors and display-style layout cannot fit within a line.
-    pub(super) fn latex(&mut self, node: tree_sitter::Node) {
+    fn latex(&mut self, node: tree_sitter::Node) {
         if self
             .text
             .get(node.byte_range())
@@ -645,10 +646,7 @@ impl Extraction<'_> {
     /// brackets of `see \[1\]` (common in Pandoc and Notion output) as text.
     /// `\(...\)` may sit mid-line, since prose rarely escapes both
     /// parentheses, and tolerates padding like `$$`.
-    pub(super) fn claim_bracket_math(
-        &mut self,
-        delimiters: Vec<(Range<usize>, BracketMathDelimiter)>,
-    ) {
+    fn claim_bracket_math(&mut self, delimiters: Vec<(Range<usize>, BracketMathDelimiter)>) {
         if delimiters.is_empty() {
             return;
         }
@@ -707,7 +705,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn starts_its_line(&self, offset: usize) -> bool {
+    fn starts_its_line(&self, offset: usize) -> bool {
         self.text.get(..offset).is_some_and(|before| {
             before
                 .rsplit('\n')
@@ -716,7 +714,7 @@ impl Extraction<'_> {
         })
     }
 
-    pub(super) fn claim_bracket_formula(
+    fn claim_bracket_formula(
         &mut self,
         open: Range<usize>,
         close: Range<usize>,
@@ -759,7 +757,7 @@ impl Extraction<'_> {
         true
     }
 
-    pub(super) fn bracket_math_overlap(&self, range: Range<usize>) -> BracketMathOverlap {
+    fn bracket_math_overlap(&self, range: Range<usize>) -> BracketMathOverlap {
         let first = self
             .bracket_math
             .partition_point(|math| math.end <= range.start);
@@ -780,11 +778,11 @@ impl Extraction<'_> {
     }
 
     /// Whether the node is all the reader sees on its first and last lines.
-    pub(super) fn node_is_alone_on_its_lines(&self, node: tree_sitter::Node) -> bool {
+    fn node_is_alone_on_its_lines(&self, node: tree_sitter::Node) -> bool {
         self.range_is_alone_on_its_lines(node.byte_range())
     }
 
-    pub(super) fn range_is_alone_on_its_lines(&self, range: Range<usize>) -> bool {
+    fn range_is_alone_on_its_lines(&self, range: Range<usize>) -> bool {
         let line_start = self.text[..range.start]
             .rfind('\n')
             .map_or(0, |index| index + 1);
@@ -801,7 +799,7 @@ impl Extraction<'_> {
 
     /// The row extent of a node, excluding a trailing newline that tree-sitter
     /// includes in block constructs.
-    pub(super) fn node_rows(&self, node: tree_sitter::Node) -> (u32, u32) {
+    fn node_rows(&self, node: tree_sitter::Node) -> (u32, u32) {
         let start_row = node.start_position().row as u32;
         let mut end_row = node.end_position().row as u32;
         if node.end_position().column == 0 && end_row > start_row {
@@ -818,7 +816,7 @@ impl Extraction<'_> {
     /// Pushes the pages an HTML block begins with, and returns how many rows
     /// they take. `None` where a page cannot have the whole line, as after the
     /// marker of a list: there its source shows, rather than nothing.
-    pub(super) fn iframe_blocks(&mut self, node: tree_sitter::Node) -> Option<u32> {
+    fn iframe_blocks(&mut self, node: tree_sitter::Node) -> Option<u32> {
         let line_start = node.start_byte() - node.start_position().column;
         let (Some(before), Some(html)) = (
             self.text.get(line_start..node.start_byte()),
@@ -850,7 +848,7 @@ impl Extraction<'_> {
     /// Remembers the heading block just pushed when it names the reference
     /// list. The last such heading wins, matching where a reference list
     /// sits in a manuscript.
-    pub(super) fn note_references_heading(&mut self, node: tree_sitter::Node) {
+    fn note_references_heading(&mut self, node: tree_sitter::Node) {
         let title = self
             .text
             .get(node.byte_range())
@@ -893,7 +891,7 @@ impl Extraction<'_> {
     }
 
     /// A run of Setext underlines can split one display formula across several inline trees.
-    pub(super) fn claim_math_across_underlines(
+    fn claim_math_across_underlines(
         &mut self,
         mut heading: tree_sitter::Node,
         delimiters: &[(Range<usize>, BracketMathDelimiter)],
@@ -925,7 +923,7 @@ impl Extraction<'_> {
         false
     }
 
-    pub(super) fn push_table(&mut self, offsets: Range<MultiBufferOffset>, table: TableStructure) {
+    fn push_table(&mut self, offsets: Range<MultiBufferOffset>, table: TableStructure) {
         let start = offsets.start.to_point(self.snapshot).row;
         let end = offsets.end.to_point(self.snapshot).row;
         // One textual table can contain several syntax nodes.
@@ -935,7 +933,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn recover_paragraph_tables(&mut self, paragraph: tree_sitter::Node) {
+    fn recover_paragraph_tables(&mut self, paragraph: tree_sitter::Node) {
         // The block grammar sees an over-wide header as prose, before it recognizes inline math.
         let text = &self.text[paragraph.byte_range()];
         let mut lines = text.lines().zip(paragraph.start_position().row as u32..);
@@ -966,7 +964,7 @@ impl Extraction<'_> {
 
     /// A sign at the left of a formula can make the grammar take the lines below the formula for the
     /// text of a list, and a table there for words. So it is while the formula is being written.
-    pub(super) fn recover_tables_below(&mut self, displays: &[Range<usize>], unclosed: Vec<usize>) {
+    fn recover_tables_below(&mut self, displays: &[Range<usize>], unclosed: Vec<usize>) {
         for start in displays.iter().map(|math| math.end).chain(unclosed) {
             let next = displays.partition_point(|math| math.end <= start);
             let end = displays
@@ -1011,7 +1009,7 @@ impl Extraction<'_> {
     /// Signs at the left of a sum can split it into lists, headings and quotes
     /// before the inline grammar gets to see both delimiters. Only join whole
     /// lines with a closing delimiter in the same run of nonblank text.
-    pub(super) fn claim_display_lines(
+    fn claim_display_lines(
         &mut self,
         blocks: &[tree_sitter::Node],
         inlines: &[tree_sitter::Node],
@@ -1079,7 +1077,7 @@ impl Extraction<'_> {
         (self.bracket_math.clone(), unclosed)
     }
 
-    pub(super) fn walk_block_layer(
+    fn walk_block_layer(
         &mut self,
         root: tree_sitter::Node,
         delimiters: &[(Range<usize>, BracketMathDelimiter)],
@@ -1261,7 +1259,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn list_item_markers(&mut self, node: tree_sitter::Node) {
+    fn list_item_markers(&mut self, node: tree_sitter::Node) {
         let mut list_marker = None;
         let mut task_marker = None;
         for index in 0..node.child_count() {
@@ -1319,7 +1317,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn suppress_false_emphasis(&mut self, node: tree_sitter::Node) {
+    fn suppress_false_emphasis(&mut self, node: tree_sitter::Node) {
         // Nested markup (for example a link) has its own syntax capture.
         // Only suppress the parts that inherit the rejected emphasis.
         let mut start = node.start_byte();
@@ -1346,7 +1344,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn walk_inline_layer(&mut self, root: tree_sitter::Node) {
+    fn walk_inline_layer(&mut self, root: tree_sitter::Node) {
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             match self.bracket_math_overlap(node.byte_range()) {
@@ -1591,7 +1589,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn overlaps_code(&self, range: Range<usize>) -> bool {
+    fn overlaps_code(&self, range: Range<usize>) -> bool {
         let first = self
             .code_spans
             .partition_point(|span| span.end <= range.start);
@@ -1604,7 +1602,7 @@ impl Extraction<'_> {
     /// `[[Note#heading]]`. Zed's markdown grammar has no wikilink nodes, so
     /// this scans the prose regions directly, skipping code spans; embeds
     /// (`![[...]]`) are left raw.
-    pub(super) fn scan_wikilinks(&mut self) {
+    fn scan_wikilinks(&mut self) {
         if !self.text.contains("[[") {
             return;
         }
@@ -1719,7 +1717,7 @@ impl Extraction<'_> {
     /// Anything else is a note transclusion (`![[Some Note]]`,
     /// `![[Some Note#Part]]`), whose target is a note name resolved against
     /// the whole project rather than a path.
-    pub(super) fn embed_block(
+    fn embed_block(
         &mut self,
         embed_start: usize,
         embed_end: usize,
@@ -1774,7 +1772,7 @@ impl Extraction<'_> {
     /// skipping code spans. Brackets that are really links (`[@key](url)`,
     /// `[@key][label]`) are left to the link machinery, and brackets with no
     /// valid `@key` are left raw.
-    pub(super) fn scan_citations(&mut self) {
+    fn scan_citations(&mut self) {
         let regions = std::mem::take(&mut self.prose_regions);
         for region in &regions {
             let Some(region_text) = self.text.get(region.clone()) else {
@@ -1876,7 +1874,7 @@ impl Extraction<'_> {
     /// reference: concealing its marker would leave a bare paragraph with no
     /// sign of which footnote it defines, so it recedes like a link reference
     /// definition instead of disappearing.
-    pub(super) fn scan_footnotes(&mut self) {
+    fn scan_footnotes(&mut self) {
         let regions = std::mem::take(&mut self.prose_regions);
         for region in &regions {
             let Some(region_text) = self.text.get(region.clone()) else {
@@ -1940,7 +1938,7 @@ impl Extraction<'_> {
     /// a highlighter background. The markdown grammar has no highlight node,
     /// so like wikilinks this scans the prose regions directly, skipping code
     /// spans.
-    pub(super) fn scan_highlights(&mut self) {
+    fn scan_highlights(&mut self) {
         if !self.text.contains("==") {
             return;
         }
@@ -2022,7 +2020,7 @@ impl Extraction<'_> {
     /// the fences as paragraph text, so the callout's block claims their
     /// rows itself; as the outermost block it absorbs whatever the grammar
     /// found inside, the way an Obsidian callout absorbs its quote.
-    pub(super) fn scan_quarto_callouts(&mut self) {
+    fn scan_quarto_callouts(&mut self) {
         let source = self.text;
         let lines: Vec<&str> = source.split('\n').collect();
         let mut first_row = 0;
@@ -2068,7 +2066,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn push_quarto_callout(
+    fn push_quarto_callout(
         &mut self,
         open_row: usize,
         close_row: usize,
@@ -2108,7 +2106,7 @@ impl Extraction<'_> {
 
     /// Hides Quarto's attribute blocks (`{#sec-intro}`), each revealed when
     /// the selection touches it, like the other syntax live preview hides.
-    pub(super) fn scan_quarto_attributes(&mut self) {
+    fn scan_quarto_attributes(&mut self) {
         let source = self.text;
         let regions: Vec<Range<usize>> = self
             .prose_regions
@@ -2130,7 +2128,7 @@ impl Extraction<'_> {
         }
     }
 
-    pub(super) fn scan_tags(&mut self) {
+    fn scan_tags(&mut self) {
         let regions = std::mem::take(&mut self.prose_regions);
         for region in &regions {
             let Some(region_text) = self.text.get(region.clone()) else {
@@ -2173,12 +2171,12 @@ impl Extraction<'_> {
     }
 
     /// Whether this single-line node is the only content on its line.
-    pub(super) fn is_alone_on_line(&self, node: tree_sitter::Node) -> bool {
+    fn is_alone_on_line(&self, node: tree_sitter::Node) -> bool {
         node.start_position().row == node.end_position().row
             && self.node_is_alone_on_its_lines(node)
     }
 
-    pub(super) fn image_alt(&self, image_node: tree_sitter::Node) -> Option<&str> {
+    fn image_alt(&self, image_node: tree_sitter::Node) -> Option<&str> {
         let description = (0..image_node.child_count())
             .filter_map(|index| image_node.child(index))
             .find(|child| child.kind() == "image_description")?;
@@ -2187,7 +2185,7 @@ impl Extraction<'_> {
 
     /// A link's destination as written, or `None` for a link without one
     /// (`[text]()`).
-    pub(super) fn link_node_destination(&self, link_node: tree_sitter::Node) -> Option<String> {
+    fn link_node_destination(&self, link_node: tree_sitter::Node) -> Option<String> {
         let destination = (0..link_node.child_count())
             .filter_map(|index| link_node.child(index))
             .find(|child| child.kind() == "link_destination")?;
@@ -2198,7 +2196,7 @@ impl Extraction<'_> {
             .map(|destination| destination.to_string())
     }
 
-    pub(super) fn image_destination(&self, image_node: tree_sitter::Node) -> Option<String> {
+    fn image_destination(&self, image_node: tree_sitter::Node) -> Option<String> {
         let destination = (0..image_node.child_count())
             .filter_map(|index| image_node.child(index))
             .find(|child| child.kind() == "link_destination")?;
@@ -2207,7 +2205,7 @@ impl Extraction<'_> {
             .map(|text| text.to_string())
     }
 
-    pub(super) fn image_kind(&self, image_node: tree_sitter::Node) -> BlockRenderKind {
+    fn image_kind(&self, image_node: tree_sitter::Node) -> BlockRenderKind {
         let brackets = self.image_alt(image_node).unwrap_or_default();
         let alt = brackets
             .split_once('|')
@@ -2222,7 +2220,7 @@ impl Extraction<'_> {
     /// Renders an image as a block widget: in place of its line when it is the
     /// only content on it, else under the line. Returns false for one that
     /// nothing gives an address for, or that goes on in the next line.
-    pub(super) fn image_block(&mut self, node: tree_sitter::Node) -> bool {
+    fn image_block(&mut self, node: tree_sitter::Node) -> bool {
         let is_alone = self.is_alone_on_line(node);
         let kind = self.image_kind(node);
         let (destination, wish) = match &kind {
@@ -2255,7 +2253,7 @@ impl Extraction<'_> {
 /// A long LaTeX source can draw as a single short equation. Reserving all
 /// its lines in a body editor can make each shrinking callout expose another
 /// one and exhaust the editor's prepaint passes. Tall formulas grow on measure.
-pub(super) const DISPLAY_MATH_ROWS: u32 = 2;
+const DISPLAY_MATH_ROWS: u32 = 2;
 
 pub(super) fn push_children<'a>(
     node: tree_sitter::Node<'a>,
@@ -2268,7 +2266,7 @@ pub(super) fn push_children<'a>(
     }
 }
 
-pub(super) fn heading_level(node: tree_sitter::Node) -> u32 {
+fn heading_level(node: tree_sitter::Node) -> u32 {
     for index in 0..node.child_count() {
         if let Some(child) = node.child(index) {
             match child.kind() {

@@ -9,7 +9,10 @@ use multi_buffer::{
 };
 
 use crate::{
-    BlockRenderKind, InlineKind, InlineMarker, LivePreviewAddon, keys_away_from_cursor, still_page,
+    LivePreviewAddon,
+    cells::keys_away_from_cursor,
+    markers::{BlockRenderKind, InlineKind, InlineMarker},
+    still_page,
 };
 
 pub(crate) fn guard_deletion<A: Action>(

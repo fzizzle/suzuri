@@ -1,8 +1,12 @@
 //! Blocks that are drawn as plain Markdown, and the line across the page.
 
 use crate::{
-    LivePreviewAddon, callout_block::range_in_note, clicked_in_sight, comments, diagram_tab,
-    note_style::block_markdown_style, pictures::resolve_image_source, reading, reading::page::Look,
+    LivePreviewAddon,
+    callout_block::range_in_note,
+    clicked_in_sight, comments, diagram_tab,
+    note_style::block_markdown_style,
+    pictures::resolve_image_source,
+    reading::{self, page::Look},
     reveal_source_on_mouse_down,
 };
 use editor::{Editor, display_map::RenderBlock};

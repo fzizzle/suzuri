@@ -10,8 +10,7 @@ use crate::{
     formulas::MathKey,
     found_piece::PieceFormulas,
     markers::BlockRenderKind,
-    reading,
-    reading::page::Look,
+    reading::{self, page::Look},
     table_arrows,
     tables::{
         CellAlignment, TableBoundary, TableCellPosition, TableStructure, TableUnit,
@@ -36,8 +35,24 @@ use std::{ops::Range, rc::Rc};
 use util::ResultExt as _;
 
 pub(super) struct TableUnitSelection {
+    edits: usize,
     pub(super) table_range: Range<Anchor>,
     pub(super) unit: TableUnit,
+}
+
+impl TableUnitSelection {
+    pub(super) fn new(
+        editor: &Editor,
+        table_range: Range<Anchor>,
+        unit: TableUnit,
+        cx: &App,
+    ) -> Self {
+        Self {
+            edits: editor.buffer().read(cx).read(cx).edit_count(),
+            table_range,
+            unit,
+        }
+    }
 }
 
 /// A rectangle of cells selected by dragging across them, Notion-style.
@@ -69,7 +84,7 @@ pub(super) struct ActiveTableCell {
     pub(super) opened_after: Option<text::TransactionId>,
     /// The step that added this cell with Tab, and the cell the key was pressed in.
     pub(super) came_from: Option<(text::TransactionId, Range<Anchor>)>,
-    pub(super) _subscriptions: Vec<Subscription>,
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Starts editing a table cell: mounts a focused editor over it, in the
@@ -327,7 +342,7 @@ pub(super) fn start_cell_edit(
 }
 
 /// Writes what is in the open cell, and opens another one.
-pub(super) fn go_to_cell(
+fn go_to_cell(
     weak_editor: &WeakEntity<Editor>,
     cell: Range<Anchor>,
     window: &mut Window,
@@ -503,13 +518,11 @@ pub(super) fn record_drag_source(
 ) {
     weak_editor
         .update(cx, |editor, cx| {
+            let source = TableUnitSelection::new(editor, table_range.clone(), unit, cx);
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.selected_table_unit = None;
                 addon.selected_cells = None;
-                addon.drag_source = Some(TableUnitSelection {
-                    table_range: table_range.clone(),
-                    unit,
-                });
+                addon.drag_source = Some(source);
                 addon.drop_boundary = None;
             }
             cx.notify();
@@ -536,7 +549,7 @@ pub(super) fn cut_selected_in_table(weak_editor: &WeakEntity<Editor>, cx: &mut A
 }
 
 /// The selected cell rectangle with its table re-parsed from live text.
-pub(super) fn selected_cells_in_table(
+fn selected_cells_in_table(
     editor: &Editor,
     cx: &App,
 ) -> Option<(
@@ -553,7 +566,7 @@ pub(super) fn selected_cells_in_table(
 }
 
 /// Copies the dragged cell rectangle. Returns false when no cells are selected.
-pub(super) fn copy_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+fn copy_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
@@ -609,28 +622,76 @@ pub(super) fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &
     })
 }
 
-/// A control has the keys, or the selection belongs to a table still on the page.
-pub(super) fn keys_away_from_cursor(editor: &Editor, cx: &App) -> bool {
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return false;
-    };
-    if addon.cursor_left_behind {
-        return true;
+impl LivePreviewAddon {
+    fn selected_table(&self) -> Option<(Anchor, usize)> {
+        if let Some(cells) = &self.selected_cells {
+            return Some((cells.table_range.start, cells.edits));
+        }
+        let unit = self.selected_table_unit.as_ref()?;
+        Some((unit.table_range.start, unit.edits))
     }
-    let cells = addon
-        .selected_cells
-        .as_ref()
-        .map(|cells| &cells.table_range);
-    let unit = addon.selected_table_unit.as_ref();
-    let Some(table) = cells.or(unit.map(|unit| &unit.table_range)) else {
-        return false;
+
+    pub(super) fn keys_away_from_cursor(&self) -> bool {
+        self.cursor_left_behind || self.selected_table().is_some()
+    }
+}
+
+/// Row and column numbers can name different words after just one edit.
+/// A step at this cursor also reports Edited, before or after BufferEdited.
+pub(super) fn text_changed(editor: &mut Editor, from_here: bool, cx: &mut Context<Editor>) {
+    if from_here {
+        field_source::return_keys_to_cursor(editor);
+    }
+    if let Some((_, edits)) = editor
+        .addon::<LivePreviewAddon>()
+        .and_then(LivePreviewAddon::selected_table)
+        && edits != editor.buffer().read(cx).read(cx).edit_count()
+        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+    {
+        addon.selected_cells = None;
+        addon.selected_table_unit = None;
+        addon.cursor_left_behind = !from_here;
+        cx.notify();
+    }
+}
+
+/// Only a finished drawing of the current text can say a table gave way to source.
+/// A pass at the cursor may still be using marks from before the last edit.
+pub(super) fn page_drawn(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
+        return;
     };
-    let snapshot = editor.buffer().read(cx).snapshot(cx);
-    let start = table.start.to_offset(&snapshot);
-    addon.applied_blocks.iter().any(|block| {
-        matches!(block.kind, BlockRenderKind::Table(_))
-            && block.range.start.to_offset(&snapshot) == start
-    })
+    if let Some(markers) = &addon.markers {
+        let Some((start, edits)) = addon.selected_table() else {
+            return;
+        };
+        let snapshot = editor.buffer().read(cx).read(cx);
+        // A synchronous parse can finish before BufferEdited ends an old selection.
+        if edits != snapshot.edit_count() || markers.edits != Some(edits) {
+            return;
+        }
+        let start = start.to_offset(&snapshot);
+        if addon.applied_blocks.iter().any(|block| {
+            matches!(block.kind, BlockRenderKind::Table(_))
+                && block.range.start.to_offset(&snapshot) == start
+        }) {
+            return;
+        }
+    }
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+        addon.selected_cells = None;
+        addon.selected_table_unit = None;
+        if addon.markers.is_none() {
+            addon.after_field = None;
+        }
+    }
+    field_source::return_keys_to_cursor(editor);
+}
+
+pub(super) fn keys_away_from_cursor(editor: &Editor, _: &App) -> bool {
+    editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(LivePreviewAddon::keys_away_from_cursor)
 }
 
 /// Writes text over the selected cells, in the first of them, which opens for more. The cursor is
@@ -673,7 +734,7 @@ pub(super) fn ignore_with_selected_cells<A: Action>(
     let weak_editor = cx.weak_entity();
     editor.register_action::<A>(move |_, _, cx| {
         let is_ignored = weak_editor
-            .read_with(cx, |editor, cx| keys_away_from_cursor(editor, cx))
+            .read_with(cx, keys_away_from_cursor)
             .unwrap_or(false);
         if !is_ignored {
             cx.propagate();
@@ -683,7 +744,7 @@ pub(super) fn ignore_with_selected_cells<A: Action>(
 
 /// Copies the row/column currently selected via its handle. Returns false when
 /// there is no selection so the caller can propagate.
-pub(super) fn copy_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
+fn copy_selected_table_unit(weak_editor: &WeakEntity<Editor>, cx: &mut App) -> bool {
     let Some(editor) = weak_editor.upgrade() else {
         return false;
     };
@@ -712,7 +773,7 @@ pub(super) fn table_cell_source(range: &Range<Anchor>, snapshot: &MultiBufferSna
 
 /// The cells of a row, or those of a column with its header, each in a row of
 /// its own.
-pub(super) fn table_unit_cells(
+fn table_unit_cells(
     structure: &TableStructure,
     unit: TableUnit,
     snapshot: &MultiBufferSnapshot,

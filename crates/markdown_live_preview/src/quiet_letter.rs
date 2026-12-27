@@ -11,8 +11,11 @@ use multi_buffer::{Anchor, ToOffset as _};
 use tree_sitter::Node;
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon, MARKDOWN, MARKDOWN_INLINE, MarkerSet, is_quarto_editor,
-    reading::is_reading, recompute, spaces,
+    LivePreviewAddon, MARKDOWN, MARKDOWN_INLINE,
+    extraction::is_quarto_editor,
+    markers::{BlockRenderKind, MarkerSet},
+    reading::is_reading,
+    recompute, spaces,
 };
 
 /// How long no letter is typed before the note is read as a whole again.

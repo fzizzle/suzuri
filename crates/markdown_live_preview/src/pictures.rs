@@ -1,9 +1,15 @@
 //! Pictures: finding, drawing, sizing and moving them.
 
 use crate::{
-    LivePreviewAddon, callout_block::refocus_main_editor, cell_steps, column, column::TextRoom,
-    comments, frames_page, note_files, note_menu, note_style::block_markdown_style, page, reading,
-    reading::page::Look, svg_block,
+    LivePreviewAddon,
+    callout_block::refocus_main_editor,
+    cell_steps,
+    column::{self, TextRoom},
+    comments, frames_page, note_files, note_menu,
+    note_style::block_markdown_style,
+    page,
+    reading::{self, page::Look},
+    svg_block,
 };
 use editor::{Editor, RowHighlightOptions, display_map::RenderBlock};
 use gpui::{
@@ -21,23 +27,23 @@ use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use util::ResultExt as _;
 
 /// Drag payload for the image resize handle; renders no preview.
-pub(super) struct ImageResizeDrag {
-    pub(super) range: Range<Anchor>,
+struct ImageResizeDrag {
+    range: Range<Anchor>,
     /// The middle of the image, from the left of its block.
-    pub(super) middle: gpui::Pixels,
+    middle: gpui::Pixels,
 }
 
 /// Drag payload for moving an image to another line. Carries the marker range
 /// of the image being moved, which is its whole line — `push_block_rows`
 /// anchors block markers to full lines, and an image only becomes a block
 /// widget when it is alone on its line.
-pub(super) struct ImageMoveDrag {
-    pub(super) range: Range<Anchor>,
+struct ImageMoveDrag {
+    range: Range<Anchor>,
 }
 
 /// Type tag scoping the row highlight that marks where a dragged image will
 /// land, so clearing it cannot disturb any other row highlight.
-pub(super) struct ImageDropTarget;
+struct ImageDropTarget;
 
 /// Shows that an image is selected, and is there unseen all the time.
 pub(super) const IMAGE_BORDER: gpui::Pixels = gpui::px(2.);
@@ -58,9 +64,9 @@ impl gpui::Render for EmptyDragPreview {
 /// margins on its root, so the chip is placed with an absolutely-positioned
 /// child offset by `grab_offset` plus the trailing distance, which puts it at
 /// a fixed offset from the live pointer.
-pub(super) struct ImageDragPreview {
-    pub(super) name: SharedString,
-    pub(super) grab_offset: gpui::Point<gpui::Pixels>,
+struct ImageDragPreview {
+    name: SharedString,
+    grab_offset: gpui::Point<gpui::Pixels>,
 }
 
 impl gpui::Render for ImageDragPreview {
@@ -105,7 +111,7 @@ pub(super) fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
 
 /// Selects a picture that was pressed. The cursor goes after it on its line, or what is typed next
 /// would go to where the cursor was before. A callout's body shows a copy, which has none.
-pub(super) fn select_image(
+fn select_image(
     editor: &mut Editor,
     range: Range<Anchor>,
     window: &mut Window,
@@ -130,7 +136,7 @@ pub(super) fn select_image(
 
 /// The cursors in front of a picture and after it, on the side where the next letter goes. The
 /// editor draws none on a line that the picture stands in place of.
-pub(super) fn picture_cursors(
+fn picture_cursors(
     editor: &WeakEntity<Editor>,
     range: &Range<Anchor>,
     block_cx: &mut editor::display_map::BlockContext,
@@ -617,7 +623,7 @@ pub(super) fn resize_image_to_width(
 /// the line the image will land above is tinted. `boundary` means "lands
 /// above this row"; it is `None` when the pointer is outside the text area,
 /// and may be one past the last row.
-pub(super) fn track_image_drop_target(
+fn track_image_drop_target(
     editor: &mut Editor,
     range: &Range<Anchor>,
     boundary: Option<u32>,
@@ -680,7 +686,7 @@ pub(super) fn track_image_drop_target(
 /// false when the gesture ended without a live drag — the pointer was released
 /// after Escape cancelled it — and the tracked position is then only cleared,
 /// never acted on.
-pub(super) fn finish_image_move(editor: &mut Editor, dropped: bool, cx: &mut Context<Editor>) {
+fn finish_image_move(editor: &mut Editor, dropped: bool, cx: &mut Context<Editor>) {
     let Some((range, target_row)) = editor
         .addon_mut::<LivePreviewAddon>()
         .and_then(|addon| addon.image_move.take())
@@ -811,7 +817,7 @@ pub(super) fn is_image_extension(extension: &str) -> bool {
     )
 }
 
-pub(super) fn is_svg_path(path: &Path) -> bool {
+fn is_svg_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
@@ -835,7 +841,7 @@ pub(super) fn resolve_image_source(
     Some(cached_image_source(&path, image_cache, drawing_cache))
 }
 
-pub(super) fn cached_image_source(
+fn cached_image_source(
     path: &Path,
     image_cache: &Entity<RetainAllImageCache>,
     drawing_cache: &Entity<suzuri_ink::DrawingCache>,
@@ -920,7 +926,7 @@ pub(super) fn local_image_path(
 
 /// The right-click menu for an image widget. What it copies is the image's
 /// line of the note, which shows the same image where it is pasted.
-pub(super) fn image_context_menu(
+fn image_context_menu(
     editor: WeakEntity<Editor>,
     focus_handle: gpui::FocusHandle,
     ways_on: note_menu::WaysOn,

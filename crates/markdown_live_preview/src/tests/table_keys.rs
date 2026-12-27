@@ -1527,12 +1527,15 @@ async fn escape_in_a_field_keeps_an_edit_elsewhere(cx: &mut TestAppContext) {
         type_text(&mut vault, "AB");
         rewrite(&mut vault, "top", "a longer heading");
         type_text(&mut vault, "CD");
-        assert!(text(&mut vault).contains("ABCD"));
-        vault.cx.dispatch_action(editor::actions::Cancel);
-        assert_eq!(
-            finished_note(&mut vault),
-            note.replace("top", "a longer heading")
-        );
+        let typed = text(&mut vault);
+        assert!(typed.contains("ABCD"));
+        act(&mut vault, editor::actions::Cancel);
+        assert_eq!(text(&mut vault), note.replace("top", "a longer heading"));
+
+        // The two parts of the visit come back together, even from another cell.
+        click(&mut vault, "mdlp-cell-0-1");
+        act(&mut vault, Undo);
+        assert_eq!(text(&mut vault), typed);
     }
 }
 
@@ -1859,7 +1862,7 @@ async fn cell_undo_with_a_cover(cx: &mut TestAppContext) {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let from =
                     snapshot.anchor_before(MultiBufferOffset(NOTE.find('|').expect("table")));
-                crate::hide_on_page(editor, vec![from..Anchor::Max], window, cx);
+                crate::page_layer::hide_on_page(editor, vec![from..Anchor::Max], window, cx);
             } else {
                 lay_sheet(editor, Anchor::Min, window, cx);
             }

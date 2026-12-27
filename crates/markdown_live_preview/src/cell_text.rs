@@ -10,8 +10,8 @@ use theme::ActiveTheme as _;
 use ui::prelude::*;
 
 use crate::{
-    at_editor_font_size, callout_title::as_paragraph, cell_math_ranges, line_break,
-    open_rendered_link,
+    callout_title::as_paragraph, formulas::at_editor_font_size, line_break,
+    links::open_rendered_link, tables::cell_math_ranges,
 };
 use editor::Editor;
 

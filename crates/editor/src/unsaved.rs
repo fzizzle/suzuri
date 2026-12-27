@@ -121,14 +121,11 @@ impl Global for Saves {}
 /// The row of a tab is written a moment after the typing. A note can be saved and closed before
 /// that, and the older text in the row would then pass for text that was never saved. So the row
 /// forgets its text as soon as the editor has nothing unsaved.
-pub(crate) fn init(cx: &mut App) {
-    cx.observe_new(|_: &mut Editor, _, cx| {
-        cx.subscribe_self(|editor, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::Saved | EditorEvent::DirtyChanged) {
-                forget_if_clean(editor, cx);
-            }
-        })
-        .detach();
+pub(crate) fn watch(cx: &mut Context<Editor>) {
+    cx.subscribe_self(|editor, event: &EditorEvent, cx| {
+        if matches!(event, EditorEvent::Saved | EditorEvent::DirtyChanged) {
+            forget_if_clean(editor, cx);
+        }
     })
     .detach();
 }

@@ -7,7 +7,8 @@ use settings::Settings as _;
 use ui::prelude::*;
 
 use crate::{
-    LivePreviewAddon, MarkdownLivePreviewSettings,
+    LivePreviewAddon,
+    note_style::MarkdownLivePreviewSettings,
     reading::{self, measures::Measures},
 };
 

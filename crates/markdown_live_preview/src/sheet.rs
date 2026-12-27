@@ -23,12 +23,16 @@ use util::ResultExt as _;
 use zed_actions::editor::MoveDown;
 
 use crate::{
-    BlockMarker, BlockRenderKind, InlineKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
-    MathKey, ToggleSheet, apply_decorations, apply_heading_line_styles, ask_again,
+    LivePreviewAddon, ToggleSheet, ask_again,
+    blocks::apply_decorations,
     field_source::{self, Exit},
-    hidden_placeholder, is_live_preview_enabled,
+    folds::hidden_placeholder,
+    formulas::{MathCache, MathEntry, MathKey, render_math_entry},
+    highlights::apply_heading_line_styles,
+    is_live_preview_enabled,
+    markers::{BlockMarker, BlockRenderKind, InlineKind, MarkerSet},
     math_rows::InlineMath,
-    page_layer, question_strip, reading, render_math_entry,
+    page_layer, question_strip, reading,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1007,7 +1011,7 @@ fn first_piece_end(text: &str) -> Option<usize> {
     use pulldown_cmark::{Event, Options, Parser, Tag};
 
     // The fallback is needed before the note's syntax tree or preview is ready.
-    let body = crate::without_properties(text);
+    let body = crate::embeds::without_properties(text);
     let options = Options::ENABLE_TABLES | Options::ENABLE_MATH;
     let mut pieces = Parser::new_ext(body, options)
         .into_offset_iter()
