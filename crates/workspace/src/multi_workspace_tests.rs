@@ -46,21 +46,26 @@ fn setup_multi_workspace<'a>(
     (multi_workspace, cx)
 }
 
-/// While quitting, the main thread waits for what is being written down and runs no other task of
-/// its own. A task that needs it never ends, and the quit takes until its time is up.
-#[gpui::test]
-async fn test_what_is_written_down_on_quitting_needs_no_task_of_the_main_thread(
-    cx: &mut TestAppContext,
-) {
+/// What quitting writes down is written in time, and last. While quitting, the main thread waits for
+/// it and runs no other task of its own, so a task that needs that thread never ends. And a writing
+/// that is still under way, of how a window was before, does not come after it.
+#[gpui::test(iterations = 100)]
+async fn test_quitting_writes_the_windows_down_in_time_and_last(cx: &mut TestAppContext) {
     init_test(cx);
     cx.update(|cx| cx.set_global(AfterWorkspaceWritten(|_| {}))); // as the editor does
     let fs = FakeFs::new(cx.executor());
     fs.insert_tree(path!("/notes"), json!({})).await;
-    let project = Project::test(fs, [path!("/notes").as_ref()], cx).await;
+    let project = Project::test(fs.clone(), [path!("/notes").as_ref()], cx).await;
     let (multi_workspace, cx) = setup_multi_workspace(&[project], cx);
-    multi_workspace.update(cx, |multi_workspace, cx| {
-        let workspace = multi_workspace.workspace().clone();
-        workspace.update(cx, |workspace, _| workspace.set_random_database_id());
+    let workspace =
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone());
+    // The window is being written down as one of the session, and then it is taken out of it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_random_database_id();
+        workspace.session_id = Some("session".to_string());
+        let writing = workspace.serialize_workspace_internal(window, cx);
+        workspace._serialize_workspace_task = Some(writing);
+        workspace.session_id = None;
     });
 
     let written = multi_workspace.update_in(cx, |multi_workspace, window, cx| {
@@ -71,6 +76,15 @@ async fn test_what_is_written_down_on_quitting_needs_no_task_of_the_main_thread(
         .foreground_executor()
         .block_with_timeout(gpui::SHUTDOWN_TIMEOUT, futures::future::join_all(written));
     assert!(in_time.is_ok(), "it waits for a task of the main thread");
+
+    cx.run_until_parked();
+    let db = cx.update(|_, cx| WorkspaceDb::global(cx));
+    let of_the_session = last_session_workspace_locations(&db, "session", None, fs.as_ref()).await;
+    assert_eq!(
+        of_the_session.unwrap_or_default().len(),
+        0,
+        "the older writing came last"
+    );
 }
 
 #[gpui::test]

@@ -8324,30 +8324,28 @@ impl Workspace {
                 let after = cx
                     .try_global::<AfterWorkspaceWritten>()
                     .map(|after| after.0); // SUZURI
-                let written = cx.background_spawn(async move {
+                // SUZURI: begin. What comes after is not part of the task: while quitting, the
+                // main thread waits for that and runs nothing else. It hears of the writing by a
+                // word, which a writing that is dropped never sends.
+                let (is_written, written) = oneshot::channel::<()>();
+                if let Some(after) = after {
+                    cx.spawn(async move |cx| {
+                        if written.await.is_ok() {
+                            cx.update(after);
+                        }
+                    })
+                    .detach();
+                }
+                // SUZURI: end
+                cx.background_spawn(async move {
                     if let Some(docks) = default_docks {
                         persistence::write_default_dock_state(&kvp, docks)
                             .await
                             .log_err();
                     }
                     db.save_workspace(serialized_workspace).await;
-                });
-                // SUZURI: begin. What comes after is not part of the task: while quitting, the
-                // main thread waits for that and runs nothing else.
-                match after {
-                    Some(after) => {
-                        let written = written.shared();
-                        let then = written.clone();
-                        cx.spawn(async move |cx| {
-                            then.await;
-                            cx.update(after);
-                        })
-                        .detach();
-                        cx.background_spawn(written)
-                    }
-                    None => written,
-                }
-                // SUZURI: end
+                    is_written.send(()).ok(); // SUZURI
+                })
             }
             WorkspaceLocation::None => {
                 // Save dock state for empty non-local workspaces

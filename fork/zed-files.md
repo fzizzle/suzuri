@@ -433,7 +433,7 @@ Files: `crates/workspace/src/item.rs` (`NOTE_UNSAVED_AT_MOST`, `is_note`, tagged
 
 ### Quitting waits for no task of the main thread
 
-While quitting, the main thread waits for what was registered for it and runs nothing else. Two tasks that write the windows down were its own, so every quit with a window open took all the time there is ("timed out waiting on app_will_quit"), and in that time what the window's sidebar was like was never written again (the Quit command had written it just before). They run beside it now. `test_what_is_written_down_on_quitting_needs_no_task_of_the_main_thread` fails if a merge drops it
+While quitting, the main thread waits for what was registered for it and runs nothing else. Two tasks that write the windows down were its own, so every quit with a window open took all the time there is ("timed out waiting on app_will_quit"), and in that time what the window's sidebar was like was never written again (the Quit command had written it just before). They run beside it now, and dropping a writing still stops it, so that an older one never lands after a newer one. `test_quitting_writes_the_windows_down_in_time_and_last` fails if a merge drops either
 
 Files: `crates/workspace/src/multi_workspace.rs` (`flush_serialization`), `workspace.rs` (`serialize_workspace_internal`)
 
