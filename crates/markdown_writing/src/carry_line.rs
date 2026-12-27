@@ -1180,7 +1180,9 @@ mod tests {
         cx.update_buffer(|buffer, cx| {
             let at = before.rfind("&= 1").unwrap();
             buffer.edit([(at..at + 4, "&= 1")], None, cx);
-            buffer.did_save(buffer.version(), None, cx);
+            // A save says at what time it wrote. Without it the page would look into its file.
+            let written_at = buffer.file().and_then(|file| file.disk_state().mtime());
+            buffer.did_save(buffer.version(), written_at, cx);
         });
         cx.executor().run_until_parked();
         cx.dispatch_action(MoveUp);

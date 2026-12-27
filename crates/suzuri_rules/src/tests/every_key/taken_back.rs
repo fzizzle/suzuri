@@ -315,8 +315,11 @@ async fn what_is_taken_back_during_a_save_stays_taken_back(cx: &mut TestAppConte
             assert_ne!(typed, FIELDS);
             begin_save(&mut desk, by_hand);
             desk.one_key("escape");
-            assert_eq!(desk.look().text, FIELDS);
-            faults.check_taken_back(&row, &mut desk, by_hand, (NOTE, FIELDS, &typed));
+            // Escape goes back to what was last saved by hand, also while that is being written.
+            let left = if by_hand { typed.as_str() } else { FIELDS };
+            assert_eq!(desk.look().text, left, "{row}");
+            // Either way nothing is left to save by hand.
+            faults.check_taken_back(&row, &mut desk, false, (NOTE, left, &typed));
             desk.close_window();
         }
 
