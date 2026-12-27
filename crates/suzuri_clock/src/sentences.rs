@@ -435,7 +435,7 @@ pub(crate) fn sentences(text: &str) -> Vec<Range<usize>> {
 }
 
 /// How long a formula or a piece of code is that starts here. A lone mark is only a mark.
-fn length_inside(rest: &str, mark: char) -> usize {
+pub(crate) fn length_inside(rest: &str, mark: char) -> usize {
     let run = rest.len() - rest.trim_start_matches(mark).len();
     let marks = rest.get(..run).unwrap_or_default();
     let inside = rest.get(run..).unwrap_or_default();
@@ -1215,6 +1215,11 @@ impl<'a> Reader<'a> {
     }
 
     fn shows_formula(&self, formula: &str) -> bool {
+        // What is written behind it can be the answer, and is judged as a sentence is.
+        let behind = formula.rsplit_once("$$").map_or("", |(_, behind)| behind);
+        if opens_answer(behind) || self.tells(&plain(behind)) {
+            return false;
+        }
         let source = formula.lines().map(without_marks).collect::<Vec<_>>();
         let source = source.join(" ").replace("$$", "");
         if self.is_any_asked(source.split([',', ';']).flat_map(|part| part.split("\\\\"))) {

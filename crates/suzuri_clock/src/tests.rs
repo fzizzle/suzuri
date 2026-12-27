@@ -462,6 +462,25 @@ const WORDINGS: &[&str] = &[
     "Compute the speed.\n\n‹> The bar is slow.\n\nIt is 2 m/s.›",
     "Read the text:\n\n> The bar is 2 m long.\n\nHow long is it? ‹Two metres.›",
     "Compute the speed of the bar in the figure.\n\n![A bar](bar.png)\n\n‹![The answer](answer.png)›",
+    // Where a displayed formula ends, and dollars that begin none, as the page draws them.
+    "Compute the force with\n\n$$\nE = 210\n$$.\n\n‹It is 3 N.›",
+    "Compute the force with\n\n$$\nE = 210\n$$,\n\n‹It is 3 N.›",
+    "Compute the force with\n\n$$\nE = 210\n$$ (3)\n\n‹It is 3 N.›",
+    "Compute the force with\n\n$$\nE = 210\n$$ {#eq-e}\n\n‹It is 3 N.›",
+    "Compute the force with\n\n$$\nE = 210 $$.\n\n‹It is 3 N.›",
+    "Compute the force with\n\n$$E = 210$$.\n\n‹It is 3 N.›",
+    "Compute the force with\n\n$$E = 210$$ and $$\nL = 2\n$$\n\n‹It is 3 N.›",
+    "Compute the force with the values $$\nE = 210\n$$\n\n‹It is 3 N.›",
+    "Compute the force with\n\n- $$\n  E = 210\n  $$\n- $L = 2$ m\n\n‹It is 3 N.›",
+    "Compute the force with\n\n> $$\n> E = 210\n> $$.\n\n‹It is 3 N.›",
+    "Compute the force.\n\n> [!info] Data\n> $$\n> E = 210\n> $$.\n\n‹It is 3 N.›",
+    "Compute the force with\n\n$$\nE = 210\n\n‹It is 3 N.›",
+    "Find the slope.\n\n‹$$\np = 3›",
+    "Compute the force.\n\n‹$$\nF = 2 \\cdot 3 = 6›",
+    "Compute the force with $E = 210$ GPa.\n\n‹$$F = 3›",
+    "Compute the force.\n\n‹- $$\n  F = 3›",
+    "Compute the force with `$$` in the program.\n\n‹It is 3 N.›",
+    "Compute the force for a price of \\$$5.\n\n‹It is 3 N.›",
 ];
 
 #[test]
@@ -2075,6 +2094,22 @@ fn test_an_answer_right_below_its_question_is_covered() {
             "under a number",
             "## Questions\n\n1. What is the pressure?\n   It is namely 3 bar.\n\
              2. What is the flow?\n   It is namely 2 litres.\n",
+        ),
+        (
+            "a heading below a formula that ends with a full stop",
+            "## Question 1\n\nCompute the force with\n\n$$\nE = 210\n$$.\n## Solution\nnamely 3 N.\n",
+        ),
+        (
+            "a heading below dollars that are never closed",
+            "## Question 1\n\nCompute the force with\n\n$$\nE = 210\n## Solution\n\nnamely 3 N.\n",
+        ),
+        (
+            "a heading between dollars, which the page draws as a heading",
+            "## Question 1\n\nCompute the force with\n\n$$\nE = 210\n## Solution\nnamely 3 N.\n$$.\n",
+        ),
+        (
+            "words behind the dollars that end a formula",
+            "## Question 1\n\nCompute the force with\n\n$$\nE = 210\n$$ It is namely 3 N.\n",
         ),
     ]);
     assert!(told.is_empty(), "the answer shows: {told:?}");

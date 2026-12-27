@@ -12,7 +12,7 @@ use markdown_live_preview::question_text::{
     self, asks, fence_marker, heading, is_question_heading, names_solution, part_name, unquoted,
 };
 
-use crate::sentences::{Below, Reader, heads_givens, opens_answer, sentences};
+use crate::sentences::{Below, Reader, heads_givens, length_inside, opens_answer, sentences};
 
 /// Headings under which a numbered list is a list of questions.
 const LIST_TITLES: &[&str] = &[
@@ -103,6 +103,8 @@ pub struct Line<'a> {
     pub content: &'a str,
     /// Whether it is inside code or a displayed formula, or opens or closes one.
     pub is_inside: bool,
+    /// Whether code or a formula from a line above goes on in it.
+    goes_on: bool,
 }
 
 impl Line<'_> {
@@ -222,20 +224,21 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
     for line in text.split_inclusive('\n') {
         let end = start + line.trim_end_matches(['\n', '\r']).len();
         let (depth, content) = unquoted(line.trim_end_matches(['\n', '\r']), usize::MAX);
-        let trimmed = content.trim();
-        let mut is_inside = fence.is_some() || is_formula;
+        let goes_on = fence.is_some() || is_formula;
+        let mut is_inside = goes_on;
         if let Some(open) = fence {
             if fence_marker(content).is_some_and(|close| close.starts_with(open)) {
                 fence = None;
             }
-        } else if is_formula {
-            is_formula = !trimmed.ends_with("$$");
         } else if let Some(open) = fence_marker(content) {
             fence = Some(open);
             is_inside = true;
-        } else if let Some(formula) = trimmed.strip_prefix("$$") {
-            is_formula = !formula.contains("$$");
-            is_inside = true;
+        } else {
+            let below = text.get(start + line.len()..).unwrap_or_default();
+            is_formula = leaves_formula_open(content, is_formula) && is_ended_below(below, depth);
+            // A line with words before its `$$` begins outside the formula.
+            let opened = content.trim().strip_prefix("$$");
+            is_inside |= opened.is_some_and(|rest| is_formula || rest.contains("$$"));
         }
         lines.push(Line {
             start,
@@ -243,10 +246,46 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
             depth,
             content,
             is_inside,
+            goes_on,
         });
         start += line.len();
     }
     lines
+}
+
+/// Whether a displayed formula is open behind this line, as the page draws it: `$$` begins and
+/// ends one wherever it stands, but not in code or behind a backslash.
+fn leaves_formula_open(content: &str, mut is_open: bool) -> bool {
+    let mut rest = content;
+    while let Some(first) = rest.chars().next() {
+        let length = if rest.starts_with("$$") {
+            is_open = !is_open;
+            2
+        } else if first == '\\' {
+            rest.chars().take(2).map(char::len_utf8).sum()
+        } else if first == '`' && !is_open {
+            length_inside(rest, first)
+        } else {
+            first.len_utf8()
+        };
+        rest = rest.get(length..).unwrap_or_default();
+    }
+    is_open
+}
+
+/// Whether a line further down ends the open formula. The page draws none that a blank line, a
+/// heading, code or the end of its quote cuts off, so what follows such a `$$` is read as ever.
+fn is_ended_below(below: &str, depth: usize) -> bool {
+    below
+        .lines()
+        .map(|line| unquoted(line, depth))
+        .take_while(|&(own_depth, content)| {
+            own_depth == depth
+                && !content.trim().is_empty()
+                && heading(content).is_none()
+                && fence_marker(content).is_none()
+        })
+        .any(|(_, content)| !leaves_formula_open(content, true))
 }
 
 /// A question with the work on it, before its answer is told from it.
@@ -1474,11 +1513,10 @@ fn blocks(lines: &[Line]) -> Vec<Block> {
             continue;
         }
         let text = line.content.trim();
-        let is_fence = fence_marker(text).is_some();
-        let kind = if line.is_inside && !text.starts_with("$$") && !is_fence {
+        let kind = if line.goes_on {
             // It goes on with what the line above opened.
             blocks.last().map_or(BlockKind::Formula, |block| block.kind)
-        } else if text.starts_with("$$") {
+        } else if line.is_inside && text.starts_with("$$") {
             BlockKind::Formula
         } else if line.is_inside {
             BlockKind::Code
@@ -1493,6 +1531,7 @@ fn blocks(lines: &[Line]) -> Vec<Block> {
             BlockKind::Text
         };
         let is_item = kind == BlockKind::Text
+            && !line.goes_on
             && (line.label().is_some() || ["- ", "* ", "+ "].iter().any(|it| text.starts_with(it)));
         match blocks.last_mut() {
             Some(last) if is_open && last.kind == kind && !is_item => last.range.end = line.end,
