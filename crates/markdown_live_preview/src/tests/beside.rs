@@ -636,8 +636,10 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                 Some(side) if holder == Holder::Page => {
                     Some(drawing.on_page[side as usize].to_string())
                 }
-                // In the margin of the page a quote or a callout takes a press itself, and goes
-                // to the start of what is drawn at that height, not to the line beside it.
+                // A known fault: in the margin of the page a quote or a callout takes a press
+                // itself, and goes to the start of the whole drawing, not to the line beside it.
+                // Until `place_beside` in `callout_block.rs` asks the page, these rows only say
+                // that the app lives and that the letter stands once.
                 Some(_) if matches!(press, Press::Margin(_)) => None,
                 Some(side) => drawing
                     .in_box
@@ -654,7 +656,7 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             };
             let is_right = match expected {
                 Some(expected) => after == expected,
-                // It arrived, and stands once.
+                // Not twice. Where it may be pasted beside a drawing is not decided here.
                 None if matches!(press, Press::MiddleOn | Press::MiddleBeside) => {
                     after.matches("word").count() <= 1
                 }

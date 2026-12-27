@@ -593,7 +593,8 @@ struct FramePlaces {
     table_rows: HashMap<(EntityId, CustomBlockId, usize), Range<Pixels>>,
     /// The editors that draw the text of the callouts, quotes and embeds on
     /// screen, by the editor that each of them is in. A page asks for its own
-    /// alone, so that it never reads itself, which can be in an update.
+    /// alone, so that it never reads itself, which can be in an update. Nothing
+    /// may ask for the page of an outer editor while one of its bodies is.
     bodies: HashMap<EntityId, Vec<WeakEntity<Editor>>>,
     boxes: Vec<TintedBox>,
 }
