@@ -1,8 +1,8 @@
 //! What an arrow key, Backspace or Delete does at the edge of a drawn block.
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon, cell_steps, field_source::return_keys_to_cursor,
-    selection_offset_ranges, table_arrows, tables::parse_table_at,
+    BlockRenderKind, LivePreviewAddon, blocks::selection_offset_ranges, cell_steps,
+    field_source::return_keys_to_cursor, table_arrows, tables::parse_table_at,
 };
 use collections::HashSet;
 use editor::{Editor, RowMotion, display_map::BlockId, display_map::CustomBlockId};
