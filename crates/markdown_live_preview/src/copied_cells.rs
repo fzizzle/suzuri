@@ -9,9 +9,14 @@ use multi_buffer::{Anchor, ToOffset as _};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    LivePreviewAddon, TableCellPosition, TableCellSelection, TableStructuralChange, TableStructure,
-    apply_table_structural_change, bar_before_empty_cell, cell_bars, field_source, fresh_table_at,
-    parse_table_at, refocus_main_editor,
+    LivePreviewAddon,
+    callout_block::refocus_main_editor,
+    cell_bars,
+    cells::{TableCellSelection, TableStructuralChange, apply_table_structural_change},
+    field_source,
+    tables::{
+        TableCellPosition, TableStructure, bar_before_empty_cell, fresh_table_at, parse_table_at,
+    },
 };
 
 /// Goes along with the text on the clipboard, so that cells are not taken for words with tabs.

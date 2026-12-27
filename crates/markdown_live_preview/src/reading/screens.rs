@@ -22,7 +22,12 @@ use super::{
     page::room_above,
     place::{is_blank, line_height},
 };
-use crate::{BlockRenderKind, LivePreviewAddon, MarkerSet, page::Page, page_layer, question_strip};
+use crate::{
+    LivePreviewAddon,
+    markers::{BlockRenderKind, MarkerSet},
+    page::Page,
+    page_layer, question_strip,
+};
 
 /// What stays free above the first line of a screen, and below the last one.
 pub(super) const ABOVE: f64 = 1.6;
@@ -120,7 +125,7 @@ impl Room {
 #[derive(Clone, Debug)]
 pub(super) struct Screen {
     /// The lines it begins and ends with.
-    pub(super) start: Anchor,
+    start: Anchor,
     last: Anchor,
     /// How far into that it begins, for a further part of a widget.
     into: f64,
@@ -175,7 +180,7 @@ pub(super) struct Screens {
     pub(super) list: Vec<Screen>,
     /// Where the names at the edge lead: each chapter at the same height near the top, whether or
     /// not it begins a screen. All that the window has room for below it is seen.
-    pub(super) chapters: Vec<Screen>,
+    chapters: Vec<Screen>,
     /// The scroll positions that show all of a figure, coming from above and coming from below.
     pub(super) figures: Vec<[f64; 2]>,
 }

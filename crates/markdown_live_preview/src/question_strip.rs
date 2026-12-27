@@ -2,23 +2,58 @@
 //! scrolled away, or a question asked again, at the foot. The strip is drawn
 //! over the page, so nothing moves when it comes or goes.
 
-use std::{borrow::Cow, ops::RangeInclusive};
+use std::{
+    borrow::Cow,
+    ops::{Range, RangeInclusive},
+    rc::Rc,
+};
 
+use crate::{
+    LivePreviewAddon, ask_again,
+    blocks::apply_decorations,
+    callout_block::unfold_callouts_around,
+    callout_text::parse_callout_header,
+    callout_title::Marks,
+    comments,
+    embeds::{heading_title, without_properties},
+    folds::footnote_name,
+    formulas::{
+        InlineMathLayout, MathCache, MathEntry, MathKey, at_editor_font_size, update_math_requests,
+    },
+    heights, level_text,
+    links::replace_wikilinks,
+    markers::BlockRenderKind,
+    note_style::MarkdownLivePreviewSettings,
+    page,
+    page_layer::{self, TextColumn, text_column},
+    reading::{self, page::Look},
+    recompute, sheet,
+    tables::cell_math_ranges,
+};
+use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name};
+use collections::HashMap;
 use editor::{
-    Bias, DisplayPoint, SelectionEffects, TextOverlayContext,
+    Bias, DisplayPoint, Editor, SelectionEffects, TextOverlayContext,
     display_map::{DisplayRow, DisplaySnapshot, ToDisplayPoint as _},
     scroll::Autoscroll,
 };
-use gpui::{ClickEvent, linear_color_stop, linear_gradient, px};
+use gpui::{
+    App, ClickEvent, Context, Entity, Focusable as _, Font, Hsla, SharedString, Subscription,
+    Window, actions, linear_color_stop, linear_gradient, px,
+};
+use math_render::MathStyle;
+use multi_buffer::{
+    Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
+};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use settings::Settings as _;
+use text::Point;
+use ui::prelude::*;
+use util::ResultExt as _;
 
 mod asked;
 
-use super::*;
-use crate::callout_title::Marks;
-use asked::{PartPath, Statement, fold, is_asking, is_only_tasks, is_part_name};
 pub use asked::{asks, part_name};
-use page_layer::{TextColumn, text_column};
 
 actions!(
     markdown,

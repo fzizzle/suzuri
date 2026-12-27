@@ -7,7 +7,11 @@ use collections::HashMap;
 use editor::Editor;
 use multi_buffer::{MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 
-use crate::{InlineKind, LivePreviewAddon, MarkerSet, selection_offset_ranges};
+use crate::{
+    LivePreviewAddon,
+    blocks::selection_offset_ranges,
+    markers::{InlineKind, MarkerSet},
+};
 
 /// The marks around some words: `**` and `**`, or two backticks.
 struct Pair {

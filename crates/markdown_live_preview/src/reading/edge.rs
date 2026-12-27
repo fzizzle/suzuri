@@ -27,7 +27,10 @@ use super::{
     screens::{BeginsWith, NEAR, Screens, screens, y_of},
     settling::{CHAPTER_REACH, Catch, Movement, SCREEN_REACH, caught, comes_in_whole},
 };
-use crate::{LivePreviewAddon, page_layer, page_layer::text_column};
+use crate::{
+    LivePreviewAddon,
+    page_layer::{self, text_column},
+};
 
 /// How long the edge takes to come and to go.
 const COMES: Duration = Duration::from_millis(260);

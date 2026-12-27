@@ -10,7 +10,7 @@ use ui::prelude::*;
 
 use crate::{
     callout_title::{Marks, TitleContent, title_pieces},
-    inline_code_font_family,
+    note_style::inline_code_font_family,
     reading::page::Look,
 };
 

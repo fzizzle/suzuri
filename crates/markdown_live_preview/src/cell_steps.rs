@@ -13,9 +13,15 @@ use multi_buffer::{
 use std::ops::Range;
 
 use crate::{
-    BlockRenderKind, LivePreviewAddon, TableCellPosition, TableStructure, apply_decorations,
-    beside, field_source, page_in_sight, parse_table_at, reading, refocus_main_editor,
-    table_arrows, table_cell_source,
+    LivePreviewAddon, beside,
+    blocks::apply_decorations,
+    callout_block::refocus_main_editor,
+    cells::table_cell_source,
+    field_source,
+    markers::BlockRenderKind,
+    page::page_in_sight,
+    reading, table_arrows,
+    tables::{TableCellPosition, TableStructure, parse_table_at},
 };
 
 /// The frames in which a step is looked for. A table is drawn again only once it is read.

@@ -1,6 +1,6 @@
 //! Table escapes are absent from the editable field. Remember which bars
 //! had one so that editing a word need not respell the rest of the cell.
-use super::cell_math_ranges;
+use crate::tables::cell_math_ranges;
 use collections::HashMap;
 use editor::Editor;
 use gpui::App;

@@ -1,14 +1,36 @@
 //! The title line of a callout, with its formulas and inline Markdown drawn.
 
-use super::*;
-use crate::reading::{
-    measures::{CALLOUT_TITLE_WEIGHT, TABLE_HEADER_WEIGHT},
-    page::Look,
+use std::{borrow::Cow, ops::Range, rc::Rc};
+
+use crate::{
+    aim::OnFormulaPress,
+    cell_text,
+    formulas::{InlineMathLayout, MathCache, MathEntry, MathKey},
+    level_text,
+    links::{open_rendered_link, wikilink_link_text},
+    note_style::block_markdown_style,
+    reading::{
+        measures::{CALLOUT_TITLE_WEIGHT, TABLE_HEADER_WEIGHT},
+        page::Look,
+    },
+    table_block::{CellPiece, render_cell_pieces, unbreakable_runs, words},
+    tables::{CellAlignment, cell_math_ranges},
+    title_press::DrawnTitle,
 };
-use crate::title_press::DrawnTitle;
-use gpui::{FontStyle, StyledText, TextRun, TextStyle};
-use markdown::parser::{MarkdownEvent, MarkdownTag, parse_links_only};
+use editor::Editor;
+use gpui::{
+    App, FontStyle, FontWeight, Hsla, MouseButton, SharedString, StrikethroughStyle, StyledText,
+    TextRun, TextStyle, TextStyleRefinement, WeakEntity, Window, rems,
+};
+use markdown::{
+    MarkdownElement, MarkdownStyle,
+    parser::{MarkdownEvent, MarkdownTag, parse_links_only},
+};
+use math_render::MathStyle;
+use multi_buffer::Anchor;
 use pulldown_cmark::{Event, Options, Parser, Tag, TextMergeStream};
+use settings::Settings as _;
+use ui::prelude::*;
 
 pub(crate) struct CalloutTitle {
     /// As written, which is how the debug selectors name the callout.

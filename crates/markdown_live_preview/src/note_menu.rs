@@ -19,12 +19,19 @@ use util::ResultExt as _;
 use workspace::GoToItemBefore;
 
 use crate::{
-    AskMeLater, BlockRenderKind, InlineKind, LinkDestination, LivePreviewAddon, MARKDOWN,
-    MarkerSet, OpenIn, RENDERED_WIKILINK_SCHEME, TableCellPosition, TableStructuralChange,
-    TableUnit, TableUnitSelection, ToggleSheet, add_and_edit, apply_table_structural_change,
-    ask_again, callout_parent, copied_cells, copy_selected_in_table, cut_selected_in_table,
-    field_source, fresh_table_at, note_editor, open_link_in, range_in_note, reading,
-    refocus_main_editor, sheet, table_cell_source,
+    LivePreviewAddon, MARKDOWN, ToggleSheet,
+    ask_again::{self, AskMeLater},
+    callout_block::{callout_parent, note_editor, range_in_note, refocus_main_editor},
+    cells::{
+        TableStructuralChange, TableUnitSelection, add_and_edit, apply_table_structural_change,
+        copy_selected_in_table, cut_selected_in_table, table_cell_source,
+    },
+    copied_cells, field_source,
+    links::{RENDERED_WIKILINK_SCHEME, open_link_in},
+    markers::{BlockRenderKind, InlineKind, LinkDestination, MarkerSet},
+    note_files::OpenIn,
+    reading, sheet,
+    tables::{TableCellPosition, TableUnit, fresh_table_at},
 };
 
 /// What was clicked.
@@ -834,7 +841,7 @@ fn thing_at(
 ) -> Thing {
     let offsets =
         |range: &Range<Anchor>| range.start.to_offset(snapshot)..range.end.to_offset(snapshot);
-    let drawn = |marker: &crate::InlineMarker| match &marker.kind {
+    let drawn = |marker: &crate::markers::InlineMarker| match &marker.kind {
         InlineKind::Link { destination, .. } => Some(Thing::Link(destination.clone())),
         InlineKind::Math { source, .. } => Some(Thing::Formula {
             source: source.clone(),

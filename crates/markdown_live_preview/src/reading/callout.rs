@@ -12,8 +12,12 @@ use super::{
     measures::{CALLOUT_FILL, Measures},
 };
 use crate::{
-    CalloutBodyEditor, CalloutKind, callout_title::CalloutTitle, page::tinted_box,
-    reveal_source_on_mouse_down, title_press::DrawnTitle, toggle_callout,
+    callout_block::{CalloutBodyEditor, toggle_callout},
+    callout_text::CalloutKind,
+    callout_title::CalloutTitle,
+    page::tinted_box,
+    reveal_source_on_mouse_down,
+    title_press::DrawnTitle,
 };
 
 /// In the style of the icons in `assets/icons`, which has neither.

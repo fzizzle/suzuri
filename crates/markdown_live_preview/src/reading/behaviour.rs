@@ -20,7 +20,9 @@ use zed_actions::{
 
 use super::{chosen_row, copied, edge, is_reading, journey, place};
 use crate::{
-    LivePreviewAddon, frames_page, note_editor, page_layer, pdf_page, range_in_note, sheet,
+    LivePreviewAddon,
+    callout_block::{note_editor, range_in_note},
+    frames_page, page_layer, pdf_page, sheet,
 };
 
 const LINES_PER_KEY: f64 = 3.;
@@ -358,7 +360,7 @@ fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>)
 }
 
 /// The editors that draw what is in the widgets of `editor`, as far as they were drawn.
-pub(super) fn bodies(editor: &Editor) -> Vec<Entity<Editor>> {
+fn bodies(editor: &Editor) -> Vec<Entity<Editor>> {
     editor
         .addon::<LivePreviewAddon>()
         .into_iter()

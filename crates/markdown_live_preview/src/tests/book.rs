@@ -4,11 +4,13 @@ use super::heights::places;
 use super::note_files::Vault;
 use super::reading_behaviour::{active, frames, open_result, press, read, switch};
 use super::*;
+use crate::page::{
+    ThingKind, bounds_of, formulas_on_page, thing_at, thing_containing, thing_nearest,
+};
 use crate::reading::{
     book::testing::{TestStep, steps},
     test_screens,
 };
-use crate::{ThingKind, bounds_of, formulas_on_page, thing_at, thing_containing, thing_nearest};
 use gpui::{Modifiers, point, px, size};
 
 /// Six steps, one of them with a formula that is too wide to stand beside its reason, and a result.
@@ -827,7 +829,7 @@ async fn test_a_number_is_at_the_edge_whatever_the_form_is(cx: &mut TestAppConte
     assert_eq!([set[0].form, set[1].form], ["under", "beside"]);
 }
 
-fn formula_with(vault: &mut Vault, text: &str) -> crate::FormulaOnPage {
+fn formula_with(vault: &mut Vault, text: &str) -> crate::page::FormulaOnPage {
     let editor = active(vault);
     let formulas = vault.cx.update(|_, cx| formulas_on_page(&editor, cx));
     let mut formulas = formulas.into_iter();
@@ -930,7 +932,13 @@ async fn test_no_frame_jumps_when_formulas_are_typeset(cx: &mut TestAppContext) 
         } else {
             editor.update(vault.cx, |editor, cx| {
                 let latex = r"\frac{a}{b}".into();
-                crate::set_layer_formulas(editor, crate::LayerOwner::Voice, &[], &[latex], cx);
+                crate::formula_text::set_layer_formulas(
+                    editor,
+                    crate::page_layer::LayerOwner::Voice,
+                    &[],
+                    &[latex],
+                    cx,
+                );
             });
         }
         for frame_number in 0..12 {
@@ -1015,7 +1023,7 @@ fn keep_off_page(vault: &mut Vault, hidden: &[&str]) {
     let editor = active(vault);
     vault.cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            crate::hide_on_page(editor, hidden, window, cx)
+            crate::page_layer::hide_on_page(editor, hidden, window, cx)
         });
     });
     frames(vault);

@@ -21,7 +21,7 @@ use text::{Point, SelectionGoal};
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use super::{Carried, OpenFormula, PlaceInNote, Selected, is_on, selected};
-use crate::{BlockRenderKind, LivePreviewAddon};
+use crate::{LivePreviewAddon, markers::BlockRenderKind};
 
 /// The listeners that come before all others of the note.
 pub(crate) fn register(editor: &mut Editor, cx: &mut Context<Editor>) -> Vec<Subscription> {

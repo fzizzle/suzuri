@@ -1,11 +1,70 @@
+// What the test files below take with `use super::*`.
 use super::*;
-use editor::display_map::ToDisplayPoint as _;
-use editor::test::editor_test_context::EditorTestContext;
-use gpui::{Modifiers, TestAppContext, UpdateGlobal as _};
-use language::{Language, LanguageConfig};
+use crate::{
+    blocks::selection_offset_ranges,
+    callout_block::toggle_callout,
+    callout_text::{
+        CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, QuartoCallout, body_height_estimate,
+        callout_body, callout_height_estimate, parse_callout_header, parse_quarto_div_opener,
+        quarto_attribute_spans, quarto_callout_body, quote_height_estimate,
+    },
+    cell_text::{CellSegment, split_cell_math},
+    cells::{
+        TableStructuralChange, active_cell_editor, apply_table_structural_change, start_cell_edit,
+        table_cell_source,
+    },
+    embeds::{EmbedState, embed_section, heading_slug},
+    extraction::is_quarto_editor,
+    folds::{hidden_placeholder, toggle_task_marker},
+    formula_ink::FormulaInk,
+    formulas::{
+        INACTIVE_MATH_BYTES, INACTIVE_MATH_COUNT, MathEntry, at_editor_font_size,
+        finish_math_batch, fit_display_math,
+    },
+    highlights::{
+        BOLD, CITATION, CITATION_UNKNOWN, CODE, HEADING_STYLE_BASE, HIGHLIGHT, ITALIC, LINK, TAG,
+    },
+    links::{
+        open_link, open_markdown_link, open_rendered_link, open_wikilink, replace_wikilinks,
+        resolve_embed_target, wikilink_link_text,
+    },
+    markdown_block::{dedent_block_source, index_before_dedent, reveal_at_source_index},
+    markers::{InlineKind, LinkDestination},
+    note_style::{block_markdown_style, heading_metrics, heading_visual_rows},
+    pictures::{
+        EmptyDragPreview, image_width_range, local_image_path, move_image_to_row,
+        resize_image_to_width, resolve_image_source,
+    },
+    property_card::{
+        FrontmatterValue, display_scalar_property, parse_frontmatter_properties,
+        start_property_edit,
+    },
+    reading::{measures::Measures, page::Look},
+    table_block::{TableColumnMetrics, aligned, fit_table_column_widths, unbreakable_runs, words},
+    tables::{CellAlignment, TableUnit, parse_table_at, split_table_row_text},
+};
+use editor::{
+    HighlightKey,
+    display_map::{BlockId, BlockPlacement, BlockProperties, BlockStyle, ToDisplayPoint as _},
+    test::editor_test_context::EditorTestContext,
+};
+use gpui::{
+    Action, ClipboardItem, Font, FontWeight, HighlightStyle, ImageSource, IntoElement, Modifiers,
+    MouseButton, TestAppContext, TextStyleRefinement, UpdateGlobal as _,
+};
+use language::{
+    Buffer, Language, LanguageConfig, LanguageName, LanguageRegistry, language_settings::SoftWrap,
+};
+use markdown::{MarkdownFont, MarkdownStyle};
+use math_render::MathStyle;
+use multi_buffer::{MultiBuffer, MultiBufferRow, ToPoint as _};
+use project::Project;
 use settings::SettingsStore;
 use std::{
+    any::TypeId,
+    borrow::Cow,
     cell::Cell,
+    path::Path,
     rc::Rc,
     sync::{Arc, Mutex},
 };

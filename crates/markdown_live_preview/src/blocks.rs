@@ -13,8 +13,7 @@ use crate::{
         quote_height_estimate,
     },
     callout_title::CalloutTitle,
-    cell_text,
-    cell_text::{CellSegment, split_cell_math},
+    cell_text::{self, CellSegment, split_cell_math},
     comments, diagram_tab,
     embeds::{
         EmbedKey, EmbedState, MAX_EMBED_DEPTH, embed_ancestors, embed_state, render_embed_block,
@@ -36,16 +35,15 @@ use crate::{
     markers::{BlockMarker, BlockRenderKind, InlineKind, InlineMarker},
     math_rows, note_files,
     note_style::MarkdownLivePreviewSettings,
-    open_row, other_views,
-    other_views::note_is_covered,
+    open_row,
+    other_views::{self, note_is_covered},
     page_layer, pdf_page,
     pictures::{image_destination, render_image_block},
     property_card::render_frontmatter_block,
-    reading,
-    reading::page::Look,
+    reading::{self, page::Look},
     references::render_references_block,
-    sections, still_page,
-    still_page::reveal_signature,
+    sections,
+    still_page::{self, reveal_signature},
     svg_block,
     table_block::{CellPiece, RemovedTable, TableCells, render_table_block},
 };
@@ -96,24 +94,24 @@ pub(super) struct AppliedBlock {
 /// A block widget `apply_decorations` wants on screen this pass, paired with
 /// everything the reuse check compares against the block already applied
 /// there.
-pub(super) struct DesiredBlock<'a> {
-    pub(super) marker: &'a BlockMarker,
-    pub(super) source: String,
-    pub(super) below: bool,
+struct DesiredBlock<'a> {
+    marker: &'a BlockMarker,
+    source: String,
+    below: bool,
     /// Of a picture with text beside it.
-    pub(super) place: Option<line_pictures::Place>,
-    pub(super) collapsed: bool,
+    place: Option<line_pictures::Place>,
+    collapsed: bool,
     /// What the cache held for an embed this pass. Not on `AppliedBlock`,
     /// because `source` already stands in for it in the reuse check.
-    pub(super) embed: Option<EmbedState>,
-    pub(super) image_file: Option<note_files::Lookup>,
+    embed: Option<EmbedState>,
+    image_file: Option<note_files::Lookup>,
     /// What is drawn this pass for a formula that is not drawn as it is written: the sheet hides
     /// its last rows, or it is a step of a derivation. Part of `source` too, for the reuse check.
-    pub(super) drawn_math: Option<SharedString>,
+    drawn_math: Option<SharedString>,
     /// Whether that is the sheet.
-    pub(super) is_covered: bool,
+    is_covered: bool,
     /// A formula with an open row. Its widget stays while it is edited, and only draws otherwise.
-    pub(super) is_open: bool,
+    is_open: bool,
 }
 
 pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
@@ -1645,7 +1643,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
 /// the editor paints them after the line numbers without the text area's
 /// clip. Content scrolled left would cover the gutter (#149), so clip each
 /// block where the editor clips its text lines.
-pub(super) fn clip_block_to_text_area(
+fn clip_block_to_text_area(
     render: RenderBlock,
     indent_columns: u32,
     editor: WeakEntity<Editor>,
@@ -1671,14 +1669,14 @@ pub(super) fn clip_block_to_text_area(
     })
 }
 
-pub(super) struct ClipLeft {
-    pub(super) text_left: gpui::Pixels,
-    pub(super) beside: Option<Beside>,
-    pub(super) child: gpui::AnyElement,
+struct ClipLeft {
+    text_left: gpui::Pixels,
+    beside: Option<Beside>,
+    child: gpui::AnyElement,
 }
 
 impl ClipLeft {
-    pub(super) fn mask(&self, window: &Window) -> gpui::ContentMask<gpui::Pixels> {
+    fn mask(&self, window: &Window) -> gpui::ContentMask<gpui::Pixels> {
         let mut bounds = window.content_mask().bounds;
         let right = bounds.right();
         bounds.origin.x = bounds.origin.x.max(self.text_left);
@@ -1753,7 +1751,7 @@ impl gpui::Element for ClipLeft {
     }
 }
 
-pub(super) fn clear_decorations(
+fn clear_decorations(
     editor: &mut Editor,
     applied_blocks: Vec<AppliedBlock>,
     cx: &mut Context<Editor>,

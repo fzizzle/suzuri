@@ -24,10 +24,12 @@ use super::{
     screens::{chapter_level, y_of},
 };
 use crate::{
-    BlockRenderKind, LivePreviewAddon, MarkerSet, MathCache, MathEntry,
+    LivePreviewAddon,
     callout_title::Marks,
     formula_ink::FormulaInk,
+    formulas::{MathCache, MathEntry},
     level_text,
+    markers::{BlockRenderKind, MarkerSet},
     question_strip::{Piece, Word, words},
 };
 

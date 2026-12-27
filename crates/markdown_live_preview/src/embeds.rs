@@ -4,8 +4,7 @@ use crate::{
     LivePreviewAddon,
     callout_block::{CalloutBodyEditor, note_editor},
     links::{open_wikilink, resolve_embed_target},
-    note_files,
-    note_files::OpenIn,
+    note_files::{self, OpenIn},
     reading, recompute, reveal_source_on_mouse_down, sections,
 };
 use collections::HashMap;
@@ -322,7 +321,7 @@ pub(super) fn embed_section(text: &str, section: &str) -> Option<String> {
 
 /// Opens the note a transclusion is showing, in the workspace the embedding
 /// editor belongs to.
-pub(super) fn open_embedded_note(
+fn open_embedded_note(
     editor: &WeakEntity<Editor>,
     path: PathBuf,
     window: &mut Window,

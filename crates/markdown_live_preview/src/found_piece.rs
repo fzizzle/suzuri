@@ -2,12 +2,26 @@
 //! formulas in the text, formulas on lines of their own, code, items of a list, a row of a table,
 //! headings. The words and formulas that were asked for have a colour of their own.
 
-use gpui::{Bounds, FontStyle, TextRun};
-
-use super::*;
-use callout_title::Marks;
-use question_strip::{Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted};
-use still_page::FormulaDrawing;
+use crate::{
+    callout_title::Marks,
+    formulas::{MathCache, MathEntry, MathKey, start_math_worker},
+    level_text,
+    note_style::inline_code_font_family,
+    page_layer::{TextColumn, drawn_column},
+    question_strip::{self, Piece, PieceStyle, Word, WordWriter, draw_piece, unquoted},
+    reading::{
+        measures::{CODE_SCALE, Measures},
+        page::Look,
+    },
+    sections,
+    still_page::FormulaDrawing,
+};
+use collections::HashSet;
+use editor::Editor;
+use gpui::{App, Bounds, Entity, Font, FontStyle, Hsla, SharedString, TextRun, WeakEntity, Window};
+use math_render::MathStyle;
+use multi_buffer::Anchor;
+use ui::prelude::*;
 
 /// Which words and which LaTeX were asked for.
 pub struct Lights<'a> {

@@ -27,9 +27,13 @@ use text::Point;
 use util::ResultExt as _;
 
 use crate::{
-    AppliedBlock, LivePreviewAddon, LivePreviewFoldTag, apply_decorations, blocks_reached_by,
-    comments, motion_head, rows_intersect, selection_offset_ranges, selection_row_ranges, sheet,
-    still_page,
+    LivePreviewAddon, LivePreviewFoldTag,
+    block_edge::{blocks_reached_by, motion_head},
+    blocks::{
+        AppliedBlock, apply_decorations, rows_intersect, selection_offset_ranges,
+        selection_row_ranges,
+    },
+    comments, sheet, still_page,
 };
 
 /// What of the page is source for now, until the command is done.
@@ -37,7 +41,7 @@ use crate::{
 pub(crate) struct SourceForCommand {
     /// Which of [`LivePreviewAddon::applied_blocks`] are not on the page.
     taken_off: HashSet<CustomBlockId>,
-    /// Which of [`crate::MarkerSet::hidden`] show.
+    /// Which of [`crate::markers::MarkerSet::hidden`] show.
     shown: HashSet<Range<Anchor>>,
     are_concealments_changed: bool,
     is_restore_scheduled: bool,

@@ -1859,7 +1859,7 @@ async fn cell_undo_with_a_cover(cx: &mut TestAppContext) {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
                 let from =
                     snapshot.anchor_before(MultiBufferOffset(NOTE.find('|').expect("table")));
-                crate::hide_on_page(editor, vec![from..Anchor::Max], window, cx);
+                crate::page_layer::hide_on_page(editor, vec![from..Anchor::Max], window, cx);
             } else {
                 lay_sheet(editor, Anchor::Min, window, cx);
             }

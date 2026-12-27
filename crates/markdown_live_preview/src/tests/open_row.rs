@@ -1046,7 +1046,7 @@ async fn test_a_formula_under_a_sheet_does_not_open(cx: &mut TestAppContext) {
     assert!(now(&mut cx).is_some());
     act(crate::ToggleSheet, &mut cx);
     settle(&mut cx);
-    let covered = cx.update_editor(|editor, _, cx| crate::covered_from(editor, cx));
+    let covered = cx.update_editor(|editor, _, cx| crate::sheet::covered_from(editor, cx));
     assert!(covered.is_some(), "the later rows are covered");
     assert!(now(&mut cx).is_none(), "no row of it is open");
 }
@@ -1073,7 +1073,7 @@ async fn test_a_formula_of_a_book_that_is_half_covered_does_not_open(cx: &mut Te
     assert!(cx.cx.debug_bounds("open-row").is_none());
     let shown = |cx: &mut EditorTestContext| {
         let editor = cx.editor.clone();
-        let formulas = cx.update(|_, cx| crate::formulas_on_page(&editor, cx));
+        let formulas = cx.update(|_, cx| crate::page::formulas_on_page(&editor, cx));
         let half = formulas.into_iter().find(|formula| formula.rows.len() == 3);
         half.map(|formula| formula.rows_shown)
     };

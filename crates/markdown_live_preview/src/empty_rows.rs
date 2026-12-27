@@ -165,7 +165,7 @@ fn read_words(
     let mut stack = vec![note.root_node()];
     while let Some(node) = stack.pop() {
         if !matches!(node.kind(), "inline" | "pipe_table_cell") {
-            crate::push_children(node, &mut stack);
+            crate::extraction::push_children(node, &mut stack);
             continue;
         }
         let Some(source) = text.get(node.byte_range()) else {

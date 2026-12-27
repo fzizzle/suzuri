@@ -9,66 +9,61 @@
 //! Preview mode. Tables, images, and frontmatter are the exception: they are
 //! edited through their widgets and only reveal source via their `</>` button.
 
-use std::{
-    any::TypeId,
-    borrow::Cow,
-    cell::Cell,
-    collections::BTreeMap,
-    ops::Range,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::Cell, collections::BTreeMap, ops::Range, path::PathBuf, rc::Rc, sync::Arc};
 
+use before_edit::SourceForCommand;
+use block_edge::{
+    Step, blocks_reached_by, delete_adjacent_citation, delete_adjacent_to_block, return_keys_on,
+    reveal_editable_blocks_toward, step_past_edge_widget_on, takes_no_writing,
+};
+use blocks::{AppliedBlock, apply_decorations};
+use callout_block::{CalloutBody, CalloutBodyCache, CalloutParent, note_editor};
+use cells::{
+    ActiveTableCell, TableCellSelection, TableUnitSelection, clear_selected_table_cells,
+    copy_selected_in_table, cut_selected_in_table, delete_selected_table_unit,
+    ignore_with_selected_cells, keys_away_from_cursor, type_over_selected_cells,
+};
 use collections::{HashMap, HashSet};
-#[cfg(test)]
-use editor::HighlightKey;
-#[cfg(test)]
-use editor::display_map::{BlockId, BlockPlacement, BlockProperties, BlockStyle};
 use editor::{
     Addon, Editor, EditorEvent, RowMotion,
     display_map::{Concealment, CustomBlockId},
 };
-#[cfg(test)]
-use gpui::Action;
-#[cfg(test)]
-use gpui::HighlightStyle;
+use embeds::{EmbedCache, EmbedKey, evict_embeds};
+use extraction::{QUARTO_EXTENSION, extract_markers};
+use field_source::return_keys_to_cursor;
+use formulas::{MathCache, MathKey};
 use gpui::{
-    App, Context, ElementId, Empty, Entity, Focusable as _, Font, FontWeight, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, Resource, RetainAllImageCache, SharedString, StrikethroughStyle,
-    Subscription, TextStyleRefinement, WeakEntity, Window, actions, rems,
+    App, Context, Entity, Focusable as _, MouseDownEvent, Resource, RetainAllImageCache,
+    SharedString, Subscription, WeakEntity, Window, actions,
 };
-#[cfg(test)]
-use gpui::{AppContext as _, ClipboardItem, ImageSource};
-#[cfg(test)]
-use language::LanguageName;
-use language::{Buffer, Capability};
-#[cfg(test)]
-use language::{LanguageRegistry, language_settings::SoftWrap};
-#[cfg(test)]
-use markdown::MarkdownFont;
-use markdown::{Markdown, MarkdownElement, MarkdownStyle};
-use math_render::MathStyle;
-#[cfg(test)]
-use multi_buffer::MultiBuffer;
-use multi_buffer::{
-    Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _, ToPoint as _,
-};
-use project::{PathChange, Project};
+use highlights::{apply_emphasis_highlights, apply_heading_line_styles, recolor_highlights};
+use language::Capability;
+use links::buffer_base_directory;
+use markdown::Markdown;
+use markers::{BlockRenderKind, MarkerSet};
+use missing_links::MissingLinks;
+use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
+use note_style::apply_note_font;
+use pictures::is_image_extension;
+use project::PathChange;
+use property_card::ActivePropertyEdit;
+use quiet_letter::QuietLetters;
+use references::attach_citation_rendering;
 use settings::{Settings, SettingsStore};
+use sheet::{LastPiece, Sheet, UncoveredPiece};
+use still_page::RevealSignature;
+use table_block::TableCells;
+use tables::{TableBoundary, TableCellPosition};
 use text::Point;
 use ui::prelude::*;
 use util::ResultExt as _;
 
-use aim::OnFormulaPress;
+// What other crates use.
 pub use ask_again::{AskMeLater, LineMark};
-use before_edit::SourceForCommand;
 pub use book_picture::only_picture;
-#[cfg(test)]
-use cell_text::{CellSegment, split_cell_math};
+pub use cells::leave_note_field;
+pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 pub use display_lines::unclosed_dollars;
-use field_source::return_keys_to_cursor;
-use formula_ink::FormulaInk;
 pub use formula_ink::LitPart;
 pub use formula_text::{
     CachedFormula, FormulaSizes, FormulaText, TextPart, cached_display_formula, display_formula,
@@ -76,9 +71,11 @@ pub use formula_text::{
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
-use missing_links::MissingLinks;
-use note_files::OpenIn;
+pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
+pub use note_style::{
+    MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
+};
 pub use other_views::{NoteCovers, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
@@ -96,14 +93,11 @@ pub use page_layer::{
 };
 /// For a picture of a note that another crate draws, so that the lamp lights it as on the page.
 pub use pdf_viewer::lamp_pictures::{page_colors, paint_figure};
+pub use pictures::picture_source;
 pub use question_strip::{Question, questions as note_questions};
 pub use reading::{
     MeantBy, RowMeant, choose_row, chosen_row, is_page_on_its_way, let_go_of_row, row_meant,
     uncover, was_pressed_when_chosen,
-};
-use reading::{
-    measures::{CODE_SCALE, Measures},
-    page::Look,
 };
 pub use sections::without_block_ids;
 pub use sheet::{
@@ -111,107 +105,6 @@ pub use sheet::{
     is_laid as sheet_is_laid, is_text_from_elsewhere, keep_drawn_at_cursor, lay_sheet,
     lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
     uncover_next,
-};
-
-use block_edge::{
-    Step, blocks_reached_by, delete_adjacent_citation, delete_adjacent_to_block, motion_head,
-    return_keys_on, reveal_editable_blocks_toward, step_past_edge_widget_on, takes_no_writing,
-};
-use blocks::{
-    AppliedBlock, apply_decorations, rows_intersect, selection_offset_ranges, selection_row_ranges,
-};
-use callout_block::{
-    BodyMapping, CalloutBody, CalloutBodyCache, CalloutBodyEditor, CalloutParent, callout_parent,
-    note_editor, range_in_callout_parent, range_in_note, refocus_main_editor, set_callout_parent,
-    toggle_callout, unfold_callouts_around,
-};
-#[cfg(test)]
-use callout_text::{
-    CALLOUT_TITLE_ROWS, QuartoCallout, body_height_estimate, callout_height_estimate,
-    parse_quarto_div_opener, quarto_attribute_spans, quote_height_estimate,
-};
-use callout_text::{
-    CalloutKind, CalloutSyntax, callout_body, parse_callout_header, plain_quote_body,
-    quarto_callout_body, quarto_heading_title, quote_line_prefix_len,
-};
-pub use cells::leave_note_field;
-use cells::{
-    ActiveTableCell, TableCellSelection, TableStructuralChange, TableUnitSelection,
-    active_cell_editor, add_and_edit, apply_table_structural_change, clear_selected_table_cells,
-    copy_selected_in_table, cut_selected_in_table, delete_selected_table_unit, fill_field,
-    ignore_with_selected_cells, keys_away_from_cursor, start_cell_edit, table_cell_source,
-    type_over_selected_cells, write_active_cell,
-};
-#[cfg(test)]
-use embeds::embed_section;
-use embeds::{
-    EmbedCache, EmbedKey, EmbedState, MAX_EMBED_DEPTH, evict_embeds, heading_slug, heading_title,
-    without_properties,
-};
-use extraction::{Extraction, QUARTO_EXTENSION, extract_markers, is_quarto_editor, push_children};
-use folds::{footnote_name, hidden_placeholder, toggle_task_marker};
-// A doc comment of `list_hang` points to it.
-#[cfg(doc)]
-use folds::marker_content_key;
-#[cfg(test)]
-use formulas::{INACTIVE_MATH_BYTES, INACTIVE_MATH_COUNT, finish_math_batch};
-use formulas::{
-    InlineMathLayout, MATH_LAYOUT_EM, MathCache, MathEntry, MathKey, at_editor_font_size,
-    fit_display_math, render_math_entry, start_math_worker, update_math_requests,
-};
-#[cfg(test)]
-use highlights::BOLD;
-#[cfg(test)]
-use highlights::{
-    CITATION, CITATION_UNKNOWN, CODE, HEADING_STYLE_BASE, HIGHLIGHT, ITALIC, LINK, TAG,
-};
-use highlights::{apply_emphasis_highlights, apply_heading_line_styles, recolor_highlights};
-pub use links::WikilinkTarget;
-use links::{
-    RENDERED_WIKILINK_SCHEME, buffer_base_directory, has_scheme, jump_to_heading, open_link,
-    open_link_in, open_rendered_link, replace_wikilinks, resolve_embed_target, wikilink_link_text,
-};
-#[cfg(test)]
-use links::{open_markdown_link, open_wikilink};
-use markdown_block::{code_span_ranges, dedent_block_source, indent_bytes};
-#[cfg(test)]
-use markdown_block::{index_before_dedent, reveal_at_source_index};
-use markers::{BlockMarker, BlockRenderKind, InlineKind, InlineMarker, LinkDestination, MarkerSet};
-use note_style::{
-    HeadingMetrics, apply_note_font, block_markdown_style, heading_metrics, heading_visual_rows,
-    inline_code_font_family,
-};
-pub use note_style::{
-    MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
-};
-pub use pictures::picture_source;
-#[cfg(test)]
-use pictures::{
-    EmptyDragPreview, image_width_range, local_image_path, move_image_to_row,
-    resize_image_to_width, resolve_image_source,
-};
-use pictures::{IMAGE_BORDER, image_destination, is_image_extension};
-#[cfg(test)]
-use property_card::display_scalar_property;
-use property_card::{
-    ActivePropertyEdit, FrontmatterValue, PropertyEditTarget, parse_frontmatter_properties,
-    resolve_property_value_span, start_property_edit, write_active_value,
-};
-use references::attach_citation_rendering;
-#[cfg(test)]
-use table_block::aligned;
-#[cfg(test)]
-use table_block::fit_table_column_widths;
-use table_block::{
-    CellPiece, TableCells, TableColumnMetrics, cell_widths, render_cell_pieces, unbreakable_runs,
-    words,
-};
-#[cfg(test)]
-use tables::split_table_row_text;
-use tables::{
-    CellAlignment, TableBoundary, TableCellPosition, TableStructure, TableUnit,
-    bar_before_empty_cell, cell_math_ranges, exclude_math_pipes, fresh_table_at, parse_table_at,
-    table_alignments, unescaped_table_pipes,
 };
 
 actions!(
@@ -230,11 +123,6 @@ struct LivePreviewFoldTag;
 
 const MARKDOWN: &str = "Markdown";
 const MARKDOWN_INLINE: &str = "Markdown-Inline";
-
-pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
-use quiet_letter::QuietLetters;
-use sheet::{LastPiece, Sheet, UncoveredPiece};
-use still_page::{LastDrawing, RevealSignature};
 
 pub fn init(cx: &mut App) {
     cx.observe_new(register_editor).detach();

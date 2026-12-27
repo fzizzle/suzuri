@@ -11,7 +11,7 @@ use ui::{ContextMenu, prelude::*};
 use util::ResultExt as _;
 
 use super::view::DiagramView;
-use crate::{MarkdownLivePreviewSettings, note_editor};
+use crate::{callout_block::note_editor, note_style::MarkdownLivePreviewSettings};
 
 /// Times the ordinary speed.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -60,6 +60,8 @@ jobs:
         with:
           shared-key: check-tests
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 }}
+          # A red test at night says nothing against what was built.
+          cache-on-failure: true
       - &nextest
         uses: taiki-e/install-action@a6b2e2dcd845ddd7f509ce4f3ed3d922b80cc5d9
         with:

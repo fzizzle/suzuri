@@ -69,7 +69,7 @@ pub(super) fn places(vault: &mut Vault) -> Vec<f64> {
 }
 
 /// Draws the whole note once, from its top to its end.
-pub(super) fn walk(vault: &mut Vault) {
+fn walk(vault: &mut Vault) {
     let mut from = 0.;
     loop {
         let (visible, length) = active(vault).update_in(vault.cx, |editor, window, cx| {
@@ -92,7 +92,7 @@ pub(super) fn walk(vault: &mut Vault) {
 }
 
 /// The furthest any of the places is off, in lines.
-pub(super) fn furthest(left: &[f64], right: &[f64]) -> f64 {
+fn furthest(left: &[f64], right: &[f64]) -> f64 {
     assert_eq!(left.len(), right.len());
     left.iter()
         .zip(right)

@@ -2,8 +2,10 @@
 //! note before the next key, which might close the tab without a focus change.
 
 use crate::{
-    ActivePropertyEdit, ActiveTableCell, LivePreviewAddon, PropertyEditTarget, cell_bars,
-    fill_field, parse_table_at, resolve_property_value_span,
+    LivePreviewAddon, cell_bars,
+    cells::{ActiveTableCell, fill_field},
+    property_card::{ActivePropertyEdit, PropertyEditTarget, resolve_property_value_span},
+    tables::parse_table_at,
 };
 use editor::{Editor, EditorEvent};
 use gpui::{App, Context, Entity, Focusable as _, Subscription, Window};
@@ -20,7 +22,7 @@ pub(super) fn can_write(editor: &Editor, cx: &App) -> bool {
             .addon::<LivePreviewAddon>()
             .is_some_and(|addon| addon.sheet.is_none())
         && !crate::page_layer::is_partly_off_page(editor)
-        && !crate::note_is_covered(editor, cx)
+        && !crate::other_views::note_is_covered(editor, cx)
 }
 
 /// A click or a motion chooses the next place. A command has no such place.
@@ -118,9 +120,14 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Option<()> {
     let writable = can_write(editor, cx);
     let addon = editor.addon_mut::<LivePreviewAddon>()?;
     let written = if let Some(cell) = &mut addon.active_cell {
-        crate::write_active_cell(cell, &buffer, writable, cx)
+        crate::cells::write_active_cell(cell, &buffer, writable, cx)
     } else {
-        crate::write_active_value(addon.active_property.as_mut()?, &buffer, writable, cx)
+        crate::property_card::write_active_value(
+            addon.active_property.as_mut()?,
+            &buffer,
+            writable,
+            cx,
+        )
     }?;
     if let Written::Step(step) = written {
         crate::cell_steps::remember(editor, Some(step), cx);
@@ -174,7 +181,7 @@ pub(super) fn retire(
         put_beside(editor, end.to_point(&snapshot).row, true, how, window, cx);
     }
     if focused {
-        crate::refocus_main_editor(editor, window, cx);
+        crate::callout_block::refocus_main_editor(editor, window, cx);
     }
     Some(left)
 }
@@ -262,7 +269,7 @@ pub(super) fn watch(
         cx.observe_in(&cx.entity(), window, |editor, _, window, cx| {
             check(editor, window, cx)
         }),
-        cx.observe_global_in::<crate::NoteCovers>(window, check),
+        cx.observe_global_in::<crate::other_views::NoteCovers>(window, check),
         cx.subscribe_in(
             field,
             window,

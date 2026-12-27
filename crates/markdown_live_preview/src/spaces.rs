@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use multi_buffer::ToOffset as _;
 
-use crate::Extraction;
+use crate::extraction::Extraction;
 
 pub(crate) fn has_no_width(sign: char) -> bool {
     matches!(

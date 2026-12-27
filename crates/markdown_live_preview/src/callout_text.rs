@@ -64,7 +64,7 @@ impl CalloutKind {
     /// Quarto's five callout types. They share names with Obsidian's but
     /// not looks: Quarto draws `important` red, where Obsidian treats it as
     /// a tip, and `caution` orange like a warning.
-    pub(super) fn from_quarto_name(name: &str) -> Self {
+    fn from_quarto_name(name: &str) -> Self {
         match name.to_ascii_lowercase().as_str() {
             "important" => Self::Danger,
             "caution" => Self::Warning,
@@ -160,7 +160,7 @@ pub(super) fn callout_body(source: &str) -> String {
 }
 
 /// Rows a callout showing only its title takes up.
-pub(super) const FOLDED_CALLOUT_ROWS: u32 = 1;
+const FOLDED_CALLOUT_ROWS: u32 = 1;
 
 /// Rows an embed takes up besides its body: the title, and the padding, which
 /// the editor rounds up to a row.
@@ -196,7 +196,7 @@ pub(super) fn callout_height_estimate(source: &str, syntax: CalloutSyntax, colla
 /// Count display math as one paragraph even when its terms start with
 /// digits or operators that would otherwise each look like a list item.
 /// This is only an estimate. A blank line ends an unmatched opener.
-pub(super) fn body_lines_for_height(body: &str) -> impl Iterator<Item = &str> {
+fn body_lines_for_height(body: &str) -> impl Iterator<Item = &str> {
     let mut closing = None;
     body.lines().filter(move |line| {
         let line = line.trim();
@@ -221,7 +221,7 @@ pub(super) fn body_lines_for_height(body: &str) -> impl Iterator<Item = &str> {
 
 /// Whether `line` gives a paragraph another row. The end of a code block and
 /// a link definition are not drawn.
-pub(super) fn adds_row(line: &str) -> bool {
+fn adds_row(line: &str) -> bool {
     let is_definition = line.starts_with('[') && !line.starts_with("[^") && line.contains("]:");
     !is_definition && !line.starts_with("```") && !line.starts_with("~~~")
 }
@@ -279,7 +279,7 @@ pub(super) fn body_height_estimate(body: &str, quarto: bool) -> u32 {
 
 /// The length of the quote marker that puts `line` in a callout: its
 /// indentation, the `>`, and one space. Zero for a lazy continuation line.
-pub(super) fn callout_line_prefix_len(line: &str) -> usize {
+fn callout_line_prefix_len(line: &str) -> usize {
     quote_line_prefix_len(line, 0)
 }
 
@@ -418,7 +418,7 @@ pub(super) fn parse_quarto_div_opener(line: &str) -> Option<Option<QuartoCallout
 
 /// Splits a Pandoc attribute block's inside on whitespace, keeping quoted
 /// values (`title="Two words"`) whole.
-pub(super) fn quarto_attribute_tokens(inner: &str) -> Vec<String> {
+fn quarto_attribute_tokens(inner: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote = None;

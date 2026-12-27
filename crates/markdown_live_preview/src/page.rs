@@ -28,15 +28,23 @@ use parking_lot::Mutex;
 use text::Bias;
 
 use crate::{
-    AppliedBlock, BlockMarker, BlockRenderKind, CalloutParent, CalloutSyntax, IMAGE_BORDER,
-    LivePreviewAddon, MATH_LAYOUT_EM, MathCache, MathEntry, callout_body, cell_math_ranges,
-    note_files, parse_frontmatter_properties, plain_quote_body, quarto_callout_body,
-    quote_line_prefix_len,
+    LivePreviewAddon,
+    blocks::AppliedBlock,
+    callout_block::CalloutParent,
+    callout_text::{
+        CalloutSyntax, callout_body, plain_quote_body, quarto_callout_body, quote_line_prefix_len,
+    },
+    formulas::{MATH_LAYOUT_EM, MathCache, MathEntry},
+    markers::{BlockMarker, BlockRenderKind},
+    note_files,
+    pictures::IMAGE_BORDER,
+    property_card::parse_frontmatter_properties,
     reading::{
         self, chosen_row, is_reading, marks_result, measures::Measures, page::background,
         selected_on_page,
     },
     sheet::{list_marker, pieces},
+    tables::cell_math_ranges,
 };
 
 /// The highest line that is left out at the foot of a page rather than cut, by the height of the
@@ -192,7 +200,7 @@ pub fn thing_of_attention(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing
 /// The last paragraph above the sheet, the one being attended to, or the one at reading height.
 pub fn evening_line(editor: &Entity<Editor>, cx: &mut App) -> Option<Thing> {
     // The evening shows one line over all else, and what covers a part of the note keeps the keys.
-    if crate::is_partly_off_page(editor.read(cx)) {
+    if crate::page_layer::is_partly_off_page(editor.read(cx)) {
         return None;
     }
     evening_line_as_drawn(editor, cx)
@@ -240,7 +248,7 @@ pub fn evening_line_as_drawn(editor: &Entity<Editor>, cx: &mut App) -> Option<Th
 /// The paragraph at a saved source position, using the current layout of the note.
 pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<Thing> {
     let page = Page::new(editor, cx)?;
-    if page.is_covered(&at) || crate::is_partly_off_page(editor.read(cx)) {
+    if page.is_covered(&at) || crate::page_layer::is_partly_off_page(editor.read(cx)) {
         return None;
     }
     let offset = at.to_offset(&page.snapshot).0;

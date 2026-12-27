@@ -20,11 +20,11 @@ use util::ResultExt as _;
 
 use super::{OpenFormula, PlaceInNote, Row, nearest_row, only_row};
 use crate::{
-    LivePreviewAddon, MathCache, MathEntry,
+    LivePreviewAddon,
     column::TextRoom,
     equation_numbers::{formula_left, least_width_em, room_for_formula},
-    fit_display_math,
     formula_ink::FormulaInk,
+    formulas::{MathCache, MathEntry, fit_display_math},
     page,
     reading::page::Look,
 };
