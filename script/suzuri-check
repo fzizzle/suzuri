@@ -52,7 +52,6 @@ FAIL_ANYWAY = {
     "agent_ui inline_assistant::tests::test_accepted_assist_releases_buffer",
     "git_ui git_panel::tests::test_history_tab_pane_navigation_focuses_rendered_panel",
     "git_ui git_panel::tests::test_toggle_without_repository",
-    "language buffer_tests::test_bracket_colorization_indices_remain_stable_across_row_chunks",
     "language syntax_map::syntax_map_tests::test_markdown_injections_with_same_start_and_different_ends",
     # The fork asks once more before a window closes over a save that failed, and the test gives no
     # answer. The fork's own tests hold that question.
