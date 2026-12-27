@@ -35,7 +35,7 @@ fn to_the_lower_edge(desk: &mut Desk, selector: &'static str) {
 
 #[gpui::test]
 async fn the_words_of_a_field_are_never_lost_in_what_was_just_added(cx: &mut TestAppContext) {
-    init(false, cx);
+    save_after_delay(cx);
     let prose = |from: usize| {
         (from..from + 30)
             .map(|number| format!("Line {number}.\n\n"))
@@ -99,6 +99,14 @@ async fn the_words_of_a_field_are_never_lost_in_what_was_just_added(cx: &mut Tes
             }
             if !seen.in_sight {
                 hidden.push((added, typed_first));
+            }
+            wait(SETTLED, &desk.cx);
+            let saved = file(&desk.fs).await;
+            let filed = |text: &str| text.replace(": \n", ":\n");
+            if filed(&saved) != filed(&seen.text) || !saved.contains(wanted) {
+                faults.push(format!(
+                    "{added:?}, typed first {typed_first}: file does not match note"
+                ));
             }
             desk.cx.update(|window, _| window.remove_window());
         }
