@@ -45,19 +45,31 @@ run it for the fork: see "Commands" in `CLAUDE.md`.) None of
 them mean the merge is broken, and those in this table are the fork's own doing, so do not spend a
 merge chasing them.
 
-The lists that count are in `script/suzuri-check`. `FAIL_ANYWAY` holds one test of `agent_ui`, two
-of `git_ui` and two of `language`, which fail in the original too, and one of `workspace` (the third
-row below). A test there that passes again must leave the list: the script ends red until it does.
-`WITH_ZED_DEFAULTS` holds the 12 tests of the first two rows. The script runs them with those two
-settings as Zed has them, so they have to pass. Change the script and this table together:
+The lists that count are in `script/suzuri-check`; change the script and this text together.
 
-| Tests | Why |
+`FAIL_ANYWAY` holds one test of `agent_ui`, two of `git_ui` and one of `language`, which fail in the
+original too, and one of `workspace`: when a save fails while a window closes, the fork asks whether
+to close all the same (`ask_to_lose` in `crates/workspace/src/pane.rs`), and
+`test_failed_close_window_resets_removing` does not answer, so the window is still closing when it
+looks. A test there that passes again must leave the list: the script ends red until it does. One
+test of `language`, `test_bracket_colorization_indices_remain_stable_across_row_chunks`, failed only
+on a busy computer: it read the colors after the 10 ms that a buffer of a test waits for its parser.
+It now waits longer (marked `SUZURI:`).
+
+`WITH_ZED_DEFAULTS` holds 19 tests that load the shipped `assets/settings/default.json` and expect
+it as Zed has it. The script runs them with Zed's values, so they have to pass:
+
+| Tests | The fork's setting |
 | --- | --- |
-| 10 save-prompt tests in `workspace` and `zed`, plus `project_panel tests::undo::undo_create_dirty_file` | The fork's `autosave` default in `assets/settings/default.json`. Tests load the shipped defaults, so buffers save themselves and upstream's tests never see the prompt they wait for. Setting `"autosave": "off"` in that file makes all eleven pass. |
-| `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` | The fork docks the project panel left (`project_panel.dock` in `assets/settings/default.json`, #146). The first test hovers where the right dock would be, and the second asserts the right dock is open. Setting that default back to `"right"` makes both pass (the second also needs `"autosave": "off"`). |
-| `workspace tests::test_failed_close_window_resets_removing` | When a save fails while a window closes, the fork asks whether to close all the same (`ask_to_lose` in `crates/workspace/src/pane.rs`). The test does not answer that question, so the window is still closing when it looks. |
-| `client telemetry::tests::test_telemetry_flush_on_flush_interval`, `test_telemetry_flush_on_max_queue_size`, `test_report_remote_event_tags_origin` | The fork turns Zed's telemetry off (`telemetry.metrics` and `telemetry.diagnostics` in `assets/settings/default.json`), and these tests load the shipped defaults, so no event is ever queued. Setting `"metrics": true` there makes all three pass. |
-| `collab db_tests::*_postgres` (14) | Need a local Postgres; CI provisions one. |
+| 10 tests in `workspace` and `zed`, and `project_panel tests::undo::undo_create_dirty_file` | `autosave`: notes save themselves, so the prompt these tests wait for never comes. |
+| `project_panel project_panel_tests::test_focus_follows_mouse_into_blank_area`, `zed tests::test_open_paths_action` (one of the 10, it needs both), 2 tests of `agent_settings`, 1 of `sidebar` | `dock`: the fork has the panels of files, outline, git and collaboration at the left and the agent at the right (#146), Zed the other way round. |
+| 3 tests in `client telemetry`, `remote_server` `test_remote_telemetry_event_forwarding` | `telemetry.metrics` is off, so no event is ever queued. |
+
+`NEEDS` holds the tests that need what not every computer has. Where it is missing the script leaves
+them out and says so: a graphics card (`gpui_wgpu`), a Postgres database on localhost (`collab`,
+`*_postgres`), and for one test of `sandbox` a system other than Linux, where Bubblewrap would have
+to start the test program inside the sandbox. GitHub's computers have neither card nor database, so
+nothing there tests these.
 
 Anything *else* that fails is worth investigating. Before blaming the merge, check whether
 the fork has any delta on the files involved: `git diff $(git merge-base upstream/main HEAD) HEAD -- <path>`.
