@@ -11,7 +11,7 @@ use crate::{
     store::{Kept, Store, Why, hash, names_in, remove, write_flushed},
 };
 use anyhow::{Context as _, Result, ensure};
-use collections::HashSet;
+use collections::{HashMap, HashSet};
 use fs::Fs;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -57,6 +57,70 @@ pub struct Questions {
     pub open: Vec<Question>,
 }
 
+/// What only this run of the program knows about asking. The list on the disk does not say who
+/// asked a question, and two attempts can ask the very same about the very same file.
+#[derive(Default)]
+pub(crate) struct Attempts {
+    last: u64,
+    /// Who stands behind a question that was asked in this run, without those that came to
+    /// nothing. A question that is not here was there before, and stays.
+    askers: Vec<(Question, Vec<u64>)>,
+    /// The notes whose file is about to be written with a question open: for each attempt a hash
+    /// of what is there until then.
+    giving_way: HashMap<PathBuf, Vec<(u64, String)>>,
+}
+
+impl Attempts {
+    /// An attempt has noted down `asked` where `before` was there, and is about to write over a
+    /// file with the hash `file`.
+    fn begin(&mut self, note: &Path, file: String, asked: &[Question], before: &[Question]) -> u64 {
+        self.last += 1;
+        let attempt = self.last;
+        for question in asked {
+            let known = self.askers.iter().position(|(known, _)| known.is(question));
+            if !before.iter().any(|known| known.is(question)) {
+                if let Some(known) = known {
+                    self.askers.swap_remove(known);
+                }
+                self.askers.push((question.clone(), vec![attempt]));
+            } else if let Some((_, askers)) = known.and_then(|known| self.askers.get_mut(known)) {
+                askers.push(attempt);
+            }
+        }
+        let giving_way = self.giving_way.entry(note.to_path_buf()).or_default();
+        giving_way.push((attempt, file));
+        attempt
+    }
+
+    fn came_to_nothing(&mut self, attempt: u64) {
+        for (_, askers) in &mut self.askers {
+            askers.retain(|asker| *asker != attempt);
+        }
+        for giving_way in self.giving_way.values_mut() {
+            giving_way.retain(|(asker, _)| *asker != attempt);
+        }
+    }
+
+    /// False once every attempt that asked it has come to nothing.
+    fn stands(&self, question: &Question) -> bool {
+        let mut askers = self.askers.iter();
+        !askers.any(|(known, askers)| askers.is_empty() && known.is(question))
+    }
+
+    fn is_giving_way(&self, note: &Path, file: &str) -> bool {
+        let file = hash(file.as_bytes());
+        let giving_way = self.giving_way.get(note);
+        giving_way.is_some_and(|attempts| attempts.iter().any(|(_, there)| *there == file))
+    }
+
+    pub(crate) fn note_moved(&mut self, old: &Path, new: &Path) {
+        if let Some(moved) = self.giving_way.remove(old) {
+            let giving_way = self.giving_way.entry(new.to_path_buf()).or_default();
+            giving_way.extend(moved);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum By {
     Student,
@@ -88,6 +152,48 @@ impl Questions {
         });
     }
 
+    /// What is left of this list once `asked` has come to nothing: without what nobody else
+    /// stands behind, and with what it had put aside.
+    fn without(mut self, asked: &Asked, attempts: &Attempts) -> Self {
+        let Asked { before, after, .. } = asked;
+        let is_in = |list: &[Question], question: &Question| list.iter().any(|q| q.is(question));
+        self.open.retain(|open| attempts.stands(open));
+        let left_on = after.open.iter();
+        let left_on = left_on
+            .filter(|question| is_in(&before.open, question) && attempts.stands(question))
+            .collect::<Vec<_>>();
+        // With nothing noted in between, the list before is exactly right.
+        if self.text == after.text
+            && self.open.len() == left_on.len()
+            && left_on.iter().all(|question| is_in(&self.open, question))
+        {
+            let mut list = before.clone();
+            list.open.retain(|open| attempts.stands(open));
+            return list;
+        }
+        // The file of a list goes with its last question, and the text with it.
+        if self.text.is_empty() {
+            self.text.clone_from(&before.text);
+        }
+        // Also where the question that had taken its place was answered since: rather one question
+        // more than one less.
+        for dropped in &before.open {
+            let is_still_there = is_in(&after.open, dropped) || is_in(&self.open, dropped);
+            if is_still_there || !attempts.stands(dropped) {
+                continue;
+            }
+            if let Some(place) = join::follow(&before.text, &self.text, &dropped.place)
+                && !self.open.iter().any(|open| open.place.start == place.start)
+            {
+                let mut question = dropped.clone();
+                question.place = place;
+                self.open.push(question);
+            }
+        }
+        self.open.sort_by_key(|question| question.place.start);
+        self
+    }
+
     fn add(&mut self, new: Vec<Question>) {
         let is_asked_anew =
             |known: &Question| new.iter().any(|new| new.place.start == known.place.start);
@@ -100,12 +206,11 @@ impl Questions {
 /// One time that was asked, as [`Store::did_not_ask`] needs it to take back that and no more.
 #[derive(Clone)]
 pub struct Asked {
+    attempt: u64,
     note: PathBuf,
     /// What was noted down before, and what this made of it.
     before: Questions,
     after: Questions,
-    /// The hash of the other version, which the file has until it is written over.
-    theirs: String,
 }
 
 impl Asked {
@@ -175,7 +280,8 @@ impl Store {
             written: asking.written,
             kept: kept.clone(),
         });
-        questions.add(new.collect());
+        let new = new.collect::<Vec<_>>();
+        questions.add(new.clone());
         // One that was there before can be tidied away until it is noted down that it is needed.
         let tidying = self.changes.lock().await;
         let is_there = fs.is_file(&self.folder_of(note).join(&kept)).await;
@@ -185,14 +291,13 @@ impl Store {
         );
         self.write_questions(fs, note, &questions, true).await?;
         drop(tidying);
-        let theirs = hash(theirs);
-        let mut giving_way = self.giving_way.lock().await;
-        giving_way.insert(note.to_path_buf(), theirs.clone());
+        let mut attempts = self.attempts.lock().await;
+        let attempt = attempts.begin(note, hash(theirs), &new, &before.open);
         Ok(Asked {
+            attempt,
             note: note.to_path_buf(),
             before,
             after: questions,
-            theirs,
         })
     }
 
@@ -202,55 +307,36 @@ impl Store {
         let _change = self.asking.lock().await;
         // The note does not get another name in the middle of this.
         let _moving = self.changes.lock().await;
-        let mut giving_way = self.giving_way.lock().await;
-        if giving_way.get(&asked.note) == Some(&asked.theirs) {
-            giving_way.remove(&asked.note);
-        }
-        drop(giving_way);
+        let mut attempts = self.attempts.lock().await;
+        attempts.came_to_nothing(asked.attempt);
         // Both are looked at: the store may not have heard of the new name yet.
-        self.take_back_at(fs, &asked.note, asked).await?;
+        let mut names = vec![asked.note.as_path()];
         if now_at != asked.note {
-            self.take_back_at(fs, now_at, asked).await?;
+            names.push(now_at);
+        }
+        let mut lists = Vec::new();
+        for name in names {
+            let list = self.questions(fs, name).await?;
+            if !list.open.is_empty() {
+                lists.push((name, list));
+            }
+        }
+        // With a list under neither name, what was put aside still has to come back.
+        if lists.is_empty() {
+            lists.push((now_at, Questions::default()));
+        }
+        for (name, list) in lists {
+            let left = list.without(asked, &attempts);
+            self.write_questions(fs, name, &left, false).await?;
         }
         Ok(())
-    }
-
-    /// Takes out of the list at `note` what `asked` has put into it.
-    async fn take_back_at(&self, fs: &dyn Fs, note: &Path, asked: &Asked) -> Result<()> {
-        let Asked { before, after, .. } = asked;
-        let mut now = self.questions(fs, note).await?;
-        // With nothing left, somebody has answered, or the list went to another name.
-        if now.open.is_empty() {
-            return Ok(());
-        }
-        if now == *after {
-            return self.write_questions(fs, note, before, false).await;
-        }
-        let is_in = |list: &[Question], question: &Question| list.iter().any(|q| q.is(question));
-        now.open
-            .retain(|open| !is_in(&after.open, open) || is_in(&before.open, open));
-        for dropped in &before.open {
-            if is_in(&after.open, dropped) || is_in(&now.open, dropped) {
-                continue;
-            }
-            if let Some(place) = join::follow(&before.text, &now.text, &dropped.place)
-                && !now.open.iter().any(|open| open.place.start == place.start)
-            {
-                let mut question = dropped.clone();
-                question.place = place;
-                now.open.push(question);
-            }
-        }
-        now.open.sort_by_key(|question| question.place.start);
-        self.write_questions(fs, note, &now, false).await
     }
 
     /// What is still asked now that somebody else has put `file` into the note.
     pub async fn questions_in(&self, fs: &dyn Fs, note: &Path, file: &str) -> Result<Questions> {
         // A page writes the note first and then says what became of the questions.
         self.wait_until_saved(fs, note).await;
-        let giving_way = self.giving_way.lock().await.get(note).cloned();
-        let is_giving_way = giving_way.is_some_and(|theirs| theirs == hash(file.as_bytes()));
+        let is_giving_way = self.attempts.lock().await.is_giving_way(note, file);
         // Both versions stand in the file for the moment in which they are taken apart.
         if is_giving_way || join::has_marks(file) {
             return self.questions(fs, note).await;
@@ -261,7 +347,7 @@ impl Store {
 
     /// A page has put `text` into the file.
     pub(crate) async fn questions_saved(&self, fs: &dyn Fs, note: &Path, text: &str) -> Result<()> {
-        self.giving_way.lock().await.remove(note);
+        self.attempts.lock().await.giving_way.remove(note);
         let follow = self.follow_questions(fs, note, text, By::Student);
         follow.await.map(drop)
     }

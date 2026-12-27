@@ -325,6 +325,15 @@ async fn a_question_goes_along_with_the_note(cx: &mut TestAppContext) {
     let names = store.asked_about(fs.as_ref()).await.unwrap();
     let versions = store.versions(fs.as_ref(), new).await.unwrap();
     assert!(names.contains(versions[0].path.file_name().unwrap().to_str().unwrap()));
+
+    // Or while the file is about to be written.
+    let fs = disk(cx, &theirs()).await;
+    let store = Store::new(STORE.into());
+    ask(&fs, &store).await.unwrap();
+    let moved = store.note_moved(fs.as_ref(), NOTE.as_ref(), new);
+    moved.await.unwrap();
+    let read = store.questions_in(fs.as_ref(), new, &theirs()).await;
+    assert_eq!(read.unwrap().open.len(), 1);
 }
 
 /// One attempt to ask: a paragraph of `text` was written on here and elsewhere.
@@ -347,6 +356,17 @@ async fn attempt(
         text.replace(paragraph, here),
         text.replace(paragraph, there),
     );
+    attempt_with(fs, store, text, ours, theirs).await
+}
+
+/// `ours` and the file `theirs` were both written from `text`.
+async fn attempt_with(
+    fs: &FakeFs,
+    store: &Store,
+    text: &str,
+    ours: String,
+    theirs: String,
+) -> Attempt {
     let read = blocks(text);
     let base = Base { text, read: &read };
     let apart = join_apart(base, &ours, &theirs).unwrap();
@@ -384,6 +404,11 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
         Nothing,
         AnotherParagraphAsked,
         SameParagraphAsked,
+        /// And the newer attempt comes to nothing too, after the older one. Before that the
+        /// question from before them both may have been answered.
+        SameParagraphAskedInVain {
+            is_older_answered: bool,
+        },
         OlderAnswered,
         Renamed,
         /// The store hears of it only after the question was taken back.
@@ -415,6 +440,22 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             vec![older.clone(), same_paragraph],
             vec![],
         ),
+        (
+            SameParagraphAskedInVain {
+                is_older_answered: false,
+            },
+            note,
+            vec![older.clone()],
+            vec![],
+        ),
+        (
+            SameParagraphAskedInVain {
+                is_older_answered: true,
+            },
+            note,
+            vec![],
+            vec![],
+        ),
         (OlderAnswered, note, vec![], vec![]),
         (Renamed, new, vec![], vec![older.clone()]),
         // Nobody has told the sync where the note went: one question too many stays.
@@ -441,7 +482,7 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
                 let door = "The door is thick.";
                 newer = Some(attempt(&fs, &store, &taken.text, door, about).await);
             }
-            SameParagraphAsked => {
+            SameParagraphAsked | SameParagraphAskedInVain { .. } => {
                 let about = ["Warm it for three hours.", "Do not warm it."];
                 newer = Some(attempt(&fs, &store, &taken.text, HERE, about).await);
             }
@@ -456,6 +497,17 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
         }
         let take_back = store.did_not_ask(fs.as_ref(), &taken.asked, now_at);
         take_back.await.unwrap();
+        if let SameParagraphAskedInVain { is_older_answered } = between
+            && let Some(newer) = newer.take()
+        {
+            if is_older_answered {
+                let questions = store.questions(fs.as_ref(), note).await.unwrap();
+                let answer = store.answer(fs.as_ref(), note, &questions.open[0]);
+                answer.await.unwrap();
+            }
+            let take_back = store.did_not_ask(fs.as_ref(), &newer.asked, note);
+            take_back.await.unwrap();
+        }
         if let RenamedHeardLater = between {
             store.note_moved(fs.as_ref(), note, new).await.unwrap();
         }
@@ -471,5 +523,74 @@ async fn taking_back_a_question_takes_back_no_other(cx: &mut TestAppContext) {
             faults.push(format!("{between:?}, taken back at {name}: {found:?}"));
         }
     }
+
+    // Two windows that read the same file. The first changed one paragraph. The second changed the
+    // last one, or the same in the same way, so that both ask the very same.
+    #[derive(Clone, Copy, Debug)]
+    enum Then {
+        Saves(usize),
+        GivesUp(usize),
+    }
+    use Then::*;
+
+    let in_last = question("End now.", "Over.");
+    let ours_last = BASE.replace("End.", "End now.");
+    let one = vec![first.clone()];
+    for (second, then, expected) in [
+        (ours_last.clone(), vec![GivesUp(0)], vec![in_last.clone()]),
+        (ours_last.clone(), vec![GivesUp(0), Saves(1)], vec![in_last]),
+        (ours_last.clone(), vec![Saves(0), GivesUp(1)], one.clone()),
+        (ours_last.clone(), vec![GivesUp(0), GivesUp(1)], vec![]),
+        (ours_last, vec![GivesUp(1), GivesUp(0)], vec![]),
+        (ours(), vec![GivesUp(0), Saves(1)], one.clone()),
+        (ours(), vec![Saves(1), GivesUp(0)], one.clone()),
+        (ours(), vec![GivesUp(1), Saves(0)], one.clone()),
+        (ours(), vec![Saves(0), GivesUp(1)], one),
+        (ours(), vec![GivesUp(0), GivesUp(1)], vec![]),
+        (ours(), vec![GivesUp(1), GivesUp(0)], vec![]),
+    ] {
+        let row = format!("two windows, {second:?}, {then:?}");
+        let mut file = theirs();
+        let fs = disk(cx, &file).await;
+        let store = Store::new(STORE.into());
+        let windows = [
+            attempt_with(&fs, &store, BASE, ours(), file.clone()).await,
+            attempt_with(&fs, &store, BASE, second, file.clone()).await,
+        ];
+        for step in then {
+            match step {
+                Saves(window) => {
+                    let text = &windows[window].text;
+                    let saved = save_text(&fs, &cx.executor(), &store, text, &file).await;
+                    saved.unwrap();
+                    file.clone_from(text);
+                }
+                GivesUp(window) => {
+                    let asked = &windows[window].asked;
+                    let take_back = store.did_not_ask(fs.as_ref(), asked, note);
+                    take_back.await.unwrap();
+                }
+            }
+            // Any page does this, on reloading and on opening.
+            let read = store.questions_in(fs.as_ref(), note, &file).await;
+            read.unwrap();
+        }
+        let found = open_at(&fs, NOTE).await;
+        if found != expected {
+            faults.push(format!("{row}: {found:?}"));
+        }
+    }
+
+    // Asked, answered and asked anew: who asked it the first time does not stand behind it now.
+    let fs = disk(cx, &theirs()).await;
+    let store = Store::new(STORE.into());
+    ask(&fs, &store).await.unwrap();
+    let answered = store.questions(fs.as_ref(), note).await.unwrap().open;
+    let answer = store.answer(fs.as_ref(), note, &answered[0]);
+    answer.await.unwrap();
+    let anew = ask(&fs, &store).await.unwrap();
+    let take_back = store.did_not_ask(fs.as_ref(), &anew, note);
+    take_back.await.unwrap();
+    assert_eq!(open_at(&fs, NOTE).await, []);
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

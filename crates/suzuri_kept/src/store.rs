@@ -1,7 +1,11 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
-use crate::{join, questions::is_of_questions, save::where_it_leads};
+use crate::{
+    join,
+    questions::{Attempts, is_of_questions},
+    save::where_it_leads,
+};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
@@ -164,9 +168,7 @@ pub struct Store {
     notes: Mutex<HashMap<PathBuf, Arc<Mutex<LastSaved>>>>,
     /// One change of what is asked at a time.
     pub(crate) asking: Mutex<()>,
-    /// The notes whose file is about to be written with a question open, and a hash of what is
-    /// there until then.
-    pub(crate) giving_way: Mutex<HashMap<PathBuf, String>>,
+    pub(crate) attempts: Mutex<Attempts>,
 }
 
 /// What was put into the file of a note last, and by which page.
@@ -225,7 +227,7 @@ impl Store {
             changes: Default::default(),
             notes: Default::default(),
             asking: Default::default(),
-            giving_way: Default::default(),
+            attempts: Default::default(),
         }
     }
 
@@ -567,6 +569,7 @@ impl Store {
     /// Resolves to whether there were any.
     pub async fn note_moved(&self, fs: &dyn Fs, old: &Path, new: &Path) -> Result<bool> {
         let _change = self.changes.lock().await;
+        self.attempts.lock().await.note_moved(old, new);
         for extension in ["asked", "own", "file", "unread", "questions"] {
             let path = self.seen_path(old, extension);
             if fs.is_file(&path).await {

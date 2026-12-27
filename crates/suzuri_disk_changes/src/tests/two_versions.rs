@@ -648,3 +648,22 @@ async fn written_over_while_asking(is_saved_by_hand: bool, cx: &mut TestAppConte
         "{in_the_file}"
     );
 }
+
+#[gpui::test]
+async fn a_question_for_a_joining_that_could_not_be_saved_is_taken_back(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(START, cx).await;
+    write(&desk.editor, "Warm it slowly.", HERE, &mut desk.cx);
+    let there = with(THERE).replace("for a day", "for a week");
+    desk.comes_in(&there).await;
+    // The disk is full once the joined text is on the page, before it is in the file.
+    while !desk.text().contains("for a week") {
+        if !desk.cx.executor().tick() {
+            assert!(desk.cx.dispatcher.advance_clock_to_next_timer());
+        }
+    }
+    assert_eq!(desk.noted().await.len(), 1, "asked, and not saved yet");
+    desk.fs.set_full(true);
+    desk.settle();
+    assert_eq!(file(&desk.fs).await, there);
+    assert_eq!(desk.noted().await, []);
+}
