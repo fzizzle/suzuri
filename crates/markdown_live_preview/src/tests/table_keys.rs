@@ -55,10 +55,21 @@ async fn test_typing_over_selected_cells_replaces_them(cx: &mut TestAppContext) 
             .replace("| 3 | 4 |", "|  |  |")
     };
 
-    set_note(&mut vault, NOTE);
-    drag_over_cells(&mut vault);
-    type_text(&mut vault, "new");
-    assert_eq!(finished_note(&mut vault), replaced("new"));
+    for clear in ["none", "backspace", "delete", "cut"] {
+        set_note(&mut vault, NOTE);
+        drag_over_cells(&mut vault);
+        match clear {
+            "backspace" => act(&mut vault, Backspace),
+            "delete" => act(&mut vault, editor::actions::Delete),
+            "cut" => act(&mut vault, Cut),
+            _ => {}
+        }
+        if clear != "none" {
+            assert_eq!(text(&mut vault), replaced(""), "{clear}");
+        }
+        type_text(&mut vault, "new");
+        assert_eq!(text(&mut vault), replaced("new"), "{clear}");
+    }
 
     set_note(&mut vault, NOTE);
     drag_over_cells(&mut vault);
@@ -99,6 +110,12 @@ async fn cells_that_were_cut_are_pasted_as_cells(cx: &mut TestAppContext) {
     let empty = NOTE
         .replace("| 1 | 2 |", "|  |  |")
         .replace("| 3 | 4 |", "|  |  |");
+    assert_eq!(text(&mut vault), empty);
+    act(&mut vault, Paste);
+    assert_eq!(text(&mut vault), note);
+
+    // Paste also works when the writer clicks a destination first.
+    act(&mut vault, Cut);
     assert_eq!(text(&mut vault), empty);
     click(&mut vault, "mdlp-cell-0-0");
     act(&mut vault, Paste);

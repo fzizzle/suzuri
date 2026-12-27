@@ -398,7 +398,7 @@ pub(crate) fn open_for_cell(
                 return;
             }
             let has_table_lines = !is_body && !is_read && field_source::can_write(editor, cx);
-            let (chosen_words, left_field) = if has_table_lines {
+            let (chosen_words, moved_cursor) = if has_table_lines {
                 let Some(closed) = close_cell(editor, &place, window, cx) else {
                     return;
                 };
@@ -502,7 +502,7 @@ pub(crate) fn open_for_cell(
             // The menu keeps the old selection so that it can act on the table.
             // That selection is no place to type when the menu closes.
             if !is_read
-                && !left_field
+                && !moved_cursor
                 && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
             {
                 addon.cursor_left_behind = true;
@@ -543,19 +543,25 @@ fn close_cell(
             .collect();
         (!words.is_empty()).then_some(words)
     });
-    let left = field_source::retire(editor, field_source::Exit::Command, window, cx)?;
-    refocus_main_editor(editor, window, cx);
-    if let PartOfTable::Unit(unit) = place.part
-        && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
-    {
+    let moved_cursor = if let PartOfTable::Unit(unit) = place.part {
+        // The grip chooses the destination. Moving the note's cursor would
+        // clear that selection before the menu can copy or cut it.
+        field_source::leave(editor, field_source::Exit::Move, cx)?;
+        let addon = editor.addon_mut::<LivePreviewAddon>()?;
         addon.selected_cells = None;
         addon.selected_table_unit = Some(TableUnitSelection {
             table_range: place.table.clone(),
             unit,
         });
-    }
+        false
+    } else {
+        field_source::retire(editor, field_source::Exit::Command, window, cx)?
+            .at
+            .is_some()
+    };
+    refocus_main_editor(editor, window, cx);
     cx.notify();
-    Some((words, left.at.is_some()))
+    Some((words, moved_cursor))
 }
 
 /// What the menu can do to the table it was opened in.

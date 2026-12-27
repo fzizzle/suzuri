@@ -7575,9 +7575,8 @@ fn clear_selected_table_cells(weak_editor: &WeakEntity<Editor>, cx: &mut App) ->
                 (start..range.end.to_offset(&snapshot), format!("{bar}  "))
             })
             .collect::<Vec<_>>();
-        cell_steps::edit(editor, cx, |multibuffer, cx| {
-            multibuffer.edit(edits, None, cx);
-        });
+        cell_steps::edit(editor, cx, |buffer, cx| buffer.edit(edits, None, cx));
+        copied_cells::keep_selection(editor, cx);
         cx.notify();
         true
     })

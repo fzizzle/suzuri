@@ -63,6 +63,17 @@ fn cells_on_clipboard(takes_text: bool, cx: &App) -> Option<Vec<Vec<String>>> {
     (!is_one).then_some(cells)
 }
 
+/// Cutting or clearing the rectangle changes its contents but leaves it
+/// in place for the next key. A later edit from elsewhere still invalidates it.
+pub(crate) fn keep_selection(editor: &mut Editor, cx: &App) {
+    let edits = editor.buffer().read(cx).read(cx).edit_count();
+    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
+        && let Some(selected) = &mut addon.selected_cells
+    {
+        selected.edits = edits;
+    }
+}
+
 /// Pastes cells over the selected ones, from the first of them on. Returns false when there is
 /// nothing to paste as cells, or nowhere to.
 pub(crate) fn paste_over_selected(
