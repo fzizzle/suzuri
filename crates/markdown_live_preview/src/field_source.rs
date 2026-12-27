@@ -435,7 +435,20 @@ pub(super) fn watch(
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
     let mut watching = unwritten::watch(editor, window, cx);
+    let mut composing = false;
     watching.extend([
+        // An input method may commit by clearing the mark without editing
+        // the field again. This notifies the view but sends no BufferEdited.
+        cx.observe(field, move |editor, field, cx| {
+            let marked = field
+                .read(cx)
+                .text_highlights(HighlightKey::InputComposition, cx)
+                .is_some();
+            if composing && !marked && current(editor) == Some(&field) {
+                write(editor, cx).ok();
+            }
+            composing = marked;
+        }),
         on_save(field, |action: &Save| action.save_intent, cx),
         on_save(field, |action: &SaveAll| action.save_intent, cx),
         on_save(field, |_: &SaveWithoutFormat| None, cx),

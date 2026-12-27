@@ -348,13 +348,6 @@ pub(super) fn start_property_edit(
             editor.register_action(move |_: &editor::actions::Cancel, window, cx| {
                 cancel(field_source::Exit::Cancel, window, cx);
             }),
-            // A field of one line hands these on, and they would change the note at a cursor that
-            // nobody sees.
-            editor.register_action(|_: &editor::actions::Indent, _, _| {}),
-            editor.register_action(|_: &editor::actions::Outdent, _, _| {}),
-            editor.register_action(|_: &editor::actions::AutoIndent, _, _| {}),
-            editor.register_action(|_: &editor::actions::MoveLineUp, _, _| {}),
-            editor.register_action(|_: &editor::actions::MoveLineDown, _, _| {}),
         ]);
     });
 

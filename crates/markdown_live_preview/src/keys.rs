@@ -2,7 +2,7 @@
 //! refused it can still be waiting while the reader types in the note.
 
 use editor::Editor;
-use gpui::{Context, Window};
+use gpui::{Action, App, Context, Subscription, WeakEntity, Window};
 use multi_buffer::{Anchor, ToPoint as _};
 use std::ops::Range;
 
@@ -47,6 +47,66 @@ pub(super) fn at(editor: &Editor) -> &KeysAt {
 
 pub(super) fn in_note(editor: &Editor) -> bool {
     matches!(at(editor), Note)
+}
+
+// These commands have their own destination. Completions, by contrast,
+// insert at the cursor. A file restore is different from restoring a hunk.
+const ACTS_WITHOUT_THE_CURSOR: &[&str] = &[
+    "editor::Undo",
+    "editor::Redo",
+    "git::RestoreFile",
+    "editor::ApplyAllDiffHunks",
+    "editor::Format",
+    "editor::OrganizeImports",
+    "editor::ConfirmCodeAction",
+    "editor::ConfirmRename",
+];
+
+pub(super) fn refuses_command(
+    editor: &Editor,
+    command: &dyn Action,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    if ACTS_WITHOUT_THE_CURSOR.contains(&command.name()) {
+        return false;
+    }
+    // Only Paste and Enter make a paragraph at the end of a drawing.
+    !in_note(editor)
+        || editor.a_field_has_the_keys(window, cx)
+        || at_end(editor)
+            && !command.as_any().is::<editor::actions::Paste>()
+            && !command.as_any().is::<editor::actions::Newline>()
+}
+
+/// Our listeners run before the built-in ones. A table gets first use of
+/// its commands. Otherwise the ordinary cursor must be able to take them.
+pub(super) fn own_command<A: Action>(
+    editor: &mut Editor,
+    cx: &mut Context<Editor>,
+    on_table: fn(&WeakEntity<Editor>, &mut Window, &mut App) -> bool,
+    at_cursor: impl Fn(&WeakEntity<Editor>, &A, &mut Window, &mut App) -> bool + 'static,
+) -> Subscription {
+    let weak = cx.weak_entity();
+    editor.register_action(move |action: &A, window, cx| {
+        let Some(note) = weak.upgrade() else {
+            cx.propagate();
+            return;
+        };
+        let editor = note.read(cx);
+        if editor.read_only(cx) {
+            cx.propagate();
+            return;
+        }
+        if table(editor).is_some() && on_table(&weak, window, cx) {
+            return;
+        }
+        if !note.read(cx).refuses_command(action, window, cx)
+            && !at_cursor(&weak, action, window, cx)
+        {
+            cx.propagate();
+        }
+    })
 }
 
 pub(super) fn set(editor: &mut Editor, to: KeysAt, cx: &mut Context<Editor>) {

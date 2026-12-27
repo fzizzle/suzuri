@@ -898,3 +898,51 @@ async fn writing_inside_dollar_signs_keeps_the_formula_in_view(cx: &mut TestAppC
         }
     }
 }
+
+/// The action is registered only when an editor can actually offer a hint.
+#[gpui::test]
+async fn an_offered_inlay_hint_waits_for_the_cursor(cx: &mut TestAppContext) {
+    use editor::{actions::AcceptInlayHint, test::editor_lsp_test_context::EditorLspTestContext};
+    init_test(cx);
+    cx.update(|cx|SettingsStore::update_global(cx,|store,cx|{
+        store.set_user_settings(r#"{"inlay_hints":{"enabled":true,"edit_debounce_ms":0,"scroll_debounce_ms":0}}"#,cx).result().unwrap();
+    }));
+    let mut cx = EditorLspTestContext::new(
+        Arc::into_inner(language::markdown_lang()).unwrap(),
+        lsp::ServerCapabilities {
+            inlay_hint_provider: Some(lsp::OneOf::Left(true)),
+            ..Default::default()
+        },
+        cx,
+    )
+    .await;
+    cx.lsp
+        .set_request_handler::<lsp::request::InlayHintRequest, _, _>(|_, _| async move {
+            let at = lsp::Position::new(0, 4);
+            let text = " mm";
+            Ok(Some(vec![lsp::InlayHint {
+                position: at,
+                label: lsp::InlayHintLabel::String(text.into()),
+                kind: Some(lsp::InlayHintKind::TYPE),
+                text_edits: Some(vec![lsp::TextEdit {
+                    range: lsp::Range::new(at, at),
+                    new_text: text.into(),
+                }]),
+                tooltip: None,
+                padding_left: None,
+                padding_right: None,
+                data: None,
+            }]))
+        });
+    cx.set_state("D=12ˇ.\n");
+    cx.run_until_parked();
+    cx.update_editor(|editor, _, cx| keys::set(editor, KeysAt::Nowhere, cx));
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| window.is_action_available(&AcceptInlayHint, cx)));
+    assert!(cx.display_text().contains("mm"));
+    cx.dispatch_action(AcceptInlayHint);
+    assert_eq!(cx.buffer_text(), "D=12.\n");
+    cx.update_editor(|editor, _, cx| keys::set(editor, KeysAt::Note, cx));
+    cx.dispatch_action(AcceptInlayHint);
+    assert_eq!(cx.buffer_text(), "D=12 mm.\n");
+}

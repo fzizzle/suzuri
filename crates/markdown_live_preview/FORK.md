@@ -48,6 +48,12 @@ drawing. Vim selects in the source, and what it chose there stays exactly that w
 returns, also in a macro, after `g v` or a search, and for `.` (`SourceForCommand::is_choice`). Only
 `j` or `k` onto a drawing of more than one line, and a selection of lines, take all of it.
 
+**Commands and the cursor.** Before an editing command uncovers the note, and again
+when the command reaches it, `Editor::refuses_command` asks the addons. The live preview
+answers in `keys.rs`. Its listeners for a table act on the selection there before trying
+the ordinary cursor. Typed text still goes through `Addon::typed_text`. Vim is off by
+default. Its own registrations in `Vim::action` bypass the command check.
+
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.

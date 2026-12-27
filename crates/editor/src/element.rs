@@ -542,7 +542,7 @@ impl EditorElement {
         register_action(editor, window, Editor::split_selection_into_lines);
         register_action(editor, window, Editor::add_selection_above);
         register_action(editor, window, Editor::add_selection_below);
-        register_action(editor, window, Editor::insert_snippet_at_selections);
+        register_editing_action(editor, window, Editor::insert_snippet_at_selections);
         register_action(editor, window, |editor, action, window, cx| {
             editor.select_next(action, window, cx).log_err();
         });
@@ -670,7 +670,7 @@ impl EditorElement {
         if editor.read(cx).lsp_data_enabled() {
             register_action(editor, window, Editor::toggle_inlay_hints);
             if editor.read(cx).can_accept_inlay_hint(cx) {
-                register_action(editor, window, Editor::accept_inlay_hint);
+                register_editing_action(editor, window, Editor::accept_inlay_hint);
             }
             register_action(editor, window, Editor::toggle_code_lens_action);
             register_action(editor, window, Editor::toggle_semantic_highlights);
@@ -729,7 +729,7 @@ impl EditorElement {
         register_action(editor, window, Editor::restart_language_server);
         register_action(editor, window, Editor::stop_language_server);
         register_action(editor, window, Editor::show_character_palette);
-        register_action(editor, window, |editor, action, window, cx| {
+        register_editing_action(editor, window, |editor, action, window, cx| {
             if let Some(task) = editor.compose_completion(action, window, cx) {
                 editor.detach_and_notify_err(task, window, cx);
             } else {
@@ -12416,8 +12416,20 @@ fn register_editing_action<T: Action>(
     window.on_action(TypeId::of::<T>(), move |action, phase, window, cx| {
         let action = action.downcast_ref::<T>().unwrap();
         editor.update(cx, |editor, cx| match phase {
-            DispatchPhase::Capture => editor.prepare_edit(Some(action), window, cx),
-            DispatchPhase::Bubble => listener(editor, action, window, cx),
+            // SUZURI: Capture reaches the note before the field. Leave the field
+            // free to handle its own action without uncovering the note.
+            DispatchPhase::Capture => {
+                if !editor.a_field_has_the_keys(window, cx)
+                    && !editor.refuses_command(action, window, cx)
+                {
+                    editor.prepare_edit(Some(action), window, cx);
+                }
+            }
+            DispatchPhase::Bubble => {
+                if !editor.refuses_command(action, window, cx) {
+                    listener(editor, action, window, cx);
+                }
+            }
         })
     })
 }

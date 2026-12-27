@@ -4,7 +4,6 @@ use crate::{
     LivePreviewAddon,
     aim::PressedSign,
     beside,
-    block_edge::takes_no_writing,
     callout_block::{callout_parent, refocus_main_editor},
     cell_bars, cell_steps, copied_cells,
     field_source::{self, Asks},
@@ -23,8 +22,8 @@ use crate::{
 use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use gpui::{
-    Action, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Subscription,
-    WeakEntity, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Subscription, WeakEntity,
+    Window,
 };
 use language::language_settings::SoftWrap;
 use math_render::MathStyle;
@@ -543,9 +542,6 @@ pub(super) fn cut_selected_in_table(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    if takes_no_writing(weak_editor, cx) {
-        return copy_selected_in_table(weak_editor, cx);
-    }
     let cut_cells =
         copy_selected_table_cells(weak_editor, cx) && clear_selected_table_cells(weak_editor, cx);
     cut_cells
@@ -709,22 +705,6 @@ pub(super) fn type_over_selected_cells(
         });
     }
     true
-}
-
-/// For a key that would change the text at the cursor, which is not at the selected cells.
-pub(super) fn ignore_with_selected_cells<A: Action>(
-    editor: &mut Editor,
-    cx: &mut Context<Editor>,
-) -> Subscription {
-    let weak_editor = cx.weak_entity();
-    editor.register_action::<A>(move |_, _, cx| {
-        let is_ignored = weak_editor
-            .read_with(cx, |editor, _| !keys::in_note(editor))
-            .unwrap_or(false);
-        if !is_ignored {
-            cx.propagate();
-        }
-    })
 }
 
 /// Copies the row/column currently selected via its handle. Returns false when

@@ -786,7 +786,7 @@ async fn close_window(desk: &mut Desk, way: Way) {
     prepare_to_close(intent, &desk.workspace, &mut desk.cx).await;
 }
 
-fn split(desk: &mut Desk) -> Entity<Editor> {
+pub(super) fn split(desk: &mut Desk) -> Entity<Editor> {
     desk.trigger(workspace::SplitRight::default());
     desk.workspace.read_with(&desk.cx, |workspace, cx| {
         workspace

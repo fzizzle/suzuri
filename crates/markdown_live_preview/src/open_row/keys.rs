@@ -93,9 +93,27 @@ type Handler = fn(&mut Editor, &mut Window, &mut Context<Editor>) -> bool;
 
 fn on<A: Action>(editor: &mut Editor, cx: &mut Context<Editor>, handler: Handler) -> Subscription {
     let weak_editor = cx.weak_entity();
-    editor.register_action::<A>(move |_, window, cx| {
+    editor.register_action::<A>(move |action, window, cx| {
         let is_done = weak_editor
-            .update(cx, |editor, cx| handler(editor, window, cx))
+            .update(cx, |editor, cx| {
+                let key = (action as &dyn Action).as_any();
+                let edits = key.is::<Tab>()
+                    || key.is::<Backtab>()
+                    || key.is::<Newline>()
+                    || key.is::<Paste>()
+                    || key.is::<Backspace>()
+                    || key.is::<Delete>();
+                if edits && editor.refuses_command(action, window, cx) {
+                    // A table selection may still use this key.
+                    return false;
+                }
+                let handled = handler(editor, window, cx);
+                if handled && !edits && !key.is::<Cancel>() {
+                    // A step within one row may send no selection event.
+                    crate::keys::set(editor, crate::keys::KeysAt::Note, cx);
+                }
+                handled
+            })
             .unwrap_or(false);
         if !is_done {
             cx.propagate();
