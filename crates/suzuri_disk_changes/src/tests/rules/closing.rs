@@ -1018,6 +1018,16 @@ fn disk_full(table: &mut Table) {
         has_tabs(&mut app, &["other.md"])?;
         has_text(&app, "note.md", NOTE)
     });
+    table.row("disk full, a note alone in its window, Tab", |cx| {
+        let mut app = folder(after_a_delay(), cx);
+        app.start(Start::File);
+        type_mine(&mut app)?;
+        app.disk_full(true);
+        app.press(keys::TAB);
+        app.wait(SETTLED);
+        // The name as the warning gives it, above the reason.
+        asked(&mut app, "lost.\nnote.md\n")
+    });
     for way in [Way::Tab, Way::Window] {
         for answer in ["Cancel", "Close Without Saving"] {
             table.row(format!("disk full, {way:?}, {answer}"), |cx| {

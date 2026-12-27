@@ -2016,6 +2016,7 @@ impl Pane {
                 }
                 let filename = project_item
                     .project_path(cx)
+                    .map(|path| path_in_question(item.as_ref(), path, cx)) // SUZURI
                     .and_then(|path| path.path.file_name().map(ToOwned::to_owned));
                 file_names.insert(filename.unwrap_or("untitled".to_string()));
             });
@@ -2632,15 +2633,11 @@ impl Pane {
                         if pane.save_modals_spawned.insert(item_id) {
                             pane.activate_item(item_ix, true, true, window, cx);
                             let path = item.project_path(cx);
+                            let path = path.map(|path| path_in_question(item, path, cx)); // SUZURI
                             let prompt = if path.is_none()
                                 && item.suggested_filename(cx).ends_with(".md")
                             {
                                 "This note has unsaved changes. Do you want to save it?".to_string()
-                            } else if path.as_ref().is_some_and(|path| path.path.is_empty()) {
-                                // SUZURI: A note alone in its window has no path inside it.
-                                let name = item.tab_content_text(0, cx);
-                                let name = MarkdownInlineCode(&name);
-                                format!("{name} contains unsaved edits. Do you want to save it?")
                             } else {
                                 dirty_message_for(path, path_style)
                             };
@@ -5411,6 +5408,24 @@ impl NavHistoryState {
         });
     }
 }
+
+// SUZURI: begin. What a question calls the file of an item. A note alone in its window has an
+// empty path inside that window, and its name is only on its buffer.
+fn path_in_question(item: &dyn ItemHandle, path: ProjectPath, cx: &App) -> ProjectPath {
+    if path.path.is_empty()
+        && let Some(buffer) = item.read_only_toggle_buffer(cx)
+        && let Some(file) = buffer.read(cx).file()
+        && let Ok(name) = util::rel_path::RelPath::from_unix_str(file.file_name(cx))
+    {
+        let path_of_name = name.into();
+        return ProjectPath {
+            path: path_of_name,
+            ..path
+        };
+    }
+    path
+}
+// SUZURI: end
 
 fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) -> String {
     let path = buffer_path.as_ref().and_then(|p| {
