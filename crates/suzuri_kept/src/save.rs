@@ -240,7 +240,7 @@ impl Saving<'_> {
         } else {
             let mut unseen = self.new.unseen_in(old);
             if let Unseen::Paragraphs(paragraphs) = &mut unseen {
-                paragraphs.retain(|paragraph| !self.questions.have(paragraph));
+                self.questions.take_out_of(paragraphs);
             }
             unseen
         }

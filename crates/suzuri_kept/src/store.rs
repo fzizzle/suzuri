@@ -512,7 +512,7 @@ impl Store {
                 missing.retain(|paragraph| not_known.contains(paragraph));
             }
             let questions = self.questions(fs, note).await?;
-            missing.retain(|paragraph| !questions.have(paragraph));
+            questions.take_out_of(&mut missing);
             if !missing.is_empty() {
                 let text = before.as_bytes();
                 let keep = self.keep(fs, note, text, Some(&missing), Why::Replaced);
@@ -548,7 +548,7 @@ impl Store {
             let mut missing = join::gives_way(&seen, file);
             let not_on_page = join::gives_way(&seen, page);
             missing.retain(|paragraph| not_on_page.contains(paragraph));
-            missing.retain(|paragraph| !questions.have(paragraph));
+            questions.take_out_of(&mut missing);
             if !missing.is_empty() && !self.is_from_here(fs, note, &seen, file).await {
                 let texts = [seen.as_str(), file];
                 let is_told = self.has_to_be_told(fs, note, why, texts, &missing).await;

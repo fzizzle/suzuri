@@ -326,3 +326,54 @@ async fn a_question_goes_along_with_the_note(cx: &mut TestAppContext) {
     let versions = store.versions(fs.as_ref(), new).await.unwrap();
     assert!(names.contains(versions[0].path.file_name().unwrap().to_str().unwrap()));
 }
+
+/// A paragraph that is asked about need not be on the page, but a question has it only once.
+#[gpui::test]
+async fn a_question_stands_for_one_of_two_that_are_the_same(cx: &mut TestAppContext) {
+    enum Goes {
+        WhileSaving,
+        WhileClosed,
+        AnotherIsAsked,
+    }
+    let note = Path::new(NOTE);
+    let once = joined().replace(HERE, THERE);
+    let twice = once.replace("Over.", THERE);
+    let mut wrong = Vec::new();
+    for (goes, name) in [
+        (Goes::WhileSaving, "it is saved over"),
+        (Goes::WhileClosed, "it went while the note was closed"),
+        (Goes::AnotherIsAsked, "it was asked about before"),
+    ] {
+        // With one of them the text is that of the version that was kept with the question.
+        for (text, is_kept) in [(&once, false), (&twice, true)] {
+            let (fs, store) = asked(cx).await;
+            let before = kept_texts(&fs);
+            match goes {
+                Goes::WhileSaving => {
+                    fs.write(note, text.as_bytes()).await.unwrap();
+                    let new = joined().replace("It holds.", "It holds well.");
+                    let saved = save_text(&fs, &cx.executor(), &store, &new, &joined()).await;
+                    saved.unwrap();
+                }
+                Goes::WhileClosed => {
+                    store.remember(fs.as_ref(), note, text).await.unwrap();
+                    let page = joined();
+                    let opened = store.opened(fs.as_ref(), note, &page, &page).await;
+                    opened.unwrap();
+                }
+                Goes::AnotherIsAsked => {
+                    let page = joined();
+                    for theirs in [Some(text.as_str()), None] {
+                        let ask = store.ask_about(fs.as_ref(), note, theirs, &page);
+                        ask.await.unwrap();
+                    }
+                }
+            }
+            let kept = kept_texts(&fs);
+            if (kept.len() > before.len()) != is_kept || !kept.contains(text) {
+                wrong.push((name, is_kept));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "when, to be kept once more: {wrong:#?}");
+}
