@@ -90,8 +90,12 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 
 A field has its own cursor and undo history. Each edit also reaches the note so that saving or
 closing it keeps the words. Only `field_source::leave` removes the field. If it cannot write the
-last change, the field stays open. Escape gives up the visit, and an outside edit that removes
-the source leaves the note's old cursor unable to take letters.
+last change, the field stays open. An outside edit that removes the source leaves the note's old
+cursor unable to take letters.
+
+Escape restores the words from when the field opened or from the last manual save in that field.
+A save command starts a new visit without moving the cursor. Autosave leaves the visit open.
+When Escape changes the note, it makes one edit of its own, so Undo brings the words back in one step.
 
 Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
 beside the table or properties and keeps the page still for a command. Undo and a new paragraph
