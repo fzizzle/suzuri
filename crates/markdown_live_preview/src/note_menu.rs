@@ -364,6 +364,17 @@ pub(crate) enum PartOfTable {
     Unit(TableUnit),
 }
 
+/// Choose where typing resumes before the menu takes note of the selection.
+/// A menu over a drawing does not place the cursor as a click in text does.
+pub(super) fn close_field(
+    editor: &mut Editor,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) -> Option<bool> {
+    let left = field_source::retire(editor, field_source::Exit::Command, window, cx)?;
+    Some(left.at.is_some())
+}
+
 /// The menu of a right click in a cell of a table, which knows what the editor does not: which
 /// cell it was, and what is drawn there.
 pub(crate) fn open_for_cell(
@@ -555,9 +566,7 @@ fn close_cell(
         });
         false
     } else {
-        field_source::retire(editor, field_source::Exit::Command, window, cx)?
-            .at
-            .is_some()
+        close_field(editor, window, cx)?
     };
     refocus_main_editor(editor, window, cx);
     cx.notify();
