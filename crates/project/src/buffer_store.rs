@@ -398,6 +398,8 @@ impl LocalBufferStore {
         old_file: Option<Option<Arc<dyn language::File>>>,
         cx: &mut Context<BufferStore>,
     ) -> Task<Result<()>> {
+        // SUZURI: Until the save has ended, the page is compared with what is being written too.
+        buffer_handle.update(cx, |buffer, _| buffer.will_save(buffer.version()));
         let buffer = buffer_handle.read(cx);
 
         let text = buffer.as_rope().clone();
@@ -413,6 +415,7 @@ impl LocalBufferStore {
                 .is_some_and(|file| file.disk_state() == DiskState::New);
 
         // SUZURI: begin
+        let (buffer_that_saves, version_saved) = (buffer_handle.clone(), version.clone());
         let is_saved_as = old_file.is_some();
         let note = suzuri_note::save(&buffer_handle, is_saved_as, &worktree, path.clone(), cx);
         let save = match note {
@@ -482,6 +485,14 @@ impl LocalBufferStore {
                 });
             }
             Ok(())
+        });
+        // A save that fails is no longer under way.
+        let saved = cx.spawn(async move |_, cx| {
+            let result = saved.await;
+            if result.is_err() {
+                buffer_that_saves.update(cx, |buffer, cx| buffer.save_failed(&version_saved, cx));
+            }
+            result
         });
         suzuri_note::to_the_end(saved, cx)
         // SUZURI: end

@@ -71,6 +71,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - gpui: An SVG makes Suzuri read no file
 - gpui: A modifier that is held while an input method writes text is no tap by itself
 - gpui: A window can hold a painted page and paint it again up to a level edge
+- language: What is taken back while a note is being saved stays taken back
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
 - markdown: A Mermaid diagram keeps its picture until the one for the new theme is ready

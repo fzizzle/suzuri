@@ -23,9 +23,9 @@ the rule; "in part" names tests that try some of it.
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note` |
+| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note`; `what_is_taken_back_during_a_save_stays_taken_back` in `rules/every_key/taken_back.rs` |
 | 2 | A key acts where I see the cursor, or it changes nothing | none yet | none yet; in part: `keys_stay_in_a_cell`, `keys_stay_in_a_property`, `the_note_has_its_keys_again` |
-| 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave` |
+| 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave`, `what_is_taken_back_during_a_save_stays_taken_back` |
 | 4 | A command or paste changes exactly what is selected | none yet | none yet; in part: `cell_paste_leaves_a_changed_destination_alone`, `cell_paste_stops_at_the_next_block_with_a_bar`, `no_selection_harms_a_note` |
 | 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | none yet | none yet; in part: the tests of boxes and embeds in `mlp/tests` |
 | 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing` |

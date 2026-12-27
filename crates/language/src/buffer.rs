@@ -114,6 +114,8 @@ pub struct Buffer {
     /// or saved to disk.
     saved_version: clock::Global,
     preview_version: clock::Global,
+    /// SUZURI: The versions that are being written into the file.
+    saving: Vec<clock::Global>,
     transaction_depth: usize,
     was_dirty_before_starting_transaction: Option<bool>,
     reload_task: Option<Task<Result<()>>>,
@@ -1148,6 +1150,7 @@ impl Buffer {
             tree_sitter_data: Arc::new(tree_sitter_data),
             saved_version: buffer.version(),
             preview_version: buffer.version(),
+            saving: Vec::new(), // SUZURI
             reload_task: None,
             given_up: None,
             transaction_depth: 0,
@@ -1577,6 +1580,53 @@ impl Buffer {
         }
     }
 
+    // SUZURI: begin. Until a save has ended, `saved_version` tells of the text that was in the file
+    // before. A page that is brought back to it is not one that the file has or gets.
+    /// A save of this version has begun. It ends with `did_save` or `save_failed`.
+    pub fn will_save(&mut self, version: clock::Global) {
+        self.saving.push(version);
+    }
+
+    /// The save of this version did not get to its end.
+    pub fn save_failed(&mut self, version: &clock::Global, cx: &mut Context<Self>) {
+        let was_dirty = self.is_dirty();
+        self.end_save(version);
+        if was_dirty != self.is_dirty() {
+            cx.emit(BufferEvent::DirtyChanged);
+        }
+        // What came into the file meanwhile was not followed, as the page had something unsaved.
+        if !self.is_dirty()
+            && let Some(file) = self.file.as_ref()
+            && matches!(file.disk_state(), DiskState::Present { .. })
+            && file.disk_state().mtime() != self.saved_mtime
+        {
+            cx.emit(BufferEvent::ReloadNeeded);
+        }
+        self.was_changed();
+        cx.notify();
+    }
+
+    fn end_save(&mut self, version: &clock::Global) {
+        if let Some(index) = self.saving.iter().position(|saving| saving == version) {
+            self.saving.remove(index);
+        }
+        self.count_unsaved_edits();
+    }
+
+    /// Whether something on the page is not in the file, or will not be once the saves that are
+    /// under way have ended. Sets what [`Buffer::has_unsaved_edits`] remembers.
+    fn count_unsaved_edits(&self) -> bool {
+        let has_edits = self.has_edits_since(&self.saved_version)
+            || self
+                .saving
+                .iter()
+                .any(|saving| self.has_edits_since(saving));
+        self.has_unsaved_edits
+            .set((self.version.clone(), has_edits));
+        has_edits
+    }
+    // SUZURI: end
+
     /// This method is called to signal that the buffer has been saved.
     pub fn did_save(
         &mut self,
@@ -1585,7 +1635,7 @@ impl Buffer {
         cx: &mut Context<Self>,
     ) {
         self.saved_version = version.clone();
-        self.has_unsaved_edits.set((version, false));
+        self.end_save(&version); // SUZURI
         self.has_conflict = false;
         self.saved_mtime = mtime;
         self.was_changed();
@@ -1743,8 +1793,7 @@ impl Buffer {
         cx: &mut Context<Self>,
     ) {
         self.saved_version = version;
-        self.has_unsaved_edits
-            .set((self.saved_version.clone(), false));
+        self.count_unsaved_edits(); // SUZURI
         self.text.set_line_ending(line_ending);
         self.saved_mtime = mtime;
         self.was_changed();
@@ -2486,10 +2535,7 @@ impl Buffer {
             return has_unsaved_edits;
         }
 
-        let has_edits = self.has_edits_since(&self.saved_version);
-        self.has_unsaved_edits
-            .set((self.version.clone(), has_edits));
-        has_edits
+        self.count_unsaved_edits() // SUZURI
     }
 
     /// Checks if the buffer has unsaved changes.
@@ -2502,7 +2548,8 @@ impl Buffer {
         }
         match self.file.as_ref().map(|f| f.disk_state()) {
             Some(DiskState::New) | Some(DiskState::Deleted) => {
-                !self.is_empty() && self.has_unsaved_edits()
+                // SUZURI: An emptied page is not clean while a new file is being written.
+                (!self.is_empty() || !self.saving.is_empty()) && self.has_unsaved_edits()
             }
             _ => self.has_unsaved_edits(),
         }

@@ -271,6 +271,14 @@ A window can hold a painted page and paint it again up to a level edge, so that 
 
 Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module and exports), `crates/gpui/src/window.rs` (`last_held_page`, `reap_dropped_svgs`)
 
+## language
+
+### What is taken back while a note is being saved stays taken back
+
+A buffer knows which versions are being written (`will_save`, `did_save`, `save_failed`) and counts as unsaved while it differs from any of them, also a new file that was emptied. Else a page that was brought back to the text before during a save counted as unchanged, loaded its own echo, and the letter came back or the restored word went. A save that fails lets the page follow what came into the file meanwhile. Saving on another computer (`save_remote_buffer`) does not say when it begins. `what_is_taken_back_during_a_save_stays_taken_back` fails if a merge drops it
+
+Files: `crates/language/src/buffer.rs`, `crates/project/src/buffer_store.rs` (`save_local_buffer`)
+
 ## languages
 
 ### Built-in markdown-oxide language server
