@@ -1057,6 +1057,54 @@ fn disk_full(table: &mut Table) {
             });
         }
     }
+
+    for way in [Way::Tab, Way::Window] {
+        table.row(
+            format!("disk full, {way:?}, Close Without Saving, then a restart"),
+            |cx| {
+                let mut app = two_notes(after_a_delay(), cx);
+                type_mine(&mut app)?;
+                // A draft is written, and saving is not yet due.
+                app.wait(Duration::from_millis(500));
+                app.disk_full(true);
+                way.go(&mut app);
+                app.wait(SETTLED);
+                asked(&mut app, "could not be saved")?;
+                app.answer("Close Without Saving");
+                app.wait(SETTLED);
+                app.disk_full(false);
+                is_given_up(&mut app)
+            },
+        );
+        // The warning says that what was written last is lost, and what is typed while it is open
+        // is that. Who keeps the tab keeps it all.
+        for answer in ["Cancel", "Close Without Saving"] {
+            table.row(
+                format!("typed while the last warning is open, {way:?}, {answer}"),
+                |cx| {
+                    let mut app = two_notes(after_a_delay(), cx);
+                    type_mine(&mut app)?;
+                    app.disk_full(true);
+                    way.go(&mut app);
+                    app.wait(SETTLED);
+                    asked(&mut app, "could not be saved")?;
+                    let latest = format!("{MINE}{LATER}{NOTE}");
+                    type_on(&mut app, LATER, &latest)?;
+                    app.answer(answer);
+                    app.wait(SETTLED);
+                    if answer == "Cancel" {
+                        has_tabs(&mut app, &["other.md", "note.md"])?;
+                        has_page(&mut app, "note.md", &latest)?;
+                    } else if way == Way::Tab {
+                        has_tabs(&mut app, &["other.md"])?;
+                    } else {
+                        has_gone(&mut app)?;
+                    }
+                    has_text(&app, "note.md", NOTE)
+                },
+            );
+        }
+    }
 }
 
 fn open_twice(table: &mut Table) {
