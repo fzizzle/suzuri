@@ -2101,12 +2101,23 @@ fn test_an_answer_right_below_its_question_is_covered() {
         "(It is namely 3 N.)",
     ];
     let mut behind_closings = Vec::new();
-    for formula in ["$$\nE = 210\n$$", "$$E = 210$$"] {
-        for closing in closings {
-            for answer in answers {
-                behind_closings.push(format!(
-                    "## Question 1\n\nCompute the force with\n\n{formula}{closing} {answer}\n"
-                ));
+    // One "=", two rows, a chain and cases.
+    let formulas = [
+        "$$\nE = 210\n$$",
+        "$$E = 210$$",
+        "$$\n\\begin{aligned}\nE &= 210 \\\\\nL &= 2\n\\end{aligned}\n$$",
+        "$$E = 210 \\\\ L = 2$$",
+        "$$\nM = F L = 3 F\n$$",
+        "$$\nF = \\begin{cases}\n3 & x > 0 \\\\\n0 & x = 0\n\\end{cases}\n$$",
+    ];
+    for above in ["\n", "\n\n"] {
+        for formula in formulas {
+            for closing in closings {
+                for answer in answers {
+                    behind_closings.push(format!(
+                        "## Question 1\n\nCompute the force with{above}{formula}{closing} {answer}\n"
+                    ));
+                }
             }
         }
     }

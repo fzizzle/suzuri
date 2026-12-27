@@ -246,7 +246,7 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
             is_inside = true;
             stretch = None;
         } else {
-            if ends_formulas(content) {
+            if ends_formulas(content, is_formula) {
                 stretch = None;
             } else if stretch.is_none_or(|(of, _)| of != depth) {
                 let from_here = text.get(start..).unwrap_or_default();
@@ -306,25 +306,28 @@ fn leaves_formula_open(content: &str, is_open: bool) -> bool {
 }
 
 /// Whether no displayed formula runs into or across a line: the page draws none across a blank
-/// line, a heading or code, and no `$$` may take a marked answer into one.
-fn ends_formulas(content: &str) -> bool {
+/// line, a heading or code, and no `$$` may take a marked answer into one. An answer behind the
+/// `$$` that close a formula is outside it, and ends nothing.
+fn ends_formulas(content: &str, is_open: bool) -> bool {
+    let takes_in = |answer| leaves_formula_open(content.get(..answer).unwrap_or_default(), is_open);
     content.trim().is_empty()
         || heading(content).is_some()
         || fence_marker(content).is_some()
-        || marked_answer(content).is_some()
+        || marked_answer(content).is_some_and(takes_in)
 }
 
 /// Whether every `$$` has its partner before the stretch of lines that starts here is over. Where
 /// one is left over there is no telling which, so the exam takes none of them for a formula and
 /// reads the lines as words, which covers more. The page can still draw some of them.
 fn dollars_pair_up(from_here: &str, depth: usize) -> bool {
-    let is_left_open = from_here
-        .lines()
-        .map(|line| unquoted(line, usize::MAX))
-        .take_while(|&(own_depth, content)| own_depth == depth && !ends_formulas(content))
-        .fold(false, |is_open, (_, content)| {
-            leaves_formula_open(content, is_open)
-        });
+    let mut is_left_open = false;
+    for line in from_here.lines() {
+        let (own_depth, content) = unquoted(line, usize::MAX);
+        if own_depth != depth || ends_formulas(content, is_left_open) {
+            break;
+        }
+        is_left_open = leaves_formula_open(content, is_left_open);
+    }
     !is_left_open
 }
 
