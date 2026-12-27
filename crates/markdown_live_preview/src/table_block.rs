@@ -3,7 +3,9 @@
 use crate::{
     EmptyDragPreview, InlineMathLayout, LivePreviewAddon, MathCache, MathEntry, MathKey,
     aim::{DrawnFormula, OnFormulaPress},
-    at_editor_font_size, callout_title, cell_text,
+    at_editor_font_size,
+    callout_block::refocus_main_editor,
+    callout_title, cell_text,
     cells::{
         TableStructuralChange, TableUnitSelection, add_and_edit, apply_table_structural_change,
         clear_cell_press, extend_cell_selection, middle_click_text, record_drag_source,
@@ -20,7 +22,7 @@ use crate::{
         measures::{Measures, TABLE_HEADER_WEIGHT},
         page::Look,
     },
-    refocus_main_editor, resolve_image_source, table_scroll,
+    resolve_image_source, table_scroll,
     tables::{CellAlignment, TableBoundary, TableStructure, TableUnit, fresh_table_at},
 };
 use collections::HashMap;
