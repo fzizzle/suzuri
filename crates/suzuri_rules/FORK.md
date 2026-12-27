@@ -1,0 +1,65 @@
+# suzuri_rules
+
+An agent with a fault begins here. A fault is a broken rule: find the rule, widen its test until it
+is red, then mend its home. A second mend of the same rule means that it needs one home first.
+
+## The rule tests and the everyday notes
+
+The crate has tests only, each with the whole app put together: `cargo nextest run -p suzuri_rules`.
+`src/tests/desk.rs` opens a note in a window, each window with a new store of kept versions, never
+the one of the app; `src/tests/every_key.rs` and `every_key/fields.rs` press the keys. Its tests may
+name any crate, so `suzuri_disk_changes` needs no study tool for its own.
+
+`notes/everyday/` has eight made-up notes to try each version with: a long one with many formulas,
+tables, properties in every form, pictures with a drawing and an embed, callouts and quotes in one
+another, Windows line ends, one very long line, an empty one.
+
+In the three tables below, `mlp/` is `crates/markdown_live_preview/src/`, `rules/` is
+`crates/suzuri_rules/src/tests/` and `sdc/` is `crates/suzuri_disk_changes/src/`. "None yet" under
+Home means that no one place decides the rule today. Under Test it means that no test goes through
+the rule; "in part" names tests that try some of it.
+
+## Rules 1 to 7: typing, keys and saving
+
+| No. | Rule | Home | Test |
+| --- | --- | --- | --- |
+| 1 | What I type is in the note at once, and in the file however I leave | `mlp/field_source.rs` | in `rules/every_key/fields.rs`: `the_words_of_a_field_are_never_lost_in_a_cell`, `the_words_of_a_field_are_never_lost_in_an_empty_cell`, `the_words_of_a_field_are_never_lost_in_a_property_value`, `the_words_of_a_field_are_never_lost_in_a_new_property_name`, `saving_an_open_field_before_leaving_the_note` |
+| 2 | A key acts where I see the cursor, or it changes nothing | none yet | none yet; in part: `keys_stay_in_a_cell`, `keys_stay_in_a_property`, `the_note_has_its_keys_again` |
+| 3 | Undo takes back my last step and only that | `mlp/cell_steps.rs` | none yet; in part: `the_note_undoes_one_visit_even_after_an_autosave` |
+| 4 | A command or paste changes exactly what is selected | none yet | none yet |
+| 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | none yet | none yet; in part: the tests of boxes and embeds in `mlp/tests` |
+| 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `two_real_pages_lose_nothing` |
+| 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | none yet; in part: `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
+
+## Rules 8 to 12: closing, restarting and files
+
+| No. | Rule | Home | Test |
+| --- | --- | --- | --- |
+| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace` | none yet |
+| 9 | After a restart all is as I left it | restoring in `crates/workspace` and `crates/editor` | none yet; in part: `sdc/tests/starts.rs` |
+| 10 | A message about a note is true while it shows | `crates/suzuri_disk_changes` | none yet |
+| 11 | Trying something and then Escape leaves all as it was; confirming does it once | the control that offers it | none yet |
+| 12 | Files that belong to a note go with it | `crates/project/src/suzuri_note.rs` | the tests named `study_move_` in `project_panel`, `suzuri_line` and `suzuri_study` |
+
+## Rules 13 to 18: covered words, exams and answers
+
+| No. | Rule | Home | Test |
+| --- | --- | --- | --- |
+| 13 | What is covered shows nowhere; what is allowed shows, once | `mlp/other_views.rs`, `mlp/page_layer.rs` | none yet |
+| 14 | Nothing leaves the computer unasked, nor what is covered | `crates/suzuri_study/src/read/outgoing.rs` | none yet |
+| 15 | One exam for a note, only I end it, only answers I saw clear a reminder | `crates/suzuri_clock` | none yet |
+| 16 | A late answer belongs to one question that is still valid; only an intended save writes | `crates/suzuri_asked/src/asked/later.rs` | none yet |
+| 17 | What the app says about a sign, question, step or number is in the note, or it says nothing | none yet | none yet |
+| 18 | A drawn sign, its source and the cursor agree | `crates/math_render`, `mlp/open_row/` | the tests in `mlp/tests/open_row.rs` |
+
+## Rules 19 to 25: the page, the menu and the whole app
+
+| No. | Rule | Home | Test |
+| --- | --- | --- | --- |
+| 19 | A menu offers what applies to the thing I clicked | the menu's one list, `mlp/note_menu.rs` | the tests in `mlp/tests/note_menu.rs` |
+| 20 | The page shows the whole note, cuts no line, and labels can be read | drawing in `crates/markdown_live_preview` | the tests of drawing in `mlp/tests` |
+| 21 | The page stays where I was | `crates/editor/src/note_place`, the page places of the live preview | none yet; in part: `mlp/tests/note_place.rs` |
+| 22 | At rest nothing is drawn or read again | none yet | none yet |
+| 23 | Only an intended gesture starts a talk; an interruption keeps exactly what was said and shown | `crates/suzuri_voice/src/talk.rs` | the tests in that file |
+| 24 | An export writes no file I did not agree to, keeps the last good one when it fails, and changes no formula and no code | `crates/markdown_export` (`output.rs`) | none yet |
+| 25 | Any note opens and any key works without a crash or a hang | all of it | none yet |
