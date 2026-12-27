@@ -322,7 +322,7 @@ impl FieldSource {
 
 /// A colon in a name is a letter, not the separator before the value.
 pub(super) fn name(text: &str) -> String {
-    let key = text.trim();
+    let key = text.trim().trim_end_matches(':').trim_end();
     if key.contains(':') {
         serde_json::Value::String(key.to_owned()).to_string()
     } else {
