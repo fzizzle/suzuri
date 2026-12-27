@@ -341,6 +341,8 @@ fn is_kept(app: &mut App, name: &str, text: &str) -> Result<()> {
 /// Quits, where the program still runs, and starts again with the folder.
 fn restart(app: &mut App) -> Result<()> {
     if app.is_running() {
+        // What was given up would come back only once its window has been written down.
+        app.wait(SETTLED);
         app.quit();
         ensure!(!app.is_running(), "it does not quit: {:?}", app.question());
     }
