@@ -34,13 +34,13 @@ use ui::prelude::*;
 use workspace::{ItemHandle, Workspace};
 
 use crate::{
-    LivePreviewAddon,
+    LivePreviewAddon, PageClick as _,
     callout_block::note_editor,
     column::TextRoom,
     markers::{BlockRenderKind, LinkDestination},
     missing_links::say_missing,
     note_files::{self, Lookup, OpenIn},
-    on_a_click, page, reading, reveal_source_on_mouse_down,
+    page, reading, reveal_source_on_mouse_down,
 };
 
 /// Close to the size A4 has on paper, so that a page can be read without
@@ -894,8 +894,7 @@ fn render_page(
         // Over the page, so that the page keeps the size it was drawn for.
         .child(div().absolute().inset_0().border_1().border_color(rim))
         // A click opens the page, so it must not move the cursor here as well.
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click(on_a_click(move |_, window, cx| {
+        .on_page_click(move |_, window, cx| {
             let editor = note_editor(&open_editor, cx);
             let Some(workspace) = editor
                 .read_with(cx, |editor, _| editor.workspace())
@@ -910,7 +909,7 @@ fn render_page(
                     open_page(&workspace, page.path, page.index, OpenIn::Place, cx).await
                 })
                 .detach_and_log_err(cx);
-        }));
+        });
     let Some((number, page_count)) = page_note else {
         return page_element.into_any_element();
     };
@@ -934,10 +933,10 @@ fn render_page(
                 }
                 this.cursor_pointer()
                     .hover(move |style| style.text_color(text))
-                    .on_click(on_a_click(move |_, window, cx| {
+                    .on_page_click(move |_, window, cx| {
                         let note = note_editor(&editor, cx);
                         turn_page(store.clone(), path.clone(), forward, note, window, cx);
-                    }))
+                    })
             })
     };
     let back = turn("\u{2190} back", "mdlp-pdf-back", false, number > 1);

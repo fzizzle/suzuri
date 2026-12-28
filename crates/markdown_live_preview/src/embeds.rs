@@ -1,11 +1,11 @@
 //! Notes inside a note.
 
 use crate::{
-    LivePreviewAddon,
+    LivePreviewAddon, PageClick as _,
     callout_block::{CalloutBodyEditor, note_editor},
     links::{open_wikilink, resolve_embed_target},
     note_files::{self, OpenIn},
-    on_a_click, reading, recompute, reveal_source_on_mouse_down, sections,
+    reading, recompute, reveal_source_on_mouse_down, sections,
 };
 use collections::HashMap;
 use editor::{Editor, display_map::RenderBlock};
@@ -408,25 +408,15 @@ pub(super) fn render_embed_block(
                                 // Opening the note is the header's job, so it
                                 // claims the click instead of letting the
                                 // wrapper reveal the embed's source.
-                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
+                                this.on_page_click(move |_, window, cx| {
+                                    open_embedded_note(&open_editor, path.clone(), window, cx);
                                 })
-                                .on_click(on_a_click(
-                                    move |_, window, cx| {
-                                        open_embedded_note(&open_editor, path.clone(), window, cx);
-                                    },
-                                ))
                             })
                             .when_some(own_section, |this, target| {
                                 let editor = editor.clone();
-                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
+                                this.on_page_click(move |_, window, cx| {
+                                    open_wikilink(&editor, &target, window, cx);
                                 })
-                                .on_click(on_a_click(
-                                    move |_, window, cx| {
-                                        open_wikilink(&editor, &target, window, cx);
-                                    },
-                                ))
                             })
                             .child(
                                 Icon::new(IconName::Link)

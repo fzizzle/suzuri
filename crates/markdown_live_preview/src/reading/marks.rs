@@ -8,7 +8,7 @@ use std::{
 };
 
 use editor::{Editor, FoldPlaceholder};
-use gpui::{App, MouseButton, SharedString, WeakEntity, svg};
+use gpui::{App, SharedString, WeakEntity, svg};
 use multi_buffer::Anchor;
 use ui::prelude::*;
 
@@ -17,7 +17,7 @@ use super::{
     page::{Look, space_width},
 };
 use crate::{
-    LivePreviewFoldTag, folds::toggle_task_marker, formulas::at_editor_font_size, on_a_click,
+    LivePreviewFoldTag, PageClick as _, folds::toggle_task_marker, formulas::at_editor_font_size,
 };
 
 #[derive(Clone)]
@@ -86,12 +86,9 @@ pub(super) fn placeholder(
                             .right(measures.task_box_to_text())
                             .cursor_pointer()
                             // The press is the box's, or the editor would start a selection.
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_click(on_a_click(move |_, _, cx| {
+                            .on_page_click(move |_, _, cx| {
                                 toggle_task_marker(&editor, &range, checked, cx);
-                            })),
+                            }),
                     ),
                 }
                 .into_any_element()

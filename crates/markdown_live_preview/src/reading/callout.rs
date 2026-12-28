@@ -12,10 +12,10 @@ use super::{
     measures::{CALLOUT_FILL, Measures},
 };
 use crate::{
+    PageClick as _,
     callout_block::{CalloutBodyEditor, toggle_callout},
     callout_text::CalloutKind,
     callout_title::CalloutTitle,
-    on_a_click,
     page::tinted_box,
     reveal_source_on_mouse_down,
     title_press::DrawnTitle,
@@ -102,12 +102,9 @@ pub(crate) fn render(
                     .into_any_element(),
             ))
             .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                window.prevent_default()
-            })
-            .on_click(on_a_click(move |_, _, cx| {
+            .on_page_click(move |_, _, cx| {
                 toggle_callout(&editor, &range, folding.is_folded, cx);
-            }))
+            })
         });
 
     div()

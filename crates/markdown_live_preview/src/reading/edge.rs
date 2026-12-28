@@ -675,7 +675,7 @@ fn presses(
 fn releases(
     editor: &mut Editor,
     at: Pixels,
-    name: Option<usize>,
+    name: Option<(usize, &MouseUpEvent)>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
@@ -697,7 +697,11 @@ fn releases(
                 .and_then(|names| names.mark_at(at, AT_MARK));
             let_go(editor, mark, window, cx);
         }
-        Some(Press::OnName(pressed, down)) if name == Some(pressed) && is_a_click(down, mouse) => {
+        Some(Press::OnName(pressed, down))
+            if name.is_some_and(|(id, up)| {
+                id == pressed && is_a_click(MouseButton::Left, down, up)
+            }) =>
+        {
             go_to_name(editor, pressed, window, cx);
         }
         Some(_) => hide_after(editor, STAYS_UNDER_MOUSE, window, cx),
@@ -1107,7 +1111,7 @@ fn listen(
         editor
             .update(cx, |editor, cx| {
                 if state(editor).is_some_and(|edge| edge.press.is_some()) {
-                    releases(editor, at, name, window, cx);
+                    releases(editor, at, name.map(|id| (id, event)), window, cx);
                     cx.stop_propagation();
                 }
             })

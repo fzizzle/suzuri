@@ -658,6 +658,7 @@ pub(super) fn render_frontmatter_block(
                             },
                         )
                         .on_click_ext(move |_, click, _, cx| {
+                            cx.stop_propagation();
                             if !ended_where_it_began(click) {
                                 return;
                             }

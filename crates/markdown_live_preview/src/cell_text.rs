@@ -10,8 +10,8 @@ use theme::ActiveTheme as _;
 use ui::prelude::*;
 
 use crate::{
-    callout_title::as_paragraph, formulas::at_editor_font_size, line_break,
-    links::open_rendered_link, on_a_click, tables::cell_math_ranges,
+    PageClick as _, callout_title::as_paragraph, formulas::at_editor_font_size, line_break,
+    links::open_rendered_link, tables::cell_math_ranges,
 };
 use editor::Editor;
 
@@ -352,14 +352,9 @@ pub(crate) fn formula_in_text(
                     .border_b_1()
                     .border_color(cx.theme().colors().text_accent.opacity(0.5))
                     // The cell would open for writing.
-                    .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                    })
-                    .on_click(on_a_click(move |_, window, cx| {
+                    .on_page_click(move |_, window, cx| {
                         open_rendered_link(&editor, &url, None, window, cx);
-                        cx.stop_propagation();
-                    }))
+                    })
             })
             .child(formula)
             .into_any_element()

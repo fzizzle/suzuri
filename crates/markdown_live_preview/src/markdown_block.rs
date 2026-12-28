@@ -51,8 +51,7 @@ pub(super) fn render_markdown_block(
                         .style(ButtonStyle::Filled)
                         .visible_on_hover("mdlp-diagram")
                         .tooltip(ui::Tooltip::text("Open Diagram in New Tab"))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
+                        .on_click(crate::let_go::on_a_click(move |_, window, cx| {
                             let (note, range) = range_in_note(&editor, start..start, cx);
                             let Some(line) = note
                                 .read_with(cx, |note, cx| {
@@ -70,7 +69,7 @@ pub(super) fn render_markdown_block(
                                 window,
                                 cx,
                             );
-                        }),
+                        })),
                 )
         });
         let editor = editor.clone();

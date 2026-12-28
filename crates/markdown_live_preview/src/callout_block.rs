@@ -1,14 +1,14 @@
 //! A callout or quote as it is drawn, with a body that is an editor of its own.
 
 use crate::{
-    LivePreviewAddon, attach_live_preview,
+    LivePreviewAddon, PageClick as _, attach_live_preview,
     callout_text::{CalloutKind, quote_line_prefix_len},
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
     formulas::awaits_formulas,
     frame_wait, frames_page, heights, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
-    on_a_click, page, pdf_page,
+    page, pdf_page,
     reading::{self, page::Look},
     recompute, reveal_source_on_mouse_down,
     title_press::DrawnTitle,
@@ -240,19 +240,9 @@ pub(super) fn render_callout_block(
                             .gap(title_gap)
                             .items_center()
                             .when(collapsible, |this| {
-                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
+                                this.on_page_click(move |_, _, cx| {
+                                    toggle_callout(&toggle_editor, &toggle_range, collapsed, cx);
                                 })
-                                .on_click(on_a_click(
-                                    move |_, _, cx| {
-                                        toggle_callout(
-                                            &toggle_editor,
-                                            &toggle_range,
-                                            collapsed,
-                                            cx,
-                                        );
-                                    },
-                                ))
                             })
                             .child(title_element)
                             .when(collapsible, |this| {

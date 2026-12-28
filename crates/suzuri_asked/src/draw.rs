@@ -6,13 +6,13 @@ use std::{ops::Range, rc::Rc, time::Instant};
 use editor::{Editor, TextOverlayContext};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Div, ElementInputHandler, Entity, Font,
-    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _,
-    Pixels, Stateful, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, fill,
-    point, prelude::FluentBuilder as _, px, relative, size,
+    FontStyle, Hsla, InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels,
+    Stateful, Styled as _, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px,
+    relative, size,
 };
 use markdown_live_preview::{
-    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, chosen_row, foot_below_line,
-    formulas_on_page, line_cut_at, margin_below, on_a_click, text_column, text_font,
+    FormulaText, LayerElements, LayerOwner, PageClick as _, TextColumn, bounds_of, chosen_row,
+    foot_below_line, formulas_on_page, line_cut_at, margin_below, text_column, text_font,
 };
 use theme::ActiveTheme as _;
 
@@ -110,10 +110,8 @@ impl Pen {
                 .block_mouse_except_scroll()
                 .cursor_pointer()
                 .hover(|word| word.text_color(self.ink))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(
+                .on_page_click(
                     cx.listener(move |note, event: &gpui::ClickEvent, window, cx| {
-                        cx.stop_propagation();
                         let current = note.question.as_ref().and_then(|q| q.texts.answer.as_ref());
                         // A pointer can own the window without a keyboard on Wayland.
                         if event.is_keyboard()
@@ -617,10 +615,7 @@ impl NoteAsked {
         this.debug_selector(|| "asked".into())
             // The foot can stand over a different formula.
             .block_mouse_except_scroll()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(on_a_click(
-                cx.listener(|note, _, window, cx| note.go_home(window, cx)),
-            ))
+            .on_page_click(cx.listener(|note, _, window, cx| note.go_home(window, cx)))
             .key_context(context)
             .track_focus(&self.focus)
             .on_action(cx.listener(|note, _: &editor::actions::Undo, _, cx| {

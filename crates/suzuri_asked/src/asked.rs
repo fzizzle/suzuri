@@ -1968,7 +1968,7 @@ impl NoteAsked {
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
-        if !is_a_click(press.at, event.position) {
+        if !is_a_click(MouseButton::Left, press.at, event) {
             return;
         }
         // A click on the page closes the answer, and may ask anew.
@@ -1996,13 +1996,14 @@ impl NoteAsked {
             None
         };
         self.read_note(window, cx, move |note, reading, window, cx| {
-            note.clicked(reading, position, asked, window, cx);
+            note.clicked(reading, press.at, position, asked, window, cx);
         });
     }
 
     fn clicked(
         &mut self,
         reading: Rc<Reading>,
+        down: Point<Pixels>,
         position: Point<Pixels>,
         asked: Option<Sign>,
         window: &mut Window,
@@ -2050,7 +2051,12 @@ impl NoteAsked {
             };
             in_window(&note, cx, |note, window, cx| {
                 let picture = cut.fit(picture);
-                if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
+                if let Some(sign) = cut.sign_at(position, picture, scale).cloned()
+                    && (down == position
+                        || cut
+                            .sign_at(down, picture, scale)
+                            .is_some_and(|first| first.range == sign.range))
+                {
                     // Once more on a letter of a derivative or of a named piece means the whole.
                     let is_again = asked.is_some_and(|asked| asked.range == sign.range);
                     let sign = if is_again {

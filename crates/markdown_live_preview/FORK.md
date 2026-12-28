@@ -66,12 +66,11 @@ still says where it was drawn last, so ask `page::is_drawn` before its place.
 
 ## Which file holds what
 
-All in `src/`, where a folder with the name of a file belongs to that file. Every file there but
-the tests has a row. Who changes a thing stands apart from who reads or draws it.
+A folder in `src/` belongs to the file of the same name.
 
 | File | What is in it |
 | --- | --- |
-| `markdown_live_preview.rs` | The state `LivePreviewAddon`, what is registered (`attach_live_preview`), the order of a new reading (`recompute`), what a press on a drawn block does, `is_note_extension` |
+| `markdown_live_preview.rs` | `LivePreviewAddon`, `attach_live_preview`, `recompute`, a press on a drawn block, `is_note_extension` |
 | `extraction.rs`, `markers.rs` | Reads a note and says what is drawn, also whether it is Quarto's; the markers and their kinds that this produces |
 | `empty_rows.rs`, `quiet_letter.rs` | A table row with nothing in it, at which the grammar gives up; letters after which the note is not read anew at once |
 | `blocks.rs` | What a widget is made from (`BlockInputs`), which are drawn and when one is made anew: when one of those has changed (`apply_decorations`, `clear_decorations`); the rows and places of the selections |
@@ -80,6 +79,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `deleting.rs`, `block_edge.rs` | What Backspace and Delete may not cut away beside something drawn; arrows, Backspace and Delete at the edge of a drawn block. For Backspace and Delete the selected cells of `cells.rs` come first, then `deleting.rs`, then `block_edge.rs` |
 | `beside.rs`, `before_edit.rs`, `still_page.rs`, `held_space.rs` | A press beside a drawing; source back on the page while a command edits or copies; the page stays still as the cursor moves; Space held in a formula's source |
 | `note_menu.rs`, `title_press.rs` | The right-click menu; a press on the title of a callout |
+| `let_go.rs` | `on_page_click` waits for the same button on the same target within four pixels. Raw listeners use `is_a_click`. |
 | `table_block.rs`, `tables.rs`, `table_scroll.rs`, `cell_text.rs` | A table as drawn, with what is dragged in it; the text of a table; its sideways scrolling; the text of a cell around its formulas |
 | `keys.rs` | Who has the keys, and where the first letter makes room after a drawing |
 | `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |

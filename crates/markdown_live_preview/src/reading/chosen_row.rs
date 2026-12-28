@@ -430,7 +430,7 @@ fn listen(editor: &WeakEntity<Editor>, window: &mut Window) {
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
             released
-                .update(cx, |editor, cx| release(editor, event.position, window, cx))
+                .update(cx, |editor, cx| release(editor, event, window, cx))
                 .ok();
         }
     });
@@ -499,23 +499,31 @@ fn press(editor: &Entity<Editor>, event: &MouseDownEvent, window: &mut Window, c
 
 fn release(
     editor: &mut Editor,
-    position: Point<Pixels>,
+    event: &MouseUpEvent,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
     let Some(press) = state(editor).and_then(|state| state.press.take()) else {
         return;
     };
+    let position = event.position;
+    let clicked = is_a_click(MouseButton::Left, press.at, event);
     // An answer that holds the row closes at this same click: after every layer has heard it.
     cx.defer_in(window, move |editor, window, cx| {
         if page_layer::row_line(editor, cx) != RowLine::Free {
             return;
         }
-        if !is_a_click(press.at, position) {
+        if !clicked {
             let_go_of_row(editor, cx);
         } else if press.is_first {
             match press.row {
-                Some(row) => choose(editor, row, Way::Glides, window, cx),
+                Some(row) => {
+                    if row_at(editor, position, cx).is_some_and(|now| {
+                        row.is_same(&now, &editor.buffer().read(cx).snapshot(cx))
+                    }) {
+                        choose(editor, row, Way::Glides, window, cx);
+                    }
+                }
                 None => {
                     let_go_of_row(editor, cx);
                 }

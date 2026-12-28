@@ -15,7 +15,10 @@ use crate::{
 };
 
 /// Opens a link in the text of a page. See `Addon::link_at`.
-pub type PageLink = Rc<dyn Fn(&mut Editor, &ClickEvent, &mut Window, &mut Context<Editor>)>;
+pub struct PageLink {
+    pub start: Anchor,
+    pub open: Rc<dyn Fn(&mut Editor, &ClickEvent, &mut Window, &mut Context<Editor>)>,
+}
 
 /// How each of some ranges is coloured, and the ranges.
 pub type RangeColors = (
@@ -130,7 +133,7 @@ impl Editor {
 
     /// `map` is what was painted. The text can have changed since, and the addon may know places
     /// in it that the painted text does not have yet.
-    fn page_link_at(
+    pub(crate) fn page_link_at(
         &self,
         position: DisplayPoint,
         map: &DisplaySnapshot,
@@ -170,8 +173,10 @@ impl Editor {
             .is_page()
             .then(|| self.page_link_at(position, map, cx))
             .flatten();
-        if let Some(open) = &link {
-            open(self, click, window, cx);
+        if let Some(link) = &link
+            && self.pressed_page_link.take() == Some(link.start)
+        {
+            (link.open)(self, click, window, cx);
         }
         link.is_some()
     }
@@ -248,8 +253,9 @@ mod tests {
 
         fn link_at(&self, offset: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
             let opened = self.opened.clone();
-            (offset.0 >= 4).then(|| -> PageLink {
-                Rc::new(move |_, _, _, _: &mut gpui::Context<_>| opened.set(opened.get() + 1))
+            (offset.0 >= 4).then(|| PageLink {
+                start: multi_buffer::Anchor::Min,
+                open: Rc::new(move |_, _, _, _| opened.set(opened.get() + 1)),
             })
         }
 

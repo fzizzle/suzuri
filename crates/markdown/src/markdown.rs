@@ -519,6 +519,7 @@ impl Default for MermaidViewState {
 pub struct Markdown {
     source: SharedString,
     selection: Selection,
+    link_press: Option<MouseDownEvent>, // SUZURI
     pressed_link: Option<RenderedLink>,
     pressed_footnote_ref: Option<RenderedFootnoteRef>,
     autoscroll_request: Option<usize>,
@@ -751,6 +752,7 @@ impl Markdown {
         let mut this = Self {
             source,
             selection: Selection::default(),
+            link_press: None, // SUZURI
             pressed_link: None,
             pressed_footnote_ref: None,
             autoscroll_request: None,
@@ -1961,6 +1963,7 @@ pub struct MarkdownElement {
     style: MarkdownStyle,
     code_block_renderer: CodeBlockRenderer,
     input_focus_handle: Option<FocusHandle>,
+    link_click: Option<fn(&MouseDownEvent, &MouseUpEvent) -> bool>, // SUZURI
     on_url_click: Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>,
     on_url_hover: Option<UrlHoverCallback>,
     code_span_link: Option<CodeSpanLinkCallback>,
@@ -1989,6 +1992,7 @@ impl MarkdownElement {
                 border: false,
             },
             input_focus_handle: None,
+            link_click: None, // SUZURI
             on_url_click: None,
             on_url_hover: None,
             code_span_link: None,
@@ -2048,6 +2052,12 @@ impl MarkdownElement {
         handler: impl Fn(SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_url_click = Some(Rc::new(handler));
+        self
+    }
+
+    // SUZURI: A note can filter mouse clicks without changing keyboard activation.
+    pub fn filter_link_click(mut self, accept: fn(&MouseDownEvent, &MouseUpEvent) -> bool) -> Self {
+        self.link_click = Some(accept);
         self
     }
 
@@ -2562,6 +2572,7 @@ impl MarkdownElement {
             window.set_cursor_style(CursorStyle::IBeam, hitbox);
         }
 
+        let link_click = self.link_click; // SUZURI
         let on_open_url = self.on_url_click.take();
         let on_url_hover = self.on_url_hover.take();
         let on_source_click = self.on_source_click.take();
@@ -2590,6 +2601,7 @@ impl MarkdownElement {
             move |markdown, event: &MouseDownEvent, phase, window, cx| {
                 if hitbox.is_hovered(window) {
                     if phase.bubble() && event.button != MouseButton::Right {
+                        markdown.link_press = link_click.map(|_| event.clone()); // SUZURI
                         let position_result =
                             rendered_text.source_index_for_position(event.position);
 
@@ -2727,6 +2739,18 @@ impl MarkdownElement {
             move |markdown, event: &MouseUpEvent, phase, window, cx| {
                 if phase.bubble() {
                     let source_index = rendered_text.source_index_for_position(event.position).ok();
+                    // SUZURI: begin
+                    if let Some(accept) = link_click
+                        && !markdown
+                            .link_press
+                            .take()
+                            .is_some_and(|down| accept(&down, event))
+                    {
+                        markdown.pressed_link = None;
+                        markdown.pressed_footnote_ref = None;
+                        return;
+                    }
+                    // SUZURI: end
                     if let Some(pressed_footnote_ref) = markdown.pressed_footnote_ref.take()
                         && source_index
                             .and_then(|ix| rendered_text.footnote_ref_for_source_index(ix))

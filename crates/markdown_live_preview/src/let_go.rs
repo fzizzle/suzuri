@@ -1,31 +1,36 @@
-//! What a click does in the page: it turns, opens or uncovers. A drag does none of it, and neither
-//! does a press.
-
-use std::rc::Rc;
+//! Actions in the page wait for the release, even when the press reserves the target.
 
 use gpui::{
-    App, ClickEvent, DispatchPhase, EntityId, Global, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    Window, px,
+    App, ClickEvent, DispatchPhase, EntityId, Global, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, StatefulInteractiveElement, Window, px,
 };
+use std::rc::Rc;
 
-/// A drag that ends on what it began on is a click to the window, and none to the reader. Four
-/// pixels are the slip of a hand. Only where the mouse went down and where it came up count, so a
-/// drag that goes away and comes back is a click. That is meant: a click knows no more, and
-/// following the mouse in between is not worth its state.
-pub fn is_a_click(down: Point<Pixels>, up: Point<Pixels>) -> bool {
-    (up - down).magnitude() <= f64::from(px(4.))
+/// Only the endpoints count. Leaving the target and returning to it is a click.
+pub fn is_a_click(button: MouseButton, at: Point<Pixels>, up: &MouseUpEvent) -> bool {
+    button == up.button && (up.position - at).magnitude() <= f64::from(px(4.))
 }
 
-/// A key or a tap has not moved.
 pub(crate) fn ended_where_it_began(click: &ClickEvent) -> bool {
     match click {
-        ClickEvent::Mouse(click) => is_a_click(click.down.position, click.up.position),
+        ClickEvent::Mouse(click) => is_a_click(click.down.button, click.down.position, &click.up),
         ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => true,
     }
 }
 
-/// Makes a click handler of `act`: it runs if letting go of the mouse was a click, and what lies
-/// below hears of neither.
+/// GPUI keeps the press on the element by its ID. Claim a refused click too, or the
+/// page underneath could turn on the same release.
+pub trait PageClick: StatefulInteractiveElement {
+    fn on_page_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
+        .on_click(on_a_click(act))
+    }
+}
+impl<T: StatefulInteractiveElement> PageClick for T {}
+
 pub fn on_a_click(
     act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
@@ -63,7 +68,9 @@ pub fn on_a_click_in_window<T: PartialEq + 'static>(
         if phase != DispatchPhase::Capture {
             return;
         }
-        let found = pressed(event.position, window, cx);
+        let found = (event.button == MouseButton::Left)
+            .then(|| pressed(event.position, window, cx))
+            .flatten();
         if found.as_ref().is_some_and(|(_, is_kept)| *is_kept) {
             cx.stop_propagation();
         }
@@ -78,7 +85,7 @@ pub fn on_a_click_in_window<T: PartialEq + 'static>(
         let Some((_, down, what)) = held.take_if(|(by, ..)| *by == owner) else {
             return;
         };
-        if is_a_click(down, event.position)
+        if is_a_click(MouseButton::Left, down, event)
             && at(event.position, window, cx).is_some_and(|(now, _)| now == what)
         {
             act(what, event.position, window, cx);
