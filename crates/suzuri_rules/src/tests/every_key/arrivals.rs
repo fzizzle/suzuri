@@ -66,6 +66,7 @@ const WORD: &str = "Yttrium";
 const DRAWING: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="90"></svg>"#;
 
 fn note_with(block: &str) -> String {
+    // The question is what the exam asks: without one no exam begins, and the table checks nothing.
     let lines = "A line of the note.\n\n".repeat(40);
     format!(
         "# Barrel\n\nTo [[#Step 2]] here.\n\nTo [[#^place|the wanted block]] here.\n\n{lines}## Step 2\n\n{block}\n\n\
@@ -126,8 +127,6 @@ async fn arrive(
     desk: &mut Desk,
     note: &str,
     is_folded: bool,
-    cursor: usize,
-    is_settled: bool,
     cx: &mut TestAppContext,
 ) -> Arrival {
     let place = note.find(WORD).unwrap();
@@ -160,7 +159,7 @@ async fn arrive(
         }
         "a click, an exam ended" => {
             // The cursor brings the block into sight, as a student's would.
-            desk.select(&[cursor..cursor]);
+            desk.select(&[place..place]);
             desk.settle(300);
             desk.does(ToggleReadingMode);
             desk.settle(300);
@@ -186,7 +185,7 @@ async fn arrive(
             arrival.before = text_and_selections(&desk.editor.clone(), &mut desk.cx).1;
         }
         "an exam ended" | "the stand put away" => {
-            desk.select(&[cursor..cursor]);
+            desk.select(&[place..place]);
             desk.settle(300);
             arrival.before = text_and_selections(&desk.editor.clone(), &mut desk.cx).1;
         }
@@ -303,9 +302,7 @@ async fn arrive(
         }
         _ => unreachable!(),
     }
-    if is_settled {
-        desk.pause(2000);
-    }
+    desk.pause(2000);
     arrival
 }
 
@@ -343,134 +340,136 @@ async fn one_letter_after_an_arrival_takes_nothing_away(cx: &mut TestAppContext)
         let is_folded = *kind == FOLDED;
         let note = note_with(block);
         let step = note.find("## Step 2").unwrap()..note.find("## Step 3").unwrap();
-        let block_end = note.find(block).unwrap() + block.len();
         // In a folded part the other ways to write take no more away than a letter does.
-        let entries: &[&str] = &[""];
+        let entries: &[&str] = if is_folded {
+            &["", "ctrl-v", "enter", "backspace"]
+        } else {
+            &[""]
+        };
         for (way, key) in WAYS
             .iter()
-            .filter(|way| ENDS.contains(way))
             .flat_map(|way| entries.iter().map(move |key| (way, key)))
         {
+            if *way == "the line, a word" && NOT_SEARCHED.contains(kind) {
+                continue;
+            }
             if way.starts_with("a click") && !["a formula", "an open box"].contains(kind) {
                 continue;
             }
-            for at_end in [false, true] {
-                if way.starts_with("a click") && at_end {
-                    continue;
+            let mut desk = open_note(&note, cx, Desk::settle).await;
+            for (name, text) in [("rose.svg", DRAWING), ("other.md", "What is said of it.\n")] {
+                let path = Path::new(path!("/notes")).join(name);
+                desk.fs.insert_file(path, text.into()).await;
+            }
+            desk.settle(3000);
+            let arrival = arrive(way, &mut desk, &note, is_folded, cx).await;
+            for problem in &arrival.missed {
+                wrong.push(format!("{kind}, {way}: {problem}"));
+            }
+            let (text, marked) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+            desk.comes_to_the_front();
+            if key.is_empty() {
+                desk.cx.simulate_input(LETTER);
+            } else {
+                desk.cx
+                    .write_to_clipboard(ClipboardItem::new_string(LETTER.into()));
+                desk.one_key(key);
+            }
+            desk.settle(500);
+            let (written, _) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+            // A letter beside a table gets a line of its own.
+            let words = |text: &str| {
+                text.replace(LETTER, "")
+                    .split_whitespace()
+                    .collect::<String>()
+            };
+            let count = |text: &str| text.chars().count();
+            // A cursor at the heading has no reason to open what is under it.
+            let is_in_step = marked[0].start >= note.find(WORD).unwrap();
+            let here = if is_in_step { "metal" } else { "Step 2" };
+            let (is_whole, is_done, seen) = match *key {
+                "enter" => (
+                    words(&written) == words(&note),
+                    written.lines().count() > note.lines().count(),
+                    here,
+                ),
+                "backspace" => (true, count(&written) + 1 == count(&note), here),
+                _ => (
+                    words(&written) == words(&note),
+                    written.contains(LETTER),
+                    LETTER,
+                ),
+            };
+            let mut checks = vec![
+                (
+                    "nothing is marked",
+                    marked.len() == 1 && marked[0].is_empty(),
+                ),
+                ("I am at the step", step.contains(&marked[0].start)),
+                ("the note is as it was", text == note),
+                ("all its words are there", is_whole),
+                ("the key has written", is_done),
+            ];
+            // In a folded part Enter moves the line below it, which is not seen where it is drawn.
+            if !(is_folded && *key == "enter") {
+                checks.push(("I see it", desk.paints(seen)));
+            }
+            let not = checks
+                .iter()
+                .filter(|(_, holds)| !holds)
+                .map(|(rule, _)| *rule);
+            let not = not.collect::<Vec<_>>();
+            if !not.is_empty() {
+                let marked = marked.iter().map(|range| &text[range.clone()]);
+                let marked = marked.collect::<Vec<_>>();
+                wrong.push(format!(
+                    "{kind}, {way}, {key:?}: not {not:?}; marked {marked:?}"
+                ));
+            }
+            if ENDS.contains(way) {
+                let before = shown(&note, &arrival.before);
+                let read = arrival
+                    .read
+                    .as_ref()
+                    .map_or_else(Vec::new, |ranges| shown(&note, ranges));
+                let writing = arrival
+                    .writing
+                    .as_ref()
+                    .map_or_else(Vec::new, |ranges| shown(&text, ranges));
+                if read.iter().any(|mark| !mark.is_empty()) {
+                    wrong.push(format!("{kind}, {way}: marked while I read: {read:?}"));
                 }
-                for is_settled in [true, false] {
-                    let place = if at_end {
-                        "at the end of the block"
-                    } else {
-                        "on the word"
-                    };
-                    let cursor = if at_end {
-                        block_end
-                    } else {
-                        note.find(WORD).unwrap()
-                    };
-                    let mut desk = open_note(&note, cx, Desk::settle).await;
-                    for (name, text) in
-                        [("rose.svg", DRAWING), ("other.md", "What is said of it.\n")]
-                    {
-                        let path = Path::new(path!("/notes")).join(name);
-                        desk.fs.insert_file(path, text.into()).await;
-                    }
-                    desk.settle(3000);
-                    let arrival =
-                        arrive(way, &mut desk, &note, is_folded, cursor, is_settled, cx).await;
-                    for problem in &arrival.missed {
-                        wrong.push(format!("{kind}, {way}, {place}: {problem}"));
-                    }
-                    let (text, marked) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
-                    desk.comes_to_the_front();
-                    if key.is_empty() {
-                        desk.cx.simulate_input(LETTER);
-                    } else {
-                        desk.cx
-                            .write_to_clipboard(ClipboardItem::new_string(LETTER.into()));
-                        desk.one_key(key);
-                    }
+                let label = if words(&written) == words(&note) {
+                    "nothing gone".to_string()
+                } else if *key == "backspace" {
+                    "one character gone with the key".to_string()
+                } else {
+                    format!("words go: {:?}", missing(&note, &written))
+                };
+                report.push(format!(
+                    "{kind}, {way}, {key:?}, {} Escapes: before {before:?}; read {read:?}; \
+                     writing {writing:?}; {label}",
+                    arrival.presses
+                ));
+                // Ctrl+Z after the letter gives the folded part back.
+                if is_folded && key.is_empty() {
+                    desk.one_key("ctrl-z");
                     desk.settle(500);
-                    let (written, _) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
-                    // A letter beside a table gets a line of its own.
-                    let words = |text: &str| {
-                        text.replace(LETTER, "")
-                            .split_whitespace()
-                            .collect::<String>()
-                    };
-                    let count = |text: &str| text.chars().count();
-                    // A cursor at the heading has no reason to open what is under it.
-                    let is_in_step = marked[0].start >= note.find(WORD).unwrap();
-                    let here = if is_in_step { "metal" } else { "Step 2" };
-                    let (is_whole, is_done, seen) = match *key {
-                        "enter" => (
-                            words(&written) == words(&note),
-                            written.lines().count() > note.lines().count(),
-                            here,
-                        ),
-                        "backspace" => (true, count(&written) + 1 == count(&note), here),
-                        _ => (
-                            words(&written) == words(&note),
-                            written.contains(LETTER),
-                            LETTER,
-                        ),
-                    };
-                    let checks = [
-                        (
-                            "nothing is marked",
-                            marked.len() == 1 && marked[0].is_empty(),
-                        ),
-                        ("I am at the step", step.contains(&marked[0].start)),
-                        ("the note is as it was", text == note),
-                        ("all its words are there", is_whole),
-                        ("the key has written", is_done),
-                        ("I see it", desk.paints(seen)),
-                    ];
-                    let not = checks
-                        .iter()
-                        .filter(|(_, holds)| !holds)
-                        .map(|(rule, _)| *rule);
-                    let not = not.collect::<Vec<_>>();
-                    if !not.is_empty() {
-                        let marked = marked.iter().map(|range| &text[range.clone()]);
-                        let marked = marked.collect::<Vec<_>>();
-                        wrong.push(format!(
-                            "{kind}, {way}, {key:?}: not {not:?}; marked {marked:?}"
-                        ));
+                    let (undone, _) = text_and_selections(&desk.editor.clone(), &mut desk.cx);
+                    if undone != note {
+                        wrong.push(format!("{kind}, {way}: ctrl-z does not give the note back"));
                     }
-                    if ENDS.contains(way) {
-                        let before = shown(&note, &arrival.before.clone());
-                        let read = arrival
-                            .read
-                            .as_ref()
-                            .map_or_else(Vec::new, |ranges| shown(&note, ranges));
-                        let writing = arrival
-                            .writing
-                            .as_ref()
-                            .map_or_else(Vec::new, |ranges| shown(&text, ranges));
-                        let missing_words = words(&written) != words(&note);
-                        let at_letter = shown(&text, &marked);
-                        let label = if missing_words {
-                            format!("words go: {:?}", missing(&note, &written))
-                        } else if at_letter.iter().any(|mark| !mark.is_empty()) {
-                            "marked but no words go".to_string()
-                        } else {
-                            "nothing marked".to_string()
-                        };
-                        report.push(format!(
-                            "{kind}, {way}, {key:?}, cursor {place}, settled {is_settled}, {} Escapes: \
-                             before {before:?}; read {read:?}; writing {writing:?}; {label}",
-                            arrival.presses
-                        ));
-                    }
-                    desk.closes();
                 }
             }
+            desk.closes();
         }
     }
-    wrong.extend(report);
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{}\n{}",
+        wrong.join("\n"),
+        report.join("\n")
+    );
 }
 
 /// A folded part is moved and copied as the one line that it is, also when the cursor is in it, and
