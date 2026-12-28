@@ -4,7 +4,7 @@
 
 use std::{ops::Range, rc::Rc, sync::Arc};
 
-use gpui::{App, Context, Hsla, Window};
+use gpui::{App, ClickEvent, Context, Hsla, Window};
 use language::{Bias, Point};
 use multi_buffer::{Anchor, ToOffset as _, ToPoint as _};
 use theme::Theme;
@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Opens a link in the text of a page. See `Addon::link_at`.
-pub type PageLink = Rc<dyn Fn(&mut Editor, &mut Window, &mut Context<Editor>)>;
+pub type PageLink = Rc<dyn Fn(&mut Editor, &ClickEvent, &mut Window, &mut Context<Editor>)>;
 
 /// How each of some ranges is coloured, and the ranges.
 pub type RangeColors = (
@@ -162,6 +162,7 @@ impl Editor {
         &mut self,
         position: DisplayPoint,
         map: &DisplaySnapshot,
+        click: &ClickEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -170,7 +171,7 @@ impl Editor {
             .then(|| self.page_link_at(position, map, cx))
             .flatten();
         if let Some(open) = &link {
-            open(self, window, cx);
+            open(self, click, window, cx);
         }
         link.is_some()
     }
@@ -248,7 +249,7 @@ mod tests {
         fn link_at(&self, offset: MultiBufferOffset, _: &MultiBufferSnapshot) -> Option<PageLink> {
             let opened = self.opened.clone();
             (offset.0 >= 4).then(|| -> PageLink {
-                Rc::new(move |_, _, _: &mut gpui::Context<_>| opened.set(opened.get() + 1))
+                Rc::new(move |_, _, _, _: &mut gpui::Context<_>| opened.set(opened.get() + 1))
             })
         }
 

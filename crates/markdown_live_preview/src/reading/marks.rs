@@ -16,7 +16,9 @@ use super::{
     measures::Measures,
     page::{Look, space_width},
 };
-use crate::{LivePreviewFoldTag, folds::toggle_task_marker, formulas::at_editor_font_size};
+use crate::{
+    LivePreviewFoldTag, folds::toggle_task_marker, formulas::at_editor_font_size, on_a_click,
+};
 
 #[derive(Clone)]
 pub(crate) enum Mark {
@@ -87,9 +89,9 @@ pub(super) fn placeholder(
                             .on_mouse_down(MouseButton::Left, |_, window, _| {
                                 window.prevent_default()
                             })
-                            .on_click(move |_, _, cx| {
+                            .on_click(on_a_click(move |_, _, cx| {
                                 toggle_task_marker(&editor, &range, checked, cx);
-                            }),
+                            })),
                     ),
                 }
                 .into_any_element()

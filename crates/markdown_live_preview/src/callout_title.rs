@@ -9,6 +9,7 @@ use crate::{
     level_text,
     links::{open_rendered_link, wikilink_link_text},
     note_style::block_markdown_style,
+    on_a_click,
     reading::{
         measures::{CALLOUT_TITLE_WEIGHT, TABLE_HEADER_WEIGHT},
         page::Look,
@@ -310,10 +311,10 @@ impl CalloutTitle {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(move |_, window, cx| {
+            .on_click(on_a_click(move |_, window, cx| {
                 open_rendered_link(&editor, &url, None, window, cx);
                 cx.stop_propagation();
-            })
+            }))
             .into_any_element()
     }
 }

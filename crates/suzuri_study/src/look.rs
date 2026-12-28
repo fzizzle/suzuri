@@ -30,14 +30,13 @@ use editor::{Addon, Editor, EditorEvent, TextOverlayContext};
 use gpui::{
     Action as _, AnyElement, AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds,
     Context, Corners, DispatchPhase, Div, Entity, Focusable as _, Font, Global, Hsla,
-    IntoElement as _, KeyUpEvent, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels,
-    Point, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, WindowId, canvas,
-    div, point, px, size,
+    IntoElement as _, KeyUpEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, SharedString,
+    Styled as _, Subscription, Task, WeakEntity, Window, WindowId, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
     FormulaOnPage, FormulaSizes, FormulaText, LayerElements, LayerOwner, MeantBy, PageLayer,
     RowLine, RowMeant, TextColumn, TextPart, Thing, TintedBox, figures_on_page, formula_sizes,
-    formulas_on_page, page_colors, page_in_sight,
+    formulas_on_page, on_a_click_in_window, page_colors, page_in_sight,
     reading::{WayBack, default_study_row, is_reading, measures::Measures, row_for_study},
     set_layer_formulas, set_page_layer, text_column, text_font, tinted_boxes,
 };
@@ -1798,25 +1797,25 @@ impl NoteStudy {
         }));
     }
 
-    /// A click on a sign, a name or a part of the figure keeps the look, as Enter does. Returns
-    /// false for any other place.
-    fn clicked(&mut self, position: Point<Pixels>, scale: f32, cx: &mut Context<Self>) -> bool {
+    /// The sign, name or part of the figure at a point.
+    fn thing_at(&self, position: Point<Pixels>, scale: f32) -> Option<usize> {
+        self.look.as_ref()?.naming.as_ref()?.target(position, scale)
+    }
+
+    /// A click on a thing keeps the look, as Enter does.
+    fn clicked(&mut self, thing: usize, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let Some(look) = &mut self.look else {
-            return false;
+            return;
         };
         let Some(naming) = &mut look.naming else {
-            return false;
-        };
-        let Some(thing) = naming.target(position, scale) else {
-            return false;
+            return;
         };
         naming.show(Some(thing), now);
         naming.chosen = Some(thing);
         naming.resting = None;
         look.stays = true;
         self.redraw(cx);
-        true
     }
 
     /// Whether a click there is one for what study has on the page: any click while a look is
@@ -2517,19 +2516,28 @@ impl NoteStudy {
                     }
                 });
                 // A click on a thing keeps the look, and one anywhere else sends it away.
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    note.update(cx, |note, cx| {
-                        if note.clicked(event.position, scale, cx) {
-                            cx.stop_propagation();
-                        } else if !kept_by.iter().any(|one| one.contains(&event.position)) {
-                            note.dismiss(cx);
+                let found = note.clone();
+                on_a_click_in_window(
+                    note.entity_id(),
+                    window,
+                    move |position, _, cx| {
+                        let thing = found.read_with(cx, |note, _| note.thing_at(position, scale));
+                        match thing.ok()? {
+                            Some(thing) => Some((Some(thing), true)),
+                            None => (!kept_by.iter().any(|one| one.contains(&position)))
+                                .then_some((None, false)),
                         }
-                    })
-                    .log_err();
-                });
+                    },
+                    move |thing, _, _, cx| {
+                        note.update(cx, |note, cx| match thing {
+                            Some(thing) => note.clicked(thing, cx),
+                            None => {
+                                note.dismiss(cx);
+                            }
+                        })
+                        .log_err();
+                    },
+                );
             },
         )
         .size_full();

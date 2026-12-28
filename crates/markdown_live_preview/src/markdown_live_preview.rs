@@ -70,7 +70,7 @@ pub use formula_text::{
 };
 pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
-pub use let_go::on_a_click;
+pub use let_go::{is_a_click, on_a_click, on_a_click_in_window};
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{

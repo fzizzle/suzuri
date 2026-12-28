@@ -40,6 +40,10 @@ impl NoteAsked {
             .editor
             .upgrade()
             .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
+        // A press on the page takes the keys, and says nothing yet: letting go decides.
+        if is_beside && self.press.is_some() {
+            return;
+        }
         if !is_beside {
             self.set_aside(cx);
         }

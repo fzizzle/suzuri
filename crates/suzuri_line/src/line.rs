@@ -25,7 +25,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, is_live_preview_enabled,
-    is_partly_off_page, is_same_note, note_editors, ranges_kept_from_view, uncover_below,
+    is_partly_off_page, is_same_note, note_editors, on_a_click, ranges_kept_from_view,
+    uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -2583,9 +2584,9 @@ impl TheLine {
                 Some(press) => shown
                     .cursor_pointer()
                     .hover(|shown| shown.text_color(colors.text))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.press(press, window, cx)),
-                    ),
+                    .on_click(on_a_click(cx.listener(move |this, _, window, cx| {
+                        this.press(press, window, cx)
+                    }))),
                 None => shown,
             }
         });

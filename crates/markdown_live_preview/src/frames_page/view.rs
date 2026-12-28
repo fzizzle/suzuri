@@ -42,6 +42,7 @@ use super::{
 use crate::{
     callout_block::{note_editor, range_in_note},
     note_menu::WaysOn,
+    on_a_click,
     reading::{
         is_read,
         page::{self, Look},
@@ -942,7 +943,7 @@ impl DiagramView {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(cx.listener(|this, _, _, cx| this.open(cx)))
+            .on_click(on_a_click(cx.listener(|this, _, _, cx| this.open(cx))))
             .child(self.name())
     }
 }

@@ -13,7 +13,7 @@ use crate::{
     links::open_link,
     markers::{InlineKind, InlineMarker},
     note_style::note_font,
-    number_check, page_layer,
+    number_check, on_a_click, page_layer,
     reading::{self, page::Look},
 };
 use collections::HashSet;
@@ -166,9 +166,9 @@ pub(super) fn fold_placeholder(
                     .justify_center()
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, _, cx| {
+                    .on_click(on_a_click(move |_, _, cx| {
                         toggle_task_marker(&editor, &marker_range, checked, cx);
-                    })
+                    }))
                     .child(
                         div()
                             .flex()
@@ -236,12 +236,12 @@ pub(super) fn fold_placeholder(
                         // press instead of letting the editor place the cursor
                         // (which would reveal the source under the pointer).
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                        .on_click(move |_, window, cx| {
+                        .on_click(on_a_click(move |_, window, cx| {
                             // With the modifier held the editor would also go
                             // to a definition, on top of the opened page.
                             cx.stop_propagation();
                             open_link(&editor, &destination, window, cx);
-                        })
+                        }))
                         .into_any_element()
                 })
                 .into_any_element()

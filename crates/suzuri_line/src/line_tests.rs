@@ -1250,8 +1250,21 @@ async fn test_a_click_on_a_hint_does_what_it_says(cx: &mut TestAppContext) {
     let (desk, cx) = Desk::new(cx).await;
     desk.open_note(cx).await;
     open_line(cx);
-    click_on("the-line-hint-Help", cx);
+    let at = cx
+        .debug_bounds("the-line-hint-Help")
+        .expect("a hint")
+        .center();
+    let (left, none) = (gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(at, left, none);
+    cx.simulate_mouse_up(at + point(px(3.), px(3.)), left, none);
+    wait(300, cx);
     let line = desk.line(cx).expect("the line stays open");
+    assert_eq!(
+        line.read_with(cx, |line, cx| line.text(cx)),
+        "",
+        "a drag types nothing"
+    );
+    click_on("the-line-hint-Help", cx);
     assert_eq!(line.read_with(cx, |line, cx| line.text(cx)), "?");
     assert_eq!(desk.foot(cx), "Enter does it. ↓ shows the rest.");
 

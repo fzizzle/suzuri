@@ -8,7 +8,7 @@ use crate::{
     formulas::awaits_formulas,
     frame_wait, frames_page, heights, leave_formula_cursor,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
-    page, pdf_page,
+    on_a_click, page, pdf_page,
     reading::{self, page::Look},
     recompute, reveal_source_on_mouse_down,
     title_press::DrawnTitle,
@@ -248,9 +248,16 @@ pub(super) fn render_callout_block(
                                 this.on_mouse_down(MouseButton::Left, |_, window, _| {
                                     window.prevent_default()
                                 })
-                                .on_click(move |_, _, cx| {
-                                    toggle_callout(&toggle_editor, &toggle_range, collapsed, cx);
-                                })
+                                .on_click(on_a_click(
+                                    move |_, _, cx| {
+                                        toggle_callout(
+                                            &toggle_editor,
+                                            &toggle_range,
+                                            collapsed,
+                                            cx,
+                                        );
+                                    },
+                                ))
                             })
                             .child(title_element)
                             .when(collapsible, |this| {

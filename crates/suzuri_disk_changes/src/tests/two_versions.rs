@@ -411,7 +411,12 @@ async fn a_click_opens_it(cx: &mut TestAppContext) {
     let stroke = desk.cx.debug_bounds("suzuri-double-stroke").unwrap();
     let paragraph = desk.y_of(HERE);
     assert!(stroke.top() < paragraph + px(20.) && paragraph < stroke.bottom());
-    desk.cx.simulate_click(stroke.center(), Default::default());
+    let (at, left) = (stroke.center(), gpui::MouseButton::Left);
+    desk.cx.simulate_mouse_down(at, left, Default::default());
+    let to = at + gpui::point(px(3.), px(3.));
+    desk.cx.simulate_mouse_up(to, left, Default::default());
+    assert_eq!(desk.asks().look, None, "a drag opens nothing");
+    desk.cx.simulate_click(at, Default::default());
     assert_eq!(desk.asks().look, both());
 }
 

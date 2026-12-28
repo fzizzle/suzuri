@@ -12,7 +12,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, chosen_row, drawn_beside,
-    foot_below_line, formulas_on_page, line_cut_at, text_column, text_font,
+    foot_below_line, formulas_on_page, line_cut_at, on_a_click, text_column, text_font,
 };
 use theme::ActiveTheme as _;
 
@@ -619,13 +619,10 @@ impl NoteAsked {
         this.debug_selector(|| "asked".into())
             // The foot can stand over a different formula.
             .block_mouse_except_scroll()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|note, _, window, cx| {
-                    cx.stop_propagation();
-                    note.go_home(window, cx);
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(on_a_click(
+                cx.listener(|note, _, window, cx| note.go_home(window, cx)),
+            ))
             .key_context(context)
             .track_focus(&self.focus)
             .on_action(cx.listener(|note, _: &editor::actions::Undo, _, cx| {

@@ -14,6 +14,7 @@ use super::{is_or_will_be_read, place};
 use crate::{
     LivePreviewAddon,
     callout_block::{note_editor, unfold_callouts_around},
+    let_go::ended_where_it_began,
     links::open_link,
     markers::{InlineKind, LinkDestination, MarkerSet},
 };
@@ -95,10 +96,13 @@ pub(crate) fn link_in_text(
     Some(LinkDestination::Markdown(SharedString::from(destination)))
 }
 
-/// A link that is opened once the editor it was clicked in can be asked again.
+/// A link that is opened by a click, once the editor it was in can be asked again.
 fn when_free(open: impl Fn(&WeakEntity<Editor>, &mut Window, &mut App) + 'static) -> PageLink {
     let open = Rc::new(open);
-    Rc::new(move |_, window, cx| {
+    Rc::new(move |_, click, window, cx| {
+        if !ended_where_it_began(click) {
+            return;
+        }
         let editor = cx.weak_entity();
         let open = open.clone();
         window.defer(cx, move |window, cx| open(&editor, window, cx));

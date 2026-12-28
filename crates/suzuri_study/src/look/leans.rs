@@ -6,7 +6,7 @@
 use editor::DrawnWords;
 use gpui::prelude::FluentBuilder as _;
 use markdown_live_preview::{
-    TextOnPage, display_formula,
+    TextOnPage, display_formula, on_a_click_in_window,
     reading::{WayBack, show_text},
     text_on_page,
 };
@@ -878,29 +878,36 @@ impl NoteStudy {
                     return;
                 }
                 // A click on the thing goes there, and one beside it all sends the look away.
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture {
-                        return;
-                    }
-                    let is_on = |bounds: &Bounds<Pixels>| bounds.contains(&event.position);
-                    note.update(cx, |note, cx| {
+                let found = note.clone();
+                on_a_click_in_window(
+                    note.entity_id(),
+                    window,
+                    // A place to go to, or none at all for beside everything.
+                    move |position, window, cx| {
+                        let is_on = |bounds: &Bounds<Pixels>| bounds.contains(&position);
                         if reasons_at.iter().any(is_on) {
-                            cx.stop_propagation();
-                            let reason = note.reason_under(event.position, window);
-                            if let Some(place) = reason.flatten() {
-                                note.go_to(place, window, cx);
-                            }
+                            let reason =
+                                found.read_with(cx, |note, _| note.reason_under(position, window));
+                            Some((Some(reason.ok()?.flatten()), true))
                         } else if let Some((_, place)) =
                             quoted.iter().find(|(bounds, _)| is_on(bounds))
                         {
-                            cx.stop_propagation();
-                            note.go_to(place.clone(), window, cx);
-                        } else if !kept.iter().any(is_on) {
-                            note.dismiss(cx);
+                            Some((Some(Some(place.clone())), true))
+                        } else {
+                            (!kept.iter().any(is_on)).then_some((None, false))
                         }
-                    })
-                    .log_err();
-                });
+                    },
+                    move |place, _, window, cx| {
+                        note.update(cx, |note, cx| match place {
+                            Some(Some(place)) => note.go_to(place, window, cx),
+                            Some(None) => {}
+                            None => {
+                                note.dismiss(cx);
+                            }
+                        })
+                        .log_err();
+                    },
+                );
             },
         );
         let over_page = div()

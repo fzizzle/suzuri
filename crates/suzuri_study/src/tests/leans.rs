@@ -356,6 +356,10 @@ async fn one_citation_brings_both_assumptions_and_each_click_goes_to_its_own(
             desk.press("enter");
         } else {
             let at = places[1].center();
+            let before = desk.lit();
+            desk.drag(at.x, at.y);
+            desk.wait(300);
+            assert_eq!(desk.lit(), before, "a drag goes nowhere");
             desk.click(at.x, at.y);
         }
         desk.up("space");

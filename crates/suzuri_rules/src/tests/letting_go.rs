@@ -1,9 +1,11 @@
 //! Where a click turns the page or uncovers something, letting go of the mouse after a drag does
 //! nothing.
 
+use editor::MultiBufferOffset;
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px};
 use markdown_live_preview::{
-    ToggleSheet, covered_from, is_partly_off_page, reading::ToggleReadingMode,
+    ToggleSheet, covered_from, is_partly_off_page,
+    reading::{ToggleReadingMode, chosen_row},
 };
 use project::FakeFs;
 use serde_json::json;
@@ -54,8 +56,26 @@ u = e
 $$
 ";
 
+const PAGE: &str = "\
+# A rod
+
+- [ ] Weigh the rod
+
+> [!note]- Folded
+> Hidden words.
+
+![[other]]
+
+Read [[other]] and [the maker](https://example.com) first.
+
+$$
+s = F
+$$
+";
+
 #[derive(Clone, Copy)]
 enum Tool {
+    Page,
     Sheet,
     Exam,
     Stand,
@@ -69,6 +89,30 @@ struct Row {
 }
 
 const ROWS: &[Row] = &[
+    Row {
+        tool: Tool::Page,
+        place: "mdlp-task-open",
+    },
+    Row {
+        tool: Tool::Page,
+        place: "mdlp-callout-title-Folded",
+    },
+    Row {
+        tool: Tool::Page,
+        place: "mdlp-embed-header-other",
+    },
+    Row {
+        tool: Tool::Page,
+        place: "other]] and",
+    },
+    Row {
+        tool: Tool::Page,
+        place: "the maker",
+    },
+    Row {
+        tool: Tool::Page,
+        place: "s = F",
+    },
     Row {
         tool: Tool::Sheet,
         place: "the page under the sheet",
@@ -121,16 +165,20 @@ const ROWS: &[Row] = &[
 
 async fn brought_to(row: &Row, folder: &str, cx: &mut TestAppContext) -> Desk {
     let note = match row.tool {
+        Tool::Page => PAGE,
         Tool::Sheet => PARAGRAPHS,
         Tool::Exam => EXAM,
         Tool::Stand | Tool::Paper => STEPS,
     };
     let fs = FakeFs::new(cx.executor());
-    fs.insert_tree(folder, json!({ "note.md": note })).await;
+    let other = "# Other\n\nWords.\n";
+    fs.insert_tree(folder, json!({ "note.md": note, "other.md": other }))
+        .await;
     let mut desk = Desk::undrawn(fs, folder, "note.md", cx).await;
     desk.cx.update(|window, _| window.activate_window());
     desk.pause(600);
     match row.tool {
+        Tool::Page => desk.cx.dispatch_action(ToggleReadingMode),
         Tool::Sheet => desk.cx.dispatch_action(ToggleSheet),
         Tool::Exam => {
             desk.cx.dispatch_action(ToggleReadingMode);
@@ -169,29 +217,51 @@ fn middle_of(place: &'static str, desk: &mut Desk) -> Point<Pixels> {
             point(hint.center().x, hint.bottom() + px(30.))
         }
         "the page of the exam" => point(px(300.), px(130.)),
+        // In the middle of the row of a formula, which is in the middle of the column.
+        "s = F" => point(px(660.), desk.y_of(place) + px(8.)),
+        "other]] and" | "the maker" => desk.editor.update_in(&mut desk.cx, |editor, window, cx| {
+            let at = editor.text(cx).find(place).expect(place);
+            let snapshot = editor.snapshot(window, cx);
+            let at = snapshot
+                .buffer_snapshot()
+                .anchor_after(MultiBufferOffset(at));
+            let at = editor.to_pixel_point(at, &snapshot, window, cx);
+            let text = editor.drawn_text().expect("the page is drawn").bounds();
+            let place = at.expect(place) + text.origin;
+            place + point(px(8.), px(8.))
+        }),
         _ => desk.cx.debug_bounds(place).expect(place).center(),
     }
 }
 
-/// What the reader sees of the note and of what lies over it.
-fn seen(desk: &mut Desk) -> String {
+/// What the reader sees of the note and of what lies over it. On a page that is read, every drag
+/// marks text and so moves the cursor, which does not count.
+fn seen(desk: &mut Desk, row: &Row) -> String {
+    let is_read = matches!(row.tool, Tool::Page);
     let note = desk.editor.update(&mut desk.cx, |editor, cx| {
         let covered = covered_from(editor, cx);
-        let cursor = editor.selections.disjoint_anchors_arc();
+        let cursor = (!is_read).then(|| editor.selections.disjoint_anchors_arc());
         let scrolled = editor.scroll_position(cx);
         let text = editor.display_text(cx);
         let is_kept = is_partly_off_page(editor);
-        format!("{text}\n{covered:?}\n{cursor:?}\n{scrolled:?}\n{is_kept}")
+        let is_chosen = chosen_row(editor).is_some();
+        let source = editor.text(cx);
+        format!("{source}\n{text}\n{covered:?}\n{cursor:?}\n{scrolled:?}\n{is_kept} {is_chosen}")
     });
+    let open = desk.workspace.read_with(&desk.cx, |workspace, cx| {
+        workspace.active_item(cx).map(|item| item.item_id())
+    });
+    let url = desk.cx.opened_url();
+    let fold = desk.cx.debug_bounds("mdlp-callout-Folded");
     let stand = ["stand-step-1", "stand-step-2", "stand-clue", "stand-result"]
         .map(|part| desk.cx.debug_bounds(part).is_some());
-    format!("{note}\n{stand:?}")
+    format!("{note}\n{stand:?}\n{open:?} {url:?} {fold:?}")
 }
 
 /// Presses, moves by `slip` and lets go, without leaving what was pressed.
-fn drag(desk: &mut Desk, middle: Point<Pixels>, slip: Pixels) {
-    let from = middle - point(slip / 2., px(0.));
-    let to = from + point(slip, px(0.));
+fn drag(desk: &mut Desk, middle: Point<Pixels>, slip: Point<Pixels>) {
+    let from = middle - point(slip.x / 2., slip.y / 2.);
+    let to = from + slip;
     let none = Modifiers::none();
     desk.cx.simulate_mouse_down(from, MouseButton::Left, none);
     desk.cx.simulate_mouse_move(to, MouseButton::Left, none);
@@ -207,13 +277,14 @@ async fn letting_go_after_a_drag_turns_and_uncovers_nothing(cx: &mut TestAppCont
     for (number, row) in ROWS.iter().enumerate() {
         let mut desk = brought_to(row, &format!("/row-{number}/notes"), cx).await;
         let middle = middle_of(row.place, &mut desk);
-        let before = seen(&mut desk);
-        drag(&mut desk, middle, px(6.));
-        if seen(&mut desk) != before {
+        let before = seen(&mut desk, row);
+        // Within four pixels both across and down, and further than four.
+        drag(&mut desk, middle, point(px(3.), px(3.)));
+        if seen(&mut desk, row) != before {
             broken.push(format!("{}: a drag did it", row.place));
         } else {
-            drag(&mut desk, middle, px(3.));
-            if seen(&mut desk) == before {
+            drag(&mut desk, middle, point(px(3.), px(0.)));
+            if seen(&mut desk, row) == before {
                 broken.push(format!("{}: a click did nothing", row.place));
             }
         }

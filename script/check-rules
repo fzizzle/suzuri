@@ -83,5 +83,63 @@ for path in [ROOT / "CLAUDE.md", INDEX, *files]:
         if wanted_name not in known:
             problems.append(f"{path.relative_to(ROOT)} names {wanted_name}, which is not there.")
 
+# In the page only a click does something, so what hears the mouse goes through let_go.rs. These
+# are the handlers that do not, by file: how many, and why.
+RAW_PRESSES = {
+    "markdown_live_preview/src/beside.rs": (4, "a press beside a block puts the cursor"),
+    "markdown_live_preview/src/callout_block.rs": (1, "a press in a callout puts the cursor"),
+    "markdown_live_preview/src/folds.rs": (1, "a press on a sign puts the cursor"),
+    "markdown_live_preview/src/formulas.rs": (3, "a press on a sign puts the cursor"),
+    "markdown_live_preview/src/frames_page/view.rs": (2, "a drawing is dragged"),
+    "markdown_live_preview/src/markdown_block.rs": (1, "a button"),
+    "markdown_live_preview/src/open_row/picture.rs": (1, "selecting in the row being written"),
+    "markdown_live_preview/src/pictures.rs": (6, "a picture is moved and sized; a button"),
+    "markdown_live_preview/src/property_card.rs": (5, "fields to write in; the tick asks let_go"),
+    "markdown_live_preview/src/reading.rs": (1, "a press forgets the mark of a search"),
+    "markdown_live_preview/src/reading/chosen_row.rs": (2, "asks let_go itself"),
+    "markdown_live_preview/src/reading/edge.rs": (2, "the edge is dragged; a name asks let_go"),
+    "markdown_live_preview/src/table_block.rs": (24, "a table is written, selected and dragged"),
+    "suzuri_asked/src/asked.rs": (2, "asks let_go itself"),
+    "suzuri_asked/src/draw.rs": (1, "a button"),
+    "suzuri_disk_changes/src/kept.rs": (2, "buttons"),
+    "suzuri_disk_changes/src/suzuri_disk_changes.rs": (1, "a button"),
+    "suzuri_evening/src/morning.rs": (1, "any press ends the morning light"),
+    "suzuri_evening/src/suzuri_evening.rs": (1, "any press wakes the page"),
+    "suzuri_lamp/src/ui.rs": (2, "the lamp is dragged"),
+    "suzuri_line/src/line.rs": (1, "a row of the list, as a button"),
+    "suzuri_lines/src/paper.rs": (1, "a press puts the cursor on the typed sheet"),
+    "suzuri_paper/src/print.rs": (2, "buttons"),
+    "suzuri_stand/src/draw.rs": (3, "Hold lasts while it is pressed"),
+    "suzuri_study/src/look/unknown.rs": (1, "a button"),
+    "suzuri_sync/src/suzuri_sync.rs": (1, "a button"),
+    "suzuri_voice_ui/src/shift.rs": (1, "a press means Shift was not tapped twice"),
+    "suzuri_voice_ui/src/view.rs": (1, "the line notes where the reader points"),
+    "suzuri_voice_ui/src/words.rs": (1, "a button"),
+}
+# A handler that only keeps the press from what lies below, or puts the cursor there as a press in
+# the text does, is not one of them.
+ONLY_HELD = r"(?:window\.prevent_default\(\);?|cx\.stop_propagation\(\);?)\s*"
+BUTTON_DOWN = r"(?:(?:gpui::)?MouseButton::\w+,\s*)?"
+RAW_PRESS = re.compile(
+    r"(?:\.on_click(?:_ext)?|\.(?:on|capture)_(?:any_)?mouse_(?:down|up)(?:_out)?)\("
+    rf"(?!\s*(?:on_a_click\(|{BUTTON_DOWN}(?:reveal_source_on_mouse_down\("
+    rf"|\|_, _?\w*, _?\w*\|\s*\{{?\s*(?:{ONLY_HELD}){{1,2}}\}}?\s*\))))"
+    r"|move \|\w+: &(?:gpui::)?Mouse(?:Down|Up)Event"
+)
+crates = ROOT / "crates"
+for crate in [crates / "markdown_live_preview", *sorted(crates.glob("suzuri_*"))]:
+    for path in sorted((crate / "src").rglob("*.rs")):
+        name = path.relative_to(crates).as_posix()
+        if "test" in name or path.name == "let_go.rs":
+            continue
+        found = len(RAW_PRESS.findall(path.read_text()))
+        allowed = RAW_PRESSES.get(name, (0, ""))[0]
+        if found != allowed:
+            problems.append(
+                f"crates/{name}: {found} handlers of the mouse do not go through let_go.rs, "
+                f"{allowed} are named in script/check-rules. What a click does there takes "
+                "on_a_click or on_a_click_in_window."
+            )
+
 if problems:
     sys.exit("\n".join(problems))
