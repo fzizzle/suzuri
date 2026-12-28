@@ -196,7 +196,7 @@ impl TalkView {
     /// Draws on this note from now on, and on no other.
     pub fn attach(&mut self, note: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         self.detach(cx);
-        let same = |own| is_same_note(&own, note, cx);
+        let same = |own: Entity<Editor>| is_same_note(own.read(cx), note.read(cx), cx);
         if let Some(i) = self
             .waiting
             .iter()
