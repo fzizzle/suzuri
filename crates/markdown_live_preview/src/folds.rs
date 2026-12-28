@@ -3,6 +3,7 @@
 use crate::{
     LivePreviewAddon, LivePreviewFoldTag, PageClick as _,
     aim::DrawnFormula,
+    blocks::apply_decorations,
     callout_block::{callout_parent, range_in_callout_parent},
     cell_steps, cell_text,
     field_source::Asks,
@@ -17,8 +18,9 @@ use crate::{
     reading::{self, page::Look},
 };
 use collections::HashSet;
-use editor::{Editor, FoldPlaceholder};
+use editor::{Editor, FoldPlaceholder, SelectionEffects, display_map::DisplaySnapshot};
 use gpui::{App, Context, Empty, MouseButton, SharedString, WeakEntity};
+use language::SelectionGoal;
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use std::{any::TypeId, ops::Range, sync::Arc};
 use ui::{Checkbox, prelude::*};
@@ -60,6 +62,57 @@ pub(super) fn remove_stale_restored_folds(editor: &mut Editor, cx: &mut Context<
         .collect();
     if !stale.is_empty() {
         editor.unfold_ranges(&stale, false, false, cx);
+    }
+}
+
+/// Where the folded part begins that a cursor is in. To the editor such a cursor stands for all of
+/// the part, which the next letter would replace.
+fn part_around(
+    cursor: Range<MultiBufferOffset>,
+    map: &DisplaySnapshot,
+) -> Option<MultiBufferOffset> {
+    let buffer = map.buffer_snapshot();
+    map.folds_in_range(cursor.clone())
+        .filter(|fold| cursor.is_empty() && fold.placeholder.type_tag.is_none())
+        .map(|fold| fold.range.start.to_offset(buffer)..fold.range.end.to_offset(buffer))
+        .filter(|part| part.start < cursor.start && cursor.start < part.end)
+        .map(|part| part.start)
+        .min()
+}
+
+/// Before something is written at the cursors.
+pub(super) fn open_at_cursors(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let map = editor.display_snapshot(cx);
+    let selections = editor.selections.disjoint_anchors().iter();
+    let folded = selections
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&map)).range())
+        .filter(|cursor| part_around(cursor.clone(), &map).is_some())
+        .collect::<Vec<_>>();
+    if !folded.is_empty() {
+        editor.unfold_ranges(&folded, true, false, cx);
+        // Unfolding takes away the widgets in its way.
+        apply_decorations(editor, cx);
+    }
+}
+
+/// Before a part is moved or copied as the one line that it is: its cursor goes to that line.
+pub(super) fn leave_at_cursors(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let map = editor.display_snapshot(cx);
+    let selections = editor.selections.disjoint_anchors().iter();
+    let mut selections = selections
+        .map(|selection| selection.map(|anchor| anchor.to_offset(&map)))
+        .collect::<Vec<_>>();
+    let mut is_moved = false;
+    for selection in &mut selections {
+        if let Some(start) = part_around(selection.range(), &map) {
+            selection.collapse_to(start, SelectionGoal::None);
+            is_moved = true;
+        }
+    }
+    if is_moved {
+        editor.change_selections(SelectionEffects::no_scroll(), window, cx, |all| {
+            all.select(selections)
+        });
     }
 }
 
