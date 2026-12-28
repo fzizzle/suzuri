@@ -194,6 +194,23 @@ fn wait(duration: Duration, cx: &VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Passes time until `is_so`, and says whether it came to that. Real files take their own time, so
+/// this gives up only long after any computer should be done, and then says what it waited for.
+async fn until(cx: &VisualTestContext, what: &str, is_so: impl Fn() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        wait(Duration::from_millis(100), cx);
+        if is_so() {
+            return true;
+        }
+        if start.elapsed() > Duration::from_secs(30) {
+            eprintln!("waited 30 s for {what}");
+            return false;
+        }
+        ways_to_lose::pass_time(cx).await;
+    }
+}
+
 fn key(editor: &Entity<Editor>, cx: &VisualTestContext) -> EntityId {
     cx.read(|cx| note_key(editor, cx))
 }
@@ -830,29 +847,19 @@ async fn a_note_that_cannot_be_saved_is_told(cx: &mut TestAppContext) {
     let cx = &mut cx;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
     write(&editor, "Second.", "Mine.", cx);
-    for _ in 0..200 {
-        wait(Duration::from_millis(100), cx);
-        if is_told(&workspace, &editor, cx) {
-            break;
-        }
-        cx.background_executor
-            .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
-            .await;
-    }
+    until(cx, "a word that it is not saved", || {
+        is_told(&workspace, &editor, cx)
+    })
+    .await;
     assert!(is_told(&workspace, &editor, cx));
     assert_eq!(fs::read_to_string(&path).unwrap(), NOTE);
 
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     answer(&editor, Keeper::try_again, cx);
-    for _ in 0..200 {
-        wait(Duration::from_millis(100), cx);
-        if !is_told(&workspace, &editor, cx) && fs::read_to_string(&path).unwrap() != NOTE {
-            break;
-        }
-        cx.background_executor
-            .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
-            .await;
-    }
+    until(cx, "the save", || {
+        !is_told(&workspace, &editor, cx) && fs::read_to_string(&path).unwrap() != NOTE
+    })
+    .await;
     assert_eq!(fs::read_to_string(&path).unwrap(), page(&editor, cx));
     assert!(!is_told(&workspace, &editor, cx));
 }
@@ -1118,18 +1125,6 @@ async fn an_answer_that_comes_late_changes_nothing(cx: &mut TestAppContext) {
 async fn a_note_that_cannot_be_saved_is_told_after_a_restart(cx: &mut TestAppContext) {
     use std::{fs, os::unix::fs::PermissionsExt as _};
 
-    async fn wait_until(cx: &VisualTestContext, is_so: impl Fn() -> bool) {
-        for _ in 0..200 {
-            wait(Duration::from_millis(100), cx);
-            if is_so() {
-                break;
-            }
-            cx.background_executor
-                .spawn(async { std::thread::sleep(Duration::from_millis(5)) })
-                .await;
-        }
-    }
-
     init_test(cx);
     cx.executor().allow_parking();
     let folder = TempTree::new(json!({ "note.md": NOTE }));
@@ -1150,13 +1145,16 @@ async fn a_note_that_cannot_be_saved_is_told_after_a_restart(cx: &mut TestAppCon
     )
     .await;
     let cx = &mut cx;
-    wait_until(cx, || is_told(&workspace, &editor, cx)).await;
+    until(cx, "a word that it is not saved", || {
+        is_told(&workspace, &editor, cx)
+    })
+    .await;
     assert!(is_told(&workspace, &editor, cx));
     assert_eq!(fs::read_to_string(&path).unwrap(), NOTE);
 
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     answer(&editor, Keeper::try_again, cx);
-    wait_until(cx, || {
+    until(cx, "the save", || {
         !is_told(&workspace, &editor, cx) && fs::read_to_string(&path).unwrap() != NOTE
     })
     .await;

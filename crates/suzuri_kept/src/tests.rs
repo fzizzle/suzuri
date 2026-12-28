@@ -1501,6 +1501,11 @@ mod on_disk {
                 }
             })
         });
+        // Another writer of names holds its turn, so that neither rename can be written down yet:
+        // what a save waited for would never come.
+        let names = disk.store.folder.join(".naming");
+        let turn = fs.lock_file(&names, fs::FileLockKind::Exclusive).await;
+        let turn = turn.unwrap();
         for (from, to) in [(&old, &new), (&new, &last_folder)] {
             std::fs::rename(from, to).unwrap();
             let note = to.join(last);
@@ -1513,18 +1518,17 @@ mod on_disk {
                     Some(0),
                 )
             });
-            let start = std::time::Instant::now();
             cx.update(|cx| KeptVersions::moved(moves, cx));
-            let (store, available, _) = keeper
-                .update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx))
-                .await
-                .unwrap();
-            let wait = start.elapsed();
-            eprintln!("Save after rename: {wait:?}");
-            assert!(
-                available && wait < Duration::from_millis(50),
-                "wait {wait:?}, history {available}"
-            );
+            let ready = keeper.update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx));
+            let start = std::time::Instant::now();
+            while !ready.is_ready() {
+                let waits = "the save waits for the folder's new name to be written down";
+                assert!(start.elapsed() < Duration::from_secs(30), "{waits}");
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let (store, available, _) = ready.await.unwrap();
+            assert!(available);
             let saved = save(fs, &disk.executor, &store, &note, new_text(OURS, Some(OLD))).await;
             saved.mtime.unwrap();
             assert!(saved.recorded);
@@ -1540,6 +1544,7 @@ mod on_disk {
                     )
             );
         }
+        drop(turn);
         done.await.unwrap();
         for number in 1..=2 {
             let line = read(&disk.store.folder.join(format!(".names{}", number % 2)));

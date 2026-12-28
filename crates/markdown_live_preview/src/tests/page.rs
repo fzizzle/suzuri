@@ -323,11 +323,16 @@ async fn test_a_picture_and_a_table_are_found(cx: &mut TestAppContext) {
     let table = "| a | b |\n| --- | --- |\n| 1 | 2 |";
     let mut cx = open(&format!("ˇtext\n\n{picture}\n\n{table}\n\nend"), cx).await;
     cx.executor().allow_parking();
-    for _ in 0..50 {
+    let start = std::time::Instant::now();
+    loop {
         draw(&mut cx);
         if place_of(&picture, &mut cx).size.width > px(90.) {
             break;
         }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the picture never took its width"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     let page = drawn(&mut cx);

@@ -540,22 +540,16 @@ async fn a_page_stays_when_its_real_file_is_put_aside(cx: &mut TestAppContext) {
     fs::write(&new, &theirs).unwrap();
     fs::rename(&note, &aside).unwrap();
     fs::rename(&new, &note).unwrap();
-    for _ in 0..200 {
-        wait(Duration::from_millis(100), cx);
-        if page(&editor, cx) == theirs {
-            break;
-        }
-        pass_time(cx).await;
-    }
+    until(cx, "the page to take their words", || {
+        page(&editor, cx) == theirs
+    })
+    .await;
     assert_eq!(page(&editor, cx), theirs);
     write(&editor, "Second.", "Mine.", cx);
-    for _ in 0..200 {
-        wait(Duration::from_millis(100), cx);
-        if fs::read_to_string(&note).unwrap().contains("Mine.") {
-            break;
-        }
-        pass_time(cx).await;
-    }
+    until(cx, "my words in the file", || {
+        fs::read_to_string(&note).unwrap().contains("Mine.")
+    })
+    .await;
     assert_eq!(fs::read_to_string(&note).unwrap(), page(&editor, cx));
     assert_eq!(fs::read_to_string(&aside).unwrap(), NOTE);
 }
@@ -753,13 +747,10 @@ async fn a_file_is_never_half_written(cx: &mut TestAppContext) {
     let (workspace, editor, mut cx) = open_window(real_fs, folder.path(), "note.md", cx).await;
     let cx = &mut cx;
     write(&editor, "First.", "Mine.", cx);
-    for _ in 0..200 {
-        wait(Duration::from_millis(100), cx);
-        if fs::read_to_string(&note).unwrap().contains("Mine.") {
-            break;
-        }
-        pass_time(cx).await;
-    }
+    until(cx, "my words in the file", || {
+        fs::read_to_string(&note).unwrap().contains("Mine.")
+    })
+    .await;
     assert_eq!(fs::read_to_string(&note).unwrap(), page(&editor, cx));
     let mut text = String::new();
     open.read_to_string(&mut text).unwrap();
@@ -827,12 +818,19 @@ async fn a_full_disk_leaves_the_old_note_and_is_told(cx: &mut TestAppContext) {
     let mut rest = fs::File::create(folder.path().join("rest")).unwrap();
     while rest.write_all(&[0; 1024]).is_ok() {}
     write(&editor, "Second.", &"Mine. ".repeat(3000), cx);
+    let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
+    until(cx, "a word that it could not be saved", || {
+        keeper.read_with(cx, |keeper, cx| {
+            keeper.notes[&note_key(&editor, cx)].notice.is_some()
+        })
+    })
+    .await;
+    // Whatever the program does after a failed save has its time before the disk is looked at.
     for _ in 0..200 {
         wait(Duration::from_millis(100), cx);
         pass_time(cx).await;
     }
     let left = fs::read_to_string(&path).unwrap();
-    let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
     let said = keeper.read_with(cx, |keeper, cx| {
         let note = &keeper.notes[&note_key(&editor, cx)];
         note.notice.as_ref().map(|notice| notice.message("note"))
