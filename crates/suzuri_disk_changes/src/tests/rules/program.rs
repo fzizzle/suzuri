@@ -66,6 +66,7 @@ pub(super) struct App {
     keeps_drafts: bool,
     starts: usize,
     running: Option<Running>,
+    naming: Option<fs::FileLock>,
 }
 
 struct Running {
@@ -98,6 +99,7 @@ impl App {
             keeps_drafts: true,
             starts: 0,
             running: None,
+            naming: None,
         }
     }
 
@@ -942,6 +944,15 @@ impl App {
         let folder = Path::new(path!("/notes"));
         let path = name.map_or_else(|| folder.join("no such file"), |name| folder.join(name));
         self.fs.set_read_only_path(&path);
+    }
+
+    pub(super) fn names_locked(&mut self, is_locked: bool) {
+        self.naming = is_locked.then(|| {
+            let path = Path::new(path!("/kept/.naming"));
+            let lock = self.fs.lock_file(path, fs::FileLockKind::Exclusive);
+            let lock = self.disk.foreground_executor.block_test(lock);
+            lock.expect("nobody else has it")
+        });
     }
 
     /// While held, the program does not hear of what happens to the files.

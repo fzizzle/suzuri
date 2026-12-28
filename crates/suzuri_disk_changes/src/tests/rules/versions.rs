@@ -1899,4 +1899,34 @@ mod a_note_takes_everything_along_to_a_new_name {
         }
         table.done();
     }
+
+    #[gpui::test]
+    fn and_its_own_words_are_no_earlier_note(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        for (typed, words) in [(&[][..], NOTE), (&[Top("Alpha:")][..], MINE)] {
+            for (how, moves, end) in [
+                (
+                    "saved under another name after its file went",
+                    &[Deletes(N), Wait(AT_REST)][..],
+                    &[SaveAs(NEW)][..],
+                ),
+                (
+                    "renamed and saved while the names are locked",
+                    &[NamesLocked(true), Renames(N, NEW), Wait(3000)][..],
+                    &[Press(keys::SAVE), Wait(4000), NamesLocked(false)][..],
+                ),
+            ] {
+                let mut steps = OPEN.to_vec();
+                steps.extend([Wait(AT_REST)]);
+                steps.extend(moves);
+                steps.extend(typed);
+                steps.extend(end);
+                steps.extend([Wait(AT_REST), Wait(AT_REST)]);
+                steps.extend([File(NEW, words), Saved(NEW), NothingLeftAside(NEW)]);
+                let name = format!("{how}, {} words typed", typed.len());
+                table.row(name, json!({ N: NOTE }), Saves::ByHand, &steps);
+            }
+        }
+        table.done();
+    }
 }

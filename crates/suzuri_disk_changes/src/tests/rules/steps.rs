@@ -115,6 +115,8 @@ pub(super) enum Step {
     HoldNews(bool),
     FilesFull(bool),
     ReadOnly(Option<&'static str>),
+    /// Another window gives a note a name at this moment, and nobody else can.
+    NamesLocked(bool),
     /// These words, which nobody typed here, have to stay in reach too, from now on.
     Stays(&'static str),
     /// The person threw these words away, by an answer.
@@ -132,6 +134,8 @@ pub(super) enum Step {
     /// The same, but of an earlier note with this name.
     LeftAside(&'static str, Why, &'static str),
     NothingPutAside(&'static str),
+    /// No version of this note is said to be of another one.
+    NothingLeftAside(&'static str),
     /// Every page of this file is as the file.
     Saved(&'static str),
     /// These words are on the page in front, or the program says that there is something else.
@@ -340,6 +344,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
         HoldNews(is_held) => app.hold_news(is_held),
         FilesFull(is_full) => app.files_full(is_full),
         ReadOnly(name) => app.read_only(name),
+        NamesLocked(is_locked) => app.names_locked(is_locked),
         Stays(word) => look.written.push(word),
         GivesUp(word) => {
             ensure!(look.written.contains(&word), "\"{word}\" was never written");
@@ -390,6 +395,10 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
         NothingPutAside(name) => {
             let kept = app.put_aside(name);
             ensure!(kept.is_empty(), "kept of {name}: {kept:?}");
+        }
+        NothingLeftAside(name) => {
+            let kept = app.put_aside(name);
+            ensure!(kept.iter().all(|kept| !kept.0), "kept of {name}: {kept:?}");
         }
         Saved(name) => {
             let file = lines(&app.file(name));

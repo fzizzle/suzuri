@@ -184,7 +184,9 @@ impl Store {
         }
         let mut kept = Vec::new();
         if displace && occupied {
-            kept = self.keep_what_went(fs, name, &left, ["", ""]).await?;
+            // A save can be faster than the news of the name. What the file has did not go.
+            let now = crate::save::text_in(fs, name).await.unwrap_or_default();
+            kept = self.keep_what_went(fs, name, &left, [&now, &now]).await?;
             left.displaced = true;
             left.write(fs, self).await?;
             for k in &mut kept {
