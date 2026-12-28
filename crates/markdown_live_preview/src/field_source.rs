@@ -420,7 +420,7 @@ pub(super) fn put_cursor(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    editor.change_selections(Default::default(), window, cx, |selections| {
+    editor.change_selections(crate::clicked_in_sight(), window, cx, |selections| {
         selections.select_ranges([place..place]);
     });
     keys::set(editor, KeysAt::Note, cx);

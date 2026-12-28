@@ -535,6 +535,14 @@ impl Editor {
     }
 
     pub fn request_autoscroll(&mut self, autoscroll: Autoscroll, cx: &mut Context<Self>) {
+        // SUZURI: The first letter beside a widget moves the cursor to
+        // a fresh paragraph, then inserts the letter. Respect that move's
+        // explicit margin through the ordinary selection update.
+        if autoscroll == Autoscroll::fit()
+            && self.scroll_manager.autoscroll_request == Some((Autoscroll::in_sight(), true))
+        {
+            return;
+        }
         self.scroll_manager.hold = None; // SUZURI
         #[cfg(any(test, feature = "test-support"))]
         crate::page_counts::asked_to_scroll(cx.entity_id()); // SUZURI
