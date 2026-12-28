@@ -263,7 +263,7 @@ async fn test_an_unfinished_equation_keeps_its_last_drawing(cx: &mut TestAppCont
         "a formula taller than an empty block"
     );
 
-    type_text(&mut cx, " + \\frac{");
+    type_text(&mut cx, " + }");
     assert!(formula_failed(&mut cx));
     assert!(draws(&mut cx, "mdlp-math-unfinished"));
     let error = cx.cx.debug_bounds("mdlp-math-error").expect("the error");
@@ -440,12 +440,46 @@ async fn test_a_repaired_equation_drops_the_error(cx: &mut TestAppContext) {
     let mut cx = markdown_test_context(cx).await;
     cx.set_state("above\n\n$$\na = bˇ\n$$\n\nbelow");
     cx.executor().run_until_parked();
-    type_text(&mut cx, " + \\frac{");
+    type_text(&mut cx, " + }");
     assert!(draws(&mut cx, "mdlp-math-error"));
-    type_text(&mut cx, "1}{2}");
+    cx.dispatch_action(editor::actions::Backspace);
+    cx.executor().run_until_parked();
     assert!(!formula_failed(&mut cx));
     assert!(!draws(&mut cx, "mdlp-math-unfinished"));
     assert!(!draws(&mut cx, "mdlp-math-error"));
+}
+
+#[gpui::test]
+async fn test_a_formula_being_typed_is_not_called_wrong(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    // What is typed, one piece after the other, at the end of a formula and before its braces.
+    for (note, pieces) in [
+        (
+            "above\n\n$$\na = bˇ\n$$\n\nbelow",
+            &[" + \\", "frac", "{x}", "{", "y} + z^", "{2"][..],
+        ),
+        (
+            "above\n\n$$\na = \\sqrt{bˇ}\n$$\n\nbelow",
+            &[" + \\frac", "{c}"],
+        ),
+    ] {
+        cx.set_state(note);
+        cx.executor().run_until_parked();
+        for typed in pieces {
+            type_text(&mut cx, typed);
+            let text = cx.buffer_text();
+            assert!(!draws(&mut cx, "mdlp-math-error"), "{text}");
+        }
+        assert!(formula_failed(&mut cx));
+        move_to(&mut cx, 3, 0);
+        assert!(draws(&mut cx, "mdlp-math-error"), "the caret has left");
+    }
+
+    // With more of the formula behind the caret, it is told at once.
+    cx.set_state("above\n\n$$\na = ˇ + c\n$$\n\nbelow");
+    cx.executor().run_until_parked();
+    type_text(&mut cx, "\\left(");
+    assert!(draws(&mut cx, "mdlp-math-error"));
 }
 
 #[gpui::test]

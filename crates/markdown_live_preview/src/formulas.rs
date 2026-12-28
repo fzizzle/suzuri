@@ -800,7 +800,7 @@ pub(super) fn render_math_block(
             }
             entry if below => still_page::unfinished_formula(
                 last_drawing.lock().as_ref(),
-                entry,
+                entry.filter(|entry| !still_page::is_being_typed(entry, &editor, &range, cx)),
                 font_size,
                 text_width,
                 available_width,
