@@ -57,6 +57,8 @@ pub struct KeptVersions {
     /// The notes for which what their pages were given last was written in another window.
     followed_from_here: HashSet<PathBuf>,
     _tidying: Task<()>,
+    /// A second rename must see every name from the first, even on a closed page.
+    moving: Task<()>,
     pages: HashMap<u64, Page>,
     recent: HashMap<PathBuf, (std::time::Instant, Vec<EntityId>, PathBuf, Page)>,
 }
@@ -110,6 +112,7 @@ impl KeptVersions {
             untold,
             followed_from_here: HashSet::default(),
             _tidying: Task::ready(()),
+            moving: Task::ready(()),
             pages: Default::default(),
             recent: Default::default(),
         });
@@ -319,11 +322,16 @@ impl KeptVersions {
         if batch.is_empty() {
             return;
         }
-        if leaving.values().any(|to| leaving.contains_key(to)) {
+        let linked = leaving.values().any(|to| leaving.contains_key(to));
+        if linked {
             cx.emit(KeptEvent::Swapped(leaving.clone()));
+        } else {
+            batch.sort_by_key(|(before, ..)| before.is_none());
         }
         let (store, fs) = (self.store.clone(), self.fs.clone());
-        cx.spawn(async move |_, cx| {
+        let previous = std::mem::replace(&mut self.moving, Task::ready(()));
+        self.moving = cx.spawn(async move |_, cx| {
+            previous.await;
             let fs = fs.as_ref();
             let mut sources = Vec::new();
             for (before, old, new, send) in batch {
@@ -331,20 +339,31 @@ impl KeptVersions {
                 sources.push((seen, old, new, send));
             }
             let moved = async {
-                let _lock = store.naming(fs).await?;
-                for (seen, old, _, _) in &mut sources {
-                    if seen.is_none() {
-                        *seen = Some(store.home(fs, old).await?);
-                    }
-                }
+                let mut lock = Some(store.naming(fs).await?);
+                let homes = store.all_homes(fs).await?;
                 for (seen, old, new, send) in sources {
-                    let Some(from) = seen else { continue };
+                    // A chain or swap must finish before any of its names can be used again.
+                    let _turn = if linked {
+                        None
+                    } else {
+                        Some(match lock.take() {
+                            Some(first) => first,
+                            None => store.naming(fs).await?,
+                        })
+                    };
+                    let open = seen.is_some();
+                    let from = seen.unwrap_or_else(|| Store::at(&homes, &old).remove(0));
                     if from.name != old {
                         send.send(from).ok();
                         continue;
                     }
                     let displace = !leaving.contains_key(&new);
-                    let result = store.bind(fs, Some(&from), &new, displace).await;
+                    let to = Store::at(&homes, &new);
+                    if !open && !store.known(fs, &from).await && !store.known(fs, &to[0]).await {
+                        continue;
+                    }
+                    let target = store.with_homes(to);
+                    let result = target.bind(fs, Some(&from), &new, displace).await;
                     if result.is_err() {
                         cx.update(Self::unavailable);
                     }
@@ -368,8 +387,7 @@ impl KeptVersions {
             if moved.is_err() {
                 cx.update(Self::unavailable);
             }
-        })
-        .detach();
+        });
     }
 
     pub fn for_save(

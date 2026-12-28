@@ -854,3 +854,101 @@ async fn a_page_can_open_during_the_first_write_of_its_record(cx: &mut TestAppCo
     fs.rename(&temp, &record, Default::default()).await.unwrap();
     assert_eq!(seen, store.home(fs, note).await.unwrap());
 }
+
+/// The disk just after the first rename. At restart each history can be found
+/// under its last recorded name, including notes still waiting for their turn.
+#[gpui::test]
+async fn a_folder_rename_interrupted_between_notes(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (a, b) = (Path::new(NOTE), Path::new(NEW));
+    let one = Thing::new("kiln", a, &fs, &cx.executor()).await;
+    let two = Thing::new("road", b, &fs, &cx.executor()).await;
+    fs.insert_file(ASIDE, OLD.as_bytes().to_vec()).await;
+    let new = |name: &Path| Path::new("/books").join(name.file_name().unwrap());
+    fs.rename(Path::new("/notes"), Path::new("/books"), Default::default())
+        .await
+        .unwrap();
+    let (send, snapshot) = futures::channel::oneshot::channel();
+    let _watch = cx.update(|cx| {
+        KeptVersions::init(STORE.into(), fs.clone(), cx);
+        let mut once = Some(send);
+        let disk = fs.clone();
+        let watching = cx.subscribe(&KeptVersions::global(cx).unwrap(), move |_, event, _| {
+            if matches!(event, KeptEvent::Renamed { note, .. } if *note == new(a)) {
+                let files = disk
+                    .files()
+                    .into_iter()
+                    .map(|p| (p.clone(), disk.read_file_sync(p).unwrap()))
+                    .collect::<Vec<_>>();
+                once.take().unwrap().send(files).unwrap();
+            }
+        });
+        KeptVersions::moved(
+            [a, b, Path::new(ASIDE)].map(|old| (None, old.into(), new(old))),
+            cx,
+        );
+        watching
+    });
+    let restart = FakeFs::new(cx.executor());
+    for (path, contents) in snapshot.await.unwrap() {
+        restart.create_dir(path.parent().unwrap()).await.unwrap();
+        restart.insert_file(&path, contents).await;
+    }
+    let store = Store::new(STORE.into());
+    clean(restart.as_ref(), &store, |_| false).await.unwrap();
+    let again = store.all_untold(restart.as_ref()).await.unwrap();
+    for (name, thing) in [(new(a), &one), (b.to_owned(), &two)] {
+        assert!(
+            again
+                .iter()
+                .any(|kept| kept.note == name && text_of(&restart, &kept.path) == thing.untold)
+        );
+        assert_eq!(thing.faults(&name, &restart).await, Vec::<String>::new());
+    }
+    cx.run_until_parked();
+    assert_eq!(store.all_homes(fs.as_ref()).await.unwrap().len(), 2);
+    assert_eq!(two.faults(&new(b), &fs).await, Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn a_folder_rename_follows_the_previous_one(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let (a, b) = (Path::new(NOTE), Path::new(NEW));
+    let one = Thing::new("kiln", a, &fs, &cx.executor()).await;
+    let two = Thing::new("road", b, &fs, &cx.executor()).await;
+    let under = |dir: &str, name: &Path| Path::new(dir).join(name.file_name().unwrap());
+    fs.rename(Path::new("/notes"), Path::new("/last"), Default::default())
+        .await
+        .unwrap();
+    cx.update(|cx| {
+        KeptVersions::init(STORE.into(), fs.clone(), cx);
+        for (from, to) in [("/notes", "/middle"), ("/middle", "/last")] {
+            KeptVersions::moved(
+                [a, b].map(|old| (None, under(from, old), under(to, old))),
+                cx,
+            );
+        }
+    });
+    cx.run_until_parked();
+    for (name, thing) in [(a, one), (b, two)] {
+        assert_eq!(
+            thing.faults(&under("/last", name), &fs).await,
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_destination_moved_while_the_folder_was_being_renamed(cx: &mut TestAppContext) {
+    let fs = disk(cx, OLD).await;
+    let fs = fs.as_ref();
+    let (a, b, aside) = (Path::new(NOTE), Path::new(NEW), Path::new(ASIDE));
+    let road = Thing::new("road", b, fs, &cx.executor()).await;
+    let store = Store::new(STORE.into());
+    let from = store.home(fs, a).await.unwrap();
+    let batch = store.with_homes(store.homes(fs, b).await.unwrap());
+    fs.rename(b, aside, Default::default()).await.unwrap();
+    rename_all(&[(b, aside)], fs, &store).await;
+    batch.bind(fs, Some(&from), b, true).await.unwrap();
+    assert_eq!(road.faults(aside, fs).await, Vec::<String>::new());
+}

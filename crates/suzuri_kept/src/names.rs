@@ -5,6 +5,7 @@ use crate::store::{Kept, OF_NOTE, Store, hash, names_in, write_flushed};
 use crate::{questions::QUESTIONS, unread::UNREAD};
 use anyhow::{Context as _, Result};
 use fs::{FileLock, FileLockKind, Fs};
+use futures::lock::MutexGuard;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -41,10 +42,14 @@ impl Home {
 }
 
 impl Store {
-    pub(crate) async fn naming(&self, fs: &dyn Fs) -> Result<FileLock> {
+    pub(crate) async fn naming(&self, fs: &dyn Fs) -> Result<(FileLock, MutexGuard<'_, ()>)> {
         fs.create_private_dir(&self.folder).await?;
-        fs.lock_file(&self.folder.join(".naming"), FileLockKind::Exclusive)
-            .await
+        // A waiting save in this program wakes on release. The file lock alone retries on a timer.
+        let turn = self.naming.lock().await;
+        let lock = fs
+            .lock_file(&self.folder.join(".naming"), FileLockKind::Exclusive)
+            .await?;
+        Ok((lock, turn))
     }
 
     pub(crate) async fn read_home(&self, fs: &dyn Fs, folder: String) -> Home {
@@ -84,24 +89,31 @@ impl Store {
         if let Some(homes) = &self.homes {
             return Ok(homes.clone());
         }
+        Ok(Self::at(&self.all_homes(fs).await?, note))
+    }
+
+    pub(crate) fn at(all: &[Home], note: &Path) -> Vec<Home> {
         let mut first = Home::first(note);
-        let mut homes = self.all_homes(fs).await?;
         let base = first.folder.clone();
         for n in 1.. {
-            if !homes.iter().any(|h| h.folder == first.folder) {
+            if !all.iter().any(|h| h.folder == first.folder) {
                 break;
             }
             let id = hash(format!("{base} {n}").as_bytes());
             first.folder = format!("{base} {id}");
         }
-        homes.retain(|h| {
-            h.name == note || h.name.as_os_str().is_empty() && h.folder.starts_with(&base)
-        });
+        let mut homes = all
+            .iter()
+            .filter(|h| {
+                h.name == note || h.name.as_os_str().is_empty() && h.folder.starts_with(&base)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
         homes.sort_by_key(|h| (h.displaced, std::cmp::Reverse(h.number)));
         if homes.first().is_none_or(|h| h.displaced) {
             homes.insert(0, first);
         }
-        Ok(homes)
+        homes
     }
 
     pub(crate) async fn home(&self, fs: &dyn Fs, note: &Path) -> Result<Home> {
@@ -157,6 +169,14 @@ impl Store {
         self.homes(fs, note).await
     }
 
+    pub(crate) async fn known(&self, fs: &dyn Fs, home: &Home) -> bool {
+        let mut known = fs.is_dir(&self.folder_of(home)).await;
+        for kind in ["file", "asked", "own", UNREAD, QUESTIONS] {
+            known = known || fs.is_file(&self.seen_path(home, kind)).await;
+        }
+        known
+    }
+
     /// Read all sources under the naming lock before rebinding any destination.
     pub(crate) async fn bind(
         &self,
@@ -165,25 +185,24 @@ impl Store {
         name: &Path,
         displace: bool,
     ) -> Result<Vec<Kept>> {
-        if let Some(from) = from
-            && (from.number > 0 || fs.is_file(&self.folder_of(from).join(OF_NOTE)).await)
-            && self.read_home(fs, from.folder.clone()).await != *from
-        {
-            return Ok(Vec::new());
-        }
         let mut left = self.home(fs, name).await?;
+        // Another writer may have taken either name since the folder was read.
+        let target = (displace && self.homes.is_some()).then_some(&left);
+        for home in from.into_iter().chain(target) {
+            if (home.number > 0 || fs.is_file(&self.folder_of(home).join(OF_NOTE)).await)
+                && self.read_home(fs, home.folder.clone()).await != *home
+            {
+                return Ok(Vec::new());
+            }
+        }
         if from.is_none() && fs.is_file(name).await && !self.moved_away(fs, &left).await? {
             return Ok(Vec::new());
         }
         if from.is_some_and(|home| home.folder == left.folder) {
             return Ok(Vec::new());
         }
-        let mut occupied = fs.is_dir(&self.folder_of(&left)).await;
-        for kind in ["file", "asked", "own", UNREAD, QUESTIONS] {
-            occupied = occupied || fs.is_file(&self.seen_path(&left, kind)).await;
-        }
         let mut kept = Vec::new();
-        if displace && occupied {
+        if displace && self.known(fs, &left).await {
             // A save can be faster than the news of the name. What the file has did not go.
             let now = crate::save::text_in(fs, name).await.unwrap_or_default();
             kept = self.keep_what_went(fs, name, &left, [&now, &now]).await?;

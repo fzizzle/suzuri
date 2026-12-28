@@ -181,6 +181,7 @@ pub struct Store {
     noted_folders: Arc<Mutex<HashSet<PathBuf>>>,
     /// One change of the folder at a time.
     pub(crate) changes: Arc<Mutex<()>>,
+    pub(crate) naming: Arc<Mutex<()>>,
     notes: Arc<Mutex<HashMap<PathBuf, Arc<Mutex<LastSaved>>>>>,
     /// One change of what is asked at a time.
     pub(crate) asking: Arc<Mutex<()>>,
@@ -244,6 +245,7 @@ impl Store {
             run: Uuid::new_v4(),
             noted_folders: Default::default(),
             changes: Default::default(),
+            naming: Default::default(),
             notes: Default::default(),
             asking: Default::default(),
             syncs: Default::default(),

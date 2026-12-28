@@ -990,6 +990,98 @@ mod on_disk {
         std::fs::read_to_string(path).unwrap()
     }
 
+    /// Saving an open page waits for its own name, even if it is last in a large folder.
+    #[gpui::test]
+    async fn a_save_while_a_folder_changes_its_name(cx: &mut TestAppContext) {
+        let disk = Disk::new(cx);
+        let fs = disk.fs.as_ref();
+        let old = disk.folder.path().join("notes");
+        let new = disk.folder.path().join("lessons");
+        let paths = (0..1000).map(|i| format!("{i}.md")).collect::<Vec<_>>();
+        for path in &paths {
+            let note = old.join(path);
+            std::fs::write(&note, OLD).unwrap();
+            disk.store.remember(fs, &note, OLD).await.unwrap();
+        }
+        let last = paths.last().unwrap();
+        let (page, keeper) = cx.update(|cx| {
+            KeptVersions::init(disk.store.folder.clone(), disk.fs.clone(), cx);
+            let page = cx.new(|_| ());
+            KeptVersions::observe(&page, old.join(last), cx);
+            (page, KeptVersions::global(cx).unwrap())
+        });
+        let id = page.entity_id();
+        let before = keeper
+            .read_with(cx, |v, _| v.pages[&id.as_u64()].clone())
+            .await
+            .unwrap();
+        std::fs::rename(&old, &new).unwrap();
+        let note = new.join(last);
+        std::fs::write(&note, THEIRS).unwrap();
+        let moves = paths
+            .iter()
+            .map(|name| ((name == last).then_some(id), old.join(name), new.join(name)));
+        let (send, halfway) = futures::channel::oneshot::channel();
+        let mid = new.join("499.md");
+        let _watch = cx.update(|cx| {
+            let mut once = Some(send);
+            cx.subscribe(&keeper, move |_, event, _| {
+                if matches!(event, KeptEvent::Renamed {note, ..} if *note == mid) {
+                    once.take().unwrap().send(()).unwrap();
+                }
+            })
+        });
+        let start = std::time::Instant::now();
+        cx.update(|cx| KeptVersions::moved(moves, cx));
+        let check = |cx: &mut TestAppContext| {
+            keeper.update(cx, |v, cx| v.for_save(id.as_u64(), note.clone(), false, cx))
+        };
+        let (store, available, _) = check(cx).await.unwrap();
+        let wait = start.elapsed();
+        assert!(
+            available && wait < Duration::from_millis(500),
+            "first save waited {wait:?}, history available {available}"
+        );
+        let saved = save(fs, &disk.executor, &store, &note, new_text(OURS, Some(OLD))).await;
+        saved.mtime.unwrap();
+        assert!(saved.recorded);
+        assert_eq!(read(&note), OURS);
+        assert!(
+            saved
+                .kept
+                .iter()
+                .any(|k| k.path.starts_with(store.folder_of(&before)) && read(&k.path) == THEIRS)
+        );
+        halfway.await.unwrap();
+        let start = std::time::Instant::now();
+        let (again, available, _) = check(cx).await.unwrap();
+        let later = start.elapsed();
+        eprintln!("Save at start {wait:?}, halfway {later:?}");
+        assert!(
+            available && later < Duration::from_millis(500),
+            "second save waited {later:?}, history available {available}"
+        );
+        let saved = save(
+            fs,
+            &disk.executor,
+            &again,
+            &note,
+            new_text("More.", Some(OURS)),
+        )
+        .await;
+        saved.mtime.unwrap();
+        assert!(saved.recorded);
+        assert_eq!(read(&note), "More.");
+        assert_eq!(
+            disk.store
+                .seen(fs, &before, "file")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("More.")
+        );
+    }
+
     #[gpui::test]
     async fn rights_attributes_and_times(cx: &mut TestAppContext) {
         let disk = Disk::new(cx);
