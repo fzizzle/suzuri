@@ -216,6 +216,7 @@ pub struct TheLine {
     applied: f32,
     is_ticking: bool,
     is_over_reading: bool,
+    measure_again: bool,
     _subscriptions: [Subscription; 3],
 }
 
@@ -369,11 +370,12 @@ impl TheLine {
         for note in note_editors(cx) {
             cx.observe_in(&note, window, |this, _, window, cx| {
                 if matches!(this.phase, Phase::Open) {
-                    if this
-                        .page
-                        .as_ref()
-                        .is_some_and(|page| page.is_read(cx) != this.is_over_reading)
+                    if let Some(page) = &mut this.page
+                        && page.is_read(cx) != this.is_over_reading
                     {
+                        this.is_over_reading = page.is_read(cx);
+                        page.follow(cx);
+                        this.measure_again = true;
                         cx.notify();
                     }
                     this.ask_anew_if_kept_off_changed(window, cx);
@@ -424,6 +426,7 @@ impl TheLine {
             row_glides: HashMap::default(),
             applied: 0.,
             is_ticking: false,
+            measure_again: false,
             is_over_reading: page.as_ref().is_some_and(|page| page.is_read(cx)),
             _subscriptions: subscriptions,
             page,
@@ -1708,12 +1711,6 @@ impl TheLine {
     /// A change of look has its own new text size. Measure the Line once
     /// and give its existing animation a goal in the new coordinates.
     fn stay_under_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = &mut self.page else { return };
-        let is_read = page.is_read(cx);
-        if std::mem::replace(&mut self.is_over_reading, is_read) == is_read {
-            return;
-        }
-        page.follow(cx);
         self.draw(window, cx);
         let now = cx.background_executor().now();
         self.height = Glide::at(self.height.goal(), now);
@@ -2821,9 +2818,9 @@ impl Focusable for TheLine {
 
 impl Render for TheLine {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The results need GPUI layout. Measure a change of look here,
-        // before the editor scrolls, while requesting the modal's layout.
-        if matches!(self.phase, Phase::Open) {
+        // A change of look requests the hold at input. Its results need
+        // GPUI layout, available here before the page chooses its scroll.
+        if std::mem::take(&mut self.measure_again) && matches!(self.phase, Phase::Open) {
             self.stay_under_row(window, cx);
         }
         if let Some((_, column)) = self.place(window, cx) {

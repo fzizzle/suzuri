@@ -109,11 +109,15 @@ impl OpenPage {
     /// Opens the page by `height`, with the row at `y`.
     pub fn open(&self, height: Pixels, y: Pixels, window: &Window, cx: &mut App) {
         let anchor = self.anchor;
+        // The editor style can still be that of the previous look.
+        let Some(column) = self.column(window, cx) else {
+            return;
+        };
+        let row = column.line_height(cx);
         self.note.update(cx, |note, cx| {
             if self.lent.get().is_none() {
                 self.lent.set(Some(note.opening(cx)));
             }
-            let row = note.style(cx).text.line_height_in_pixels(window.rem_size());
             note.set_opening(Some((anchor, (height / row).max(LEAST_ROOM))), cx);
             self.at.set(y);
         });

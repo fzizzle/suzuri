@@ -248,11 +248,13 @@ impl DisplayMap {
     /// Returns whether that changed anything. See [`Editor::set_opening`].
     pub fn set_opening(&mut self, opening: Option<(Anchor, f32)>) -> bool {
         let opening = opening.filter(|(_, height)| height.is_finite() && *height > 0.0);
+        // An explicit request gives rows in the current look. Six rows can
+        // now mean 144 px even when the previous six meant 138.
+        self.row_layout.opening_height = None;
         if self.row_layout.opening == opening {
             return false;
         }
         self.row_layout.opening = opening;
-        self.row_layout.opening_height = None;
         self.row_layout.resolved = None;
         true
     }
