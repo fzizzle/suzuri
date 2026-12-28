@@ -290,7 +290,15 @@ pub(crate) fn show_line(
         } else if cursor != editor.selections.newest_anchor().head() {
             return None;
         }
-        let span = editor.text_span(position, None, page.map, page.line_height, page.window, cx);
+        let inside = field.map(|id| (id, position));
+        let span = editor.text_span(
+            position,
+            inside,
+            page.map,
+            page.line_height,
+            page.window,
+            cx,
+        );
         let covered = question_strip::covered_at(
             editor,
             page.map.row_for_visual_y(span.start),
@@ -382,7 +390,14 @@ pub(crate) fn measured_text(
     let row = block.range.start.to_display_point(map).row();
     let top = map.visual_y_for_row(row.as_f64());
     let start = block.range.start.to_point(snapshot);
-    if let Some(open) = addon.heights.measured_row(block.block_id, None) {
+    // A field asks for its own words, even beside a much taller cell.
+    // Undo asks for the whole row, including its padding.
+    let in_field = inside.is_some_and(|(id, _)| {
+        crate::field_source::current(editor).is_some_and(|field| field.entity_id() == id)
+    });
+    if (in_field || matches!(block.kind, BlockRenderKind::Math { .. }))
+        && let Some(open) = addon.heights.measured_row(block.block_id, None)
+    {
         return Some(top + f64::from(open.start / height)..top + f64::from(open.end / height));
     }
     if position > start {
