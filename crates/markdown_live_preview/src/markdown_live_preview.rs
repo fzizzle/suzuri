@@ -792,6 +792,7 @@ fn attach_live_preview(
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
         reveal_requires_focus: !is_whole_note,
+        in_project: editor.project().is_some(),
         excerpt: None,
         version_of: None,
         focused: false,
@@ -916,6 +917,7 @@ struct LivePreviewAddon {
     /// source only while `focused`, so the editor reads as a rendered
     /// document until it is clicked into.
     reveal_requires_focus: bool,
+    in_project: bool,
     /// The source note for an excerpt or an older version. See [`show_version_of`].
     version_of: Option<PathBuf>,
     /// Tracked from the editor's focus events, and only while

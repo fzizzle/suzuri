@@ -155,6 +155,7 @@ impl Notes {
 
     async fn open(&self, cx: &mut TestAppContext, note: &str) -> EditorTestContext {
         cx.update(|cx| cx.set_global(db::AppDatabase::test_new()));
+        let project = Project::test(project::FakeFs::new(cx.executor()), [], cx).await;
         let editor = cx.add_window(|window, cx| {
             let buffer = cx.new(|cx| {
                 let mut buffer = Buffer::local(note, cx);
@@ -162,7 +163,7 @@ impl Notes {
                 buffer.set_language(Some(self.markdown.clone()), cx);
                 buffer
             });
-            let editor = Editor::for_buffer(buffer, None, window, cx);
+            let editor = Editor::for_buffer(buffer, Some(project), window, cx);
             window.focus(&editor.focus_handle(cx), cx);
             editor
         });

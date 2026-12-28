@@ -447,9 +447,11 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
     }
 }
 
-/// Whether the addon's editor shows a whole note. A cell of a notebook does not.
+/// Whether the addon's editor shows a whole note. A cell of a notebook does not, and neither does a
+/// field to write in, as a chat's message: it is outside the project, and a page would lock it.
 pub(crate) fn is_note(addon: &LivePreviewAddon) -> bool {
-    addon.markers.is_some() && addon.callout.is_none() && !addon.reveal_requires_focus
+    let is_whole = addon.callout.is_none() && !addon.reveal_requires_focus;
+    addon.markers.is_some() && is_whole && addon.in_project
 }
 
 /// Whether the window `addon`'s note is in is reading.
