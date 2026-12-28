@@ -1,13 +1,7 @@
 //! The folder of kept versions. Each note has a folder in it, and each version is a file whose name
 //! says when and why it was kept.
 
-use crate::{
-    join,
-    names::Home,
-    questions::is_of_questions,
-    save::{text_in, where_it_leads},
-    taking_apart::Syncs,
-};
+use crate::{join, names::Home, questions::is_of_questions, save::text_in, taking_apart::Syncs};
 use anyhow::{Context as _, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use collections::{HashMap, HashSet};
@@ -259,10 +253,8 @@ impl Store {
     }
 
     /// While a note is being saved, its file looks as if somebody else had changed it.
-    pub async fn wait_until_saved(&self, fs: &dyn Fs, note: &Path) {
-        if let Ok(file) = where_it_leads(fs, note).await {
-            self.last_saved(&file).await.lock().await;
-        }
+    pub async fn wait_until_saved(&self, note: &Path) {
+        self.last_saved(note).await.lock().await;
     }
 
     /// Whether the file still has what a page has `read` in it. A page can have taken its time to
@@ -274,9 +266,8 @@ impl Store {
         note: &Path,
         read: &str,
     ) -> Result<Option<OwnedMutexGuard<LastSaved>>> {
-        let file = where_it_leads(fs, note).await?;
-        let last_saved = self.last_saved(&file).await.lock_owned().await;
-        let text = text_in(fs, &file).await;
+        let last_saved = self.last_saved(note).await.lock_owned().await;
+        let text = text_in(fs, note).await;
         Ok(text.is_some_and(|text| text == read).then_some(last_saved))
     }
 
@@ -462,11 +453,8 @@ impl Store {
 
     /// Whether `new` was written in another window of this program, by somebody who had `old` before
     /// them. What it lacks was taken away on purpose.
-    pub async fn is_from_here(&self, fs: &dyn Fs, note: &Path, old: &str, new: &str) -> bool {
-        let Ok(file) = where_it_leads(fs, note).await else {
-            return false;
-        };
-        let last_saved = self.last_saved(&file).await;
+    pub async fn is_from_here(&self, note: &Path, old: &str, new: &str) -> bool {
+        let last_saved = self.last_saved(note).await;
         let last_saved = last_saved.lock().await;
         last_saved.text == hash(new.as_bytes()) && last_saved.before.contains(&hash(old.as_bytes()))
     }
@@ -482,7 +470,7 @@ impl Store {
         why: Why,
     ) -> Result<Option<Kept>> {
         let missing = join::gives_way(old, new);
-        if missing.is_empty() || self.is_from_here(fs, note, old, new).await {
+        if missing.is_empty() || self.is_from_here(note, old, new).await {
             return Ok(None);
         }
         let home = self.home(fs, note).await?;
@@ -490,8 +478,7 @@ impl Store {
         // change to what was typed here. An unsaved page can differ from the last file.
         if why == Why::GaveWay
             && join::only_extended(old, new, &missing)
-            && let Ok(file) = where_it_leads(fs, note).await
-            && self.last_saved(&file).await.lock().await.text != hash(old.as_bytes())
+            && self.last_saved(note).await.lock().await.text != hash(old.as_bytes())
             && self
                 .seen(fs, &home, "file")
                 .await?
@@ -638,7 +625,7 @@ impl Store {
             missing.retain(|paragraph| not_on_page.contains(paragraph));
             questions.take_out_of(&mut missing);
             if !missing.is_empty()
-                && (home.displaced || !self.is_from_here(fs, note, &seen, file).await)
+                && (home.displaced || !self.is_from_here(note, &seen, file).await)
             {
                 let texts = [seen.as_str(), file];
                 let is_told =

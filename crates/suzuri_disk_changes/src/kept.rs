@@ -94,10 +94,10 @@ pub(super) fn keep_before(
 }
 
 pub(super) fn wait_until_saved(note: Option<PathBuf>, cx: &App) -> Task<()> {
-    let Some((note, (store, fs))) = note.zip(KeptVersions::store(cx)) else {
+    let Some((note, (store, _))) = note.zip(KeptVersions::store(cx)) else {
         return Task::ready(());
     };
-    cx.background_spawn(async move { store.wait_until_saved(fs.as_ref(), &note).await })
+    cx.background_spawn(async move { store.wait_until_saved(&note).await })
 }
 
 /// The file can have been changed since Suzuri saw it last.

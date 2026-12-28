@@ -1459,6 +1459,7 @@ impl SerializableItem for Editor {
                         language: None,
                         mtime: None,
                         base_digest: None,
+                        file_read: None,
                     }
                 }
             }
@@ -1534,6 +1535,7 @@ impl SerializableItem for Editor {
                 contents,
                 mtime,
                 base_digest,
+                file_read,
                 ..
             } => {
                 // SUZURI: a file blamed for two consecutive crashes on launch is
@@ -1568,8 +1570,16 @@ impl SerializableItem for Editor {
                             .context("Failed to open path in project")?;
 
                         if let Some(contents) = contents {
-                            restore_draft(&buffer, &abs_path, contents, mtime, base_digest, cx)
-                                .await?;
+                            restore_draft(
+                                &buffer,
+                                &abs_path,
+                                contents,
+                                mtime,
+                                base_digest,
+                                file_read,
+                                cx,
+                            )
+                            .await?;
                         }
 
                         cx.update(|window, cx| {
@@ -1597,8 +1607,16 @@ impl SerializableItem for Editor {
                                 })?;
 
                             if let Some(contents) = contents {
-                                restore_draft(&buffer, &abs_path, contents, mtime, base_digest, cx)
-                                    .await?;
+                                restore_draft(
+                                    &buffer,
+                                    &abs_path,
+                                    contents,
+                                    mtime,
+                                    base_digest,
+                                    file_read,
+                                    cx,
+                                )
+                                .await?;
                             }
 
                             cx.update(|window, cx| {
@@ -1680,6 +1698,7 @@ impl SerializableItem for Editor {
         // SUZURI: what was given up is not written down again.
         let is_given_up = crate::unsaved::is_given_up(cx.entity_id(), &buffer, cx);
         let is_dirty = buffer.read(cx).is_dirty() && !is_given_up;
+        let file_read = buffer.read(cx).file_read(cx);
         let mtime = buffer.read(cx).saved_mtime();
         let was_saved_note =
             mtime.is_some() && abs_path.as_deref().is_some_and(suzuri_kept::is_note);
@@ -1745,6 +1764,7 @@ impl SerializableItem for Editor {
                 language,
                 mtime,
                 base_digest,
+                file_read,
             };
             log::debug!("Serializing editor {item_id:?} in workspace {workspace_id:?}");
             let written = editor.contents.clone(); // SUZURI
@@ -2650,6 +2670,7 @@ async fn restore_draft(
     contents: String,
     mut mtime: Option<MTime>,
     base_digest: Option<String>,
+    file_read: Option<PathBuf>,
     cx: &mut AsyncWindowContext,
 ) -> Result<()> {
     let mut disputed = false;
@@ -2662,6 +2683,25 @@ async fn restore_draft(
                 suzuri_kept::KeptVersions::store(cx),
             )
         });
+        // A draft from an older version has no recorded destination. Keep it even
+        // when we cannot establish that the current link led to this file.
+        let target = file_read.filter(|name| name != path);
+        if buffer.read_with(cx, |page, _| page.read_link_target != target) {
+            anyhow::ensure!(
+                !buffer.read_with(cx, |page, _| page.is_dirty()),
+                "Another tab already has a draft."
+            );
+            buffer.update(cx, |page, cx| {
+                let current = std::mem::replace(&mut page.read_link_target, target);
+                restore_serialized_buffer_contents(page, contents, mtime, cx);
+                page.check_link(&current, cx).ok();
+                if let Some(name) = page.file_read(cx) {
+                    suzuri_kept::KeptVersions::observe(&cx.entity(), name, cx);
+                }
+            });
+            return Ok(());
+        }
+        let path = target.as_deref().unwrap_or(path);
         if disk == contents {
             return Ok(());
         }
@@ -3717,6 +3757,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3755,6 +3796,7 @@ mod tests {
                 language: None,
                 mtime: None,
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3799,6 +3841,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: None,
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3843,6 +3886,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: Some(old_mtime),
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3878,6 +3922,7 @@ mod tests {
                 language: None,
                 mtime: None,
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -3933,6 +3978,7 @@ mod tests {
                 language: Some("Rust".to_string()),
                 mtime: Some(mtime),
                 base_digest: None,
+                file_read: None,
             };
 
             editor_db
@@ -4060,6 +4106,7 @@ mod tests {
             language: None,
             mtime: None,
             base_digest: None,
+            file_read: None,
         };
 
         editor_db

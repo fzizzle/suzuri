@@ -60,13 +60,16 @@ pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<Pa
     let tree = file.worktree.read(cx).as_local()?;
     let name = tree.absolutize(&file.path);
     let deleted = file.disk_state.is_deleted() && buffer.read_link_target.is_none();
-    if deleted || !suzuri_kept::is_note(&name) {
+    if !suzuri_kept::is_note(&name) {
         return None;
     }
     let fs = tree.fs().clone();
     let page = page.clone();
     Some(cx.spawn(async move |cx| {
-        let path = fs.canonicalize(&name).await?;
+        let path = match fs.canonicalize(&name).await {
+            Err(_) if deleted => name.clone(),
+            result => result?,
+        };
         let target = (path != name).then(|| path.clone());
         page.update(cx, |page, cx| page.check_link(&target, cx))?;
         Ok(path)

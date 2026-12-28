@@ -227,10 +227,7 @@ impl Versions {
                 let edits = text_diff(&ours, &joined.text);
                 let new_in_other = join::new_blocks(&ours, &theirs);
                 let is_from_here = match known {
-                    Some((note, (store, fs))) => {
-                        let look = store.is_from_here(fs.as_ref(), &note, &saved, &theirs);
-                        look.await
-                    }
+                    Some((note, (store, _))) => store.is_from_here(&note, &saved, &theirs).await,
                     None => false,
                 };
                 (
