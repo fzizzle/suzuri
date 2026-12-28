@@ -83,7 +83,7 @@ A folder in `src/` belongs to the file of the same name.
 | --- | --- |
 | `markdown_live_preview.rs` | `LivePreviewAddon`, `attach_live_preview`, `recompute`, a press on a drawn block, `is_note_extension` |
 | `extraction.rs`, `markers.rs` | Reads a note and says what is drawn, also whether it is Quarto's; the markers and their kinds that this produces |
-| `empty_rows.rs`, `quiet_letter.rs` | A table row with nothing in it, at which the grammar gives up; letters after which the note is not read anew at once |
+| `quiet_letter.rs` | Letters after which the note is not read anew at once |
 | `blocks.rs` | What a widget is made from (`BlockInputs`), which are drawn and when one is made anew: when one of those has changed (`apply_decorations`, `clear_decorations`); the rows and places of the selections |
 | `column.rs`, `note_style.rs`, `highlights.rs`, `level_text.rs` | The column of a note; settings and fonts; colours and sizes of letters; text beside formulas on one baseline |
 | `folds.rs`, `list_hang.rs`, `line_break.rs`, `spaces.rs`, `comments.rs` | What stands in place of marks; the wrapped rows of a list item; `<br>`; signs without a picture of their own; text hidden between `%%` |

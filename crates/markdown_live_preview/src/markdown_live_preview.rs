@@ -1333,7 +1333,6 @@ mod deleting;
 mod diagram_tab;
 mod display_lines;
 mod embeds;
-mod empty_rows;
 mod equation_numbers;
 mod extraction;
 mod field_source;

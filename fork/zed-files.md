@@ -315,6 +315,12 @@ It reads the colors at once, and a buffer of a test waits only 10 ms for its par
 
 Files: `crates/language/src/buffer_tests.rs`
 
+### A table row with nothing in it does not end the tree of a note
+
+The grammar of Markdown gives up at such a row: below it there was no heading, box or quote for the outline, Enter, the colors and the page. Its parser is told of a letter there, in the same byte count, and of every edited line anew. The text is not touched.
+
+Files: `crates/language/src/syntax_map.rs` (`parse_text`, `reparse_with_ranges`), `crates/language/src/language.rs`, `crates/language/src/suzuri_empty_rows.rs`
+
 ### What is taken back while a note is being saved stays taken back
 
 **One write at a time to the same file.** `Buffer::begin_save` records the version going to disk in `SaveState`. Until `did_save` or `save_failed`, the page counts as unsaved if it differs from either that version or the last saved one. This includes a new note emptied during its first save. A file time alone cannot tell us about a conflict while we are writing. At the end, `end_save` compares the file with the outcome and wakes anyone waiting.

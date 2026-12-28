@@ -2,7 +2,7 @@
 
 use crate::{
     callout_text::{CalloutKind, CalloutSyntax},
-    empty_rows, frames_page, reading,
+    frames_page, reading,
     sections::OwnSection,
     still_page::LastDrawing,
     tables::TableStructure,
@@ -21,8 +21,6 @@ use crate::{
 pub(super) struct MarkerSet {
     /// Which text these marks describe. None while the parser is still at work.
     pub(super) edits: Option<usize>,
-    /// The note as it was read around its empty table rows, if there are any.
-    pub(super) read_again: Option<empty_rows::ReadAgain>,
     pub(super) inline: Vec<InlineMarker>,
     pub(super) blocks: Vec<BlockMarker>,
     /// Those with text beside them, which is not replaced: they are drawn under it. In the order
