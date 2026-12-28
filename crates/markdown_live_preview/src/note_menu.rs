@@ -22,7 +22,7 @@ use crate::{
     LivePreviewAddon, MARKDOWN, ToggleSheet,
     ask_again::{self, AskMeLater},
     beside,
-    callout_block::{callout_parent, note_editor, range_in_note, refocus_main_editor},
+    callout_block::{note_editor, range_in_note, refocus_main_editor},
     cells::{
         TableStructuralChange, TableUnitSelection, add_and_edit, copy_selected_in_table,
         cut_selected_in_table, delete_unit, table_cell_source,
@@ -119,14 +119,18 @@ fn build_at(
 
     let map = editor.display_snapshot(cx);
     let is_selected = is_selected(editor, offset, aimed.is_some(), cx);
+    // The empty page there is no part of the drawing, so nothing is done to that.
+    let is_below = aimed.is_some_and(|place| {
+        beside::is_below_drawing(editor, place, window.mouse_position().y, cx)
+    });
     let widget = editor
         .addon::<LivePreviewAddon>()
-        .filter(|_| !is_selected)
+        .filter(|_| !is_selected && !is_below)
         .and_then(|addon| widget_at(addon, offset, map.buffer_snapshot()));
     let thing = match (widget, &markers) {
         (Some(block), _) => Thing::Widget(block.range.start),
-        (None, Some(markers)) => thing_at(markers, offset, map.buffer_snapshot()),
-        (None, None) => Thing::Line,
+        (None, Some(markers)) if !is_below => thing_at(markers, offset, map.buffer_snapshot()),
+        (None, _) => Thing::Line,
     };
     // Below the last visible row the editor reports the end of that row. Even on
     // the row itself, copying a whole formula could give away its covered steps.
@@ -161,11 +165,15 @@ fn build_at(
         open_in_note(map.buffer_snapshot().anchor_before(offset), window, cx);
         return None;
     }
-    // Keep the drawing under the menu until Escape. Choosing a command has
-    // its own destination, as does a click that closes the menu.
-    let beside =
-        aimed.filter(|_| !is_body && !is_selected && !is_read && (is_widget || is_drawn_formula));
-    let line = beside.and_then(|place| beside::line_at(editor, widget?, place, cx));
+    // Keep the drawing under the menu until Escape. The key that opens a menu presses nothing, but
+    // it opens none in the text of a callout.
+    let pressed = aimed.or_else(|| is_body.then(|| map.buffer_snapshot().anchor_before(offset)));
+    let resume = pressed
+        .filter(|_| !is_read && !is_selected && (is_body || is_widget || is_drawn_formula))
+        .map(|place| {
+            let line = widget.and_then(|widget| beside::line_at(editor, widget, place, cx));
+            (place, line)
+        });
     if is_widget || is_drawn_formula {
         if !close_field(editor, window, cx)? {
             crate::leave_formula_cursor(editor, cx);
@@ -248,20 +256,32 @@ fn build_at(
         };
         ways_on.lines(menu)
     });
-    if let Some(place) = beside {
-        on_escape(editor, &menu, cx, move |note, window, cx| {
-            note.update(cx, |editor, cx| {
-                keys::set(editor, KeysAt::Note, cx);
-                editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
-                    selections.select_ranges([place..place]);
-                });
-            });
-            if let Some(line) = line.clone() {
-                beside::open_field(note, line, window, cx);
-            }
-        });
+    if let Some((place, line)) = resume {
+        go_on_escape(editor, &menu, place, line, cx);
     }
     Some(menu)
+}
+
+/// Escape puts the cursor where the press was that opened the menu. Choosing a command has its own
+/// destination, as does a click that closes the menu.
+pub(crate) fn go_on_escape(
+    editor: &mut Editor,
+    menu: &Entity<ContextMenu>,
+    place: Anchor,
+    line: Option<beside::WrittenLine>,
+    cx: &mut Context<Editor>,
+) {
+    on_escape(editor, menu, cx, move |note, window, cx| {
+        note.update(cx, |editor, cx| {
+            keys::set(editor, KeysAt::Note, cx);
+            editor.change_selections(SelectionEffects::no_scroll(), window, cx, |selections| {
+                selections.select_ranges([place..place]);
+            });
+        });
+        if let Some(line) = line.clone() {
+            beside::open_field(note, line, window, cx);
+        }
+    });
 }
 
 /// Whether a cursor stands in `range` or at an end of it, or a selection reaches into it.
@@ -363,12 +383,8 @@ fn open_in_note(place: Anchor, window: &mut Window, cx: &mut Context<Editor>) {
     let mouse = window.mouse_position();
     // The note asks its callouts what is selected in them, and this is one.
     window.defer(cx, move |window, cx| {
-        let is_of_another_note = is_of_another_note(&body, cx);
         let (note, range) = range_in_note(&body, place..place, cx);
         note.update(cx, |note, cx| {
-            if is_of_another_note && !reading::is_reading(note) {
-                return;
-            }
             let offset = range.start.to_offset(&note.buffer().read(cx).snapshot(cx));
             if let Some(menu) = build_at(note, offset, None, window, cx) {
                 note.deploy_mouse_context_menu(mouse, menu, window, cx);
@@ -377,12 +393,6 @@ fn open_in_note(place: Anchor, window: &mut Window, cx: &mut Context<Editor>) {
         })
         .log_err();
     });
-}
-
-/// Whether `body` draws the text of an embedded note, which is in no place of this one.
-fn is_of_another_note(body: &WeakEntity<Editor>, cx: &App) -> bool {
-    callout_parent(body, cx)
-        .is_some_and(|parent| !parent.edits_parent() || is_of_another_note(&parent.editor, cx))
 }
 
 /// Where in a table a right click was.
@@ -432,9 +442,7 @@ pub(crate) fn open_for_cell(
             let is_read = reading::is_reading(editor);
             // Of a notebook, or selected along with the text around it, which the editor's menu
             // is for.
-            if !is_body && !editor.mode().is_full()
-                || !is_read && is_selected(editor, cell.start.to_offset(&snapshot), false, cx)
-            {
+            if !is_body && !editor.mode().is_full() || is_in_selection(editor, cell.start, cx) {
                 return;
             }
             cx.stop_propagation();
@@ -825,6 +833,14 @@ fn lines_for_selected(
     .entry("Copy", Some(Box::new(Copy)), move |_, cx| {
         copy_selected_in_table(&editor, cx);
     })
+}
+
+/// Whether what is drawn at `place` is selected along with the text around it, which the menu of
+/// the note is for.
+pub(crate) fn is_in_selection(editor: &Editor, place: Anchor, cx: &mut Context<Editor>) -> bool {
+    let offset = place.to_offset(&editor.buffer().read(cx).snapshot(cx));
+    is_selected(editor, offset, false, cx)
+        && (!reading::is_reading(editor) || reading::has_selected_text(editor, cx))
 }
 
 fn is_selected(
