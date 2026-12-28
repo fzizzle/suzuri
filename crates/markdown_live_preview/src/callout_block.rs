@@ -566,40 +566,16 @@ impl CalloutBodyEditor {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Editor> {
-        let buffer = cx.new(|cx| {
-            let mut buffer = Buffer::local(source.to_string(), cx);
-            if let Some(language_registry) = self.language_registry.clone() {
-                buffer.set_language_registry(language_registry);
-            }
-            buffer.set_sync_parse_timeout(frame_wait::for_a_box(cx));
-            buffer.set_language(self.language.clone(), cx);
-            buffer.set_capability(Capability::ReadOnly, cx);
-            buffer
-        });
-        let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
-        let editor = cx.new(|cx| {
-            let mut editor = Editor::new(
-                EditorMode::AutoHeight {
-                    min_lines: 1,
-                    max_lines: None,
-                },
-                multibuffer,
-                self.project.clone(),
-                window,
-                cx,
-            );
-            editor.set_read_only(true);
-            editor.set_show_gutter(false, cx);
-            if parent.is_callout() {
-                // The default inset would put the body to the right of its
-                // title and of the paragraphs around the callout.
-                editor.set_offset_content(false, cx);
-            }
-            editor.set_use_modal_editing(false);
-            editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
-            editor.disable_mouse_wheel_zoom();
-            editor.disable_scrollbars_and_minimap(window, cx);
-            attach_live_preview(&mut editor, Some(parent), window, cx);
+        let editor = body_editor(
+            source,
+            self.language.clone(),
+            self.language_registry.clone(),
+            self.project.clone(),
+            Some(parent),
+            window,
+            cx,
+        );
+        editor.update(cx, |editor, _| {
             if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
                 addon.image_cache = self.image_cache.clone();
                 addon.drawing_cache = self.drawing_cache.clone();
@@ -607,7 +583,6 @@ impl CalloutBodyEditor {
                 addon.diagrams = self.diagrams.clone();
                 addon.places = self.places.clone();
             }
-            editor
         });
         // A click, or a widget's button, that would reveal source here moves
         // this editor's cursor. The source is the parent's to reveal, so the
@@ -669,9 +644,88 @@ impl CalloutBodyEditor {
                 }
             })
             .detach();
-        editor.update(cx, |editor, cx| recompute(editor, cx));
+        editor.update(cx, recompute);
         editor
     }
+}
+
+/// A stretch of a page with its own layout, independent of the window's reading mode.
+pub struct PageExcerpt(Entity<Editor>);
+
+impl PageExcerpt {
+    /// Call during layout of the preceding page, before the excerpt comes into view.
+    pub fn prepare(
+        note: &Entity<Editor>,
+        source: SharedString,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Self> {
+        let buffer = note.read(cx).buffer().read(cx).as_singleton()?;
+        let language = buffer.read(cx).language().cloned()?;
+        let registry = buffer.read(cx).language_registry();
+        let editor = body_editor(source, Some(language), registry, None, None, window, cx);
+        editor.update(cx, recompute);
+        editor::BlockSpace::prepare_body(&editor, width, window, cx);
+        Some(Self(editor))
+    }
+
+    pub fn draw(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Div {
+        page::finish_frame(&self.0, cx);
+        editor::BlockSpace::prepare_body(&self.0, width, window, cx);
+        div()
+            .relative()
+            .w(width)
+            .child(self.0.clone())
+            .child(div().absolute().inset_0().occlude())
+    }
+}
+
+fn body_editor(
+    source: SharedString,
+    language: Option<Arc<Language>>,
+    registry: Option<Arc<LanguageRegistry>>,
+    project: Option<Entity<Project>>,
+    parent: Option<CalloutParent>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Editor> {
+    let buffer = cx.new(|cx| {
+        let mut buffer = Buffer::local(source.to_string(), cx);
+        if let Some(language_registry) = registry {
+            buffer.set_language_registry(language_registry);
+        }
+        buffer.set_sync_parse_timeout(frame_wait::for_a_box(cx));
+        buffer.set_language(language, cx);
+        buffer.set_capability(Capability::ReadOnly, cx);
+        buffer
+    });
+    let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer, cx));
+    cx.new(|cx| {
+        let mut editor = Editor::new(
+            EditorMode::AutoHeight {
+                min_lines: 1,
+                max_lines: None,
+            },
+            multibuffer,
+            project,
+            window,
+            cx,
+        );
+        editor.set_read_only(true);
+        editor.set_show_gutter(false, cx);
+        if parent.as_ref().is_none_or(CalloutParent::is_callout) {
+            // The default inset would put the body to the right of its
+            // title and of the paragraphs around the callout.
+            editor.set_offset_content(false, cx);
+        }
+        editor.set_use_modal_editing(false);
+        editor.set_soft_wrap_mode(SoftWrap::EditorWidth, cx);
+        editor.disable_mouse_wheel_zoom();
+        editor.disable_scrollbars_and_minimap(window, cx);
+        attach_live_preview(&mut editor, parent, window, cx);
+        editor
+    })
 }
 
 /// Prepare the body before its child reports a height to the surrounding block.

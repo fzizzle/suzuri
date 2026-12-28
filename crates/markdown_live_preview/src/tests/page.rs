@@ -1394,3 +1394,92 @@ async fn test_the_figures_of_a_page_are_the_svg_pictures(cx: &mut TestAppContext
     assert_near(only.picture.size.height, px(120.));
     assert!(only.seen.contains(&only.picture.center()));
 }
+
+#[gpui::test]
+async fn a_page_beside_the_note_has_its_own_width_and_takes_no_presses(cx: &mut TestAppContext) {
+    const SOURCE: &str = "| Wall | Area | Heat |\n| --- | ---: | ---: |\n| Stone | 18 | 240 |\n| Wool | 4 | 35 |\n\n> [!note]+ Heat and area\n> Each row belongs to one wall.";
+    struct Beside {
+        excerpt: std::cell::OnceCell<crate::PageExcerpt>,
+        width: Cell<Pixels>,
+        frames: Cell<usize>,
+    }
+    impl PageLayer for Beside {
+        fn draw(
+            &self,
+            _: &TextOverlayContext,
+            note: &Entity<Editor>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> LayerElements {
+            self.frames.set(self.frames.get() + 1);
+            let width = self.width.get();
+            let part = self
+                .excerpt
+                .get_or_init(|| {
+                    crate::PageExcerpt::prepare(note, SOURCE.into(), width, window, cx)
+                        .expect("a Markdown note")
+                })
+                .draw(width, window, cx);
+            LayerElements {
+                over_page: Some(part.into_any_element()),
+                ..Default::default()
+            }
+        }
+        fn dismiss(&self, _: &mut Window, _: &mut App) -> bool {
+            false
+        }
+    }
+
+    let mut cx = open("ˇOn the page\n\n> [!tip] Keep\n> Hello.", cx).await;
+    cx.executor().advance_clock(Duration::from_millis(500));
+    let original = place_of("Keep", &mut cx);
+    let focus = cx.cx.update(|window, cx| window.focused(cx));
+    let layer = Rc::new(Beside {
+        excerpt: Default::default(),
+        width: Cell::new(px(320.)),
+        frames: Cell::new(0),
+    });
+    cx.update_editor(|editor, _, cx| {
+        set_page_layer(editor, LayerOwner::Voice, Some(layer.clone()), cx)
+    });
+    draw(&mut cx);
+    let at_rest = layer.frames.get();
+    cx.executor().advance_clock(Duration::from_millis(300));
+    assert_eq!(
+        layer.frames.get(),
+        at_rest,
+        "an idle excerpt should need no more frames"
+    );
+    let mut previous_width = px(0.);
+    for width in [320., 460.] {
+        layer.width.set(px(width));
+        draw(&mut cx);
+        let mut seen = |name| {
+            cx.cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        let header = seen("mdlp-cell-h-2");
+        let value = seen("mdlp-cell-1-2");
+        let title = seen("mdlp-callout-title-Heat and area");
+        let card = seen("mdlp-callout-Heat and area");
+        assert_near(header.left(), value.left());
+        assert!(value.bottom() <= title.top());
+        assert!(card.size.width > previous_width && card.size.width <= px(width) + px(1.));
+        previous_width = card.size.width;
+        for at in [value.center(), title.center()] {
+            cx.cx.simulate_click(at, Modifiers::none());
+            draw(&mut cx);
+            assert_eq!(cx.cx.update(|window, cx| window.focused(cx)), focus);
+            cx.assert_editor_state("ˇOn the page\n\n> [!tip] Keep\n> Hello.");
+            assert_eq!(cx.cx.debug_bounds("mdlp-callout-Heat and area"), Some(card));
+            assert_near_bounds(place_of("Keep", &mut cx), original);
+            assert!(
+                !cx.cx.update(|window, cx| crate::reading::is_window_reading(
+                    window.window_handle().window_id(),
+                    cx
+                ))
+            );
+        }
+    }
+}

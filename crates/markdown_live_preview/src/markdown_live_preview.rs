@@ -60,7 +60,7 @@ pub use ask_again::{AskMeLater, LineMark};
 #[cfg(any(test, feature = "test-support"))]
 pub use awaited::awaited;
 pub use book_picture::only_picture;
-pub use callout_block::folded_on_page;
+pub use callout_block::{PageExcerpt, folded_on_page};
 pub use callout_text::{answers_in_source, folded_in_source};
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
@@ -165,8 +165,9 @@ fn attach_live_preview(
         })
         .is_some_and(|path| suzuri_recovery::should_disable_live_preview(&path, cx));
 
+    let is_whole_note = editor.mode().is_full();
     let mut subscriptions = Vec::new();
-    if callout.is_none() {
+    if is_whole_note {
         subscriptions.extend(reading::register_keys(editor, window, cx));
         subscriptions.extend(open_row::register(editor, cx));
         subscriptions.extend(cell_steps::register_note(editor, cx));
@@ -472,7 +473,7 @@ fn attach_live_preview(
         step_past_edge_widget_on::<SelectUp>(Step::BACK.extending(), editor, cx),
     ]);
 
-    if callout.is_none() {
+    if is_whole_note {
         subscriptions.extend(before_edit::register(editor, cx));
         subscriptions.push(page_layer::register(editor, cx));
         subscriptions.push(reading::register_edge(editor, cx));
@@ -704,11 +705,9 @@ fn attach_live_preview(
             }
         }
     }));
-    if callout.is_none() {
+    if is_whole_note {
         subscriptions.push(question_strip::attach(editor, cx));
         editor.set_wheel_stops_at_end(true);
-    }
-    if callout.is_none() {
         page_layer::remember_note_editor(cx.weak_entity(), cx);
     }
     subscriptions.push(cx.observe_global::<NoteCovers>(|editor, cx| {
@@ -721,15 +720,11 @@ fn attach_live_preview(
             apply_decorations(editor, cx);
         }
     }));
-    let is_whole_note = callout.is_none();
     editor.register_addon(LivePreviewAddon {
         embed_keys: HashSet::default(),
-        enabled_override: if callout.is_some() {
-            // Drawn only where its note is in live preview.
-            Some(true)
-        } else {
-            quarantined.then_some(false)
-        },
+        enabled_override: (!is_whole_note)
+            .then_some(true)
+            .or(quarantined.then_some(false)),
         note_font_family: None,
         hidden_by_layer: Vec::new(),
         other_views: Default::default(),
@@ -793,13 +788,13 @@ fn attach_live_preview(
         inline_math: Vec::new(),
         math_keys: HashSet::default(),
         math_line_styles: BTreeMap::new(),
-        reveal_requires_focus: callout.is_some(),
+        reveal_requires_focus: !is_whole_note,
         version_of: None,
         focused: false,
         focus_awaits_mouse_up: false,
         question_strip: Default::default(),
         ask_again: Default::default(),
-        reading: reading::NoteReading::new(callout.is_none().then_some(window)),
+        reading: reading::NoteReading::new(is_whole_note.then_some(window)),
         places: Default::default(),
         open_row: open_row::OpenRow::new(window),
         page_layer: Default::default(),
@@ -810,10 +805,8 @@ fn attach_live_preview(
         _subscriptions: subscriptions,
     });
 
-    if editor.mode().is_full() {
-        if is_whole_note {
-            other_views::take_covers(editor, window, cx);
-        }
+    if is_whole_note {
+        other_views::take_covers(editor, window, cx);
         sheet::restore(editor, window, cx);
     }
 
@@ -821,9 +814,7 @@ fn attach_live_preview(
     // which case no `Reparsed` event will arrive; compute an initial pass.
     let weak_editor = cx.weak_entity();
     window.defer(cx, move |_window, cx| {
-        weak_editor
-            .update(cx, |editor, cx| recompute(editor, cx))
-            .ok();
+        weak_editor.update(cx, recompute).ok();
     });
 }
 
@@ -1174,7 +1165,7 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
     // A lock may have arrived with the last letter. Keep the field on screen
     // until its words reach the note or the writer gives them up.
     let renders = addon.open.is_some()
-        || addon.callout.is_some()
+        || !editor.mode().is_full()
         || addon.version_of.is_some()
         || editor.capability(cx) != Capability::ReadOnly;
     let is_callout_body = addon.callout.is_some();
