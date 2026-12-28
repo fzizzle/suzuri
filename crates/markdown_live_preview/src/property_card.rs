@@ -16,7 +16,7 @@ use gpui::{
 };
 use multi_buffer::{Anchor, MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use std::{ops::Range, sync::Arc};
-use ui::{Checkbox, ToggleState, prelude::*};
+use ui::{Checkbox, ToggleState, ToggleStyle, prelude::*};
 use util::ResultExt as _;
 
 const TEXT_SIZE: Rems = rems(0.85);
@@ -763,6 +763,7 @@ pub(super) fn render_frontmatter_block(
                                 ToggleState::Unselected
                             },
                         )
+                        .style(ToggleStyle::Custom(colors.text_muted))
                         .on_click_ext(move |_, click, _, cx| {
                             cx.stop_propagation();
                             if !ended_where_it_began(click) {

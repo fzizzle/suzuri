@@ -111,6 +111,7 @@ mod page;
 mod page_layer;
 mod pdf_page;
 mod playing_page;
+mod property_card;
 mod question_strip;
 mod reading;
 mod reading_behaviour;
