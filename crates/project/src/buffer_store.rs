@@ -1427,6 +1427,10 @@ impl BufferStore {
                 self.buffer_changed_file(buffer, cx);
             }
             BufferEvent::Reloaded => {
+                // SUZURI: A page belongs to the note whose file it has read.
+                if let Some(file) = buffer.read(cx).file().and_then(|file| file.as_local()) {
+                    KeptVersions::observe(&buffer, file.abs_path(cx), cx);
+                }
                 let Some((downstream_client, project_id)) = self.downstream_client.as_ref() else {
                     return;
                 };

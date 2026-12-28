@@ -1883,4 +1883,20 @@ mod a_note_takes_everything_along_to_a_new_name {
         );
         table.done();
     }
+
+    /// The second window has the new file before the first one has heard of it.
+    #[gpui::test]
+    fn and_no_page_is_refused_for_good(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        for &saves in EACH {
+            let mut steps = OPEN.to_vec();
+            steps.extend([HoldNews(true), Renames(N, ASIDE), Writes(N, THIRD_NOTE)]);
+            steps.extend([NewWindow(N), Wait(AT_REST), HoldNews(false), Wait(4000)]);
+            steps.extend([Window(0), Top("Beta:"), Press(keys::SAVE), Wait(AT_REST)]);
+            steps.extend([Saved(N), File(N, "Beta:The road is wet.\n")]);
+            let name = format!("a second window has the new file first, {saves:?}");
+            table.row(name, json!({ N: NOTE }), saves, &steps);
+        }
+        table.done();
+    }
 }
