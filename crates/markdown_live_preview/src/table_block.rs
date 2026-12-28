@@ -33,7 +33,7 @@ use crate::{
 use collections::HashMap;
 use editor::{Editor, display_map::RenderBlock};
 use gpui::{
-    App, AppContext as _, Edges, ElementId, Entity, Focusable as _, FontWeight, Hsla, MouseButton,
+    App, Edges, ElementId, Entity, Focusable as _, FontWeight, Hsla, MouseButton,
     RetainAllImageCache, SharedString, WeakEntity, Window, rems,
 };
 use markdown::{Markdown, MarkdownElement, MarkdownStyle};
@@ -1444,6 +1444,91 @@ pub(super) fn render_table_block(
                 })
         };
 
+        let apply_boundary_drop = |weak: WeakEntity<Editor>,
+                                   container_table_range: Range<Anchor>,
+                                   from_unit: TableUnit| {
+            move |cx: &mut App| {
+                weak.update(cx, |editor, cx| {
+                    let Some(boundary) = editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.drop_boundary.as_ref())
+                        .filter(|(range, _)| range.start == container_table_range.start)
+                        .map(|(_, boundary)| *boundary)
+                    else {
+                        return;
+                    };
+                    // Even an insertion above the dragged row can change which row it is.
+                    let source = editor
+                        .addon::<LivePreviewAddon>()
+                        .and_then(|addon| addon.drag_source.as_ref());
+                    if !source.is_some_and(|source| {
+                        source.unit == from_unit
+                            && source.table_range.start == container_table_range.start
+                            && source.edits == editor.buffer().read(cx).read(cx).edit_count()
+                    }) {
+                        return;
+                    }
+                    // Boundary b means "insert before index b". Removing the
+                    // source first shifts later indices down by one; the two
+                    // boundaries flanking the source are no-ops.
+                    let move_to = |from: usize, boundary: usize| {
+                        if boundary == from || boundary == from + 1 {
+                            None
+                        } else if boundary > from {
+                            Some(boundary - 1)
+                        } else {
+                            Some(boundary)
+                        }
+                    };
+                    let (change, unit) = match (from_unit, boundary) {
+                        (TableUnit::Row(from), TableBoundary::Row(boundary)) => {
+                            match move_to(from, boundary) {
+                                Some(to) => (
+                                    TableStructuralChange::MoveRow { from, to },
+                                    TableUnit::Row(to),
+                                ),
+                                None => return,
+                            }
+                        }
+                        (TableUnit::Column(from), TableBoundary::Column(boundary)) => {
+                            match move_to(from, boundary) {
+                                Some(to) => (
+                                    TableStructuralChange::MoveColumn { from, to },
+                                    TableUnit::Column(to),
+                                ),
+                                None => return,
+                            }
+                        }
+                        _ => return,
+                    };
+                    if !apply_table_structural_change(editor, &container_table_range, change, cx) {
+                        return;
+                    }
+                    let selection =
+                        TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
+                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                        addon.drag_source = None;
+                        addon.drop_boundary = None;
+                    }
+                    keys::set(editor, KeysAt::Unit(selection), cx);
+                    cx.notify();
+                })
+                .log_err();
+            }
+        };
+        let grip = |unit| {
+            let weak = editor.clone();
+            let table = table_range.clone();
+            move |window: &Window, cx: &mut App| {
+                record_drag_source(&weak, &table, unit, cx);
+                let place = apply_boundary_drop(weak.clone(), table.clone(), unit);
+                keys::drag(EmptyDragPreview, window, cx, move |confirmed, cx| {
+                    if confirmed {
+                        place(cx);
+                    }
+                })
+            }
+        };
         let mut grid = v_flex().flex_none().w(grid_width);
         if editable {
             // Column handles.
@@ -1495,17 +1580,8 @@ pub(super) fn render_table_block(
                                 column,
                             },
                             {
-                                let weak = editor.clone();
-                                let drag_table_range = table_range.clone();
-                                move |_, _, _, cx| {
-                                    record_drag_source(
-                                        &weak,
-                                        &drag_table_range,
-                                        TableUnit::Column(column),
-                                        cx,
-                                    );
-                                    cx.new(|_| EmptyDragPreview)
-                                }
+                                let start = grip(TableUnit::Column(column));
+                                move |_, _, window, cx| start(window, cx)
                             },
                         )
                 }),
@@ -1534,17 +1610,8 @@ pub(super) fn render_table_block(
                                 row: row_index,
                             },
                             {
-                                let weak = editor.clone();
-                                let drag_table_range = table_range.clone();
-                                move |_, _, _, cx| {
-                                    record_drag_source(
-                                        &weak,
-                                        &drag_table_range,
-                                        TableUnit::Row(row_index),
-                                        cx,
-                                    );
-                                    cx.new(|_| EmptyDragPreview)
-                                }
+                                let start = grip(TableUnit::Row(row_index));
+                                move |_, _, window, cx| start(window, cx)
                             },
                         )
                         .into_any_element()
@@ -1732,78 +1799,6 @@ pub(super) fn render_table_block(
                 .child(unit_button("mdlp-unit-delete", IconName::Trash, delete))
         });
 
-        let apply_boundary_drop = |weak: WeakEntity<Editor>,
-                                   container_table_range: Range<Anchor>,
-                                   from_unit: TableUnit| {
-            move |cx: &mut App| {
-                weak.update(cx, |editor, cx| {
-                    let Some(boundary) = editor
-                        .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.drop_boundary.as_ref())
-                        .filter(|(range, _)| range.start == container_table_range.start)
-                        .map(|(_, boundary)| *boundary)
-                    else {
-                        return;
-                    };
-                    // Even an insertion above the dragged row can change which row it is.
-                    let source = editor
-                        .addon::<LivePreviewAddon>()
-                        .and_then(|addon| addon.drag_source.as_ref());
-                    if !source.is_some_and(|source| {
-                        source.unit == from_unit
-                            && source.table_range.start == container_table_range.start
-                            && source.edits == editor.buffer().read(cx).read(cx).edit_count()
-                    }) {
-                        return;
-                    }
-                    // Boundary b means "insert before index b". Removing the
-                    // source first shifts later indices down by one; the two
-                    // boundaries flanking the source are no-ops.
-                    let move_to = |from: usize, boundary: usize| {
-                        if boundary == from || boundary == from + 1 {
-                            None
-                        } else if boundary > from {
-                            Some(boundary - 1)
-                        } else {
-                            Some(boundary)
-                        }
-                    };
-                    let (change, unit) = match (from_unit, boundary) {
-                        (TableUnit::Row(from), TableBoundary::Row(boundary)) => {
-                            match move_to(from, boundary) {
-                                Some(to) => (
-                                    TableStructuralChange::MoveRow { from, to },
-                                    TableUnit::Row(to),
-                                ),
-                                None => return,
-                            }
-                        }
-                        (TableUnit::Column(from), TableBoundary::Column(boundary)) => {
-                            match move_to(from, boundary) {
-                                Some(to) => (
-                                    TableStructuralChange::MoveColumn { from, to },
-                                    TableUnit::Column(to),
-                                ),
-                                None => return,
-                            }
-                        }
-                        _ => return,
-                    };
-                    if !apply_table_structural_change(editor, &container_table_range, change, cx) {
-                        return;
-                    }
-                    let selection =
-                        TableUnitSelection::new(editor, container_table_range.clone(), unit, cx);
-                    if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
-                        addon.drag_source = None;
-                        addon.drop_boundary = None;
-                    }
-                    keys::set(editor, KeysAt::Unit(selection), cx);
-                    cx.notify();
-                })
-                .log_err();
-            }
-        };
         let container_row_drop = {
             let weak = editor.clone();
             let container_table_range = table_range.clone();

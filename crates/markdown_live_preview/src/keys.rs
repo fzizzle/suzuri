@@ -2,7 +2,7 @@
 //! refused it can still be waiting while the reader types in the note.
 
 use editor::Editor;
-use gpui::{Action, App, Context, Subscription, WeakEntity, Window};
+use gpui::{Action, App, AppContext as _, Context, Subscription, WeakEntity, Window};
 use multi_buffer::{Anchor, ToPoint as _};
 use std::ops::Range;
 
@@ -234,4 +234,30 @@ pub(super) fn clear_selection(
     beside_table(editor, &range, window, cx);
     cx.notify();
     true
+}
+
+/// A key can arrive before mouse up. GPUI stops testing hover on a keypress,
+/// so Enter must use the same target as the drop while it is still known.
+pub(super) fn drag<T: gpui::Render + 'static>(
+    preview: T,
+    window: &Window,
+    cx: &mut App,
+    finish: impl Fn(bool, &mut App) + 'static,
+) -> gpui::Entity<T> {
+    let owner = window.window_handle();
+    let keys = cx.intercept_keystrokes(move |event, window, cx| {
+        let key = &event.keystroke;
+        if window.window_handle() == owner
+            && key.modifiers == Default::default()
+            && matches!(key.key.as_str(), "escape" | "enter")
+            && cx.stop_active_drag(window)
+        {
+            cx.stop_propagation();
+            finish(key.key == "enter", cx);
+        }
+    });
+    cx.new(|cx| {
+        cx.on_release(move |_, _| drop(keys)).detach();
+        preview
+    })
 }

@@ -15,15 +15,14 @@ use crate::{
 };
 use editor::{Editor, RowHighlightOptions, display_map::RenderBlock};
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Empty, Entity, Focusable as _, ImageSource,
-    IntoElement, MouseButton, Resource, RetainAllImageCache, SharedString, SharedUri, WeakEntity,
-    Window,
+    App, ClipboardItem, Context, Empty, Entity, Focusable as _, ImageSource, IntoElement,
+    MouseButton, Resource, RetainAllImageCache, SharedString, SharedUri, WeakEntity, Window,
 };
 use markdown::{Markdown, MarkdownElement};
 use multi_buffer::{Anchor, MultiBufferRow, ToOffset as _, ToPoint as _};
 use pdf_viewer::lamp_pictures;
 use project::Project;
-use std::{borrow::Cow, cell::Cell, ops::Range, path::Path, path::PathBuf, rc::Rc, sync::Arc};
+use std::{borrow::Cow, ops::Range, path::Path, path::PathBuf, rc::Rc, sync::Arc};
 use text::Point;
 use ui::{ContextMenu, ContextMenuEntry, prelude::*};
 use util::ResultExt as _;
@@ -31,7 +30,6 @@ use util::ResultExt as _;
 /// Drag payload for the image resize handle; renders no preview.
 struct ImageResizeDrag {
     owner: gpui::EntityId,
-    step: Rc<Cell<Option<text::TransactionId>>>,
     range: Range<Anchor>,
     /// The middle of the image, from the left of its block.
     middle: gpui::Pixels,
@@ -229,7 +227,13 @@ pub(super) fn render_image_block(
         let accent = block_cx.app.theme().colors().text_accent;
         let surface = block_cx.app.theme().colors().elevated_surface_background;
 
-        let content_width = display_width
+        let preview = editor.upgrade().and_then(|editor| {
+            let addon = editor.read(block_cx.app).addon::<LivePreviewAddon>()?;
+            let (image, width) = addon.image_resize.as_ref()?;
+            (image == &range && block_cx.app.has_active_drag()).then_some(*width as f32)
+        });
+        let content_width = preview
+            .or(display_width)
             .map(|width| gpui::px(width).min(max_width))
             .map(gpui::Length::from);
 
@@ -265,7 +269,18 @@ pub(super) fn render_image_block(
         let reveal_range = range.clone();
         let drag_editor = editor.clone();
         let drag_range = range.clone();
+        let resizing = range.clone();
         let move_editor = editor.clone();
+        let finish = {
+            let editor = editor.clone();
+            move |dropped, cx: &mut App| {
+                editor
+                    .update(cx, |editor, cx| finish_image_move(editor, dropped, cx))
+                    .log_err();
+            }
+        };
+        let moved = finish.clone();
+        let resized = finish.clone();
         let move_drag_range = range.clone();
         let menu_editor = editor.clone();
         let menu_range = range.clone();
@@ -387,11 +402,16 @@ pub(super) fn render_image_block(
                         owner: editor.entity_id(),
                         range: move_range,
                     },
-                    move |_, grab_offset, _, cx| {
-                        cx.new(|_| ImageDragPreview {
-                            name: preview_name.clone(),
-                            grab_offset,
-                        })
+                    move |_, grab_offset, window, cx| {
+                        crate::keys::drag(
+                            ImageDragPreview {
+                                name: preview_name.clone(),
+                                grab_offset,
+                            },
+                            window,
+                            cx,
+                            moved.clone(),
+                        )
                     },
                 )
             })
@@ -462,11 +482,12 @@ pub(super) fn render_image_block(
                             .on_drag(
                                 ImageResizeDrag {
                                     owner: editor.entity_id(),
-                                    step: Rc::new(Cell::new(None)),
                                     range: drag_range,
                                     middle: room.left + room.width / 2.,
                                 },
-                                |_, _, _, cx| cx.new(|_| EmptyDragPreview),
+                                move |_, _, window, cx| {
+                                    crate::keys::drag(EmptyDragPreview, window, cx, resized.clone())
+                                },
                             ),
                     )
                 });
@@ -527,18 +548,20 @@ pub(super) fn render_image_block(
             })
             .on_drag_move::<ImageResizeDrag>(move |event, _window, cx| {
                 let drag = event.drag(cx);
-                if drag.owner != drag_editor.entity_id() {
+                if drag.owner != drag_editor.entity_id() || drag.range != resizing {
                     return;
                 }
                 // It stands in the middle, so both of its sides move.
                 let from_middle = event.event.position.x - event.bounds.left() - drag.middle;
                 let width = (from_middle * 2.).min(max_width).max(gpui::px(64.));
                 let width = (f32::from(width) / 4.).round() * 4.;
-                let drag_range = drag.range.clone();
-                let step = drag.step.clone();
+                let resize = (drag.range.clone(), width as u32);
                 drag_editor
                     .update(cx, |editor, cx| {
-                        resize_image_to_width(editor, &drag_range, width as u32, &step, cx);
+                        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+                            addon.image_resize = Some(resize);
+                            cx.notify();
+                        }
                     })
                     .log_err();
             })
@@ -547,7 +570,7 @@ pub(super) fn render_image_block(
             // image widget follow the pointer across the whole document. Every
             // image block hears every move, so each only handles its own.
             .on_drag_move::<ImageMoveDrag>({
-                let editor = move_editor.clone();
+                let editor = move_editor;
                 let range = move_drag_range;
                 move |event, window, cx| {
                     let drag = event.drag(cx);
@@ -568,35 +591,21 @@ pub(super) fn render_image_block(
             // The drop can land anywhere, so it is caught on mouse up rather
             // than through `on_drop`, which only fires over this block.
             .on_mouse_up(MouseButton::Left, {
-                let editor = move_editor.clone();
-                move |_, _window, cx| {
-                    let dropped = cx.has_active_drag();
-                    editor
-                        .update(cx, |editor, cx| finish_image_move(editor, dropped, cx))
-                        .log_err();
-                }
+                let finish = finish.clone();
+                move |_, _, cx| finish(cx.has_active_drag(), cx)
             })
-            .on_mouse_up_out(MouseButton::Left, {
-                let editor = move_editor;
-                move |_, _window, cx| {
-                    let dropped = cx.has_active_drag();
-                    editor
-                        .update(cx, |editor, cx| finish_image_move(editor, dropped, cx))
-                        .log_err();
-                }
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                finish(cx.has_active_drag(), cx)
             })
             .into_any_element()
     })
 }
 
-/// Writes `|width` into the image markdown at `range`, throttled to actual
-/// changes; the edit round-trips through the normal reparse pipeline, so the
-/// widget re-renders at the new size and the whole drag undoes as one step.
+/// Only Enter or a drop writes the width, so autosave never sees a trial size.
 pub(super) fn resize_image_to_width(
     editor: &mut Editor,
     range: &Range<Anchor>,
     width: u32,
-    step: &Cell<Option<text::TransactionId>>,
     cx: &mut Context<Editor>,
 ) {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -624,13 +633,11 @@ pub(super) fn resize_image_to_width(
         return;
     }
     let old_width = start + old_width.start..start + old_width.end;
-    let Ok(written) = cell_steps::change_note(editor, Asks::Control, cx, |note| {
-        note.group_with = step.get();
+    let Ok(_) = cell_steps::change_note(editor, Asks::Control, cx, |note| {
         note.replace([(old_width, new_width)]);
     }) else {
         return;
     };
-    step.set(Some(written));
     if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
         addon.last_resize_at = Some(std::time::Instant::now());
         // Keep the widget selected across the rewrite.
@@ -701,17 +708,19 @@ fn track_image_drop_target(
     cx.notify();
 }
 
-/// Completes an image move: drops the image on the row the pointer last
-/// indicated, and clears the drag's highlight either way. Runs on every mouse
-/// up, so it must be a no-op when no image is being dragged. `dropped` is
-/// false when the gesture ended without a live drag — the pointer was released
-/// after Escape cancelled it — and the tracked position is then only cleared,
-/// never acted on.
+/// Enter or Escape can take the pending drag before mouse up reaches every image.
 fn finish_image_move(editor: &mut Editor, dropped: bool, cx: &mut Context<Editor>) {
-    let Some((range, target_row)) = editor
-        .addon_mut::<LivePreviewAddon>()
-        .and_then(|addon| addon.image_move.take())
-    else {
+    let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
+        return;
+    };
+    if let Some((range, width)) = addon.image_resize.take() {
+        if dropped {
+            resize_image_to_width(editor, &range, width, cx);
+        }
+        cx.notify();
+        return;
+    }
+    let Some((range, target_row)) = addon.image_move.take() else {
         return;
     };
     editor.clear_row_highlights::<ImageDropTarget>();

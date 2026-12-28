@@ -1203,7 +1203,9 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
         .iter()
         .any(|selection| {
             let start = selection.start.to_offset(&snapshot);
-            covered.contains(&start) || covered_rows.contains(&start)
+            // With the whole note covered, zero is the only place left for the cursor.
+            let at_top = start.0 == 0 && selection.end.to_offset(&snapshot).0 == 0;
+            (!at_top && covered.contains(&start)) || covered_rows.contains(&start)
         });
     if jumped {
         lift_sheet(editor, window, cx);

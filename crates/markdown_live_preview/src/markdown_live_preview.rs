@@ -783,6 +783,7 @@ fn attach_live_preview(
         source_revealed: None,
         last_resize_at: None,
         image_move: None,
+        image_resize: None,
         callout_collapse: Vec::new(),
         inline_math: Vec::new(),
         math_keys: HashSet::default(),
@@ -887,13 +888,14 @@ struct LivePreviewAddon {
     /// Block explicitly revealed via its `</>` button. Tables and images
     /// only show source through this, never from cursor overlap alone.
     source_revealed: Option<Range<Anchor>>,
-    /// When a resize drag last wrote a width, so selection isn't cleared by
-    /// the selection refresh that buffer edits trigger mid-drag.
+    /// Keep the picture selected when its new width or position reaches the note.
     last_resize_at: Option<std::time::Instant>,
     /// The image widget currently being dragged to a new position, with the
     /// row its line will land above (`None` while the pointer is outside the
     /// text area). Set from `on_drag_move`, consumed on mouse up.
     image_move: Option<(Range<Anchor>, Option<u32>)>,
+    /// Width to show until the handle is released or Escape cancels the drag.
+    image_resize: Option<(Range<Anchor>, u32)>,
     /// Callouts the reader has expanded or collapsed by clicking their title,
     /// overriding the `+`/`-` their syntax asks for. Anchored, so the state
     /// follows the callout as text above it changes.

@@ -1,0 +1,224 @@
+//! Try each control, then leave it with Escape or Enter. A mouse button held
+//! through the key is released afterwards, even when the drag was cancelled.
+
+use super::{
+    controls::{EMPTY, IMAGE, TABLE},
+    *,
+};
+use Control::*;
+use gpui::{
+    MouseButton::{Left, Right},
+    Pixels, Point, point,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Control {
+    Cell,
+    Value,
+    Name,
+    Resize,
+    Picture,
+    Row,
+    Column,
+    Cells,
+    Menu,
+    Question,
+}
+
+const CARD: &str = "---\ntitle: Rods\n---\n\nTop.\n\nEnd.";
+const WORDS: &str = "Top.\n\nAfter it.\n\nEnd.";
+
+#[gpui::test]
+async fn escape_leaves_the_note_and_enter_acts_once(cx: &mut TestAppContext) {
+    init(false, cx);
+    let mut faults = Vec::new();
+    for (control, note, confirmed) in [
+        (Cell, TABLE, TABLE.replace("1 |", "1z |")),
+        (Value, CARD, CARD.replace("Rods", "Rodsz")),
+        (Name, CARD, CARD.replace("Rods\n", "Rods\nz: \n")),
+        (Resize, IMAGE, IMAGE.replace("Plot", "Plot|64")),
+        (Picture, IMAGE, "![Plot](a.png)\n\nTop.\n\nEnd.".into()),
+        (
+            Row,
+            TABLE,
+            TABLE.replace("| 1 | 2 |\n| 3 | 4 |", "| 3 | 4 |\n| 1 | 2 |"),
+        ),
+        (
+            Column,
+            TABLE,
+            "Top.\n\n| b | a |\n| --- | --- |\n| 2 | 1 |\n| 4 | 3 |\n\nEnd.".into(),
+        ),
+        (Cells, TABLE, TABLE.into()),
+        (Menu, TABLE, TABLE.replace("| 1 | 2 |\n", "")),
+        (Question, WORDS, WORDS.into()),
+    ] {
+        let release_alone = matches!(control, Row | Column).then_some("release");
+        for key in ["escape", "enter"].into_iter().chain(release_alone) {
+            let name = format!("{control:?}-{key}.md");
+            let mut desk = open_in(note, &name, cx, Desk::settle).await;
+            let right = field_table::split(&mut desk);
+            let other = std::mem::replace(&mut desk.editor, right);
+            other.update_in(&mut desk.cx, |editor, window, cx| {
+                markdown_live_preview::lay_sheet(editor, multi_buffer::Anchor::Min, window, cx)
+            });
+            let cursor = note.find("Top.").unwrap();
+            desk.select(&[cursor..cursor]);
+            let cover = |desk: &mut Desk| other.update(&mut desk.cx, |e, cx| covered_from(e, cx));
+            let edge = cover(&mut desk);
+            assert!(edge.is_some(), "{name}");
+            let before = desk.look();
+            let last = |desk: &Desk| {
+                desk.editor.read_with(&desk.cx, |e, cx| {
+                    e.buffer().read(cx).last_transaction_id(cx)
+                })
+            };
+            let step = last(&desk);
+            let release = try_control(control, &mut desk);
+            if release.is_some() && (desk.seen().text != note || last(&desk) != step) {
+                faults.push(format!("{name}: wrote before the drop"));
+            }
+            let cancel = key == "escape";
+            let expected = if cancel { note } else { &confirmed };
+            if key != "release" {
+                desk.one_key(key);
+                if release.is_some() && desk.seen().text != expected {
+                    faults.push(format!("{name}: key had no effect until mouse up"));
+                }
+            }
+            if let Some(at) = release {
+                desk.cx.simulate_mouse_up(at, Left, Default::default());
+            }
+            desk.settle(500);
+            let after = desk.seen();
+            let covered = cover(&mut desk);
+            if after.text != expected
+                || after.clipboard != before.clipboard
+                || (cancel && (after.scroll != before.scroll || after.field.is_some()))
+                || after.covered != before.covered
+                || covered.is_none()
+                || (cancel && covered != edge)
+                || (control == Picture && !cancel && covered.is_some_and(|p| p.row != 0))
+                || (control == Menu && desk.cx.debug_bounds("MENU_ITEM-Delete").is_some())
+            {
+                faults.push(format!(
+                    "{name}: wanted {expected:?}, saw {after:?}, scroll was {}, cover {edge:?} now {covered:?}",
+                    before.scroll
+                ));
+            }
+            if control == Question {
+                desk.one_key("shift-f7");
+                let wanted = if cancel { "" } else { "why" };
+                let found = desk.look().field.map(|f| f.0);
+                if found.as_deref() != Some(wanted) {
+                    faults.push(format!(
+                        "{name}: expected {wanted:?} on reopening, got {found:?}"
+                    ));
+                }
+            } else if control == Cells {
+                // A selection changes no words. Enter leaves it ready for the next command.
+                desk.one_key("ctrl-c");
+                if (desk.look().clipboard.as_deref() == Some("1\t2\n3\t4")) == cancel {
+                    faults.push(format!("{name}: wrong rectangle"));
+                }
+                if !cancel {
+                    desk.one_key("backspace");
+                    if desk.look().text != EMPTY {
+                        faults.push(format!("{name}: Backspace missed the selection"));
+                    }
+                }
+            }
+            // Giving up a live edit is itself one step. The first Undo restores
+            // the words, the second takes the visit back to where it started.
+            let field = matches!(control, Cell | Value | Name);
+            if cancel && field {
+                desk.one_key("ctrl-z");
+                if desk.look().text != confirmed {
+                    faults.push(format!("{name}: Undo did not bring the words back"));
+                }
+            }
+            if field || expected != note || (control == Cells && !cancel) {
+                desk.one_key("ctrl-z");
+                let back = desk.look();
+                if back.text != note {
+                    faults.push(format!("{name}: after Undo {:?}", back.text));
+                }
+            }
+            if last(&desk) != step {
+                faults.push(format!("{name}: extra undo step"));
+            }
+            desk.cx.update(|window, _| window.remove_window());
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+fn try_control(control: Control, desk: &mut Desk) -> Option<Point<Pixels>> {
+    let bounds = |d: &mut Desk, id: &'static str| {
+        d.cx.debug_bounds(id)
+            .unwrap_or_else(|| panic!("{control:?}: missing {id}"))
+    };
+    let center = |d: &mut Desk, id| bounds(d, id).center();
+    let (from, to) = match control {
+        Cell | Value | Name => {
+            desk.press_field(match control {
+                Cell => "mdlp-cell-0-0",
+                Value => "mdlp-property-field-0",
+                _ => "mdlp-add-property",
+            });
+            desk.one_key("end");
+            desk.one_key("z");
+            assert!(desk.see().field.unwrap().0.ends_with('z'));
+            return None;
+        }
+        Question => {
+            desk.one_key("shift-f7");
+            desk.settle(300);
+            desk.cx.simulate_input("why");
+            assert_eq!(desk.see().field.unwrap().0, "why");
+            return None;
+        }
+        Menu => {
+            let at = center(desk, "mdlp-cell-0-0");
+            desk.cx.simulate_mouse_down(at, Right, Default::default());
+            desk.cx.simulate_mouse_up(at, Right, Default::default());
+            desk.settle(200);
+            // Copy, Row, Column. Choose Delete in the Row submenu.
+            for key in ["home", "down", "right", "end"] {
+                desk.one_key(key);
+                desk.settle(150);
+            }
+            bounds(desk, "MENU_ITEM-Delete");
+            return None;
+        }
+        Cells => {
+            controls::drag_cells(desk);
+            return None;
+        }
+        Resize | Picture => return Some(controls::drag_picture(desk, control == Resize, |_| {})),
+        Row => {
+            let target = bounds(desk, "mdlp-cell-1-0");
+            (
+                center(desk, "mdlp-row-handle-0"),
+                target.center() + point(px(0.), target.size.height * 0.3),
+            )
+        }
+        Column => {
+            let target = bounds(desk, "mdlp-column-handle-1");
+            (
+                center(desk, "mdlp-column-handle-0"),
+                target.center() + point(target.size.width * 0.3, px(0.)),
+            )
+        }
+    };
+    desk.cx.simulate_mouse_down(from, Left, Default::default());
+    let start = if control == Column {
+        point(px(8.), px(0.))
+    } else {
+        point(px(0.), px(8.))
+    };
+    desk.cx
+        .simulate_mouse_move(from + start, Left, Default::default());
+    assert!(desk.cx.update(|_, cx| cx.has_active_drag()), "{control:?}");
+    desk.cx.simulate_mouse_move(to, Left, Default::default());
+    Some(to)
+}
