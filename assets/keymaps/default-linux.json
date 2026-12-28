@@ -662,7 +662,7 @@
   {
     "context": "Workspace",
     "bindings": {
-      "ctrl-alt-v": "kept_versions::OpenLast",
+      "ctrl-k ctrl-v": "kept_versions::OpenLast",
     },
   },
   // SUZURI: reading mode. The extension also counts while a diagram in the note has the keys.

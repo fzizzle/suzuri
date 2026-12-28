@@ -447,7 +447,7 @@ impl Pieces {
 
 /// Where the sentence at the start of `text` ends, or `None` while more text could
 /// still change that.
-fn sentence_end(text: &str, finished: bool) -> Option<usize> {
+pub(crate) fn sentence_end(text: &str, finished: bool) -> Option<usize> {
     let mut characters = text.char_indices().peekable();
     let mut in_formula = false;
     let mut in_quote = false;

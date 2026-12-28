@@ -309,24 +309,57 @@ async fn escape_in_a_field_stops_at_the_last_manual_save_and_can_be_undone(
 }
 
 #[gpui::test]
-async fn the_note_undoes_one_visit_even_after_an_autosave(cx: &mut TestAppContext) {
+async fn autosave_keeps_the_same_undo_steps_as_plain_typing(cx: &mut TestAppContext) {
     save_after_delay(cx);
-    for field in ["mdlp-cell-0-0", "mdlp-property-field-0"] {
-        let mut desk = open(FIELDS, cx).await;
-        desk.click(field);
-        desk.one_key("end");
-        desk.one_key("a");
-        desk.pause(1500);
-        desk.one_key("b");
-        desk.one_key("left");
-        desk.one_key("x");
-        assert!(desk.look().text.contains("axb"));
-        desk.one_key("enter");
-        desk.pause(150);
-        desk.one_key("ctrl-z");
-        assert_eq!(desk.look().text, FIELDS);
-        desk.one_key("ctrl-y");
-        assert!(desk.look().text.contains("axb"));
+    for pause in [false, true] {
+        for (field, before) in [
+            (None, "After it."),
+            (Some("mdlp-cell-0-0"), " 1"),
+            (Some("mdlp-property-field-0"), "Rods"),
+        ] {
+            let mut desk = open(FIELDS, cx).await;
+            // Grouping uses wall time, independent of the test clock that drives autosave.
+            desk.editor.update(&mut desk.cx, |editor, cx| {
+                editor.buffer().update(cx, |buffer, cx| {
+                    buffer.set_group_interval(Duration::from_secs(5), cx)
+                });
+            });
+            if let Some(field) = field {
+                desk.click(field);
+                desk.one_key("end");
+            } else {
+                let at = FIELDS.find(before).unwrap() + before.len();
+                desk.select(&[at..at]);
+            }
+            desk.one_key("a");
+            desk.pause(1500);
+            let first = FIELDS.replace(before, &format!("{before}a"));
+            assert_eq!(file(&desk.fs).await, first);
+            if pause {
+                desk.editor.update(&mut desk.cx, |editor, cx| {
+                    editor.finalize_last_transaction(cx)
+                });
+            }
+            desk.one_key("b");
+            let both = FIELDS.replace(before, &format!("{before}ab"));
+            assert_eq!(desk.look().text, both);
+            if field.is_some() {
+                desk.one_key("enter");
+                desk.pause(150);
+            }
+            if pause {
+                desk.one_key("ctrl-z");
+                assert_eq!(desk.look().text, first);
+            }
+            desk.one_key("ctrl-z");
+            assert_eq!(desk.look().text, FIELDS);
+            desk.one_key("ctrl-y");
+            if pause {
+                assert_eq!(desk.look().text, first);
+                desk.one_key("ctrl-y");
+            }
+            assert_eq!(desk.look().text, both);
+        }
     }
 }
 
@@ -340,6 +373,19 @@ async fn a_click_in_a_missing_cell_of_a_short_row(cx: &mut TestAppContext) {
     desk.one_key("x");
     desk.one_key("enter");
     assert_eq!(desk.look().text, note.replace("| 1 |", "| 1 |   | x |"));
+}
+
+#[gpui::test]
+async fn a_formula_row_is_saved_before_closing(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    let note = "Top\n\n$$\nF = 6\n$$\n\nEnd\n";
+    let mut desk = open(note, cx).await;
+    let place = note.find('6').expect("value");
+    desk.select(&[place..place]);
+    desk.one_key("2");
+    desk.one_key("ctrl-w");
+    desk.cx.run_until_parked();
+    assert_eq!(file(&desk.fs).await, note.replace('6', "26"));
 }
 
 const ROWS: &str =
