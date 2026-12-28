@@ -1161,6 +1161,8 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
         "swap",
         "opening",
         "new at old name",
+        "late news",
+        "other folder",
         "chain",
         "early",
         "sync",
@@ -1170,7 +1172,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
         for windows in 0..=2 {
             let fs = disk(cx, OLD).await;
             let mut one = Thing::new("kiln", a, &fs, &cx.executor()).await;
-            let new = how == "new at old name";
+            let new = matches!(how, "new at old name" | "late news" | "other folder");
             let opening = new || how == "opening";
             let swap = matches!(how, "swap" | "opening");
             let linked = swap || how == "chain";
@@ -1200,7 +1202,14 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
             if how == "capitals" {
                 fs.set_case_sensitive(false);
             }
-            let to = if how == "capitals" { cap } else { b };
+            let to = match how {
+                "capitals" => cap,
+                "other folder" => {
+                    fs.create_dir(Path::new("/notes/old")).await.unwrap();
+                    Path::new("/notes/old/away.md")
+                }
+                _ => b,
+            };
             let inode = fs.metadata(a).await.unwrap().unwrap().inode;
             if how == "recycled" {
                 // Model a disk that gave the deleted road's number to the kiln.
@@ -1224,6 +1233,10 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
             }
             if new {
                 fs.insert_file(a, OLD.as_bytes().to_vec()).await;
+            }
+            if how == "late news" {
+                let store = keeper.read_with(cx, |v, _| v.store.clone());
+                store.opened(fs.as_ref(), a, OLD, OLD).await.unwrap();
             }
             if how == "early" {
                 let fresh = Store::new(STORE.into());
@@ -1249,13 +1262,16 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
             };
             let writer = keeper.read_with(cx, |v, _| v.store.naming.clone());
             let held = opening.then(|| writer.try_lock().unwrap());
-            cx.update(|cx| {
-                if held.is_some() {
-                    // The page read A just before the swap, or its replacement before the news.
-                    for page in &pages {
-                        KeptVersions::observe(page, a.into(), cx);
-                    }
+            if opening {
+                // The page read A just before the swap, or its replacement before the news.
+                for page in &pages {
+                    cx.update(|cx| KeptVersions::observe(page, a.into(), cx));
                 }
+            }
+            if how == "other folder" {
+                cx.run_until_parked();
+            }
+            cx.update(|cx| {
                 for n in 0..windows.max(1) {
                     reports[0].0 = pages.get(n).map(|p| p.entity_id());
                     KeptVersions::moved(reports.clone(), cx);
@@ -1308,7 +1324,10 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                 let check = keeper.update(cx, |v, cx| {
                     v.for_save(p.entity_id().as_u64(), on_page.into(), false, cx)
                 });
-                assert!(check.await.unwrap().1, "{how} {windows}");
+                let saved = check
+                    .await
+                    .unwrap_or_else(|e| panic!("{how} {windows}: {e}"));
+                assert!(saved.1, "{how} {windows}");
             }
         }
     }

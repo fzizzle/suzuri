@@ -205,14 +205,21 @@ impl Store {
         Ok(())
     }
 
+    pub(super) async fn replaced_inode(&self, fs: &dyn Fs, home: &Home) -> Result<Option<u64>> {
+        let id = self.inode(fs, home).await?;
+        if id == 0 || fs.metadata(&home.name).await?.is_none_or(|m| m.inode == id) {
+            return Ok(None);
+        }
+        Ok(Some(id))
+    }
+
     /// A sync can replace the file. Only suspect a different note when the old
     /// file itself survives under another note name, with the text we last saw.
-    pub(super) async fn moved_away(&self, fs: &dyn Fs, home: &Home) -> Result<bool> {
+    async fn moved_away(&self, fs: &dyn Fs, home: &Home) -> Result<bool> {
         let name = &home.name;
-        let id = self.inode(fs, home).await?;
-        if id == 0 || fs.metadata(name).await?.is_none_or(|m| m.inode == id) {
+        let Some(id) = self.replaced_inode(fs, home).await? else {
             return Ok(false);
-        }
+        };
         let folder = name.parent().context("missing folder")?;
         for file in names_in(fs, folder).await? {
             let path = name.with_file_name(file);
@@ -233,7 +240,7 @@ impl Store {
 
     pub(super) async fn on_open(&self, fs: &dyn Fs, note: &Path) -> Result<Vec<Home>> {
         let homes = self.homes(fs, note).await?;
-        if fs.is_file(note).await && self.moved_away(fs, &homes[0]).await? {
+        if self.moved_away(fs, &homes[0]).await? || self.moving(note) {
             self.fresh(fs, note).await?;
             return self.homes(fs, note).await;
         }
@@ -400,7 +407,6 @@ impl Store {
         let left = Self::at(&table.homes, name).remove(0);
         if fs.is_file(name).await && !self.moved_away(fs, &left).await?
             || !self.known(fs, &left).await
-            || self.moving(name)
         {
             return Ok(vec![]);
         }
@@ -432,14 +438,33 @@ impl Store {
                 from.displaced = false;
                 known = true;
             }
+            // The file says whose move this is, also after its name was given to a new note.
+            let mut found = false;
+            if let Some((original, number)) = inode {
+                let ids = [*original, number.load(Relaxed)];
+                if !ids.contains(&self.inode(fs, &from).await?) {
+                    for home in table.homes.iter().filter(|h| h.displaced && h.name == *old) {
+                        let id = self.inode(fs, home).await?;
+                        if id != 0 && ids.contains(&id) && self.same_text(fs, home, new).await? {
+                            from = home.clone();
+                            from.displaced = false;
+                            known = true;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
             let target = self.known(fs, &to).await;
             let seen = futures::future::OptionFuture::from(page.clone())
                 .await
                 .flatten();
-            if seen.as_ref().is_some_and(|p| {
-                p.folder != from.folder
-                    || inode.is_none() && p.name == *old && p.number != from.number
-            }) || seen.is_none() && !known && !target
+            if !found
+                && seen.as_ref().is_some_and(|p| {
+                    p.folder != from.folder
+                        || inode.is_none() && p.name == *old && p.number != from.number
+                })
+                || seen.is_none() && !known && !target
             {
                 continue;
             }

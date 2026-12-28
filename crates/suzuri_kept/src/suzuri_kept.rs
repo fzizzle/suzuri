@@ -260,8 +260,8 @@ impl KeptVersions {
                 let read = cx.background_spawn(async move {
                     // Only opened can assign a fresh history. A move can be waiting for this page.
                     let home = before.home(fs.as_ref(), &name).await.ok()?;
-                    let away = before.moved_away(fs.as_ref(), &home).await.ok()?;
-                    (!away && !store.moving(&name)).then_some(home)
+                    let old = before.replaced_inode(fs.as_ref(), &home).await.ok()?;
+                    (old.is_none() && !store.moving(&name)).then_some(home)
                 });
                 let id = page.entity_id().as_u64();
                 if this.pages.insert(id, read.shared()).is_none() {
