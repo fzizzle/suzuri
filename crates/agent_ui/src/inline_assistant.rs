@@ -2253,6 +2253,8 @@ mod tests {
             .await
             .unwrap();
         cx.executor().advance_clock(SERIALIZATION_THROTTLE_TIME);
+        // SUZURI: Autosave is on, and holds the editor until its second is up.
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         cx.update(|_, _| {});
 
