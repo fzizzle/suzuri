@@ -445,7 +445,7 @@ Files: `crates/vim/src/visual.rs` (`visual_block_motion`)
 
 “Discard all” applies to the buffers in the question, at the versions shown. When its turn comes, a changed or unlisted note follows the usual close path. The last tab asks if needed. “Don't Save” leaves the tab open if more words arrived while the question was open. A command such as Vim's `:qa!` skips the question. “Close Without Saving” after a failed write still closes. A group of texts that can all be saved automatically on close needs no question.
 
-`TextsThen` remembers versions by buffer, so two tabs can share an answer. The window also checks for new edits after waiting for saves. `nothing_is_closed_unasked_and_nothing_asked_twice` and `refused_words_after_a_question_survive_discarding_the_note` guard these choices.
+`TextsThen` remembers the words by buffer and by file, so two tabs, or two windows at Quit, can share an answer. The window also checks for new edits after waiting for saves. `nothing_is_closed_unasked_and_nothing_asked_twice` and `refused_words_after_a_question_survive_discarding_the_note` guard these choices.
 
 Files: `crates/workspace/src/texts_then.rs`, `crates/workspace/src/pane.rs` (`close_items`, `save_item`), `crates/workspace/src/workspace.rs` (`save_all_internal`)
 
@@ -468,6 +468,12 @@ Files: `crates/workspace/src/multi_workspace.rs` (`flush_serialization`), `works
 A new file never empties one that is there. Upstream looks for the name in its own list of files and then writes, so on a disk that ignores capitals `l05` emptied `L05.md`. `test_a_new_file_does_not_empty_one_that_is_there` fails if a merge drops it
 
 Files: `crates/worktree/src/worktree.rs` (`LocalWorktree::create_entry`, tagged)
+
+### A window with the note alone follows its file
+
+Zed opens a handle on a lone file, and watches it, once at the start. Who saves a file by putting a new one in its place, as Suzuri and sync programs do, leaves both on the old one: a new name, a change or a deletion elsewhere was not seen any more, and what was typed went into no file. Now both are set anew whenever the file is looked at. A lone file that is deleted, or put in a bin of the system, goes from the list of files as one in a folder does, so that its page says so, and it is found again when it is there again. Plain Zed has the same fault when another program saves in this way. `rules/alone.rs` of `suzuri_disk_changes` fails if a merge drops it
+
+Files: `crates/worktree/src/worktree.rs` (`run`, `report_root_moved_or_deleted`, `reload_entries_for_paths`, `is_in_bin`, tagged)
 
 ## zed
 
