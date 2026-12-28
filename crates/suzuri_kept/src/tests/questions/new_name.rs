@@ -1159,6 +1159,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
         "back",
         "roundtrip",
         "swap",
+        "replaced then swapped",
         "opening",
         "new at old name",
         "late news",
@@ -1174,7 +1175,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
             let mut one = Thing::new("kiln", a, &fs, &cx.executor()).await;
             let new = matches!(how, "new at old name" | "late news" | "other folder");
             let opening = new || how == "opening";
-            let swap = matches!(how, "swap" | "opening");
+            let swap = matches!(how, "swap" | "opening" | "replaced then swapped");
             let linked = swap || how == "chain";
             let two = if linked {
                 Some(Thing::new("road", b, &fs, &cx.executor()).await)
@@ -1195,7 +1196,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                 (pages, KeptVersions::global(cx).unwrap())
             });
             cx.run_until_parked();
-            if how == "sync" {
+            if matches!(how, "sync" | "replaced then swapped") {
                 fs.remove_file(a, Default::default()).await.unwrap();
                 fs.insert_file(a, one.text.as_bytes().to_vec()).await;
             }

@@ -320,7 +320,7 @@ impl Keeper {
         if !self.notes.contains_key(&key)
             && let Some((path, buffer)) = path.as_ref().zip(buffer.as_ref())
         {
-            kept::look_at_opened(path.clone(), buffer.read(cx), cx);
+            kept::look_at_opened(path.clone(), buffer, cx);
         }
         let is_opened = !self.notes.contains_key(&key);
         let note = self.notes.entry(key).or_insert_with(|| Note {

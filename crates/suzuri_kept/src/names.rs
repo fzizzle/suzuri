@@ -415,6 +415,10 @@ impl Store {
         Ok(kept)
     }
 
+    /// A move starts with the history at the old name. The file number identifies the note,
+    /// with last seen text deciding between recycled numbers or confirming a history set aside
+    /// before the news. If a replacement changed the number, the history follows the reported
+    /// move unless the original file still holds the old name.
     async fn apply(
         &self,
         fs: &dyn Fs,
@@ -468,7 +472,7 @@ impl Store {
             {
                 continue;
             }
-            if let Some((original, number)) = inode {
+            let replaced = if let Some((original, number)) = inode {
                 let current = fs.metadata(new).await?.map_or(0, |m| m.inode);
                 let target_id = self.inode(fs, &to).await?;
                 let id = self.inode(fs, &from).await?;
@@ -481,12 +485,24 @@ impl Store {
                     && (!here
                         || !self.same_text(fs, &from, new).await?
                             && self.same_text(fs, &to, new).await?)
-                    || !here && !there && (fs.is_file(old).await || !known && to.number > 0)
                 {
                     continue;
                 }
-            } else if writing {
-                // Save As and a file put back by sync can both have a new identity.
+                let replaced = !here && !there;
+                if replaced {
+                    let stays = fs
+                        .metadata(old)
+                        .await?
+                        .is_some_and(|m| !m.is_dir && (id == 0 || m.inode == id));
+                    if stays || !known && to.number > 0 {
+                        continue;
+                    }
+                }
+                replaced
+            } else {
+                true
+            };
+            if writing && replaced {
                 self.identify(fs, &from, new).await.ok();
             }
             moves.push((from.moved(new), target.then_some(to)));

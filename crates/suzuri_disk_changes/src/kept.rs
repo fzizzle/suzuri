@@ -101,7 +101,8 @@ pub(super) fn wait_until_saved(note: Option<PathBuf>, cx: &App) -> Task<()> {
 }
 
 /// The file can have been changed since Suzuri saw it last.
-pub(super) fn look_at_opened(note: PathBuf, buffer: &Buffer, cx: &App) {
+pub(super) fn look_at_opened(note: PathBuf, page: &Entity<Buffer>, cx: &App) {
+    let buffer = page.read(cx);
     let has_file = matches!(
         buffer.file().map(|file| file.disk_state()),
         Some(DiskState::Present { .. })
@@ -111,6 +112,7 @@ pub(super) fn look_at_opened(note: PathBuf, buffer: &Buffer, cx: &App) {
     else {
         return;
     };
+    let opened = page.downgrade();
     let (page, loaded) = (buffer.text_snapshot(), buffer.saved_version().clone());
     cx.spawn(async move |cx| {
         let look = cx.background_spawn({
@@ -123,7 +125,15 @@ pub(super) fn look_at_opened(note: PathBuf, buffer: &Buffer, cx: &App) {
             }
         });
         match look.await {
-            Ok(kept) => cx.update(|cx| tell_all(kept, cx)),
+            Ok(kept) => cx.update(|cx| {
+                // A sync may have replaced the file. Only now is its new number recorded.
+                if let Some(page) = opened.upgrade()
+                    && let Some(file) = page.read(cx).file().and_then(|file| file.as_local())
+                {
+                    KeptVersions::observe(&page, file.abs_path(cx), cx);
+                }
+                tell_all(kept, cx);
+            }),
             Err(error) => log::error!("could not compare a note with what it was: {error:#}"),
         }
         cx.update(|cx| KeptVersions::tell_asked(note, cx));
