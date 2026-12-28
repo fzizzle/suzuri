@@ -24,8 +24,9 @@ use gpui::{
     canvas, div, fill, point, px, size,
 };
 use markdown_live_preview::{
-    PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, is_live_preview_enabled,
-    is_partly_off_page, note_editors, ranges_kept_from_view, uncover_below,
+    PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, folded_on_page,
+    is_live_preview_enabled, is_partly_off_page, note_editors, ranges_kept_from_view,
+    uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -2689,6 +2690,13 @@ pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Ra
     }
     ranges.sort_by_key(|range| (range.start, range.end));
     Some(ranges)
+}
+
+/// What the page keeps from the student now: what is folded on it, and what is covered.
+pub(crate) fn hidden_in_view(view: &Entity<Editor>, cx: &mut App) -> Vec<Range<usize>> {
+    let mut hidden = covered_in_view(view, cx).unwrap_or_default();
+    hidden.extend(folded_on_page(view.read(cx), cx));
+    hidden
 }
 
 /// The same for this one view.

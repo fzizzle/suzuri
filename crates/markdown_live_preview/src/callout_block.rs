@@ -1010,7 +1010,7 @@ fn folded_rows(editor: &Editor, cx: &App) -> Vec<Range<u32>> {
             let source = snapshot
                 .text_for_range(Point::new(start, 0)..end)
                 .collect::<String>();
-            let inside = folded_by_mark(&source).into_iter();
+            let inside = folded_by_mark(&source, 2).into_iter();
             folded.extend(inside.map(|rows| start + rows.start..start + rows.end));
         }
     }

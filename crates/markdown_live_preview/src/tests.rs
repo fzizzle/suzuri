@@ -4495,7 +4495,7 @@ fn test_what_begins_folded_inside_a_quote() {
         ("> [!hint]- Opened\n> Not.", &[]),
     ];
     for (quote, folded) in cases {
-        assert_eq!(folded_by_mark(quote), folded, "{quote}");
+        assert_eq!(folded_by_mark(quote, 2), folded, "{quote}");
     }
 }
 

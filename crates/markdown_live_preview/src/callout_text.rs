@@ -159,8 +159,19 @@ pub(super) fn callout_body(source: &str) -> String {
         .join("\n")
 }
 
-/// The rows of a quote under the titles of the callouts inside it that begin folded.
-pub(super) fn folded_by_mark(quote: &str) -> Vec<Range<u32>> {
+/// What a file that no editor shows keeps folded by its own marks, in bytes of it.
+pub fn folded_in_source(note: &str) -> Vec<Range<usize>> {
+    let ends = note.match_indices('\n').map(|(at, _)| at + 1);
+    let starts = [0].into_iter().chain(ends).chain([note.len()]);
+    let starts = starts.collect::<Vec<_>>();
+    let folded = folded_by_mark(note, 1).into_iter();
+    let bytes = folded.map(|rows| starts[rows.start as usize]..starts[rows.end as usize]);
+    bytes.collect()
+}
+
+/// The rows of a quote under the titles of the callouts in it that begin folded, of those that
+/// stand at least `depth_of_first` quotes deep.
+pub(super) fn folded_by_mark(quote: &str, depth_of_first: usize) -> Vec<Range<u32>> {
     let mut folded: Vec<Range<u32>> = Vec::new();
     // The callout that the row is in, by how many quotes it is inside of.
     let mut around = None;
@@ -177,7 +188,7 @@ pub(super) fn folded_by_mark(quote: &str) -> Vec<Range<u32>> {
             }
             continue;
         }
-        let begins = depth > 1
+        let begins = depth >= depth_of_first
             && parse_callout_header(inner).is_some_and(|(_, _, collapse)| collapse == Some(true));
         around = begins.then_some(depth);
         if begins {

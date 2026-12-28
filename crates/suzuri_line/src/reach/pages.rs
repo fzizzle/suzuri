@@ -9,7 +9,7 @@ use std::{
 
 use gpui::SharedString;
 use markdown_live_preview::{
-    FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart, only_picture,
+    FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart, folded_in_source, only_picture,
 };
 use suzuri_study::Study;
 
@@ -21,9 +21,13 @@ use super::{
 use crate::note;
 
 /// How many blocks are typeset on each side of the one that matters. A window has no room for more.
-/// Another callout counts as one, since it may be folded.
 const MOST_BLOCKS: usize = 16;
 const MOST_ROWS_OF_CODE: usize = 24;
+
+pub fn is_hidden(hidden: &[Range<usize>], range: &Range<usize>) -> bool {
+    let mut hidden = hidden.iter();
+    hidden.any(|hidden| hidden.start < range.end && range.start < hidden.end)
+}
 
 /// A block of a page.
 pub struct Piece {
@@ -120,14 +124,15 @@ impl NotePage {
         study: &Study,
         line: usize,
         drawn: Option<&FormulaOnPage>,
+        folded: &[Range<usize>],
     ) -> Option<Self> {
         let block = blocks.all.get(line)?;
         let marked = marked(study, block, drawn);
         Some(Self {
-            above: above(note, blocks, 0, line, |_| false),
+            above: above(note, blocks, folded, 0, line, |_| false),
             line: Line::new(note, block, marked.as_ref(), &[]),
             callout: callout(blocks, block),
-            below: below(note, blocks, line, |_| false),
+            below: below(note, blocks, folded, line, |_| false),
         })
     }
 
@@ -173,6 +178,7 @@ impl BookPage {
             .then(|| only_picture(source))
             .flatten();
         let marked = marked(study, block, None);
+        let folded = folded_in_source(&note.text);
         let parts = marked.as_ref().map(Marked::parts).unwrap_or_default();
         // A place that is a heading goes on to the end of its section.
         let section = blocks.under(*heading);
@@ -182,7 +188,7 @@ impl BookPage {
             start: block.range.start,
             source: source.to_string(),
             whence: whence.into(),
-            above: above(&note.text, blocks, chapter, at, |index| {
+            above: above(&note.text, blocks, &folded, chapter, at, |index| {
                 over.contains(&index)
             }),
             place: match picture {
@@ -195,7 +201,7 @@ impl BookPage {
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
-            below: below(&note.text, blocks, at, is_below_lit),
+            below: below(&note.text, blocks, &folded, at, is_below_lit),
         })
     }
 
@@ -233,38 +239,34 @@ fn pieces<'a>(
 fn above(
     note: &str,
     blocks: &Blocks,
+    folded: &[Range<usize>],
     first: usize,
     line: usize,
     is_lit: impl Fn(usize) -> bool,
 ) -> Vec<Piece> {
-    let count = near(blocks, line, (first..line).rev());
-    (line - count..line)
+    let near = near(blocks, folded, (first..line).rev());
+    (near.into_iter().rev())
         .filter_map(|index| piece(note, blocks, index, is_lit(index)))
         .collect()
 }
 
-fn below(note: &str, blocks: &Blocks, line: usize, is_lit: impl Fn(usize) -> bool) -> Vec<Piece> {
-    let count = near(blocks, line, line + 1..blocks.all.len());
-    (line + 1..line + 1 + count)
+fn below(
+    note: &str,
+    blocks: &Blocks,
+    folded: &[Range<usize>],
+    line: usize,
+    is_lit: impl Fn(usize) -> bool,
+) -> Vec<Piece> {
+    let near = near(blocks, folded, line + 1..blocks.all.len());
+    (near.into_iter())
         .filter_map(|index| piece(note, blocks, index, is_lit(index)))
         .collect()
 }
 
-/// How many blocks of `around`, which begins beside the line and leads away from it, are typeset.
-fn near(blocks: &Blocks, line: usize, around: impl Iterator<Item = usize>) -> usize {
-    let callout = |index: usize| blocks.all.get(index).and_then(|block| block.callout);
-    let own = callout(line);
-    let (mut places, mut before) = (0, None);
-    around
-        .take_while(|index| {
-            let other = callout(*index).filter(|other| Some(*other) != own);
-            if other.is_none() || other != before {
-                places += 1;
-            }
-            before = other;
-            places <= MOST_BLOCKS
-        })
-        .count()
+/// Which blocks, from beside the line and away from it, are typeset: the first that can be seen.
+fn near(blocks: &Blocks, folded: &[Range<usize>], away: impl Iterator<Item = usize>) -> Vec<usize> {
+    let seen = away.filter(|index| !is_hidden(folded, &blocks.all[*index].range));
+    seen.take(MOST_BLOCKS).collect()
 }
 
 fn piece(note: &str, blocks: &Blocks, index: usize, is_lit: bool) -> Option<Piece> {

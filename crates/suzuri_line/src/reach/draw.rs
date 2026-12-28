@@ -17,9 +17,7 @@ use gpui::{
     IntoElement as _, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window,
     div, point, px, size,
 };
-use markdown_live_preview::{
-    FormulaText, PieceInk, TextColumn, folded_on_page, picture_source, text_column,
-};
+use markdown_live_preview::{FormulaText, PieceInk, TextColumn, picture_source, text_column};
 use theme::ActiveTheme as _;
 use ui::prelude::FluentBuilder as _;
 
@@ -27,11 +25,11 @@ use self::column::{DrawnFormula, RowPlace};
 use super::{
     hold::OnPage,
     moving::{Shares, both, part, soft},
-    pages::{Line, NotePage, Piece},
+    pages::{Line, NotePage, Piece, is_hidden},
     typeset::Typeset,
     within::{Thing, WithinReach},
 };
-use crate::line::covered_in_view;
+use crate::line::hidden_in_view;
 
 /// How much of the page is left of what is only around the line.
 const DIMMED: f32 = 0.42;
@@ -226,13 +224,13 @@ pub fn draw(
     };
     let book_scrolled = scrolls[0];
 
+    let hidden = hidden_in_view(&editor, cx);
+    let question = question.filter(|question| !is_hidden(&hidden, &question.range));
     let mut all = div().relative().size_full().overflow_hidden();
     let pose = scene.pose(&note, own.as_ref(), &line, window, cx);
     if shares.aside > 0. {
         all = all.children(scene.cover(&line));
         if !scene.measures.is_narrow {
-            let mut hidden = covered_in_view(&editor, cx).unwrap_or_default();
-            hidden.extend(folded_on_page(editor.read(cx), cx));
             all = all.child(scene.shelf(&note, &hidden, &pose, window, cx));
         }
     }
@@ -568,11 +566,7 @@ impl Scene {
         let column = self.in_width(measures.note_width);
         let gap = column.text_size(cx);
         let of_line = note.callout.as_ref();
-        let is_shown = |piece: &&Piece| {
-            let own = &piece.range;
-            let mut hidden = hidden.iter();
-            !hidden.any(|hidden| hidden.start < own.end && own.start < hidden.end)
-        };
+        let is_shown = |piece: &&Piece| !is_hidden(hidden, &piece.range);
         let above = note.above.iter().filter(is_shown).collect::<Vec<_>>();
         let below = note.below.iter().filter(is_shown).collect::<Vec<_>>();
         let (band, under) = self.band(of_line, &below, side.height, cx);

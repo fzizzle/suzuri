@@ -21,7 +21,7 @@ use gpui::{
 };
 use markdown_live_preview::{
     FormulaOnPage, FoundPiece, LinkedFile, PieceFormulas, find_linked_file, find_picture_of,
-    formulas_on_page,
+    folded_on_page, formulas_on_page,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use theme::ActiveTheme as _;
@@ -31,13 +31,14 @@ use super::{
     draw::Measures,
     find::{SheetWish, Wishes},
     moving::Moves,
-    pages::{BookPage, NotePage, ReadNote, marked, words},
+    pages::{BookPage, NotePage, ReadNote, is_hidden, marked, words},
     sheet::{Ink, SheetPicture, SheetPlace, draw_sheet, find_on_sheet},
     typeset::is_partly_covered,
 };
 use crate::{
     course::Course,
     glide::Glide,
+    line::hidden_in_view,
     reader::{CourseReader, path_of, reader_of},
 };
 
@@ -105,6 +106,7 @@ struct Prepared {
     course: Course,
     /// The line as the page had it, if it is a formula.
     drawn: Option<FormulaOnPage>,
+    folded: Vec<Range<usize>>,
 }
 
 /// The source that the page draws a formula from instead of the note's own.
@@ -223,6 +225,8 @@ impl WithinReach {
             page,
             ink: ink(cx),
             course: self.reader.read(cx).course(),
+            folded: (self.editor.upgrade())
+                .map_or_else(Vec::new, |editor| folded_on_page(editor.read(cx), cx)),
         };
         let is_same_line = offset.map(|offset| self.block_at(offset))
             == self
@@ -232,6 +236,7 @@ impl WithinReach {
                 .map(|offset| self.block_at(offset));
         let is_same = |before: &Prepared| {
             before.page == page
+                && before.folded == prepared.folded
                 && before.ink == prepared.ink
                 && before.course.is_same(&prepared.course)
                 && before.drawn.as_ref().and_then(redrawn)
@@ -321,13 +326,18 @@ impl WithinReach {
 
     /// The key goes down at the line at `offset`. What gets ready later does not come while it is
     /// down.
-    pub fn hold(&mut self, offset: usize, cx: &App) -> &[Thing] {
+    pub fn hold(&mut self, offset: usize, cx: &mut App) -> &[Thing] {
         let block = self.block_at(offset);
         self.held = if block.is_some() && block == self.block {
             self.ready(cx)
         } else {
             Vec::new()
         };
+        if let (Some(question), Some(editor)) = (&self.question, self.editor.upgrade())
+            && is_hidden(&hidden_in_view(&editor, cx), &question.range)
+        {
+            self.held.retain(|thing| *thing != Thing::Question);
+        }
         &self.held
     }
 
@@ -477,8 +487,8 @@ impl WithinReach {
         executor: &BackgroundExecutor,
         cx: &mut AsyncWindowContext,
     ) -> Result<Option<SheetWish>> {
-        let Some(found) = beside(executor, read_line(read.clone(), line, from.drawn.clone())).await
-        else {
+        let work = read_line(read.clone(), line, from.clone());
+        let Some(found) = beside(executor, work).await else {
             return Ok(None);
         };
         let Found {
@@ -543,6 +553,7 @@ impl WithinReach {
             course: self.reader.read(cx).course(),
             read: self.read.clone(),
             drawn: self.prepared.as_ref().and_then(|it| it.drawn.clone()),
+            folded: (self.prepared.as_ref()).map_or_else(Vec::new, |it| it.folded.clone()),
             path,
         })
     }
@@ -661,6 +672,7 @@ struct Beginning {
     course: Course,
     read: Option<Arc<ReadNote>>,
     drawn: Option<FormulaOnPage>,
+    folded: Vec<Range<usize>>,
 }
 
 struct Found {
@@ -692,20 +704,17 @@ async fn read_note(from: Beginning) -> Option<Arc<ReadNote>> {
     Some(Arc::new(ReadNote::new(&name, from.text, second_file)))
 }
 
-async fn read_line(
-    read: Arc<ReadNote>,
-    line: usize,
-    drawn: Option<FormulaOnPage>,
-) -> Option<Found> {
+async fn read_line(read: Arc<ReadNote>, line: usize, from: Beginning) -> Option<Found> {
     let blocks = &read.reach.blocks;
     let wishes = read.reach.wishes(line);
     if wishes == Wishes::default() {
         return None;
     }
     let question = wishes.question.as_ref();
+    let (drawn, folded) = (from.drawn.as_ref(), &from.folded);
     Some(Found {
         range: blocks.all.get(line)?.range.clone(),
-        note: NotePage::new(&read.text, blocks, &read.study, line, drawn.as_ref())?,
+        note: NotePage::new(&read.text, blocks, &read.study, line, drawn, folded)?,
         question_name: read.reach.question_name(line),
         question: question.and_then(|question| {
             Some(Question {

@@ -17,9 +17,10 @@ use workspace::{OpenOptions, Workspace};
 use super::{
     blocks::Kind,
     draw,
+    pages::is_hidden,
     within::{Thing, WithinReach, redrawn},
 };
-use crate::page::go_to;
+use crate::{line::hidden_in_view, page::go_to};
 
 /// The arrow keys move a page by so many lines.
 const ARROW: f32 = 3.;
@@ -195,7 +196,11 @@ impl Elsewhere for Things {
     fn go(&self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
         let reach = self.reach.read(cx);
         let (path, place) = match reach.shown? {
-            Thing::Question => return Some(reach.question.as_ref()?.range.clone()),
+            Thing::Question => {
+                let question = reach.question.as_ref()?.range.clone();
+                let hidden = hidden_in_view(&self.editor.upgrade()?, cx);
+                return Some(question).filter(|question| !is_hidden(&hidden, question));
+            }
             Thing::Book => {
                 let book = reach.book.as_ref()?;
                 (
