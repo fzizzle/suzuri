@@ -1258,6 +1258,24 @@ pub fn names_solution(title: &str) -> bool {
         })
 }
 
+/// Whether a callout holds an answer, as its kind or its title says.
+pub fn holds_answer(kind: &str, title: &str) -> bool {
+    is_of_kind(kind, &["solution", "answer", "success", "check", "done"]) || names_solution(title)
+}
+
+/// The same for a hint.
+pub fn holds_hint(kind: &str, title: &str) -> bool {
+    let title = fold(title);
+    let mut words = title.split(|character: char| !character.is_alphanumeric());
+    is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
+}
+
+/// The kind can have more behind it, as in `hint|wide`.
+fn is_of_kind(written: &str, kinds: &[&str]) -> bool {
+    let kind = written.split('|').next().unwrap_or_default().trim();
+    kinds.iter().any(|name| kind.eq_ignore_ascii_case(name))
+}
+
 /// The `3` of `Exercise 3 (a)`.
 fn exercise_number(folded_title: &str) -> Option<&str> {
     let (_, after) = folded_title

@@ -1255,7 +1255,7 @@ impl<'a> Reader<'a> {
         };
         let title = title.trim_start_matches(['+', '-']).trim();
         let body = lines.collect::<Vec<_>>().join("\n");
-        let kind = kind.to_ascii_lowercase();
+        let kind = kind.split('|').next().unwrap_or(kind).to_ascii_lowercase();
         let names = [
             GIVENS,
             &[

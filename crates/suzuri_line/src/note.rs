@@ -4,6 +4,8 @@
 
 use std::{borrow::Cow, collections::BTreeMap, ops::Range, path::Path, sync::Arc};
 
+use markdown_live_preview::{answers_in_source, folded_in_source};
+
 use crate::{
     signs::{Formula, Reading},
     words::{decimals_of, is_asking, plain_text, root_key, words_of},
@@ -45,6 +47,8 @@ pub struct Note {
     /// The folders it is in, from the one that is open.
     pub folder: String,
     pub text: Arc<str>,
+    /// The hints and answers in it that are folded. No piece and no word of them is here.
+    pub kept: Vec<Range<usize>>,
     pub pieces: Vec<Piece>,
     pub headings: Vec<Heading>,
     /// With the piece each belongs to.
@@ -64,33 +68,50 @@ pub struct Note {
 const LONGEST_PIECE: usize = 4000;
 
 pub fn headings(text: &str) -> Vec<Heading> {
-    let mut reader = Reader {
-        text,
-        pieces: Vec::new(),
-        headings: Vec::new(),
-        is_open: false,
-    };
-    reader.read();
-    reader.headings
+    Reader::read(text, &[]).headings
+}
+
+pub fn is_hidden<'a>(
+    hidden: impl IntoIterator<Item = &'a Range<usize>>,
+    range: &Range<usize>,
+) -> bool {
+    hidden
+        .into_iter()
+        .any(|body| body.start < range.end && range.start < body.end)
+}
+
+/// What is in one of `these` and in one of `those`.
+pub fn in_both(these: &[Range<usize>], those: &[Range<usize>]) -> Vec<Range<usize>> {
+    let both = these.iter().flat_map(|this| {
+        those
+            .iter()
+            .map(|that| this.start.max(that.start)..this.end.min(that.end))
+    });
+    both.filter(|both| !both.is_empty()).collect()
 }
 
 impl Note {
     /// `folder` is where the note is in the folder that is open.
     pub fn read(path: Arc<Path>, folder: String, text: Arc<str>) -> Self {
+        let folded = folded_in_source(&text);
+        Self::read_folded(path, folder, text, &folded)
+    }
+
+    /// The note while its page keeps the ranges of `folded` closed.
+    pub fn read_folded(
+        path: Arc<Path>,
+        folder: String,
+        text: Arc<str>,
+        folded: &[Range<usize>],
+    ) -> Self {
+        let kept = in_both(folded, &answers_in_source(&text));
         let name = path
             .file_stem()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut reader = Reader {
-            text: &text,
-            pieces: Vec::new(),
-            headings: Vec::new(),
-            is_open: false,
-        };
-        reader.read();
         let Reader {
             pieces, headings, ..
-        } = reader;
+        } = Reader::read(&text, &kept);
 
         let mut words = BTreeMap::<String, Vec<Place>>::new();
         let mut put = |text: &str, place: Place| {
@@ -156,6 +177,7 @@ impl Note {
             name,
             folder,
             text,
+            kept,
             pieces,
             headings,
             formulas,
@@ -180,10 +202,7 @@ impl Note {
             .collect::<Vec<_>>();
         for heading in headings(text) {
             let range = heading.range;
-            let is_covered = covered
-                .iter()
-                .any(|kept| kept.start < range.end && range.start < kept.end);
-            if !is_covered
+            if !is_hidden(covered, &range)
                 && let Some(into) = left.get_mut(range.clone())
                 && let Some(from) = text.as_bytes().get(range)
             {
@@ -270,6 +289,7 @@ impl Note {
         let formulas = self.formulas.iter().map(|(_, formula)| formula.bytes() + 4);
         size_of::<Self>()
             + self.text.len()
+            + size_of_val(&*self.kept)
             + size_of_val(&*self.pieces)
             + size_of_val(&*self.headings)
             + size_of_val(&*self.words)
@@ -482,6 +502,7 @@ fn after_group(latex: &str) -> &str {
 
 struct Reader<'a> {
     text: &'a str,
+    kept: &'a [Range<usize>],
     pieces: Vec<Piece>,
     headings: Vec<Heading>,
     /// Whether a formula on lines of its own, or the rest of the sentence after it, still belongs
@@ -498,10 +519,28 @@ impl Line<'_> {
     fn end(&self) -> usize {
         self.start + self.text.len()
     }
+
+    /// Whether it is the title of a callout.
+    fn is_title(&self) -> bool {
+        let text = self.text.trim_start_matches(['>', ' ']);
+        text.starts_with("[!")
+    }
 }
 
 impl<'a> Reader<'a> {
-    fn read(&mut self) {
+    fn read(text: &'a str, kept: &'a [Range<usize>]) -> Self {
+        let mut reader = Self {
+            text,
+            kept,
+            pieces: Vec::new(),
+            headings: Vec::new(),
+            is_open: false,
+        };
+        reader.read_lines();
+        reader
+    }
+
+    fn read_lines(&mut self) {
         let body = suzuri_note_text::without_properties(self.text);
         let mut start = self.text.len() - body.len();
         let mut lines = Vec::new();
@@ -665,24 +704,25 @@ impl<'a> Reader<'a> {
         count
     }
 
-    /// The paragraphs of a quote or a callout, each a piece with its marks.
+    /// The paragraphs of a quote or a callout, each a piece with its marks. The title of a callout
+    /// inside it ends one too.
     fn quote(&mut self, lines: &[Line], is_question: bool) {
-        for lines in lines.split(|line| {
+        let paragraphs = lines.split(|line| {
             line.text
                 .trim_start_matches(['>', ' '])
                 .trim_end()
                 .is_empty()
-        }) {
-            let is_title =
-                |line: &&Line| line.text.trim_start_matches(['>', ' ']).starts_with("[!");
+        });
+        for lines in paragraphs.flat_map(|lines| lines.chunk_by(|_, next| !next.is_title())) {
             let skipped = lines
                 .first()
-                .filter(is_title)
+                .filter(|line| line.is_title())
                 .filter(|_| lines.len() > 1)
                 .map_or(0, |_| 1);
             let is_whole = lines.iter().any(|line| line.text.contains("$$"));
             if let Some(lines) = lines.get(skipped..).filter(|lines| !lines.is_empty()) {
                 if is_whole
+                    && !is_hidden(self.kept, &(lines[0].start..lines[lines.len() - 1].end()))
                     && lines[0]
                         .text
                         .trim_start_matches(['>', ' '])
@@ -723,6 +763,9 @@ impl<'a> Reader<'a> {
                 .take_while(|end| end - start <= LONGEST_PIECE)
                 .last()
                 .unwrap_or_else(|| self.text.floor_char_boundary(start + LONGEST_PIECE));
+        }
+        if is_hidden(self.kept, &(start..end)) {
+            return;
         }
         let asks = is_question || self.text.get(start..end).is_some_and(asks_something);
         self.pieces.push(Piece {

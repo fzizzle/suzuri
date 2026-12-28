@@ -60,6 +60,8 @@ pub use ask_again::{AskMeLater, LineMark};
 #[cfg(any(test, feature = "test-support"))]
 pub use awaited::awaited;
 pub use book_picture::only_picture;
+pub use callout_block::folded_on_page;
+pub use callout_text::{answers_in_source, folded_in_source};
 pub use cells::leave_note_field;
 pub use citations::{Bibliography, CitationCompletionProvider, CitationSemanticsProvider};
 pub use display_lines::unclosed_dollars;
@@ -1384,8 +1386,8 @@ mod tables;
 /// How the question strip reads a note, for others that look for its questions.
 pub mod question_text {
     pub use crate::question_strip::{
-        Question, asks, fence_marker, heading, is_question_heading, names_solution, part_name,
-        questions, unquoted,
+        Question, asks, fence_marker, heading, holds_answer, holds_hint, is_question_heading,
+        names_solution, part_name, questions, unquoted,
     };
 }
 pub mod reading;

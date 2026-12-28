@@ -1,7 +1,11 @@
 //! The text of a callout: its kind, title and body, also in Quarto's way.
 
-use crate::markdown_block::indent_bytes;
+use crate::{
+    markdown_block::indent_bytes,
+    question_strip::{holds_answer, holds_hint},
+};
 use gpui::{App, Hsla};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::ops::Range;
 use ui::prelude::*;
 
@@ -119,6 +123,18 @@ impl CalloutKind {
 /// initial collapsed state. Returns `None` for an ordinary block quote, which
 /// keeps rendering as one.
 pub(super) fn parse_callout_header(line: &str) -> Option<(CalloutKind, String, Option<bool>)> {
+    let (name, title, collapse) = callout_header(line)?;
+    let kind = CalloutKind::from_name(name);
+    let title = if title.is_empty() {
+        kind.default_title()
+    } else {
+        title
+    };
+    Some((kind, title.to_string(), collapse))
+}
+
+/// The same as it is written.
+fn callout_header(line: &str) -> Option<(&str, &str, Option<bool>)> {
     let rest = line.trim_start().strip_prefix('>')?.trim_start();
     let (name, after) = rest.strip_prefix("[!")?.split_once(']')?;
     // The fold character sits immediately after the `]`, so a title that
@@ -136,14 +152,7 @@ pub(super) fn parse_callout_header(line: &str) -> Option<(CalloutKind, String, O
     if name.is_empty() || name.contains(char::is_whitespace) {
         return None;
     }
-    let kind = CalloutKind::from_name(name);
-    let title = title.trim();
-    let title = if title.is_empty() {
-        kind.default_title().to_string()
-    } else {
-        title.to_string()
-    };
-    Some((kind, title, collapse))
+    Some((name, title.trim(), collapse))
 }
 
 /// A callout's body: the block quote's `>` prefixes stripped, and its header
@@ -157,6 +166,58 @@ pub(super) fn callout_body(source: &str) -> String {
         .map(|line| &line[callout_line_prefix_len(line)..])
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What a note keeps folded by its own marks, in bytes of it.
+pub fn folded_in_source(note: &str) -> Vec<Range<usize>> {
+    folded_by_mark(note, 1)
+}
+
+/// What stands under the titles of the callouts that hold a hint or an answer.
+pub fn answers_in_source(note: &str) -> Vec<Range<usize>> {
+    callout_bodies(note, 1, |(kind, title, _)| {
+        holds_answer(kind, title) || holds_hint(kind, title)
+    })
+}
+
+/// The bodies of the callouts that begin folded, of those that stand at least `depth_of_first`
+/// quotes deep.
+pub(super) fn folded_by_mark(text: &str, depth_of_first: usize) -> Vec<Range<usize>> {
+    callout_bodies(text, depth_of_first, |(.., collapse)| {
+        collapse == Some(true)
+    })
+}
+
+/// The rows under the titles of the callouts that `is_meant` takes by their header. What stands
+/// inside one of them belongs to it.
+fn callout_bodies(
+    text: &str,
+    depth_of_first: usize,
+    is_meant: impl Fn((&str, &str, Option<bool>)) -> bool,
+) -> Vec<Range<usize>> {
+    let mut bodies: Vec<Range<usize>> = Vec::new();
+    let mut depth = 0;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::BlockQuote(_)) => {
+                depth += 1;
+                let title = text[range.clone()].split_inclusive('\n').next();
+                let title = title.unwrap_or_default();
+                let body = range.start + title.len()..range.end;
+                let is_inside = bodies.last().is_some_and(|last| body.start < last.end);
+                if depth >= depth_of_first
+                    && !is_inside
+                    && !body.is_empty()
+                    && callout_header(title).is_some_and(&is_meant)
+                {
+                    bodies.push(body);
+                }
+            }
+            Event::End(TagEnd::BlockQuote(_)) => depth -= 1,
+            _ => {}
+        }
+    }
+    bodies
 }
 
 /// Rows a callout showing only its title takes up.

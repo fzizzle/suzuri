@@ -296,21 +296,21 @@ async fn test_nothing_is_said_of_a_word_that_is_being_typed(cx: &mut TestAppCont
     cx.simulate_input("x");
     wait(200, cx);
     assert_eq!(desk.found(cx), found, "what was found stays");
-    assert!(!desk.foot(cx).contains("not in your notes"));
+    assert!(!desk.foot(cx).contains("not in what your notes show"));
     wait(500, cx);
-    assert_eq!(desk.foot(cx), "“pendulx” is not in your notes.");
+    assert_eq!(desk.foot(cx), "“pendulx” is not in what your notes show.");
     assert_eq!(desk.found(cx), ["new: pendulx"]);
 
     // A blank says that the word is whole.
     press("secondary-a backspace", cx);
     cx.simulate_input("zeppelin ");
     wait(60, cx);
-    assert_eq!(desk.foot(cx), "“zeppelin” is not in your notes.");
+    assert_eq!(desk.foot(cx), "“zeppelin” is not in what your notes show.");
     // So does Enter, which does not make the note yet.
     press("secondary-a backspace", cx);
     cx.simulate_input("airship");
     press("enter", cx);
-    assert_eq!(desk.foot(cx), "“airship” is not in your notes.");
+    assert_eq!(desk.foot(cx), "“airship” is not in what your notes show.");
     press("enter", cx);
     wait(300, cx);
     assert!(desk.line(cx).is_none());
@@ -2259,4 +2259,109 @@ async fn first_save_with_the_same_name_in_two_panes(cx: &mut TestAppContext) {
         desk.file_system.load(made).await.unwrap().trim_end(),
         "It floats."
     );
+}
+
+/// The boxes of a formula book, a word in each, and whether the line may find it before anybody has
+/// opened or closed one.
+const BOXES: [(&str, &str, bool); 21] = [
+    (
+        "> [!hint]- Check the units\n> Zirconium has $q = 4207$.",
+        "zirconium",
+        false,
+    ),
+    ("", "4207", false),
+    ("> [!answer]- Result\n> Hafnium.", "hafnium", false),
+    ("> [!note]- A plain box\n> Copper.", "copper", true),
+    ("> [!hint]+ An open hint\n> Caesium.", "caesium", true),
+    // Every box around the words counts, and not the outer one alone.
+    (
+        "> [!question]- Exercise 3\n> Take tungsten.\n>\n> > [!answer]- Answer\n> > Vanadium.",
+        "vanadium",
+        false,
+    ),
+    ("", "tungsten", true),
+    (
+        "> [!note]- A folded box\n> > [!hint]- Look\n> > Niobium has $q = 8871$.",
+        "niobium",
+        false,
+    ),
+    ("", "8871", false),
+    // What stands beside a folded box, however close, is not in it.
+    (
+        "> [!note] An open box\n> Gallium.\n> > [!hint]- Look\n> > Indium.",
+        "gallium",
+        true,
+    ),
+    ("", "indium", false),
+    (
+        "> [!question] Exercise 4\n> Find it.\n>\n> > [!hint]- Look\n> > Thorium.\n>\n> $$r_w = 5516$$",
+        "thorium",
+        false,
+    ),
+    ("", "5516", true),
+    ("> [!hint]- Look\n>\n> $$s_w = 8123$$", "8123", false),
+    (
+        "> [!hint]- Look\n> First words\nand osmium goes on.",
+        "osmium",
+        false,
+    ),
+    // The kind or the title says what a box holds.
+    ("> [!success]- Solution\n> Iridium.", "iridium", false),
+    ("> [!note]- Solution\n> Astatine.", "astatine", false),
+    ("> [!tip]- Hint\n> Polonium.", "polonium", false),
+    ("> [!hint|wide]- Look\n> Rhenium.", "rhenium", false),
+    // More of them than the line has rows.
+    ("SCANDIUM", "scandium", true),
+    ("Radium stands in no box.", "radium", true),
+];
+
+#[gpui::test]
+async fn search_keeps_a_formula_book_hint_folded(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let many = "> [!hint]- One of many\n> Scandium.\n\n".repeat(16)
+        + "A long row of other words before the one that is meant, scandium, and more after it.";
+    let boxes = BOXES.map(|(source, ..)| source).join("\n\n");
+    let book = format!("# Formula Book\n\n{}\n", boxes.replace("SCANDIUM", &many));
+    let path = path!("/course/Formula Book.md");
+    desk.file_system.insert_file(path, book.into()).await;
+    desk.open_note(cx).await;
+    wait(2500, cx);
+    // Whether the word is found, and what is said when it is not.
+    let find = |typed: &str, cx: &mut VisualTestContext| {
+        let is_found = ask(&desk, typed, cx)
+            .iter()
+            .any(|name| name == "Formula Book");
+        let foot = desk.foot(cx);
+        close(cx);
+        (is_found, foot)
+    };
+    let mut wrong = Vec::new();
+    let mut check_boxes = |when: &str, cx: &mut VisualTestContext| {
+        for (_, word, may_be_found) in BOXES {
+            let (is_found, foot) = find(word, cx);
+            // The same as for a word that is nowhere, so that nobody learns that it is there.
+            let nowhere = format!("“{word}” is not in what your notes show.");
+            if is_found != may_be_found || !is_found && foot != nowhere {
+                wrong.push(format!("{when}, {word}: found {is_found}, {foot:?}"));
+            }
+        }
+    };
+    check_boxes("in a closed file", cx);
+    let note = open_at(&desk, path, cx).await;
+    if !note.read_with(cx, |note, _| is_reading(note)) {
+        cx.dispatch_action(ToggleReadingMode);
+    }
+    wait(800, cx);
+    check_boxes("on its page", cx);
+    for is_open in [true, false] {
+        let title = cx.debug_bounds("mdlp-callout-title-Check the units");
+        cx.simulate_click(title.expect("hint").center(), Modifiers::none());
+        wait(500, cx);
+        for word in ["zirconium", "4207"] {
+            if find(word, cx).0 != is_open {
+                wrong.push(format!("{word}, turned by hand, open {is_open}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

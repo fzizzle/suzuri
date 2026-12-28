@@ -388,9 +388,9 @@ pub fn said(said: &Said, has_rows: bool) -> Foot {
             let last = quoted.next_back().unwrap_or_default();
             let before = quoted.collect::<Vec<_>>().join(", ");
             let missing = if before.is_empty() {
-                format!("{last} is not in your notes.")
+                format!("{last} is not in what your notes show.")
             } else {
-                format!("{before} and {last} are not in your notes.")
+                format!("{before} and {last} are not in what your notes show.")
             };
             words(if has_rows {
                 format!("{missing} This has the rest.")
@@ -398,8 +398,10 @@ pub fn said(said: &Said, has_rows: bool) -> Foot {
                 missing
             })
         }
-        Said::NotTogether if has_rows => words("No place has all of it. This has the formula."),
-        Said::NotTogether => words("No place in your notes has all of these words."),
+        Said::NotTogether if has_rows => {
+            words("No place that shows has all of it. This has the formula.")
+        }
+        Said::NotTogether => words("No place that shows has all of these words."),
     }
 }
 
@@ -416,11 +418,11 @@ mod tests {
         let missing = |words: &[&str]| Said::Missing(words.iter().map(|w| w.to_string()).collect());
         assert_eq!(
             plain(said(&missing(&["stif"]), false)),
-            "“stif” is not in your notes."
+            "“stif” is not in what your notes show."
         );
         assert_eq!(
             plain(said(&missing(&["entropy", "gas"]), true)),
-            "“entropy” and “gas” are not in your notes. This has the rest."
+            "“entropy” and “gas” are not in what your notes show. This has the rest."
         );
         let long = format!("{} 2025 b.pdf", "report ".repeat(12));
         assert_eq!(shortened(&long).chars().count(), 44);

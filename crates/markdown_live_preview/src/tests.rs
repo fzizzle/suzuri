@@ -5,8 +5,9 @@ use crate::{
     callout_block::toggle_callout,
     callout_text::{
         CALLOUT_TITLE_ROWS, CalloutKind, CalloutSyntax, QuartoCallout, body_height_estimate,
-        callout_body, callout_height_estimate, parse_callout_header, parse_quarto_div_opener,
-        quarto_attribute_spans, quarto_callout_body, quote_height_estimate,
+        callout_body, callout_height_estimate, folded_by_mark, parse_callout_header,
+        parse_quarto_div_opener, quarto_attribute_spans, quarto_callout_body,
+        quote_height_estimate,
     },
     cell_text::{CellSegment, split_cell_math},
     cells::{
@@ -4516,6 +4517,45 @@ async fn test_collapsed_callout_hides_its_body(cx: &mut TestAppContext) {
         vec![true, false],
         "`-` starts collapsed, `+` starts expanded"
     );
+}
+
+#[test]
+fn test_what_begins_folded_inside_a_quote() {
+    let cases: [(&str, &[&str]); 8] = [
+        (
+            "> Words.\n>\n> > [!hint]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
+            &["> > Folded.\n> >\n> > Too.\n"],
+        ),
+        (
+            "> > [!hint]- One\n> > Folded.\n>\n> > [!hint]- Two\n> > Folded.",
+            &["> > Folded.\n", "> > Folded."],
+        ),
+        (
+            "> [!note] Outer\n> > [!tip] Open\n> > > [!hint]- Deep\n> > > Folded.\n>\n> > Not.",
+            &["> > > Folded.\n"],
+        ),
+        (
+            "> > [!hint]- Outer\n> > > [!tip] Inside\n> > > Folded.",
+            &["> > > [!tip] Inside\n> > > Folded."],
+        ),
+        (
+            "> > [!hint]+ Open\n> > Not.\n>\n> > [!hint] No mark\n> > Not.",
+            &[],
+        ),
+        // The quote's own title: whether that is folded is the reader's to say.
+        ("> [!hint]- Opened\n> Not.", &[]),
+        // A row that goes on without the mark of its quote, and a mark in code.
+        (
+            "> > [!hint]- Title\n> > Folded,\n> as is this,\nand this é",
+            &["> > Folded,\n> as is this,\nand this é"],
+        ),
+        ("> ```\n> > [!hint]- Code\n> > Not.\n> ```", &[]),
+    ];
+    for (quote, folded) in cases {
+        let found = folded_by_mark(quote, 2).into_iter();
+        let found = found.map(|body| &quote[body]).collect::<Vec<_>>();
+        assert_eq!(found, folded, "{quote}");
+    }
 }
 
 #[test]
