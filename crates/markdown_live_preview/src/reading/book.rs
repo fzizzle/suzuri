@@ -1689,15 +1689,18 @@ pub(crate) fn placed(
         Form::Beside {
             left,
             top,
-            height,
+            below,
             rows,
             ..
         } => {
+            // Follow the baseline of the drawn reason, keeping the space reserved by
+            // block_height. A hidden row can add a fraction of a line to the distance
+            // and round the same step to a different pixel on every layout.
             let lines = book.distance(step, editor).unwrap_or(*rows as f64);
             let top = *top - line_height * lines as f32;
             Some(Placed {
                 left: *left,
-                beside: Some((top, (top + *height).max(px(0.)))),
+                beside: Some((top, *below)),
             })
         }
         Form::Under { left, .. } => Some(Placed {

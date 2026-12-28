@@ -419,7 +419,16 @@ async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
 async fn test_a_note_opens_where_its_steps_were(cx: &mut TestAppContext) {
     let note = format!("{}\n{}", super::book::EXERCISE, long_note());
     let mut vault = open(cx, &[("Note.md", &note)]).await;
+    let check_heights = |vault: &Vault| {
+        let counts = editor::page_counts::take()[&vault.editor.entity_id()];
+        assert_eq!(
+            counts.new_heights, 0,
+            "a step was resized while drawing {counts:?}"
+        );
+    };
+    editor::page_counts::take();
     switch(&mut vault);
+    check_heights(&vault);
     for text in [
         "The outer fibre",
         "Insert all three",
@@ -431,7 +440,9 @@ async fn test_a_note_opens_where_its_steps_were(cx: &mut TestAppContext) {
         assert!((y - 90.).abs() < 20., "{text} is at {y}");
         close(&mut vault).await;
         vault.cx.update(|_, cx| cx.set_global(MathCache::default()));
+        editor::page_counts::take();
         open_file(&mut vault, "Note.md").await;
+        check_heights(&vault);
         assert_at(&mut vault, text, y);
     }
 }
