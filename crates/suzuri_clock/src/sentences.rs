@@ -10,7 +10,7 @@ use std::ops::Range;
 use collections::HashSet;
 use markdown_live_preview::question_text::{asks, names_solution};
 
-use crate::questions::{Block, BlockKind, fold, points};
+use crate::questions::{Block, BlockKind, fold, given_lists, points};
 
 /// Names of what is given. What follows one of them is no answer.
 const GIVENS: &[&str] = &[
@@ -596,6 +596,8 @@ pub(crate) struct Reader<'a> {
     list_goes_on: bool,
     /// Below a heading for what is given, which was not asked for.
     under_givens: bool,
+    /// The lists of what is given in the whole text.
+    lists: Vec<Range<usize>>,
     /// The list that the question itself is an item of: whether letters name its items, and how
     /// far it is moved in.
     list: Option<(bool, usize)>,
@@ -626,6 +628,7 @@ impl<'a> Reader<'a> {
             leads_to_givens: false,
             list_goes_on: false,
             under_givens: false,
+            lists: given_lists(text, std::slice::from_ref(&(0..text.len()))),
             list: None,
             signs: HashSet::default(),
             words: HashSet::default(),
@@ -930,7 +933,12 @@ impl<'a> Reader<'a> {
         }
         // The name that opens an item of what is given shows, whatever word it begins with.
         let name = name_length(self.get(&block.range));
-        if let Some(length) = name.filter(|_| self.under_givens && block.is_item) {
+        let is_listed = || {
+            self.lists
+                .iter()
+                .any(|list| list.contains(&block.range.start))
+        };
+        if let Some(length) = name.filter(|_| self.under_givens && block.is_item && is_listed()) {
             self.shown
                 .push(block.range.start..block.range.start + length);
         }

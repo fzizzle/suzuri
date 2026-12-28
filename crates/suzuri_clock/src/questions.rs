@@ -1599,8 +1599,7 @@ pub(crate) fn fold(text: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// The lists of what is given that showed something while the question was asked. With the
-/// answer they show whole.
+/// The lists of what is given that hold any of `shown`. With the answer they show whole.
 pub(crate) fn given_lists(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
     let lines = lines(text);
     let lists = lines
@@ -1608,9 +1607,14 @@ pub(crate) fn given_lists(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize
         .filter_map(|section| {
             let heading = section.first()?.heading();
             heading.filter(|(_, title)| heads_givens(title))?;
-            // With what stands further in under an item.
+            // A paragraph after the items ends the list: what follows may be the work.
+            let is_of_list = |block: &Block| {
+                let is_drawn = matches!(block.kind, BlockKind::Formula | BlockKind::Picture);
+                block.is_item || block.indent > 0 || is_drawn
+            };
             let items = blocks(section).into_iter();
-            let mut items = items.filter(|block| block.is_item || block.indent > 0);
+            let items = items.skip_while(|block| !block.is_item);
+            let mut items = items.take_while(is_of_list);
             let first = items.next()?.range;
             Some(first.start..items.last().map_or(first.end, |block| block.range.end))
         });

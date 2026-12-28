@@ -2824,18 +2824,46 @@ fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
             }
         }
     }
-    // In a box, below work that is covered, and where the assumptions are what is asked.
-    for (question, is_asked) in [
-        ("Find the speed.\n\nBy the balance it is 3 m/s.", false),
-        ("Find the speed with these assumptions.", false),
-        ("State the assumptions.", true),
+    // What stands under the question, a name in it, and whether that shows while it is asked.
+    let boxed = "\n\n> [!info] Assumptions\n> 1. **Open to the air.** Both ends.\n\
+                 > 2. **No friction.** Nothing is lost.\n";
+    let listed = "Find the speed.\n\n### Assumptions\n\n1. **Open to the air.** Both ends.\n\n";
+    let solved = "1. **Speed is 4 m/s.** By the balance.\n";
+    for (under, name, shows) in [
+        (
+            format!("Find the speed.\n\nBy the balance it is 3 m/s.{boxed}"),
+            "No friction",
+            true,
+        ),
+        (
+            format!("Find the speed with these assumptions.{boxed}"),
+            "No friction",
+            true,
+        ),
+        (
+            format!("State the assumptions.{boxed}"),
+            "No friction",
+            false,
+        ),
+        (
+            format!("{listed}### Solution\n\n{solved}"),
+            "Speed is",
+            false,
+        ),
+        (
+            format!("{listed}We put in the balance.\n\n{solved}"),
+            "Speed is",
+            false,
+        ),
+        (
+            format!("{listed}$$\nh = 1\n$$\n\n2. **No friction.** Nothing is lost.\n"),
+            "No friction",
+            true,
+        ),
     ] {
-        let note = format!(
-            "## Question 1\n\n{question}\n\n> [!info] Assumptions\n\
-             > 1. **Open to the air.** Both ends.\n> 2. **No friction.** Nothing is lost.\n"
-        );
-        if asked(&note)[0].shown.contains("No friction") == is_asked {
-            wrong.push(format!("box below {question:?}"));
+        let note = format!("## Question 1\n\n{under}");
+        if asked(&note)[0].shown.contains(name) != shows {
+            wrong.push(format!("{under:?}: {name} shows is not {shows}"));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());
