@@ -2551,14 +2551,28 @@ impl Pane {
             let name = pane.read_with(cx, |pane, cx| {
                 Self::file_names_for_prompt(&mut pane.items.get(item_ix).into_iter(), cx)
             });
+            let (keeps_both, link_changed) = pane.read_with(cx, |pane, cx| {
+                let keeper = pane.keeps_both.clone();
+                let changed = keeper.as_ref().is_some_and(|k| k.link_changed(item, cx));
+                let both = keeper.filter(|k| !changed && k.can_keep_both(item, cx));
+                (both, changed)
+            });
             if (has_deleted_file || missing_note) && is_singleton {
+                let (message, keep) = if link_changed {
+                    (
+                        "Suzuri cannot find the linked file. Save this page under another name?",
+                        "Save As",
+                    )
+                } else {
+                    (DELETED_MESSAGE, "Keep it")
+                };
                 let answer = pane.update_in(cx, |pane, window, cx| {
                     pane.activate_item(item_ix, true, true, window, cx);
                     window.prompt(
                         PromptLevel::Warning,
-                        DELETED_MESSAGE,
+                        message,
                         Some(&name),
-                        &["Keep it", "Close", "Cancel"], // SUZURI
+                        &[keep, "Close", "Cancel"],
                         cx,
                     )
                 })?;
@@ -2568,6 +2582,10 @@ impl Pane {
                     pane.save_modals_spawned.remove(&item.item_id())
                 });
                 match answer {
+                    Ok(0) if link_changed => {
+                        let save = Self::save_item(project, pane, item, SaveIntent::SaveAs, cx);
+                        return Box::pin(save).await;
+                    }
                     Ok(0) => {
                         if missing_note {
                             cx.update(|_, cx| item.look_at_files(None, cx))?.await;
@@ -2605,12 +2623,6 @@ impl Pane {
             } else {
                 // SUZURI: begin. Enter gives the first answer, and with both in the note nothing
                 // is lost.
-                let (keeps_both, link_changed) = pane.read_with(cx, |pane, cx| {
-                    let keeper = pane.keeps_both.clone();
-                    let changed = keeper.as_ref().is_some_and(|k| k.link_changed(item, cx));
-                    let both = keeper.filter(|k| !changed && k.can_keep_both(item, cx));
-                    (both, changed)
-                });
                 let keep = if link_changed {
                     "Save As"
                 } else {

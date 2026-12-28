@@ -755,6 +755,25 @@ fn changed_link(table: &mut Table) {
         has_text(&app, "other.md", OTHER)?;
         has_page(&mut app, "note.md", &mine)
     });
+    table.row("the link leads nowhere", |cx| {
+        let mut app = folder(AutosaveSetting::Off, cx);
+        app.other_program(Change::Link("link.md", "note.md"));
+        app.start(Start::Folder);
+        app.open("link.md");
+        type_mine(&mut app)?;
+        app.other_program(Change::Delete("note.md"));
+        app.press(keys::SAVE);
+        app.wait(SETTLED);
+        asked(&mut app, "cannot find the linked file")?;
+        app.answer("Cancel");
+        app.wait(SETTLED);
+        ensure!(app.shows("suzuri-answer-Save As"));
+        ensure!(!app.shows("suzuri-answer-Keep it"));
+        app.press_answer("Save As");
+        app.choose_path("mine.md");
+        app.wait(SETTLED);
+        has_text(&app, "mine.md", &mine)
+    });
     table.row("the link returns to the note", |cx| {
         let mut app = folder(after_a_delay(), cx);
         app.other_program(Change::Link("link.md", "note.md"));

@@ -4123,7 +4123,7 @@ impl language::LocalFile for File {
 }
 
 // SUZURI: The path kept for the text is the path the read itself uses.
-async fn read_link_target(fs: &dyn Fs, path: &Path) -> Result<Option<PathBuf>> {
+pub async fn read_link_target(fs: &dyn Fs, path: &Path) -> Result<Option<PathBuf>> {
     let target = fs.canonicalize(path).await?;
     Ok((target.as_path() != path).then_some(target))
 }
