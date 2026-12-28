@@ -384,8 +384,10 @@ fn go_to_start(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
 fn go_to_end(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     stop(editor);
     edge::end_movement(editor, cx);
-    editor.hold_measured::<Glide>(multi_buffer::Anchor::Max, cx, |editor, page, _| {
-        let visible = page.lines(page.bounds.size.height - page_layer::covered_foot(editor));
+    // A layer opened later has not asked to scroll the page again.
+    let foot = page_layer::covered_foot(editor);
+    editor.hold_measured::<Glide>(multi_buffer::Anchor::Max, cx, move |_, page, _| {
+        let visible = page.lines(page.bounds.size.height - foot);
         let end = page.map.max_scroll_row(visible, 0.);
         Some(page.map.visual_y_for_row(end.max(0.)))
     });
