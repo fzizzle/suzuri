@@ -101,6 +101,9 @@ pub(super) fn own_command<A: Action>(
             {
                 return;
             }
+            note.update(cx, |editor, cx| {
+                field_source::explain_read_only(editor, window, cx)
+            });
             cx.propagate();
             return;
         }

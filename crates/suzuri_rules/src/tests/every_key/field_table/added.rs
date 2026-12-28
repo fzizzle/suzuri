@@ -112,8 +112,24 @@ async fn the_words_of_a_field_are_never_lost_in_what_was_just_added(cx: &mut Tes
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
-    // A new table row at the lower edge is cut off from the moment it is added, saved or not: the
-    // note does not scroll to a field that opens below its edge. Take these out once it does.
-    const KNOWN: &[(Added, bool)] = &[(Added::Row, true), (Added::Row, false)];
-    assert_eq!(hidden, KNOWN, "out of sight");
+    assert!(hidden.is_empty(), "out of sight: {hidden:?}");
+}
+
+#[gpui::test]
+async fn saving_a_formula_in_a_cell_then_opening_another(cx: &mut TestAppContext) {
+    init(false, cx);
+    let note = "Top.\n\n| a | b |\n| --- | --- |\n|   | 2 |\n\nEnd.\n";
+    let mut desk = open_note(note, cx, Desk::settle).await;
+    desk.press_field("mdlp-cell-0-0");
+    for letter in ["$", "z", "^", "2", "$"] {
+        desk.cx.simulate_input(letter);
+        desk.settle(100);
+    }
+    desk.one_key("ctrl-s");
+    desk.settle(600);
+    let written = note.replace("|   |", "| $z^2$ |");
+    assert_eq!(file(&desk.fs).await, written);
+    desk.press_field("mdlp-cell-0-1");
+    assert_eq!(desk.see().text, written);
+    assert!(desk.cx.debug_bounds("mdlp-formula-z^2").is_some());
 }
