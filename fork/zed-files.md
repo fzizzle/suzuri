@@ -285,7 +285,7 @@ Files: `crates/gpui/src/scene/held_page.rs`, `crates/gpui/src/scene.rs` (module 
 
 A test build keeps the lines of text that a frame painted (`Window::painted_text`), since what most views show can be read in no other way. A release has nothing of it. `what_is_covered_shows_nowhere` (suzuri_rules) reads it and fails if a merge drops it
 
-Files: `crates/gpui/src/window.rs`, `crates/gpui/src/text_system/line.rs`, `crates/gpui/src/scene.rs` (`is_inked`), `crates/gpui/src/color.rs` (`Background::is_opaque`)
+Files: `crates/gpui/src/window.rs`, `crates/gpui/src/text_system/line.rs`, `crates/gpui/src/scene.rs` (`is_inked`)
 
 ## grammars
 

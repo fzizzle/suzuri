@@ -137,22 +137,14 @@ impl Scene {
         self.paint_operations.len()
     }
 
-    /// Whether opaque ink painted from `after` on, of a quad or of its frame, lies over all of
-    /// `area`.
+    /// Whether an opaque quad painted from `after` on lies over all of `area`, with its ground or
+    /// with its frame: a dark round a hole is painted as one wide frame.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn is_inked(&self, after: usize, area: Bounds<ScaledPixels>) -> bool {
         self.paint_operations[after..].iter().any(|operation| {
             let PaintOperation::Primitive(Primitive::Quad(quad)) = operation else {
                 return false;
             };
-            if quad
-                .bounds
-                .intersect(&quad.content_mask.bounds)
-                .intersect(&area)
-                != area
-            {
-                return false;
-            }
             let sides = &quad.border_widths;
             let hole = Bounds::from_corners(
                 quad.bounds.origin
@@ -166,7 +158,12 @@ impl Scene {
                         y: sides.bottom,
                     },
             );
-            quad.background.is_opaque() || quad.border_color.is_opaque() && !hole.intersects(&area)
+            let is_ground = quad.background.as_solid().is_some_and(|it| it.is_opaque());
+            quad.bounds
+                .intersect(&quad.content_mask.bounds)
+                .intersect(&area)
+                == area
+                && (is_ground || quad.border_color.is_opaque() && !hole.intersects(&area))
         })
     }
 
