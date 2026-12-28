@@ -699,7 +699,18 @@ pub(crate) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut Ap
     let innermost = iter::successors(body_in(editor.entity_id()), |body| {
         body_in(body.entity_id())
     });
-    let body = innermost.last()?.clone();
+    // A name in the outer note identifies an embed, not a row within
+    // it. Keep the text in the embedded file, including its own boxes.
+    let mut body = None;
+    for drawn in innermost {
+        body = Some(drawn.clone());
+        if crate::callout_block::callout_parent(drawn, cx)
+            .is_some_and(|parent| matches!(parent.mapping, BodyMapping::Embed))
+        {
+            break;
+        }
+    }
+    let body = body?;
     let text = first_text_in(&body, top, window, cx)?;
     // As it is asked for next time: a text can start lower than the widget that has it.
     let y = screen_y_in(&body, text, window, cx)?;

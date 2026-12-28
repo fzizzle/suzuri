@@ -322,8 +322,17 @@ impl Editor {
             ref goal => {
                 let top = if matches!(goal, Goal::Incoming(_)) {
                     text_top(text, map)
+                } else if inside.is_some() {
+                    // With no map for the body, the top of the entire widget
+                    // would be a different line. Let the next drawing choose.
+                    self.addons
+                        .values()
+                        .find_map(|addon| {
+                            addon.measured_text(self, text, inside, map, line_height, window, cx)
+                        })?
+                        .start
                 } else {
-                    self.text_span(text, inside, map, line_height, window, cx)
+                    self.text_span(text, None, map, line_height, window, cx)
                         .start
                 };
                 let below = match *goal {
