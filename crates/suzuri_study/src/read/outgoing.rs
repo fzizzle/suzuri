@@ -1043,6 +1043,14 @@ After. %%secret%%";
     }
 
     #[test]
+    fn a_path_with_spaces_stays_here() {
+        let note = "Read Folder/my notes/barrel.pdf, then go 24/12/2025 at 5 km/h.\nNext line.";
+        let expected = "Read , then go 24/12/2025 at 5 km/h.\nNext line.";
+        assert_eq!(for_talk(note), expected);
+        assert_eq!(asked(note), expected);
+    }
+
+    #[test]
     fn mail_addresses_stay_here() {
         let mut lines = vec![
             "Ask me.secret@example.org, or mailto:secret@example.org.",
