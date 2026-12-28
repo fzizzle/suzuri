@@ -23,7 +23,7 @@ use gpui::{
 use language::LocalFile;
 use multi_buffer::{Anchor, MultiBufferRow, MultiBufferSnapshot, ToPoint as _};
 use suzuri_kept::{KeptVersions, NoteHome};
-use text::Point;
+use text::{Bias, Point};
 use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::{DismissDecision, Item as _, ModalView, notifications::NotifyResultExt as _};
@@ -735,7 +735,7 @@ impl BoxPlace {
     }
 }
 
-/// All of the row of a table that has the text at `asked`, as high as it is now.
+/// All of the line that starts at `asked`, a row of a table for one, as high as it is now.
 fn row_as_drawn(
     note: &Entity<Editor>,
     asked: Anchor,
@@ -743,7 +743,20 @@ fn row_as_drawn(
     window: &Window,
     cx: &mut App,
 ) -> Bounds<Pixels> {
-    let y = note.update(cx, |note, cx| reading::screen_y(note, asked, window, cx));
+    let y = note.update(cx, |note, cx| {
+        let snapshot = note.buffer().read(cx).snapshot(cx);
+        let line = asked.to_point(&snapshot).row;
+        let end = Point::new(line, snapshot.line_len(MultiBufferRow(line)));
+        let text: String = snapshot
+            .text_for_range(asked..snapshot.anchor_before(end))
+            .collect();
+        let marks = text.len() - text.trim_start_matches([' ', '\t', '>']).len();
+        // The very start of a header stands for all of its table.
+        let within = snapshot.clip_point(Point::new(line, marks as u32 + 1), Bias::Right);
+        let first = reading::screen_y(note, snapshot.anchor_before(within), window, cx)?;
+        let last = reading::screen_y(note, snapshot.anchor_before(end), window, cx)?;
+        Some(first.start..last.end.max(first.end))
+    });
     y.map_or(row, |y| {
         Bounds::from_corners(point(row.left(), y.start), point(row.right(), y.end))
     })

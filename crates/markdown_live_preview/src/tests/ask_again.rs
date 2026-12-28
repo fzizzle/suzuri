@@ -664,50 +664,105 @@ async fn test_a_row_of_a_table_can_be_asked_about(cx: &mut TestAppContext) {
     assert_eq!(question(&mut vault), None);
 }
 
-/// The text above the table takes fewer lines in a wider window.
+/// The text above the table takes fewer lines in a wider window. At the top of the page the box is
+/// under the row.
 #[gpui::test]
 async fn the_box_stays_beside_its_row_of_a_table(cx: &mut TestAppContext) {
-    for sentences in [0, 4, 8] {
-        let mut cx = cx.new_app();
-        let plates = "Three plates are here. ".repeat(sentences);
-        let note = TABLE_NOTE.replace("Three plates.", &format!("Three plates. {plates}"));
-        let mut vault = open(&note, "", &mut cx).await;
-        vault.editor.update(vault.cx, |editor, cx| {
-            editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
-        });
-        vault
-            .cx
-            .simulate_resize(gpui::size(gpui::px(450.), gpui::px(720.)));
-        draw(vault.cx);
-        let cell = vault.cx.debug_bounds("mdlp-cell-1-0").expect("the table");
-        vault
-            .cx
-            .simulate_click(cell.center(), gpui::Modifiers::none());
-        draw(vault.cx);
-        press(AskMeLater, &mut vault);
-        for shown in [BOX, KEPT] {
-            for width in [450., 780., 450.] {
+    let (_, table) = TABLE_NOTE
+        .split_once("Three plates.\n\n")
+        .expect("the table");
+    let after = "After it.\n\n".repeat(40);
+    // A header with six times its name takes several lines.
+    for (sentences, is_at_top, names) in [
+        (1, true, 1),
+        (1, true, 6),
+        (1, false, 6),
+        (4, false, 1),
+        (8, false, 1),
+    ] {
+        let above = "Three plates are here. ".repeat(sentences);
+        let name = "which of the plates it is ".repeat(names);
+        let table = table.replace("| plate |", &format!("| {name}|"));
+        // A click in a box shows its source, so a table in one is asked about by the menu.
+        let in_box = format!(
+            "> [!note] Plates\n> {}",
+            table.trim_end().replace('\n', "\n> ")
+        );
+        for (id, by_menu, table) in [
+            ("mdlp-cell-h-0", false, &table),
+            ("mdlp-cell-h-0", true, &table),
+            ("mdlp-cell-h-0", true, &in_box),
+            ("mdlp-cell-1-0", false, &table),
+        ] {
+            let note = format!("{}\n\n{table}\n\n{after}", above.trim_end());
+            let mut cx = cx.new_app();
+            let mut vault = open(&note, "", &mut cx).await;
+            vault.editor.update(vault.cx, |editor, cx| {
+                editor.set_soft_wrap_mode(language::language_settings::SoftWrap::EditorWidth, cx)
+            });
+            vault
+                .cx
+                .simulate_resize(gpui::size(gpui::px(450.), gpui::px(720.)));
+            draw(vault.cx);
+            if is_at_top {
+                vault.editor.update_in(vault.cx, |editor, window, cx| {
+                    let map = editor.display_snapshot(cx);
+                    let start = MultiBufferOffset(note.find("| which").expect("the table"));
+                    let row = start.to_display_point(&map).row();
+                    editor.set_scroll_position(gpui::point(0., row.0 as f64), window, cx);
+                });
+                draw(vault.cx);
+            }
+            let cell = vault.cx.debug_bounds(id).expect("the table");
+            if by_menu {
+                ask_by_menu(cell.center(), &mut vault);
+            } else {
                 vault
                     .cx
-                    .simulate_resize(gpui::size(gpui::px(width), gpui::px(720.)));
+                    .simulate_click(cell.center(), gpui::Modifiers::none());
                 draw(vault.cx);
-                let cell = vault.cx.debug_bounds("mdlp-cell-1-0").expect("the table");
-                let field = vault
-                    .cx
-                    .debug_bounds(shown)
-                    .expect("the question or its reply");
-                let gap = cell.top() - field.bottom();
-                assert!(
-                    gap >= gpui::px(0.) && gap < cell.size.height,
-                    "{shown} at {field:?} and the cell at {cell:?}, {sentences} {width}"
-                );
+                press(AskMeLater, &mut vault);
             }
-            if shown == BOX {
-                vault.cx.simulate_input("why so little?");
-                press(menu::Confirm, &mut vault);
+            for shown in [BOX, KEPT] {
+                for width in [450., 780., 450.] {
+                    vault
+                        .cx
+                        .simulate_resize(gpui::size(gpui::px(width), gpui::px(720.)));
+                    draw(vault.cx);
+                    let cell = vault.cx.debug_bounds(id).expect("the table");
+                    let field = vault.cx.debug_bounds(shown).expect("the box or its reply");
+                    let gap = (cell.top() - field.bottom()).max(field.top() - cell.bottom());
+                    assert!(
+                        gap >= gpui::px(0.) && gap < gpui::px(10.),
+                        "{shown} at {field:?} and {id} at {cell:?}, {width} wide, {sentences} above, at the top: {is_at_top}, {names} in the header, by the menu: {by_menu}"
+                    );
+                    if is_at_top && id == "mdlp-cell-h-0" && !by_menu && width == 450. {
+                        assert_eq!(cell.size.height > gpui::px(60.), names > 1, "{cell:?}");
+                        assert!(field.top() > cell.bottom(), "there is no room above it");
+                    }
+                }
+                if shown == BOX {
+                    vault.cx.simulate_input("why so little?");
+                    press(menu::Confirm, &mut vault);
+                }
             }
         }
     }
+}
+
+fn ask_by_menu(at: gpui::Point<gpui::Pixels>, vault: &mut Vault) {
+    let right = gpui::MouseButton::Right;
+    let none = gpui::Modifiers::none();
+    vault.cx.simulate_mouse_down(at, right, none);
+    vault.cx.simulate_mouse_up(at, right, none);
+    draw(vault.cx);
+    draw(vault.cx);
+    let entry = vault
+        .cx
+        .debug_bounds("MENU_ITEM-Ask Me About This Line…")
+        .expect("the row can be asked about");
+    vault.cx.simulate_click(entry.center(), none);
+    draw(vault.cx);
 }
 
 /// Right where it was clicked, and not at the first line of the table.
@@ -718,18 +773,7 @@ async fn test_the_menu_asks_about_the_row_that_was_clicked(cx: &mut TestAppConte
         .cx
         .debug_bounds("mdlp-cell-1-0")
         .expect("the table is drawn");
-    let right = gpui::MouseButton::Right;
-    let none = gpui::Modifiers::none();
-    vault.cx.simulate_mouse_down(cell.center(), right, none);
-    vault.cx.simulate_mouse_up(cell.center(), right, none);
-    draw(vault.cx);
-    draw(vault.cx);
-    let entry = vault
-        .cx
-        .debug_bounds("MENU_ITEM-Ask Me About This Line…")
-        .expect("the row can be asked about");
-    vault.cx.simulate_click(entry.center(), none);
-    draw(vault.cx);
+    ask_by_menu(cell.center(), &mut vault);
     let bounds = vault.cx.debug_bounds(BOX).expect("the box is open");
     assert!(
         bounds.bottom() <= cell.center().y && bounds.bottom() > cell.top() - cell.size.height,
