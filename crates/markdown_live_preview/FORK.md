@@ -281,9 +281,15 @@ Files: `crates/editor/src/items.rs` (`find_matches`, `replace`, `replace_all`, `
 
 ## The search in all files leaves covered notes out
 
-The search in all files gives out no note that is partly covered in any view, nor the list of names beside it: not on the page of results, not in the pop-up and not to an agent. So "Replace all" does not reach it either. The page and the pop-up say how many covered notes the project has, but neither which ones nor whether they have the word; the number is right at once when a cover comes or goes. An agent hears it with what was found too, and gets nothing of a note that is covered while it searches. In a list that was open before, the note is folded, and nothing is copied or replaced in it. The card of a canvas says that the note is covered. `what_is_covered_shows_nowhere` (suzuri_rules), `test_the_bar_hears_of_a_cover` (search) and `test_grep_leaves_out_a_note_that_is_covered_meanwhile` (agent) fail if a merge drops it
+The search in all files gives out no note that is partly covered in any view, nor the list of names beside it: not on the page of results, not in the pop-up and not to an agent. So "Replace all" does not reach it either. The page and the pop-up say how many covered notes the project has, but neither which ones nor whether they have the word; the number is right at once when a cover comes or goes. An agent hears it with what was found too, and gets nothing of a note that is covered while it searches. In a list that was open before, the note is folded, and nothing is copied or replaced in it. A pop-up that was open before drops its lines and searches again. The card of a canvas says that the note is covered. `what_is_covered_shows_nowhere` (suzuri_rules), `test_the_bar_hears_of_a_cover` (search) and `test_grep_leaves_out_a_note_that_is_covered_meanwhile` (agent) fail if a merge drops it
 
 Files: `crates/markdown_live_preview/src/covered.rs` (`text_is_covered`), `other_views.rs` (`cover_excerpts`), `crates/project/src/project_search.rs` (`LeftOut`), `crates/search/src/project_search.rs` (`left_out_line`), `crates/search/src/text_finder/delegate.rs` (`render_footer`), `crates/agent/src/tools/grep_tool.rs`, `crates/json_canvas/src/json_canvas.rs`
+
+## The helper for links quotes nothing while a note is covered
+
+The helper for links reads the files itself and does not say which notes its words are from. So while any note of the project is partly covered, its suggestions and the list of symbols keep only the names of notes, without the text beside them, and a link says nothing under the mouse. The list of the words of a note (Ctrl+Shift+Space) stays shut in a covered one. `what_is_covered_shows_nowhere` (suzuri_rules, "Suggested", "Hovered", "Symbols", "OwnWordsLaid") fails if a merge drops it
+
+Files: `crates/citations/src/bibliography.rs` (`is_a_note_covered`, `is_a_name`), `crates/project_symbols/src/project_symbols.rs` (`update_matches`), `crates/editor/src/completions.rs` (`load_word_completions`)
 
 ## An older version of a covered note is covered too
 

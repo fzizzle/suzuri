@@ -4,9 +4,10 @@ use gpui::{
     App, Context, DismissEvent, Entity, HighlightStyle, ParentElement, StyledText, Task, TaskExt,
     TextStyle, WeakEntity, Window, relative,
 };
+use language::SymbolKind;
 use ordered_float::OrderedFloat;
 use picker::{Picker, PickerDelegate, PreviewUpdate};
-use project::{Project, Symbol, lsp_store::SymbolLocation};
+use project::{Project, Symbol, lsp_store::SymbolLocation, project_search::LeftOut};
 use settings::Settings;
 use std::{cmp::Reverse, sync::Arc};
 use theme::ActiveTheme;
@@ -220,9 +221,13 @@ impl PickerDelegate for ProjectSymbolsDelegate {
             .update(cx, |project, cx| project.symbols(&query, cx));
         cx.spawn_in(window, async move |this, cx| {
             let symbols = symbols.await.log_err();
-            if let Some(symbols) = symbols {
+            if let Some(mut symbols) = symbols {
                 this.update_in(cx, |this, window, cx| {
                     let delegate = &mut this.delegate;
+                    // SUZURI: The helper for links gives the headings of a covered note too.
+                    if LeftOut::count(&delegate.project, cx) > 0 {
+                        symbols.retain(|symbol| symbol.kind == SymbolKind::File);
+                    }
                     let project = delegate.project.read(cx);
                     let (visible_match_candidates, external_match_candidates) = symbols
                         .iter()

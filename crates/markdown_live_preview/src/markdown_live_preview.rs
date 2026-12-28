@@ -531,7 +531,7 @@ fn attach_live_preview(
         // semantics surface working.
         if let Some(semantics) = editor.semantics_provider() {
             editor.set_semantics_provider(Some(Rc::new(CitationSemanticsProvider::new(
-                semantics, cx,
+                semantics, &project, cx,
             ))));
         }
         subscriptions.push(cx.subscribe_in(&project, window, {

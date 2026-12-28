@@ -13,7 +13,7 @@ use gpui::{
 use language::Buffer;
 use picker::Picker;
 
-use project::ProjectPath;
+use project::{ProjectPath, project_search::LeftOut};
 use settings::SeedQuerySetting;
 use text::Anchor;
 use ui::Window;
@@ -34,7 +34,7 @@ actions!(text_finder, [ToProjectSearch, Fold, Unfold, ToggleFoldAll]);
 pub struct TextFinder {
     picker: Entity<Picker<Delegate>>,
     workspace_id: Option<WorkspaceId>,
-    _subscription: Subscription,
+    _subscriptions: [Subscription; 2], // SUZURI: one more
 }
 
 /// Persists the query and active filters of the just-closed Text Finder in the per-project
@@ -473,11 +473,18 @@ impl TextFinder {
         let subscription = cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| {
             cx.emit(DismissEvent);
         });
+        // SUZURI: A cover laid while it is open takes its note out, a lifted one brings it back.
+        let covers = cx.observe_global_in::<LeftOut>(window, |this, window, cx| {
+            this.picker.update(cx, |picker, cx| {
+                picker.delegate.leave_out_covered(cx);
+                picker.refresh(window, cx);
+            });
+        });
 
         Self {
             picker,
             workspace_id,
-            _subscription: subscription,
+            _subscriptions: [subscription, covers],
         }
     }
 

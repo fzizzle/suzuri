@@ -409,6 +409,15 @@ impl Delegate {
             .unwrap_or(0);
     }
 
+    /// SUZURI: At once. The new search takes a moment, and does not look at what is selected.
+    pub(crate) fn leave_out_covered(&mut self, cx: &App) {
+        self.matches
+            .retain(|found| !LeftOut::contains(&found.buffer, cx));
+        self.selected_matches
+            .retain(|found| !LeftOut::contains(&found.0.buffer, cx));
+        self.rebuild_entries();
+    }
+
     fn first_selectable_index(&self) -> Option<usize> {
         self.entries
             .iter()

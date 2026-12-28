@@ -76,10 +76,10 @@ enum Place {
     Tab, Preview, Embed, Older, ColumnBefore, ColumnAfter, WindowBefore, WindowAfter, Linked,
     Renamed, PrintOffered, MenuAfter, CopyLatex, CellCopy, Dragged, Outline, Replaced,
     FoundNext, SelectedAll, Finder, Canvas, OutlineWindow, ReplacedEverywhere,
-    FoundInOlder, OlderRenamed, Suggested, Hovered,
+    FoundInOlder, OlderRenamed, Suggested, Hovered, Symbols,
     // These are open, or selected, when the cover is laid.
     LineLaid, LookLaid, MenuLaid, RowLaid, FoundLaid, OutlineLaid, PathLaid,
-    ReplacedLaid, OlderLaid, FinderLaid,
+    ReplacedLaid, OlderLaid, FinderLaid, OwnWordsLaid,
     // The first line has a formula, and the sheet lies between its rows.
     TitleUnsaved,
     // The cover was laid and is lifted again.
@@ -105,10 +105,16 @@ fn may_show(cover: Cover, place: Place) -> &'static [&'static str] {
         (C::None, P::FoundInOlder) => ALL,
         (_, P::FoundInOlder) => NOTHING,
         // What the helper for links says of the note in another one.
-        (C::None, P::Suggested) => &["almond", "quince"],
+        (C::None, P::Suggested) => &["almond", "quasar", "quince", "walnut"],
+        (C::None, P::Symbols) => &["almond", "quince", "walnut"],
         (C::None, P::Hovered) => &["quasar"],
         (C::None, P::TitleUnsaved) => &["quince"],
-        (_, P::Suggested | P::Hovered | P::TitleUnsaved) => NOTHING,
+        // The name of a note is no secret.
+        (_, P::Suggested | P::Symbols) => &["walnut"],
+        (_, P::Hovered) => &[SHUT],
+        (_, P::TitleUnsaved) => NOTHING,
+        (C::None, P::OwnWordsLaid) => &["quasar", "quince"],
+        (_, P::OwnWordsLaid) => &[SHUT],
         // Nor is it written in.
         (_, P::ReplacedEverywhere | P::ReplacedLaid) => &["papaya"],
         (C::Sheet | C::Exam | C::Paper, P::Canvas) => NOTHING,
@@ -189,7 +195,7 @@ fn has_cell(cover: Cover, place: Place) -> bool {
                 | P::PathLaid | P::SelectedAll | P::Finder | P::OutlineWindow
                 | P::ReplacedEverywhere | P::ReplacedLaid | P::FoundAgain | P::FoundInOlder
                 | P::OlderRenamed | P::OlderLaid | P::Suggested | P::Hovered | P::FinderLaid
-                | P::TitleUnsaved),
+                | P::TitleUnsaved | P::Symbols | P::OwnWordsLaid),
         _ => true,
     }
 }
@@ -198,12 +204,6 @@ fn has_cell(cover: Cover, place: Place) -> bool {
 /// (run 52268675249). A mend takes its cells out of this list, or the test fails.
 #[rustfmt::skip]
 const RED: &[(&[Cover], &[Place], &str)] = &[
-    // The helper for links reads the files itself, and nobody asks the list about its answers.
-    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Suggested], "almond quince"),
-    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::Hovered], "quasar"),
-    // The pop-up asks the list when it searches, and does not look again when a cover is laid.
-    (&[Cover::Sheet, Cover::Exam, Cover::Paper], &[Place::FinderLaid],
-        "almond mango papaya quasar quince walnut"),
     // The title is made of the first line of the text, and nobody asks the list about it.
     (&[Cover::Sheet], &[Place::TitleUnsaved], "quince"),
 ];
@@ -258,6 +258,7 @@ async fn what_is_covered_shows_nowhere(cover: Cover, cx: &mut TestAppContext) {
         markdown_preview::init(cx);
         outline_panel::init(cx);
         outline::init(cx);
+        project_symbols::init(cx);
         json_canvas::init(cx);
     });
     let mut wrong = Vec::new();
@@ -277,6 +278,8 @@ async fn what_is_covered_shows_nowhere(cover: Cover, cx: &mut TestAppContext) {
                 "Here $c$ is the quasar, as $a$ was.",
                 "| Here |\n|---|\n| is the quasar |",
             ),
+            // What is typed when the list of words opens.
+            Place::OwnWordsLaid => NOTE.replace("the mango.", "the mango. qu"),
             _ => NOTE.into(),
         };
         let canvas = json!({ "edges": [], "nodes": [{

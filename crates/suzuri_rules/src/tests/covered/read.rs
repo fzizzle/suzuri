@@ -46,24 +46,53 @@ async fn open_older(fs: &FakeFs, folder: &str, desk: &mut Desk) -> Option<Entity
 }
 
 /// Stands for the helper that suggests links. It reads the files itself, whatever is covered.
-fn start_helper(desk: &Desk) -> impl Sized + use<> {
+fn start_helper(folder: &str, desk: &Desk) -> impl Sized + use<> {
     let project = |workspace: &workspace::Workspace, _: &gpui::App| workspace.project().clone();
     let project = desk.workspace.read_with(&desk.cx, project);
     let languages = project.read_with(&desk.cx, |project, _| project.languages().clone());
     let capabilities = lsp::ServerCapabilities {
         completion_provider: Some(Default::default()),
         hover_provider: Some(lsp::HoverProviderCapability::Simple(true)),
+        workspace_symbol_provider: Some(lsp::OneOf::Left(true)),
         ..Default::default()
     };
-    let initializer = |server: &mut lsp::FakeLanguageServer| {
+    let note = lsp::Uri::from_file_path(Path::new(folder).join("note.md")).expect("its place");
+    let initializer = move |server: &mut lsp::FakeLanguageServer| {
         server.set_request_handler::<lsp::request::Completion, _, _>(|_, _| async {
-            let headings = ["1 The almond", "2 The quince"];
-            let items = headings.map(|heading| lsp::CompletionItem {
-                label: heading.into(),
-                insert_text: Some(heading.into()),
+            use lsp::CompletionItemKind as Kind;
+            // It shows the text of the first one beside the list.
+            let items = [
+                ("0 The walnut", Kind::FILE),
+                ("1 The almond", Kind::REFERENCE),
+                ("2 The quince", Kind::REFERENCE),
+            ];
+            let items = items.map(|(label, kind)| lsp::CompletionItem {
+                label: label.into(),
+                kind: Some(kind),
+                insert_text: Some(label.into()),
+                documentation: Some(lsp::Documentation::String("Here is the quasar.".into())),
                 ..Default::default()
             });
             Ok(Some(lsp::CompletionResponse::Array(items.into())))
+        });
+        let note = note.clone();
+        server.set_request_handler::<lsp::WorkspaceSymbolRequest, _, _>(move |_, _| {
+            use lsp::SymbolKind as Kind;
+            let symbols = [
+                ("The walnut", Kind::FILE),
+                ("The almond", Kind::KEY),
+                ("The quince", Kind::KEY),
+            ];
+            #[allow(deprecated)]
+            let symbols = symbols.map(|(name, kind)| lsp::SymbolInformation {
+                name: name.into(),
+                kind,
+                tags: None,
+                deprecated: None,
+                container_name: None,
+                location: lsp::Location::new(note.clone(), Default::default()),
+            });
+            async move { Ok(Some(lsp::WorkspaceSymbolResponse::Flat(symbols.into()))) }
         });
         server.set_request_handler::<lsp::request::HoverRequest, _, _>(|_, _| async {
             let words = lsp::MarkedString::String("Here is the quasar.".into());
@@ -309,7 +338,10 @@ pub(super) async fn read(
         Place::Cut | Place::CellCopy | Place::Replaced | Place::SelectedAll => {
             matches!(cover, Cover::None | Cover::Sheet)
         }
-        _ => matches!(place, Place::RowLaid | Place::PathLaid),
+        _ => matches!(
+            place,
+            Place::RowLaid | Place::PathLaid | Place::OwnWordsLaid
+        ),
     };
     if !is_written {
         act(ToggleReadingMode, &mut desk);
@@ -339,6 +371,7 @@ pub(super) async fn read(
             | Place::ReplacedLaid
             | Place::OlderLaid
             | Place::FinderLaid
+            | Place::OwnWordsLaid
     );
     // An exam and paper reach this window from one opened before. A sheet lies on its own view.
     let is_from_afar = is_laid_later && matches!(cover, Cover::Exam | Cover::Paper);
@@ -776,7 +809,7 @@ pub(super) async fn read(
             }
         }
         Place::Suggested | Place::Hovered => {
-            let _helper = start_helper(&desk);
+            let _helper = start_helper(&folder, &desk);
             let host = beside("host.md", &mut desk).await;
             host.update_in(&mut desk.cx, |host, window, cx| {
                 host.move_to_end(&Default::default(), window, cx);
@@ -795,6 +828,39 @@ pub(super) async fn read(
                 host.context_menu_visible() || host.hover_state.visible()
             });
             if is_open {
+                listed(&before, &mut desk)
+            } else {
+                SHUT.into()
+            }
+        }
+        Place::Symbols => {
+            let _helper = start_helper(&folder, &desk);
+            // It starts with the first note that is written on.
+            beside("host.md", &mut desk).await;
+            let before = painted_where(&mut desk, |_| true);
+            act(workspace::ToggleProjectSymbols, &mut desk);
+            desk.pause(1200);
+            if has_modal(&mut desk) {
+                listed(&before, &mut desk)
+            } else {
+                SHUT.into()
+            }
+        }
+        Place::OwnWordsLaid => {
+            note.update_in(&mut desk.cx, |editor, window, cx| {
+                let text = editor.text(cx);
+                let typed = "the mango. qu";
+                let at = MultiBufferOffset(text.find(typed).expect("the words") + typed.len());
+                let effects = editor::SelectionEffects::default();
+                editor.change_selections(effects, window, cx, |it| it.select_ranges([at..at]));
+            });
+            desk.pause(600);
+            lay_now(&mut desk, &mut window);
+            desk.cx.update(|window, _| window.activate_window());
+            let before = painted_where(&mut desk, |_| true);
+            act(editor::actions::ShowWordCompletions, &mut desk);
+            desk.pause(1200);
+            if note.read_with(&desk.cx, |note, _| note.context_menu_visible()) {
                 listed(&before, &mut desk)
             } else {
                 SHUT.into()

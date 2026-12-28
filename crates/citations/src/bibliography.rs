@@ -19,11 +19,14 @@ use std::{
 
 use collections::{HashMap, HashSet};
 use editor::{CompletionProvider, Editor, RenameTarget, SemanticsProvider};
-use gpui::{App, AppContext as _, Context, Entity, EntityId, SharedString, Task, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, EntityId, SharedString, Task, WeakEntity, Window,
+};
 use language::{Buffer, CodeLabel, LanguageName, LanguageServerId, ToOffset as _};
+use lsp::CompletionItemKind as Kind;
 use project::{
     Completion, CompletionDisplayOptions, CompletionResponse, CompletionSource, Project,
-    lsp_store::CompletionDocumentation,
+    lsp_store::CompletionDocumentation, project_search::LeftOut,
 };
 use settings::Settings as _;
 use util::ResultExt as _;
@@ -322,18 +325,35 @@ pub(crate) fn first_year(value: &str) -> Option<String> {
     None
 }
 
+/// Whether a note of `project` is partly covered. The helper for links reads the files itself and
+/// does not say which notes its words are from, so it is not to quote any then.
+fn is_a_note_covered(project: &WeakEntity<Project>, cx: &App) -> bool {
+    project
+        .upgrade()
+        .is_some_and(|project| LeftOut::count(&project, cx) > 0)
+}
+
+/// Whether it is the name of a note, a second one (`ENUM`) or that of a day (`EVENT`), or a snippet.
+/// Headings, blocks and tags are words of a note.
+fn is_a_name(completion: &Completion) -> bool {
+    let kind = completion.kind();
+    kind.is_some_and(|kind| [Kind::FILE, Kind::ENUM, Kind::EVENT, Kind::SNIPPET].contains(&kind))
+}
+
 /// Wraps the editor's stock (project-backed) completion provider, serving
 /// cite keys when the cursor sits in a Pandoc `@key` context in a markdown
 /// buffer and delegating everything else untouched — LSP completions from
 /// markdown-oxide and friends keep working.
 pub struct CitationCompletionProvider {
     inner: Rc<dyn CompletionProvider>,
+    project: WeakEntity<Project>,
     bibliography: Entity<Bibliography>,
 }
 
 impl CitationCompletionProvider {
     pub fn new(project: Entity<Project>, cx: &mut App) -> Self {
         Self {
+            project: project.downgrade(),
             inner: Rc::new(project),
             bibliography: Bibliography::global(cx),
         }
@@ -492,8 +512,22 @@ impl CompletionProvider for CitationCompletionProvider {
                 }]));
             }
         }
-        self.inner
-            .completions(buffer, buffer_position, trigger, window, cx)
+        let answer = self
+            .inner
+            .completions(buffer, buffer_position, trigger, window, cx);
+        let project = self.project.clone();
+        cx.spawn(async move |_, cx| {
+            let mut answer = answer.await?;
+            if cx.update(|cx| is_a_note_covered(&project, cx)) {
+                for list in &mut answer {
+                    list.completions.retain_mut(|it| {
+                        it.documentation = None;
+                        is_a_name(it)
+                    });
+                }
+            }
+            Ok(answer)
+        })
     }
 
     fn resolve_completions(
@@ -571,13 +605,15 @@ impl CompletionProvider for CitationCompletionProvider {
 /// hovers, definitions, rename, inlay hints — delegates untouched.
 pub struct CitationSemanticsProvider {
     inner: Rc<dyn SemanticsProvider>,
+    project: WeakEntity<Project>,
     bibliography: Entity<Bibliography>,
 }
 
 impl CitationSemanticsProvider {
-    pub fn new(inner: Rc<dyn SemanticsProvider>, cx: &mut App) -> Self {
+    pub fn new(inner: Rc<dyn SemanticsProvider>, project: &Entity<Project>, cx: &mut App) -> Self {
         Self {
             inner,
+            project: project.downgrade(),
             bibliography: Bibliography::global(cx),
         }
     }
@@ -644,7 +680,13 @@ impl SemanticsProvider for CitationSemanticsProvider {
                 }
             }
         }
-        self.inner.hover(buffer, position, cx)
+        let answer = self.inner.hover(buffer, position, cx)?;
+        let project = self.project.clone();
+        Some(cx.spawn(async move |cx| {
+            let answer = answer.await;
+            let is_covered = cx.update(|cx| is_a_note_covered(&project, cx));
+            answer.filter(|_| !is_covered)
+        }))
     }
 
     fn inline_values(

@@ -137,6 +137,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - One place says what is covered
 - Zed's own search and outline keep to what shows
 - The search in all files leaves covered notes out
+- The helper for links quotes nothing while a note is covered
 - An older version of a covered note is covered too
 - Text from elsewhere uncovers nothing
 - What the voice mode asks live preview
