@@ -266,20 +266,22 @@ async fn a_folder_that_moves_hides_no_words(cx: &mut TestAppContext) {
     assert!(faults.is_empty(), "{}: {faults:#?}", faults.len());
 }
 
-/// The program ends at whatever step of a save, and the folder got another name right before. Every
-/// text that was there then is in a note, or told of once a note of the folder is opened.
+/// The program ends at whatever step of a save, and the folder got another name right before. What
+/// another program wrote is in a note, or told of once a note of the folder is opened, and so is the
+/// text of the page as soon as it was in the folder.
 #[gpui::test]
 async fn a_folder_that_moved_as_the_program_ended_hides_no_words(cx: &mut TestAppContext) {
     let mut faults = Vec::new();
-    for (is_new, ends_after) in [false, true]
+    for ([is_new, is_written_over], ends_after) in [[false, false], [true, false], [false, true]]
         .into_iter()
-        .flat_map(|is_new| [0, 1, 2, 3, 5, 8].map(|steps| (is_new, steps)))
+        .flat_map(|how| [0, 1, 2, 3, 5, 8].map(|steps| (how, steps)))
     {
         let mut has_ended = false;
         for steps in 0..STEPS {
             let fs = FakeFs::new(cx.executor());
             let name = if is_new { "other.md" } else { "note.md" };
             fs.insert_tree("/notes", json!({ name: THEIRS })).await;
+            fs.set_cannot_change_places(is_written_over);
             let (executor, store) = (cx.executor(), Store::new(STORE.into()));
             let new = new_text(OURS, (!is_new).then_some(OLD));
             let mut saving = save(fs.as_ref(), &executor, &store, NOTE.as_ref(), new).boxed_local();
@@ -308,9 +310,10 @@ async fn a_folder_that_moved_as_the_program_ended_hides_no_words(cx: &mut TestAp
             let after = after.iter().map(|file| text_of(&fs, file));
             let after = after.collect::<Vec<_>>();
             for text in [OURS, THEIRS].map(String::from) {
-                if !is_tidy || before.contains(&text) && !after.contains(&text) {
+                let was_there = text == THEIRS || before.contains(&text);
+                if !is_tidy || was_there && !after.contains(&text) {
                     faults.push(format!(
-                        "new {is_new}, moved after {steps} steps, ended after {ends_after} more: \
+                        "new {is_new}, written over {is_written_over}, moved after {steps} steps, ended after {ends_after} more: \
                          {before:?} became {after:?}, tidy {is_tidy}",
                     ));
                 }
@@ -332,75 +335,117 @@ async fn started_again(fs: &FakeFs, note: &Path) -> Vec<Kept> {
 }
 
 /// A second copy of the program, or one on another computer that has the same folder, is in the
-/// middle of a save. Whoever opens the note meanwhile takes nothing away from it.
+/// middle of a save. Whoever opens the note meanwhile takes nothing away from it, also if the folder
+/// could not be noted down.
 #[gpui::test]
 async fn what_a_program_is_at_is_left_to_it(cx: &mut TestAppContext) {
     let note = Path::new(NOTE);
-    let mut was_there = 0;
-    for steps in 0..STEPS {
-        let fs = disk(cx, THEIRS).await;
-        let (executor, store) = (cx.executor(), Store::new(STORE.into()));
-        let new = new_text(OURS, Some(OLD));
-        let mut saving = save(fs.as_ref(), &executor, &store, note, new).boxed_local();
-        if (0..steps).any(|_| saving.as_mut().now_or_never().is_some()) {
-            break;
+    for is_noted in [true, false] {
+        let mut was_there = 0;
+        for steps in 0..STEPS {
+            let fs = disk(cx, THEIRS).await;
+            if !is_noted {
+                fs.set_read_only_path("/kept/.folders".as_ref());
+            }
+            let (executor, store) = (cx.executor(), Store::new(STORE.into()));
+            let new = new_text(OURS, Some(OLD));
+            let mut saving = save(fs.as_ref(), &executor, &store, note, new).boxed_local();
+            if (0..steps).any(|_| saving.as_mut().now_or_never().is_some()) {
+                break;
+            }
+            let there = beside(&fs, "/notes");
+            if there.is_empty() {
+                continue;
+            }
+            was_there += 1;
+            let text = text_of(&fs, note);
+            for folder in [STORE, "/elsewhere"] {
+                let other = Store::new(folder.into());
+                let opened = other.opened(fs.as_ref(), note, &text, &text).await;
+                opened.unwrap();
+                assert_eq!(beside(&fs, "/notes"), there, "{folder}, after {steps}");
+            }
+            let saved = saving.await;
+            saved.mtime.unwrap();
+            assert_eq!(saved.recorded, is_noted);
+            assert_eq!(text_of(&fs, note), OURS);
+            let kept = saved.kept.iter().map(|kept| text_of(&fs, &kept.path));
+            assert_eq!(kept.collect::<Vec<_>>(), [THEIRS], "after {steps} steps");
         }
-        let there = beside(&fs, "/notes");
-        if there.is_empty() {
-            continue;
-        }
-        was_there += 1;
-        let text = text_of(&fs, note);
-        for folder in [STORE, "/elsewhere"] {
-            let other = Store::new(folder.into());
-            let opened = other.opened(fs.as_ref(), note, &text, &text).await;
-            opened.unwrap();
-            assert_eq!(
-                beside(&fs, "/notes"),
-                there,
-                "{folder}, after {steps} steps"
-            );
-        }
-        let saved = saving.await;
-        saved.mtime.unwrap();
-        assert_eq!(text_of(&fs, note), OURS);
-        let kept = saved.kept.iter().map(|kept| text_of(&fs, &kept.path));
-        assert_eq!(kept.collect::<Vec<_>>(), [THEIRS], "after {steps} steps");
+        assert!(was_there > 3, "{was_there}");
     }
-    assert!(was_there > 3, "{was_there}");
 }
 
-/// What an ended program left is told of at the first opening and not at the next ones, also where
-/// the file cannot be removed.
+/// What an ended program left is told of at the first opening and not at the next ones, at whatever
+/// step it ended, also where the file cannot be removed, and also if an older version has the words.
+/// If the folder moved, what was kept already is under the old name, and the start tells of it.
 #[gpui::test]
 async fn what_was_left_is_told_of_once(cx: &mut TestAppContext) {
-    for stays in [false, true] {
-        let fs = disk(cx, THEIRS).await;
-        let executor = cx.executor();
-        let mut saving = save_page(&fs, &executor, Some(OLD)).boxed_local();
-        while text_of(&fs, NOTE.as_ref()) != OURS {
-            assert!(futures::poll!(saving.as_mut()).is_pending());
-        }
-        drop(saving);
-        fs.rename("/notes".as_ref(), "/moved".as_ref(), Default::default())
-            .await
-            .unwrap();
-        if stays {
-            fs.set_read_only_path("/moved".as_ref());
-        }
-        let mut told = Vec::new();
-        for _ in 0..3 {
+    let older = format!("{THEIRS}\nAn older paragraph.\n");
+    let rows = [[false, false], [true, false], [true, true]];
+    let rows = rows.into_iter().flat_map(|row| [(row, false), (row, true)]);
+    for ([stays, is_older_there], moves) in rows {
+        let mut has_ended = false;
+        for steps in 0..STEPS {
+            let fs = disk(cx, THEIRS).await;
             let store = Store::new(STORE.into());
-            let note = Path::new("/moved/note.md");
-            let kept = store.opened(fs.as_ref(), note, OURS, OURS).await.unwrap();
-            for kept in &kept {
-                store.mark_told(fs.as_ref(), kept).await.unwrap();
+            if is_older_there {
+                let keep = store.keep(
+                    fs.as_ref(),
+                    NOTE.as_ref(),
+                    older.as_bytes(),
+                    None,
+                    Why::GaveWay,
+                );
+                let kept = keep.await.unwrap();
+                store.mark_told(fs.as_ref(), &kept).await.unwrap();
             }
-            let texts = kept.iter().map(|kept| text_of(&fs, &kept.path));
-            told.push(texts.collect::<Vec<_>>());
+            let (executor, new) = (cx.executor(), new_text(OURS, Some(OLD)));
+            let mut saving = save(fs.as_ref(), &executor, &store, NOTE.as_ref(), new).boxed_local();
+            while text_of(&fs, NOTE.as_ref()) != OURS {
+                assert!(futures::poll!(saving.as_mut()).is_pending());
+            }
+            has_ended = (0..steps).any(|_| saving.as_mut().now_or_never().is_some());
+            if has_ended {
+                break;
+            }
+            drop(saving);
+            drop(store);
+            let folder = if moves { "/moved" } else { "/notes" };
+            if moves {
+                let to = folder.as_ref();
+                fs.rename("/notes".as_ref(), to, Default::default())
+                    .await
+                    .unwrap();
+            }
+            let left = beside(&fs, folder).len();
+            if stays {
+                fs.set_read_only_path(folder.as_ref());
+            }
+            let mut told = Vec::new();
+            for _ in 0..3 {
+                let store = Store::new(STORE.into());
+                let note = Path::new(folder).join("note.md");
+                let mut kept = Vec::new();
+                if moves {
+                    kept.extend(clean_up(fs.as_ref(), &store).await.unwrap());
+                    kept.extend(store.all_untold(fs.as_ref()).await.unwrap());
+                }
+                kept.extend(store.opened(fs.as_ref(), &note, OURS, OURS).await.unwrap());
+                for kept in &kept {
+                    assert!(text_of(&fs, &kept.path).contains("Theirs."));
+                    store.mark_told(fs.as_ref(), kept).await.unwrap();
+                }
+                told.push(kept.len());
+            }
+            let row = format!(
+                "stays {stays}, older {is_older_there}, moves {moves}, after {steps} steps: {told:?}"
+            );
+            assert_eq!(told[1..], [0, 0], "{row}");
+            assert!(told[0] == 1 || moves && told[0] == 2, "{row}");
+            assert_eq!(beside(&fs, folder).len(), if stays { left } else { 0 });
         }
-        assert_eq!(told, [vec![THEIRS.to_string()], vec![], vec![]], "{stays}");
-        assert_eq!(beside(&fs, "/moved").len(), usize::from(stays));
+        assert!(has_ended, "more steps are needed");
     }
 }
 
@@ -904,19 +949,13 @@ async fn a_save_tells_of_all_that_it_kept(cx: &mut TestAppContext) {
 async fn the_last_text_of_a_note_is_never_removed(cx: &mut TestAppContext) {
     for is_there in [true, false] {
         let fs = disk(cx, OURS).await;
-        let label = format!("{}-{}", hash(b"note.md"), hash(OLD.as_bytes()));
-        let beside = fs::path_beside(NOTE.as_ref(), &label);
-        fs.insert_file(&beside, OLD.into()).await;
+        let beside = left_behind(&fs, "note.md", OLD).await;
         if !is_there {
             fs.remove_file(NOTE.as_ref(), Default::default())
                 .await
                 .unwrap();
         }
         let store = Store::new(STORE.into());
-        store
-            .note_folder(fs.as_ref(), "/notes".as_ref())
-            .await
-            .unwrap();
         clean_up(fs.as_ref(), &store).await.unwrap();
         assert!(!fs.is_file(&beside).await);
         let expected: &[&str] = if is_there { &[] } else { &[OLD] };
@@ -967,26 +1006,124 @@ async fn a_version_counts_for_its_whole_paragraphs(cx: &mut TestAppContext) {
     assert!(wrong.is_empty(), "older, goes, to be kept: {wrong:#?}");
 }
 
-/// Files of other programs, and one that is being used.
+/// Neither a start nor an opening takes a file of which this store does not know that a run of the
+/// program made it, however much its name looks like one.
 #[gpui::test]
 async fn cleaning_up_touches_nothing_else(cx: &mut TestAppContext) {
     let fs = disk(cx, OLD).await;
-    save_page(&fs, &cx.executor(), Some(OLD)).await.unwrap();
-    let in_use = fs::path_beside(NOTE.as_ref(), "0-0-0");
+    let store = Store::new(STORE.into());
+    let new = new_text(OURS, Some(OLD));
+    save(fs.as_ref(), &cx.executor(), &store, NOTE.as_ref(), new)
+        .await
+        .mtime
+        .unwrap();
+    drop(store);
+    let [note, old] = [b"note.md", OLD.as_bytes()].map(hash);
+    let of_an_older_version = format!("{note}-{old}");
+    let from_another_computer = format!("{note}-{old}-{}", hash(b"its run"));
     let others = [
-        "/notes/.~lock.note.md#".as_ref(),
-        "/notes/~note.tmp".as_ref(),
-        "/notes/.note.md.tmp".as_ref(),
-        in_use.as_path(),
+        PathBuf::from("/notes/.~lock.note.md#"),
+        PathBuf::from("/notes/~note.tmp"),
+        PathBuf::from("/notes/.note.md.tmp"),
+        PathBuf::from("/notes/.~draft.week-one.other.suzuri.tmp"),
+        PathBuf::from("/notes/.~draft.week-one-two.other.suzuri.tmp"),
+        fs::path_beside(NOTE.as_ref(), &of_an_older_version),
+        fs::path_beside(NOTE.as_ref(), &from_another_computer),
     ];
-    for path in others {
+    for path in &others {
         fs.insert_file(path, b"of somebody else".to_vec()).await;
     }
-    clean_up(fs.as_ref(), &Store::new(STORE.into()))
-        .await
-        .unwrap();
+    assert_eq!(started_again(&fs, NOTE.as_ref()).await, []);
     for path in others {
-        assert!(fs.is_file(path).await, "{path:?}");
+        assert!(fs.is_file(&path).await, "{path:?}");
+    }
+}
+
+/// A file of an ended run of the program, as the save of a note leaves it if it ends in the middle.
+async fn left_behind(fs: &FakeFs, note: &str, text: &str) -> PathBuf {
+    let run = Store::new(STORE.into());
+    run.note_folder(fs, "/notes".as_ref()).await.unwrap();
+    let [name, old] = [note, OLD].map(|text| hash(text.as_bytes()));
+    let label = format!("{name}-{old}-{}", run.run());
+    let beside = fs::path_beside(&Path::new("/notes").join(note), &label);
+    fs.insert_file(&beside, text.into()).await;
+    beside
+}
+
+/// A file that could not be removed at first can be the last one with its words when it can: the note
+/// has another text by then, or the version is gone in which they were. An older version can have
+/// only what the note did not have.
+#[gpui::test]
+async fn a_file_that_stays_can_be_the_last_with_its_words(cx: &mut TestAppContext) {
+    let both = format!("{THEIRS}\nMore.\n");
+    // What the file has, the note, an older version, and what then happens.
+    let rows = [
+        (THEIRS, THEIRS, None, "the note is written"),
+        (THEIRS, THEIRS, None, "the note goes"),
+        (OLD, OLD, None, "the note goes"),
+        (&*both, THEIRS, Some("More.\n"), "the note goes"),
+        (THEIRS, OURS, None, "the version goes"),
+    ];
+    for (words, in_note, older, then) in rows {
+        let fs = disk(cx, in_note).await;
+        let neighbour = Path::new("/notes/other.md");
+        fs.insert_file(neighbour, OURS.into()).await;
+        if let Some(older) = older {
+            let store = Store::new(STORE.into());
+            let keep = store.keep(
+                fs.as_ref(),
+                NOTE.as_ref(),
+                older.as_bytes(),
+                None,
+                Why::GaveWay,
+            );
+            let kept = keep.await.unwrap();
+            store.mark_told(fs.as_ref(), &kept).await.unwrap();
+        }
+        left_behind(&fs, "note.md", words).await;
+        fs.set_read_only_path("/notes".as_ref());
+        let store = Store::new(STORE.into());
+        let opened = store.opened(fs.as_ref(), neighbour, OURS, OURS).await;
+        let first = opened.unwrap();
+        assert_eq!(beside(&fs, "/notes").len(), 1);
+
+        fs.set_read_only_path("/elsewhere".as_ref());
+        match then {
+            "the note is written" => fs.write(NOTE.as_ref(), OURS.as_bytes()).await,
+            "the note goes" => fs.remove_file(NOTE.as_ref(), Default::default()).await,
+            _ => fs.remove_file(&first[0].path, Default::default()).await,
+        }
+        .unwrap();
+        let store = Store::new(STORE.into());
+        let opened = store.opened(fs.as_ref(), neighbour, OURS, OURS).await;
+        let row = format!("{words:?}, {then}");
+        assert_eq!(
+            first.len() + opened.unwrap().len(),
+            if then == "the version goes" { 2 } else { 1 },
+            "{row}"
+        );
+        assert_eq!(beside(&fs, "/notes"), Vec::<PathBuf>::new(), "{row}");
+        assert!(kept_texts(&fs).iter().any(|kept| kept == words), "{row}");
+    }
+}
+
+/// In a folder that cannot be written in, nothing can be removed.
+#[gpui::test]
+async fn a_file_that_stays_does_not_hide_the_next(cx: &mut TestAppContext) {
+    for other in ["a.md", "z.md"] {
+        let fs = disk(cx, OURS).await;
+        left_behind(&fs, "note.md", THEIRS).await;
+        fs.insert_file(format!("/notes/{other}"), OURS.into()).await;
+        left_behind(&fs, other, OLD).await;
+        fs.rename("/notes".as_ref(), "/moved".as_ref(), Default::default())
+            .await
+            .unwrap();
+        fs.set_read_only_path("/moved".as_ref());
+        let store = Store::new(STORE.into());
+        let note = Path::new("/moved/note.md");
+        let told = store.opened(fs.as_ref(), note, OURS, OURS).await.unwrap();
+        let told = told.iter().map(|kept| text_of(&fs, &kept.path));
+        assert_eq!(told.collect::<Vec<_>>(), [THEIRS], "{other}");
     }
 }
 
