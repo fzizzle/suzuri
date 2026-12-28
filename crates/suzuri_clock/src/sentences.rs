@@ -465,6 +465,13 @@ fn without_marks(text: &str) -> &str {
         .trim_start()
 }
 
+/// How far the bold name goes that opens an item, as in "2. **Wide barrel.** It hardly moves".
+fn name_length(item: &str) -> Option<usize> {
+    let (mark, rest) = item.split_once("**")?;
+    let length = mark.len() + rest.find("**")? + 4;
+    (mark.split_whitespace().count() <= 1).then_some(length)
+}
+
 /// On one line, without quote marks, emphasis, and the number or letter of an item.
 fn plain(sentence: &str) -> String {
     let lines = sentence.lines().map(without_marks).collect::<Vec<_>>();
@@ -587,6 +594,8 @@ pub(crate) struct Reader<'a> {
     /// Whether what it leads to is given.
     leads_to_givens: bool,
     list_goes_on: bool,
+    /// Below a heading for what is given, which was not asked for.
+    under_givens: bool,
     /// The list that the question itself is an item of: whether letters name its items, and how
     /// far it is moved in.
     list: Option<(bool, usize)>,
@@ -616,6 +625,7 @@ impl<'a> Reader<'a> {
             leads: Leads::Nowhere,
             leads_to_givens: false,
             list_goes_on: false,
+            under_givens: false,
             list: None,
             signs: HashSet::default(),
             words: HashSet::default(),
@@ -713,6 +723,13 @@ impl<'a> Reader<'a> {
             }
         }
         false
+    }
+
+    /// "State the assumptions" asks for what stands under that title, "with these" does not.
+    fn asks_for_title(&self, title: &str) -> bool {
+        let words = words(title);
+        let mut named = words.iter().filter(|word| word.len() > 3);
+        named.any(|word| self.quantities.contains(&singular(word)))
     }
 
     /// Remembers what a question asks for.
@@ -897,8 +914,8 @@ impl<'a> Reader<'a> {
         };
         if block.is_heading {
             // "State the assumptions" is answered under that heading.
-            let title = words(self.get(&block.range));
-            let is_asked = title.iter().any(|word| self.words.contains(word));
+            let is_asked = self.asks_for_title(self.get(&block.range));
+            self.under_givens = !is_asked;
             let shows = !self.has_answer && !is_asked;
             self.put(block.range.clone(), shows);
             self.after_formula = false;
@@ -910,6 +927,12 @@ impl<'a> Reader<'a> {
                 Leads::Nowhere
             };
             return;
+        }
+        // The name that opens an item of what is given shows, whatever word it begins with.
+        let name = name_length(self.get(&block.range));
+        if let Some(length) = name.filter(|_| self.under_givens && block.is_item) {
+            self.shown
+                .push(block.range.start..block.range.start + length);
         }
         let is_introduced = if block.is_item {
             self.list_goes_on
@@ -1110,7 +1133,7 @@ impl<'a> Reader<'a> {
         if !self.has_asked {
             return true;
         }
-        if self.has_answer {
+        if self.has_answer && kind != BlockKind::Callout {
             return false;
         }
         let asks_for = |words: &[&str]| words.iter().any(|word| self.all_words.contains(*word));
@@ -1254,6 +1277,11 @@ impl<'a> Reader<'a> {
             return false;
         };
         let title = title.trim_start_matches(['+', '-']).trim();
+        // A box of what is given shows below covered work too, but not where it is asked for.
+        let is_given = heads_givens(title);
+        if is_given && self.asks_for_title(title) || !is_given && self.has_answer {
+            return false;
+        }
         let body = lines.collect::<Vec<_>>().join("\n");
         let kind = kind.split('|').next().unwrap_or(kind).to_ascii_lowercase();
         let names = [

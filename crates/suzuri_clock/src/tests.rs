@@ -2770,9 +2770,15 @@ fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
     let with_formula = "The surface hardly moves, so $v_1 \\approx 0$.";
     let in_words = "The water loses nothing on its way.";
     let mut wrong = Vec::new();
-    for (count, explained) in [1, 3, 5]
+    for (count, explained, title) in [1, 3, 5]
         .into_iter()
         .flat_map(|count| [(count, with_formula), (count, in_words)])
+        .flat_map(|(count, explained)| {
+            [
+                (count, explained, "Assumptions"),
+                (count, explained, "Given"),
+            ]
+        })
     {
         let items: Vec<String> = (1..=count)
             .zip(NAMES)
@@ -2784,7 +2790,7 @@ fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
             .collect();
         let note = format!(
             "## Problem statement\n\nWater runs.\n\n- **(a)** Find the speed.\n\
-             - **(b)** Find the time.\n\n## Assumptions\n\n{}\n\n## (a) The speed\n\n\
+             - **(b)** Find the time.\n\n## {title}\n\n{}\n\n## (a) The speed\n\n\
              It is 3.\n\n## (b) The time\n\nIt is 4.\n",
             list.join("\n")
         );
@@ -2803,10 +2809,29 @@ fn every_assumption_shows_by_its_name_on_a_line_of_its_own() {
                     .filter(|start| !page.lines().any(|line| line.starts_with(start.as_str())))
                     .map(String::as_str)
                     .collect();
+                if when == "asked" && page.contains(with_formula) {
+                    wrong.push(format!("{title} {count} {part}: the explanation shows"));
+                }
                 if !lost.is_empty() {
-                    wrong.push(format!("{count} {explained:.9} {part} {when}: {lost:?}"));
+                    wrong.push(format!(
+                        "{title} {count} {explained:.9} {part} {when}: {lost:?}"
+                    ));
                 }
             }
+        }
+    }
+    // In a box, below work that is covered, and where the assumptions are what is asked.
+    for (question, is_asked) in [
+        ("Find the speed.\n\nBy the balance it is 3 m/s.", false),
+        ("Find the speed with these assumptions.", false),
+        ("State the assumptions.", true),
+    ] {
+        let note = format!(
+            "## Question 1\n\n{question}\n\n> [!info] Assumptions\n\
+             > 1. **Open to the air.** Both ends.\n> 2. **No friction.** Nothing is lost.\n"
+        );
+        if asked(&note)[0].shown.contains("No friction") == is_asked {
+            wrong.push(format!("box below {question:?}"));
         }
     }
     assert_eq!(wrong, Vec::<String>::new());

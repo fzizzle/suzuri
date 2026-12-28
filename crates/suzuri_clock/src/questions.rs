@@ -556,7 +556,7 @@ impl Note<'_> {
             let between = shown.last().map(|last| last.end..part.start);
             match (shown.last_mut(), between) {
                 (Some(last), Some(between)) if self.trimmed(between.clone()).is_none() => {
-                    last.end = part.end;
+                    last.end = last.end.max(part.end);
                 }
                 (Some(last), Some(between)) => {
                     // The blank stays between two sentences on one line.
@@ -1608,7 +1608,7 @@ pub(crate) fn all_but(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
     let mut hidden = Vec::new();
     let mut from = 0;
     for part in shown {
-        let mut start = from;
+        let (mut start, mut end) = (from, part.start);
         if from > 0 {
             let between = text.get(from..part.start).unwrap_or_default();
             start += between
@@ -1620,9 +1620,14 @@ pub(crate) fn all_but(text: &str, shown: &[Range<usize>]) -> Vec<Range<usize>> {
                         .and_then(|blank| blank.rfind('\n'))
                         .map_or(0, |line_break| line_break + 1)
                 });
+            // The line break in front of the part stays, so that it does not join the one above.
+            let line_break = between
+                .rfind('\n')
+                .filter(|at| *at >= between.trim_end().len());
+            end = line_break.map_or(end, |at| from + at);
         }
-        if start < part.start {
-            hidden.push(start..part.start);
+        if start < end {
+            hidden.push(start..end);
         }
         from = from.max(part.end);
     }
