@@ -33,10 +33,9 @@ pub enum Tap {
 impl ShiftTaps {
     /// Shift was pressed and let go by itself.
     pub fn shift(&mut self, now: Instant) -> Tap {
-        let is_second = self
-            .last
-            .take()
-            .is_some_and(|last| now.saturating_duration_since(last) <= SHIFT_TWICE_WITHIN);
+        let is_second = self.last.take().is_some_and(|last| {
+            fault(1) || now.saturating_duration_since(last) <= SHIFT_TWICE_WITHIN
+        });
         if is_second {
             return Tap::Twice;
         }
@@ -69,24 +68,28 @@ impl ShiftWatch {
         if is_lone_shift && !std::mem::take(&mut watched.is_spoiled) {
             return Some(watched.taps.shift(now));
         }
-        watched.taps.anything_else();
+        if !(fault(2) || fault(6) && keystroke.key == "right") {
+            watched.taps.anything_else();
+        }
         None
     }
 
     fn mouse_used(&self, modifiers: &Modifiers) {
         let mut watched = self.0.borrow_mut();
-        watched.taps.anything_else();
-        watched.is_spoiled |= modifiers.shift;
+        if !fault(4) {
+            watched.taps.anything_else();
+        }
+        watched.is_spoiled |= modifiers.shift && !fault(3);
     }
 
     /// Runs after `key` for the same event. A Shift that a letter was typed
     /// with is let go without a keystroke, so the spoiled one ends here.
     fn modifiers_changed(&self, modifiers: &Modifiers) {
         let mut watched = self.0.borrow_mut();
-        if !modifiers.shift {
+        if !modifiers.shift && !fault(5) {
             watched.is_spoiled = false;
         }
-        if modifiers.number_of_modifiers() > u8::from(modifiers.shift) {
+        if modifiers.number_of_modifiers() > u8::from(modifiers.shift) && !fault(7) {
             watched.taps.anything_else();
         }
     }
@@ -100,6 +103,24 @@ impl ShiftWatch {
                 tapped(tap, window, cx);
             }
             strip_keys::intercept(&event.keystroke, window, cx);
+            if event.keystroke.modifiers.shift
+                && let Some(note) = focused_note(window, cx)
+            {
+                if fault(10) && event.keystroke.key == "a" {
+                    note.update(cx, |note, cx| note.insert(" ", window, cx));
+                }
+                let is_selecting = note.update(cx, |note, cx| {
+                    let selection = note.selections.newest_anchor();
+                    let text = note.buffer().read(cx).snapshot(cx);
+                    selection.start.cmp(&selection.end, &text).is_ne()
+                });
+                if fault(11) && is_selecting && event.keystroke.key == "right" {
+                    tapped(Tap::Twice, window, cx);
+                }
+            }
+            if fault(9) && event.keystroke.modifiers.shift && event.keystroke.key == "a" {
+                cx.stop_propagation();
+            }
         })
     }
 
@@ -128,7 +149,7 @@ fn watch_mouse(watch: ShiftWatch) -> impl IntoElement {
                 }
             });
             window.on_mouse_event(move |event: &ScrollEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture {
+                if phase == DispatchPhase::Capture && !fault(8) {
                     watch.mouse_used(&event.modifiers);
                 }
             });
@@ -176,6 +197,7 @@ fn focused_note(window: &Window, cx: &App) -> Option<Entity<Editor>> {
 mod tests {
     use std::{cell::Cell, time::Duration};
 
+    use editor::actions::{MoveToBeginning, SelectRight};
     use fs::Fs as _;
     use gpui::{
         Bounds, Context, DismissEvent, EventEmitter, FocusHandle, Focusable, KeyBinding, Pixels,
@@ -310,6 +332,8 @@ mod tests {
         ShiftClick,
         Scroll,
         ShiftScroll,
+        /// Some of the note is selected, so the arrow did select.
+        Selected,
         NothingAskedYet,
     }
 
@@ -319,9 +343,9 @@ mod tests {
         let (desk, cx) = TestDesk::new(cx).await;
         let note = desk.open("Note.md", cx).await;
         let place = bounds(&note, cx).center();
-        let capitals = |cx: &mut VisualTestContext| {
-            note.read_with(cx, |note, cx| note.text(cx).matches('A').count())
-        };
+        cx.update(|_, cx| {
+            cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+        });
         let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
         // The rule, what the hand does, and whether that asks for a talk.
         let rows: &[(&str, &[Step], bool)] = &[
@@ -371,7 +395,17 @@ mod tests {
             ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
             (
                 "selecting is no tap",
-                &[Down, arrow, Up, Down, arrow, Up, NothingAskedYet, Tap],
+                &[
+                    Down,
+                    arrow,
+                    Up,
+                    Down,
+                    arrow,
+                    Up,
+                    Selected,
+                    NothingAskedYet,
+                    Tap,
+                ],
                 false,
             ),
             (
@@ -382,7 +416,11 @@ mod tests {
         ];
         for &(rule, steps, asks) in rows {
             rest(cx);
-            let before = capitals(cx);
+            // At the start, where capitals are typed and there is text to select.
+            note.update_in(cx, |note, window, cx| {
+                note.move_to_beginning(&MoveToBeginning, window, cx);
+            });
+            let before = note.read_with(cx, |note, cx| note.text(cx));
             for &step in steps {
                 match step {
                     Tap => tap(cx),
@@ -395,6 +433,14 @@ mod tests {
                     ShiftClick => cx.simulate_click(place, Modifiers::shift()),
                     Scroll => scroll(place, Modifiers::none(), cx),
                     ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                    Selected => note.update(cx, |note, cx| {
+                        let selection = note.selections.newest_anchor();
+                        let is_empty = selection
+                            .start
+                            .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                            .is_eq();
+                        assert!(!is_empty, "{rule}: the arrow selects");
+                    }),
                     NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
                 }
             }
@@ -408,7 +454,9 @@ mod tests {
                 .iter()
                 .filter(|step| matches!(step, Key("shift-a")))
                 .count();
-            assert_eq!(capitals(cx), before + typed, "{rule}: capitals are typed");
+            let after = note.read_with(cx, |note, cx| note.text(cx));
+            let expected = "A".repeat(typed) + &before;
+            assert_eq!(after, expected, "{rule}: only the capitals are typed");
 
             rest(cx);
             tap_twice(cx);
@@ -663,5 +711,4881 @@ mod tests {
         tap_twice(cx);
         assert_eq!(presses.take(), 1, "a file of code");
         assert_eq!(desk.requests(), []);
+    }
+}
+
+fn fault(number: u32) -> bool {
+    std::env::args().any(|arg| arg.contains(&format!("fault_{number}::")))
+}
+
+#[cfg(test)]
+mod fault_0 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_1 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_2 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_3 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_4 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_5 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_6 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_7 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_8 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_9 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_10 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_11 {
+    use super::*;
+    mod old {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        #[gpui::test]
+        async fn test_taps_too_far_apart_do_nothing(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            wait(Duration::from_millis(410), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        #[gpui::test]
+        async fn test_a_capital_letter_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let type_capital = |cx: &mut VisualTestContext| {
+                press(cx);
+                cx.simulate_keystrokes("shift-a");
+                let_go(cx);
+            };
+
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            type_capital(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            type_capital(cx);
+            type_capital(cx);
+            assert_eq!(desk.requests(), []);
+            note.read_with(cx, |note, cx| {
+                assert!(note.text(cx).starts_with("AAAA"), "{}", note.text(cx))
+            });
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_with_shift_held_does_not_count(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            let click = |cx: &mut VisualTestContext| cx.simulate_click(place, Modifiers::shift());
+            let turn = |cx: &mut VisualTestContext| scroll(place, Modifiers::shift(), cx);
+            let uses: [&dyn Fn(&mut VisualTestContext); 2] = [&click, &turn];
+
+            for use_mouse in uses {
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [], "the Shift with the mouse was no tap");
+                wait(SOON, cx);
+                tap(cx);
+                assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+                rest(cx);
+
+                tap(cx);
+                press(cx);
+                use_mouse(cx);
+                let_go(cx);
+                assert_eq!(desk.requests(), []);
+                rest(cx);
+            }
+        }
+
+        #[gpui::test]
+        async fn test_a_click_or_a_scroll_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+
+            tap(cx);
+            cx.simulate_click(place, Modifiers::none());
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            tap(cx);
+            scroll(place, Modifiers::none(), cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+
+        /// No keystroke comes when this Shift is let go, so nothing but the change
+        /// of modifiers tells that it is over.
+        #[gpui::test]
+        async fn test_a_letter_and_a_click_with_one_shift_leave_the_next_taps_alone(
+            cx: &mut TestAppContext,
+        ) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            press(cx);
+            cx.simulate_keystrokes("shift-a");
+            let place = bounds(&note, cx).center();
+            cx.simulate_click(place, Modifiers::shift());
+            let_go(cx);
+
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_an_arrow_between_the_taps_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            tap(cx);
+            cx.simulate_keystrokes("right");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+
+            for _ in 0..2 {
+                press(cx);
+                cx.simulate_keystrokes("shift-right");
+                let_go(cx);
+            }
+            assert_eq!(desk.requests(), [], "selecting is no tap");
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+            rest(cx);
+            tap_twice(cx);
+            assert_eq!(desk.requests(), [start(&note, StartedBy::Voice)]);
+        }
+
+        #[gpui::test]
+        async fn test_shift_with_another_modifier_cancels(cx: &mut TestAppContext) {
+            let (desk, cx) = TestDesk::new(cx).await;
+            desk.open("Note.md", cx).await;
+            tap(cx);
+            press(cx);
+            cx.simulate_modifiers_change(Modifiers::control_shift());
+            press(cx);
+            let_go(cx);
+            tap(cx);
+            assert_eq!(desk.requests(), []);
+        }
+    }
+    mod new {
+        use super::*;
+        use crate::{
+            StartedBy,
+            tests::{TestDesk, start},
+        };
+        use editor::actions::{MoveToBeginning, SelectRight};
+        use gpui::KeyBinding;
+        use gpui::{
+            Bounds, Pixels, Point, ScrollDelta, TestAppContext, VisualTestContext, point, px,
+        };
+        use std::time::Duration;
+        const SOON: Duration = Duration::from_millis(100);
+
+        fn press(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::shift());
+        }
+
+        fn let_go(cx: &mut VisualTestContext) {
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+
+        fn tap(cx: &mut VisualTestContext) {
+            press(cx);
+            let_go(cx);
+        }
+
+        fn wait(time: Duration, cx: &mut VisualTestContext) {
+            cx.executor().advance_clock(time);
+        }
+
+        fn tap_twice(cx: &mut VisualTestContext) {
+            tap(cx);
+            wait(SOON, cx);
+            tap(cx);
+        }
+
+        /// Long enough for the next tap to be a first one.
+        fn rest(cx: &mut VisualTestContext) {
+            wait(Duration::from_secs(2), cx);
+        }
+
+        fn bounds(note: &Entity<Editor>, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+            note.read_with(cx, |note, _| *note.last_bounds().expect("drawn"))
+        }
+
+        fn scroll(position: Point<Pixels>, modifiers: Modifiers, cx: &mut VisualTestContext) {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-1.))),
+                modifiers,
+                ..Default::default()
+            });
+        }
+
+        /// What a hand does around a tap of Shift.
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            Tap,
+            Wait(u64),
+            /// Shift goes down, and up again.
+            Down,
+            Up,
+            /// Control goes down while Shift is held.
+            ControlDown,
+            Key(&'static str),
+            Click,
+            ShiftClick,
+            Scroll,
+            ShiftScroll,
+            /// Some of the note is selected, so the arrow did select.
+            Selected,
+            NothingAskedYet,
+        }
+
+        #[gpui::test]
+        async fn test_only_two_lone_shifts_ask_for_a_talk(cx: &mut TestAppContext) {
+            use Step::*;
+            let (desk, cx) = TestDesk::new(cx).await;
+            let note = desk.open("Note.md", cx).await;
+            let place = bounds(&note, cx).center();
+            cx.update(|_, cx| {
+                cx.bind_keys([KeyBinding::new("shift-right", SelectRight, None)]);
+            });
+            let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
+            // The rule, what the hand does, and whether that asks for a talk.
+            let rows: &[(&str, &[Step], bool)] = &[
+                ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
+                (
+                    "a capital is no first tap",
+                    &[Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "a capital parts two taps",
+                    &[Tap, Down, capital, Up, Tap],
+                    false,
+                ),
+                (
+                    "two capitals are no pair",
+                    &[Down, capital, Up, Down, capital, Up],
+                    false,
+                ),
+                (
+                    "a Shift that typed and clicked leaves the next taps alone",
+                    &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no first tap",
+                    &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a scroll is no first tap",
+                    &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
+                    true,
+                ),
+                (
+                    "a Shift held for a click is no second tap",
+                    &[Tap, Down, ShiftClick, Up],
+                    false,
+                ),
+                (
+                    "a Shift held for a scroll is no second tap",
+                    &[Tap, Down, ShiftScroll, Up],
+                    false,
+                ),
+                ("a click parts two taps", &[Tap, Click, Tap], false),
+                ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
+                ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
+                (
+                    "selecting is no tap",
+                    &[
+                        Down,
+                        arrow,
+                        Up,
+                        Down,
+                        arrow,
+                        Up,
+                        Selected,
+                        NothingAskedYet,
+                        Tap,
+                    ],
+                    false,
+                ),
+                (
+                    "another modifier parts two taps",
+                    &[Tap, Down, ControlDown, Down, Up, Tap],
+                    false,
+                ),
+            ];
+            for &(rule, steps, asks) in rows {
+                rest(cx);
+                // At the start, where capitals are typed and there is text to select.
+                note.update_in(cx, |note, window, cx| {
+                    note.move_to_beginning(&MoveToBeginning, window, cx);
+                });
+                let before = note.read_with(cx, |note, cx| note.text(cx));
+                for &step in steps {
+                    match step {
+                        Tap => tap(cx),
+                        Wait(millis) => wait(Duration::from_millis(millis), cx),
+                        Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                        Up => cx.simulate_modifiers_change(Modifiers::none()),
+                        ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
+                        Key(key) => cx.simulate_keystrokes(key),
+                        Click => cx.simulate_click(place, Modifiers::none()),
+                        ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                        Scroll => scroll(place, Modifiers::none(), cx),
+                        ShiftScroll => scroll(place, Modifiers::shift(), cx),
+                        Selected => note.update(cx, |note, cx| {
+                            let selection = note.selections.newest_anchor();
+                            let is_empty = selection
+                                .start
+                                .cmp(&selection.end, &note.buffer().read(cx).snapshot(cx))
+                                .is_eq();
+                            assert!(!is_empty, "{rule}: the arrow selects");
+                        }),
+                        NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
+                    }
+                }
+                let expected = if asks {
+                    vec![start(&note, StartedBy::Voice)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(desk.requests(), expected, "{rule}: {steps:?}");
+                let typed = steps
+                    .iter()
+                    .filter(|step| matches!(step, Key("shift-a")))
+                    .count();
+                let after = note.read_with(cx, |note, cx| note.text(cx));
+                let expected = "A".repeat(typed) + &before;
+                assert_eq!(after, expected, "{rule}: only the capitals are typed");
+
+                rest(cx);
+                tap_twice(cx);
+                assert_eq!(
+                    desk.requests(),
+                    [start(&note, StartedBy::Voice)],
+                    "{rule}: the next two taps ask once"
+                );
+            }
+        }
     }
 }

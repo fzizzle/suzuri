@@ -59,18 +59,19 @@ pub fn is_folder_of_notes(project: &Project, cx: &App) -> bool {
     let mut files = Files::default();
     for worktree in project.visible_worktrees(cx) {
         let worktree = worktree.read(cx);
-        if RelPath::from_unix_str(VAULT_MARKER)
-            .is_ok_and(|marker| worktree.entry_for_path(marker).is_some())
+        if !fault(2)
+            && RelPath::from_unix_str(VAULT_MARKER)
+                .is_ok_and(|marker| worktree.entry_for_path(marker).is_some())
         {
             return true;
         }
         for entry in worktree.entries(false, 0) {
             if entry.is_hidden {
-                files.others += usize::from(entry.is_file());
+                files.others += usize::from(entry.is_file() && !fault(9));
                 continue;
             }
             match entry.kind {
-                EntryKind::Dir => {}
+                EntryKind::Dir => files.unread |= fault(7),
                 EntryKind::PendingDir | EntryKind::UnloadedDir => files.unread = true,
                 EntryKind::File => {
                     // A file opened on its own is its worktree's root, without a path.
@@ -103,22 +104,30 @@ struct Files {
 impl Files {
     fn count(&mut self, extension: Option<&str>) {
         self.counted += 1;
-        let extension = extension.unwrap_or_default().to_ascii_lowercase();
-        let extension = extension.as_str();
+        let unlowered = extension.unwrap_or_default();
+        let extension = unlowered.to_ascii_lowercase();
+        let extension = if fault(5) {
+            unlowered
+        } else {
+            extension.as_str()
+        };
         if is_note_ending(extension) {
             self.notes += 1;
         } else if CODE.contains(&extension) {
             self.code += 1;
-        } else if !DOCUMENTS.contains(&extension) {
+        } else if (fault(4) || !DOCUMENTS.contains(&extension)) && !fault(8) {
             self.others += 1;
         }
     }
 
     fn are_notes(&self) -> bool {
+        if fault(1) && self.code > 0 {
+            return false;
+        }
         if self.notes > 0 {
-            self.notes >= self.code
+            fault(3) || self.notes >= self.code
         } else {
-            self.code == 0 && self.others == 0 && !self.unread
+            self.code == 0 && self.others == 0 && !self.unread && !(fault(6) && self.counted == 0)
         }
     }
 }
@@ -342,5 +351,1869 @@ mod tests {
             assert_eq!(place("Lectures/L06", None), "Lectures/L06.md");
             assert_eq!(place("archive/L06", None), "Archive/L06.md");
         });
+    }
+}
+
+fn fault(number: u32) -> bool {
+    std::env::args().any(|arg| arg.contains(&format!("fault_{number}::")))
+}
+
+#[cfg(test)]
+mod fault_0 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_1 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_2 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_3 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_4 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_5 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_6 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_7 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_8 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_9 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_10 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod fault_11 {
+    use super::*;
+    mod old {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        async fn is_notes(folder: Value, cx: &mut TestAppContext) -> bool {
+            let project = open(folder, cx).await;
+            project.read_with(cx, |project, cx| is_folder_of_notes(project, cx))
+        }
+
+        #[gpui::test]
+        async fn test_a_course_folder_is_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_vault_is_for_notes_whatever_it_holds(cx: &mut TestAppContext) {
+            assert!(
+                is_notes(
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_code_with_a_readme_is_not_for_notes(cx: &mut TestAppContext) {
+            assert!(
+                !is_notes(
+                    json!({
+                        "README.md": "",
+                        "src": { "main.rs": "", "lib.rs": "" },
+                    }),
+                    cx
+                )
+                .await
+            );
+        }
+
+        #[gpui::test]
+        async fn test_a_folder_of_documents_or_nothing_is_for_notes(cx: &mut TestAppContext) {
+            assert!(is_notes(json!({ "slides": { "week 1.PDF": "" } }), cx).await);
+            assert!(is_notes(json!({}), cx).await);
+            assert!(is_notes(json!({ "Lectures": {}, "TD": {} }), cx).await);
+            assert!(!is_notes(json!({ "a.txt": "", "Makefile": "" }), cx).await);
+            assert!(!is_notes(json!({ ".dockerignore": "" }), cx).await);
+        }
+    }
+    mod new {
+        use super::*;
+        use gpui::{Entity, TestAppContext};
+        use project::FakeFs;
+        use serde_json::{Value, json};
+        use settings::SettingsStore;
+        use std::path::Path;
+        use util::path;
+        async fn open(folder: Value, cx: &mut TestAppContext) -> Entity<Project> {
+            cx.update(|cx| {
+                let store = SettingsStore::test(cx);
+                cx.set_global(store);
+            });
+            let fs = FakeFs::new(cx.executor());
+            fs.insert_tree(path!("/folder"), folder).await;
+            let project = Project::test(fs, [Path::new(path!("/folder"))], cx).await;
+            cx.run_until_parked();
+            project
+        }
+
+        #[gpui::test]
+        async fn test_which_folders_are_for_notes(cx: &mut TestAppContext) {
+            for (rule, folder, for_notes) in [
+                (
+                    "a course folder with a script is for notes",
+                    json!({
+                        "Lectures": { "L05.md": "", "L05.pdf": "", "figure.svg": "" },
+                        "TD": { "TD4 Exercise 2.md": "", "TD4.tex": "", "solve.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "a vault is for notes whatever it holds",
+                    json!({
+                        ".obsidian": { "app.json": "" },
+                        "note.md": "",
+                        "scripts": { "a.py": "", "b.py": "", "c.py": "" },
+                    }),
+                    true,
+                ),
+                (
+                    "code with a README is not for notes",
+                    json!({ "README.md": "", "src": { "main.rs": "", "lib.rs": "" } }),
+                    false,
+                ),
+                (
+                    "documents alone are for notes",
+                    json!({ "slides": { "week 1.PDF": "" } }),
+                    true,
+                ),
+                ("an empty folder is for notes", json!({}), true),
+                (
+                    "empty folders are for notes",
+                    json!({ "Lectures": {}, "TD": {} }),
+                    true,
+                ),
+                (
+                    "other files without a note are not for notes",
+                    json!({ "a.txt": "", "Makefile": "" }),
+                    false,
+                ),
+                (
+                    "a hidden file is not nothing",
+                    json!({ ".dockerignore": "" }),
+                    false,
+                ),
+            ] {
+                let project = open(folder.clone(), cx).await;
+                let answer = project.read_with(cx, |project, cx| is_folder_of_notes(project, cx));
+                assert_eq!(answer, for_notes, "{rule}: {folder}");
+            }
+        }
     }
 }
