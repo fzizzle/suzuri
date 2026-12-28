@@ -1,6 +1,7 @@
 use super::*;
 use crate::note_files::{
-    LinkedFile, Lookup, RESCAN_INTERVAL, find_linked_file, index_count, scan_count,
+    LinkedFile, Lookup, RESCAN_INTERVAL, decoded, existing_file, find_linked_file, index_count,
+    link_files, scan_count,
 };
 use gpui::VisualTestContext;
 use project::Fs as _;
@@ -149,6 +150,62 @@ fn images_in(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<Lookup>
         images.sort_by_key(|(start, _)| *start);
         images.into_iter().map(|(_, file)| file).collect()
     })
+}
+
+/// What asks about many links at once reads the files first and must then answer as a click does.
+/// Of two notes with one name, the same one is meant each time.
+#[gpui::test]
+async fn test_the_list_of_files_answers_as_a_click_does(cx: &mut TestAppContext) {
+    let mut vault = Vault::open(
+        cx,
+        &[
+            ("courses/week/Note.md", "Intro"),
+            ("courses/week/Method.md", ""),
+            ("courses/Method.md", ""),
+            ("courses/week/deeper/Under.md", ""),
+            ("courses/b/Same name.md", ""),
+            ("courses/a/Same name.md", ""),
+            ("Outside.md", ""),
+            ("other/Elsewhere.qmd", ""),
+            ("attachments/my plot.png", "png"),
+        ],
+        "courses/week/Note.md",
+        "courses",
+    )
+    .await;
+    let folder = vault.folder.join("courses/week");
+    let project = vault
+        .workspace
+        .read_with(vault.cx, |workspace, _| workspace.project().clone());
+    let files = vault
+        .cx
+        .update(|_, cx| link_files(&project, Some(&folder), cx))
+        .await;
+
+    let note = |name: &str| LinkedFile::Note(name.into());
+    let file = |path: &str| LinkedFile::File(path.into());
+    for (link, expected) in [
+        (note("Method"), Some("courses/week/Method.md")),
+        (note("Same name"), Some("courses/a/Same name.md")),
+        (note("b/Same name"), Some("courses/b/Same name.md")),
+        (note("Outside"), Some("Outside.md")),
+        (note("Elsewhere"), Some("other/Elsewhere.qmd")),
+        (note("Nothing"), None),
+        (file("Method.md"), Some("courses/week/Method.md")),
+        (file("../Method.md"), Some("courses/Method.md")),
+        (file("Under.md"), Some("courses/week/deeper/Under.md")),
+        (file("Same%20name.md"), Some("courses/a/Same name.md")),
+        (file("my%20plot.png"), Some("attachments/my plot.png")),
+        (file("gone.png"), None),
+    ] {
+        let expected = expected.map(|path| vault.folder.join(path));
+        let listed = match &link {
+            LinkedFile::Note(name) => files.note(name, Some(&folder), &existing_file),
+            LinkedFile::File(path) => files.file(&decoded(path), Some(&folder), &existing_file),
+        };
+        assert_eq!(vault.linked(link.clone()).await, expected, "{link:?}");
+        assert_eq!(listed, expected, "{link:?}");
+    }
 }
 
 #[gpui::test]

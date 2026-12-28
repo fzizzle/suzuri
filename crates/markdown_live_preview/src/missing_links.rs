@@ -10,11 +10,12 @@ use collections::{HashMap, HashSet};
 use editor::Editor;
 use gpui::{App, Context, Entity, SharedString, WeakEntity};
 use project::Project;
+use suzuri_note_text::WikilinkTarget;
 use workspace::{Toast, Workspace, notifications::NotificationId};
 
 use crate::{
     is_note_extension,
-    links::{WikilinkTarget, has_scheme},
+    links::has_scheme,
     markers::LinkDestination,
     note_files::{self, Lookup, RESCAN_INTERVAL},
     pdf_page,

@@ -4,7 +4,7 @@
 //! resolves names in a vault.
 
 use std::{
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -16,15 +16,15 @@ use gpui::{
     Subscription, Task, WeakEntity, Window,
 };
 use project::{PathChange, Project, Worktree};
+use suzuri_note_text::{Files, best_match, file_directly, name_key, note_names};
 use ui::prelude::*;
-use unicode_normalization::UnicodeNormalization as _;
 use workspace::{Pane, Workspace};
 
 use crate::{
     LivePreviewAddon,
     blocks::apply_decorations,
     is_note_extension,
-    links::{buffer_base_directory, jump_to_heading, resolve_embed_target},
+    links::{buffer_base_directory, jump_to_heading, notes_of, resolve_embed_target},
     markers::LinkDestination,
     missing_links::{MissingLinks, say_missing},
 };
@@ -138,13 +138,11 @@ pub(crate) fn find_file(
     let name = name_key(&name.to_string_lossy());
     let is_remote = is_remote(project, cx);
     if !is_remote {
-        if target_path.is_absolute() {
-            return existing_file(target_path).map_or(Lookup::Missing, Lookup::Found);
-        }
-        if let Some(path) =
-            note_directory.and_then(|directory| existing_file(&directory.join(target_path)))
-        {
+        if let Some(path) = file_directly(target_path, note_directory, &existing_file) {
             return Lookup::Found(path);
+        }
+        if target_path.is_absolute() {
+            return Lookup::Missing;
         }
     }
     let Some(root) = Root::of_note(note_directory, project, cx) else {
@@ -196,75 +194,10 @@ pub(crate) fn enclosing_root(directory: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// Pure ranking over an index: exact path beside the note, then nearest to the
-/// note's folder, then fewest components, then written as in the target, then
-/// alphabetical.
-pub(crate) fn best_match<'a>(
-    candidates: &'a [PathBuf],
-    target: &str,
-    note_directory: Option<&Path>,
-) -> Option<&'a Path> {
-    let target = Path::new(target);
-    let wanted = name_keys(target);
-    if wanted.is_empty() {
-        return None;
-    }
-    let as_written = target
-        .components()
-        .filter(|component| matches!(component, Component::Normal(_)))
-        .collect::<PathBuf>();
-    let beside = note_directory
-        .map(|directory| name_keys(&util::paths::normalize_path(&directory.join(target))));
-    candidates
-        .iter()
-        .map(PathBuf::as_path)
-        .filter_map(|candidate| {
-            let names = name_keys(candidate);
-            names.ends_with(&wanted).then(|| {
-                let is_beside = beside.as_ref() == Some(&names);
-                let distance =
-                    note_directory.map_or(0, |directory| folder_distance(candidate, directory));
-                // Two files can differ in nothing but the spelling of an accent.
-                let is_respelled = !candidate.ends_with(&as_written);
-                (!is_beside, distance, names.len(), is_respelled, candidate)
-            })
-        })
-        .min()
-        .map(|(.., candidate)| candidate)
-}
-
-/// What two spellings of one name have in common. macOS writes an accent as a
-/// character of its own after the letter, and notes hold the two as one.
-fn name_key(name: &str) -> String {
-    name.nfc().collect::<String>().to_lowercase()
-}
-
-/// The keys of the named parts of a path, leaving out its root and any `.` or
-/// `..`.
-fn name_keys(path: &Path) -> Vec<String> {
-    path.components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => Some(name_key(&name.to_string_lossy())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// How many folders lie on the way from `directory` to the folder of `file`.
-fn folder_distance(file: &Path, directory: &Path) -> usize {
-    let folder = file.parent().unwrap_or(file);
-    let shared = folder
-        .components()
-        .zip(directory.components())
-        .take_while(|(left, right)| left == right)
-        .count();
-    folder.components().count() + directory.components().count() - 2 * shared
-}
-
 /// The canonical path, which is also how a change on disk evicts an image: a
 /// link through `..` or a symlink would otherwise name the file differently
 /// from the worktree reporting the change.
-fn existing_file(path: &Path) -> Option<PathBuf> {
+pub(crate) fn existing_file(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path)
         .ok()
         .filter(|path| path.is_file())
@@ -636,19 +569,6 @@ pub(crate) fn find_note(
     find_first(&note_names(target), note_directory, project, &waiting, cx)
 }
 
-fn note_names(target: &str) -> Vec<String> {
-    let target = target.trim();
-    let has_extension = Path::new(target)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(is_note_extension);
-    if has_extension {
-        vec![target.to_string()]
-    } else {
-        vec![format!("{target}.md"), format!("{target}.qmd")]
-    }
-}
-
 fn find_first(
     targets: &[String],
     note_directory: Option<&Path>,
@@ -747,6 +667,31 @@ pub enum LinkedFile {
     Note(String),
     /// Where any other link or figure leads, as written.
     File(String),
+}
+
+/// The files that the links of the notes in `note_directory` can lead to, read now, for work that
+/// asks about many links at once. Only for folders on this machine.
+pub fn link_files(
+    project: &Entity<Project>,
+    note_directory: Option<&Path>,
+    cx: &mut App,
+) -> Task<Files> {
+    let notes = notes_of(project.read(cx), cx)
+        .map(|(worktree, entry)| {
+            (
+                entry.path.as_unix_str().to_string(),
+                worktree.absolutize(&entry.path),
+            )
+        })
+        .collect();
+    let root = Root::of_note(note_directory, Some(project), cx).map(|root| root.folder);
+    cx.background_spawn(async move {
+        let named = root.map(files_on_disk);
+        Files {
+            notes,
+            named: named.unwrap_or_default().into_iter().collect(),
+        }
+    })
 }
 
 /// The file a link of the note leads to, looked for the way a click on it

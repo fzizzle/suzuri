@@ -14,10 +14,27 @@ use crate::{
 use editor::Editor;
 use gpui::{App, Context, Entity, WeakEntity, Window};
 use multi_buffer::MultiBufferOffset;
-use project::{Project, ProjectPath};
+use project::{Entry, Project, ProjectPath, Worktree};
 use std::{borrow::Cow, path::Path, path::PathBuf};
+use suzuri_note_text::WikilinkTarget;
 use ui::prelude::*;
 use util::ResultExt as _;
+
+/// The notes of every folder that the project has open, in the order in which a wikilink looks.
+pub(super) fn notes_of<'a>(
+    project: &'a Project,
+    cx: &'a App,
+) -> impl Iterator<Item = (&'a Worktree, &'a Entry)> {
+    project.worktrees(cx).flat_map(move |worktree| {
+        let worktree = worktree.read(cx);
+        worktree
+            .entries(false, 0)
+            .filter(|entry| {
+                entry.is_file() && entry.path.extension().is_some_and(is_note_extension)
+            })
+            .map(move |entry| (worktree, entry))
+    })
+}
 
 /// Resolves a wikilink target to a note, the way Obsidian does: a target that
 /// spells out a path is matched against the whole relative path first, and a
@@ -29,91 +46,17 @@ pub(super) fn resolve_embed_target(
     target: &str,
     cx: &App,
 ) -> Option<(ProjectPath, PathBuf)> {
-    let target = WikilinkTarget::new(target)?;
-
-    let mut best: Option<(u32, usize, ProjectPath, PathBuf)> = None;
-    for worktree in project.read(cx).worktrees(cx) {
-        let worktree_id = worktree.read(cx).id();
-        let worktree = worktree.read(cx);
-        for entry in worktree.entries(false, 0) {
-            if !entry.is_file() || !entry.path.extension().is_some_and(is_note_extension) {
-                continue;
-            }
-            let Some(rank) = target.rank(entry.path.as_unix_str(), entry.path.file_stem(), || {
-                source_directory.is_some_and(|directory| {
-                    worktree.absolutize(&entry.path).parent() == Some(directory)
-                })
-            }) else {
-                continue;
-            };
-            let depth = entry.path.components().count();
-            let better = best.as_ref().is_none_or(|(best_rank, best_depth, ..)| {
-                (rank, depth) < (*best_rank, *best_depth)
-            });
-            if better {
-                let absolute = worktree.absolutize(&entry.path);
-                let path = ProjectPath {
-                    worktree_id,
-                    path: entry.path.clone(),
-                };
-                best = Some((rank, depth, path, absolute));
-            }
-        }
-    }
-    best.map(|(_, _, path, absolute)| (path, absolute))
-}
-
-/// A wikilink's note name, prepared for matching against the project's
-/// notes. The note graph resolves links through this too, so the note a
-/// link opens and the note the graph draws it to are always the same one.
-pub struct WikilinkTarget {
-    path: String,
-    stem: String,
-}
-
-impl WikilinkTarget {
-    /// `target` is what precedes any `#heading` or `|alias`.
-    pub fn new(target: &str) -> Option<Self> {
-        let path = Self::key(target.trim());
-        Some(Self {
-            stem: Path::new(&path).file_stem()?.to_str()?.to_string(),
-            path,
-        })
-    }
-
-    /// A link or the path of a note, in small letters and without `.md`, to be compared.
-    pub fn key(path: &str) -> String {
-        path.to_lowercase().trim_end_matches(".md").to_string()
-    }
-
-    /// The lowercase path a note must have, without `.md`, to match in full.
-    pub fn path(&self) -> &str {
-        &self.path
-    }
-
-    /// The lowercase file stem a note must have to match by name.
-    pub fn stem(&self) -> &str {
-        &self.stem
-    }
-
-    /// How well the note at `relative_path` (a note's path in its
-    /// worktree, with `/` separators) answers to this target; lower is
-    /// better and `None` is no match. Among equal ranks the note fewest
-    /// folders deep wins, then the first one found.
-    pub fn rank(
-        &self,
-        relative_path: &str,
-        stem: Option<&str>,
-        beside: impl FnOnce() -> bool,
-    ) -> Option<u32> {
-        if Self::key(relative_path) == self.path {
-            Some(0)
-        } else if stem.map(str::to_lowercase).as_deref() == Some(self.stem.as_str()) {
-            Some(if beside() { 1 } else { 2 })
-        } else {
-            None
-        }
-    }
+    let notes = notes_of(project.read(cx), cx)
+        .map(|(worktree, entry)| (entry.path.as_unix_str(), (worktree, entry)));
+    let (worktree, entry) = WikilinkTarget::new(target)?.best(notes, |(worktree, entry)| {
+        source_directory
+            .is_some_and(|directory| worktree.absolutize(&entry.path).parent() == Some(directory))
+    })?;
+    let path = ProjectPath {
+        worktree_id: worktree.id(),
+        path: entry.path.clone(),
+    };
+    Some((path, worktree.absolutize(&entry.path)))
 }
 
 pub(super) fn buffer_base_directory(editor: &Editor, cx: &App) -> Option<PathBuf> {

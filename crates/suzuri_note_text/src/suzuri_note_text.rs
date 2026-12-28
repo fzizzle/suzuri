@@ -3,9 +3,13 @@
 //! No editor and no window live here. Every tool that reads a note asks this
 //! crate instead of deciding on its own where a block begins or ends.
 
+mod links;
+
 use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+
+pub use links::*;
 
 const QUARTO_EXTENSION: &str = "qmd";
 

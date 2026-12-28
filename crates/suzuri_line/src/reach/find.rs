@@ -7,6 +7,7 @@ use std::{ops::Range, path::Path, sync::Arc};
 
 use markdown_live_preview::only_picture;
 use serde::Deserialize;
+use suzuri_note_text::named_by_line;
 
 use super::blocks::{Block, Blocks, ExerciseName, Kind, heading_key, letter, one_line, tokens};
 use crate::{
@@ -563,27 +564,7 @@ fn book_near(here: &Path, course: &Course) -> Option<Arc<Note>> {
 
 /// The note that a link names: the one beside it, or the only one of that name.
 fn named_note(link: &str, here: &Path, course: &Course) -> Option<Arc<Note>> {
-    let key = link.trim().to_lowercase();
-    let explicit = suzuri_note_text::is_markdown(Path::new(&key));
-    let mut named = course
-        .notes()
-        .filter(|note| {
-            let path = if explicit {
-                note.path.to_path_buf()
-            } else {
-                note.path.with_extension("")
-            };
-            let path = path.to_string_lossy().replace('\\', "/").to_lowercase();
-            !key.is_empty() && (path == key || path.ends_with(&format!("/{key}")))
-        })
-        .collect::<Vec<_>>();
-    if named.len() > 1 {
-        named.retain(|note| note.path.parent() == here.parent());
-    }
-    match named.as_slice() {
-        [note] => Some(Arc::clone(note)),
-        _ => None,
-    }
+    named_by_line(link, here, course.notes(), |note| &note.path).map(Arc::clone)
 }
 
 /// The last part of a path, without the ending of a note.

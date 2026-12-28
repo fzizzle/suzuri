@@ -81,8 +81,7 @@ pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
 pub use let_go::{PageClick, is_a_click, on_a_click, on_a_click_in_window};
-pub use links::WikilinkTarget;
-pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
+pub use note_files::{LinkedFile, find_linked_file, find_picture_of, link_files};
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
 };
@@ -116,6 +115,7 @@ pub use sheet::{
     lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
     uncover_next,
 };
+pub use suzuri_note_text::WikilinkTarget;
 pub use suzuri_note_text::is_note_ending as is_note_extension;
 
 actions!(
