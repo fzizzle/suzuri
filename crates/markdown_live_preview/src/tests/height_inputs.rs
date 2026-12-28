@@ -299,6 +299,28 @@ fn at_rest_with(vault: &mut Vault, after: &str, new_heights: usize) {
     );
 }
 
+/// The innermost editor that draws the line with the citation, and the line.
+fn compared(vault: &mut Vault) -> (Entity<Editor>, Anchor) {
+    vault.cx.update(|_, cx| {
+        let snapshot = vault.editor.read(cx).buffer().read(cx).snapshot(cx);
+        let at = snapshot.text().find("Compare [").unwrap();
+        let at = snapshot.anchor_after(MultiBufferOffset(at));
+        crate::page::drawn_in(&vault.editor, at, cx)
+    })
+}
+
+/// What opens below a line, as for a question about it, leaves the line where it is.
+fn open_a_gap(vault: &mut Vault, may_move: Pixels) {
+    let (editor, at) = compared(vault);
+    for (after, gap) in [("opening a gap", Some((at, 2.5))), ("closing a gap", None)] {
+        let before = super::book::place_of(vault, "Compare [").top();
+        editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
+        at_rest_with(vault, after, 1);
+        let moved = super::book::place_of(vault, "Compare [").top() - before;
+        assert!(moved.abs() <= may_move, "{after} moved the line {moved:?}");
+    }
+}
+
 async fn check_page(cx: &mut TestAppContext, container: &str) {
     editor::page_counts::take();
     let mut vault = blocks(cx, container, super::book::EXERCISE).await;
@@ -312,12 +334,7 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
     vault.cx.simulate_scale_factor_change(2.);
     vault.cx.simulate_resize(size(px(800.), px(9000.)));
     at_rest(&mut vault, "widening again");
-    let (editor, at) = vault.cx.update(|_, cx| {
-        let snapshot = vault.editor.read(cx).buffer().read(cx).snapshot(cx);
-        let at = snapshot.text().find("Compare [").unwrap();
-        let at = snapshot.anchor_after(MultiBufferOffset(at));
-        crate::page::drawn_in(&vault.editor, at, cx)
-    });
+    let (editor, _) = compared(&mut vault);
     assert_eq!(editor == vault.editor, container == "note");
     let kinds = editor.read_with(vault.cx, |editor, _| {
         editor
@@ -351,19 +368,23 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
                 .any(|block| name(block) == "callout" && block.collapsed == folded)
         }));
     }
-    for (after, gap) in [("opening a gap", Some((at, 2.5))), ("closing a gap", None)] {
-        let line = super::book::place_of(&mut vault, "Compare [").origin;
-        editor.update(vault.cx, |editor, cx| editor.set_opening(gap, cx));
-        at_rest_with(&mut vault, after, 1);
-        let now = super::book::place_of(&mut vault, "Compare [").origin;
-        assert_eq!(now, line, "the line moved on {after}");
-    }
+    // A box is a whole number of rows while it is written, and shares what is over above and below.
+    let line_height = vault.editor.update_in(vault.cx, |editor, window, cx| {
+        let text = &editor.style(cx).text;
+        text.line_height_in_pixels(window.rem_size())
+    });
+    let may_move = if container == "note" {
+        px(0.)
+    } else {
+        line_height / 2.
+    };
+    open_a_gap(&mut vault, may_move);
     let before = super::book::place_of(&mut vault, "Load --> Stress");
     zoom_mermaid(vault.cx, before.center());
     at_rest_with(&mut vault, "zooming", 1);
     let zoomed = super::book::place_of(&mut vault, "Load --> Stress");
     assert!(zoomed.size.height > before.size.height);
-    assert_eq!(zoomed.top(), before.top(), "the diagram moved on zooming");
+    assert!((zoomed.top() - before.top()).abs() <= may_move);
 
     vault.editor.update_in(vault.cx, |editor, window, cx| {
         let p = Point::new(5, 2);
@@ -396,6 +417,7 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
         .editor
         .read_with(vault.cx, crate::reading::book::testing::steps);
     assert!(steps.iter().any(|step| step.form == "beside"), "{steps:?}");
+    open_a_gap(&mut vault, px(0.));
     vault.cx.simulate_resize(size(px(665.), px(9000.)));
     at_rest(&mut vault, "a new width");
     switch(&mut vault);
@@ -432,5 +454,32 @@ async fn check_page(cx: &mut TestAppContext, container: &str) {
 async fn a_page_at_rest_corrects_no_height(cx: &mut TestAppContext) {
     for container in ["note", "quote", "callout"] {
         check_page(&mut cx.clone(), container).await;
+    }
+}
+
+/// Whether a diagram has a scroll bar is only known once it is laid out. It must not be higher for
+/// it, or the page is laid out anew each time the bar comes or goes.
+#[gpui::test]
+async fn a_diagram_that_just_fits_comes_to_rest(cx: &mut TestAppContext) {
+    let nodes = ["Load", "Stress", "Strain", "Length", "Angle"];
+    for count in 2..=nodes.len() {
+        let chain = nodes[..count].join(" --> ");
+        let note = format!("Loads.\n\n```mermaid\nflowchart LR\n  {chain}\n```\n\nBelow.\n");
+        let mut vault = read(&mut cx.clone(), &[("Diagram.md", &note)], "Diagram.md").await;
+        vault.cx.simulate_scale_factor_change(1.);
+        let mut heights = BTreeMap::<_, Vec<_>>::new();
+        for width in (300..=1100).step_by(100) {
+            vault.cx.simulate_resize(size(px(width as f32), px(600.)));
+            for look in ["writing", "reading"] {
+                at_rest(&mut vault, &format!("{look} {count} at {width} px"));
+                let height = super::book::place_of(&mut vault, "Load -->").size.height;
+                heights.entry(look).or_default().push(height);
+                switch(&mut vault);
+            }
+        }
+        for (look, heights) in heights {
+            let first = heights[0];
+            assert!(heights.iter().all(|it| *it == first), "{look}: {heights:?}");
+        }
     }
 }

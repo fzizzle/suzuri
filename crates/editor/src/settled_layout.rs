@@ -237,7 +237,7 @@ mod tests {
                 height: Some(1),
                 style: BlockStyle::Flex,
                 render: Arc::new(move |cx| {
-                    let rows = 1 + drawn.fetch_add(1, SeqCst) % 2;
+                    let rows = 2 - drawn.fetch_add(1, SeqCst) % 2;
                     div().h(cx.line_height * rows as f32).into_any_element()
                 }),
                 priority: 0,
