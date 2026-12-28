@@ -110,52 +110,25 @@ pub(crate) struct Heights {
 }
 
 impl Heights {
-    /// Bounds of one row within a finished formula. Its dimensions and
-    /// padding come from the same calculation as the whole block.
-    pub(crate) fn formula_row(
+    /// Ink relative to the block, before any hitbox exists.
+    pub(crate) fn formula_ink(
         &self,
-        block: &AppliedBlock,
-        at: text::Point,
-        snapshot: &MultiBufferSnapshot,
-        rows: f64,
-        cx: &App,
-    ) -> Option<Range<Pixels>> {
-        let BlockRenderKind::Math { source } = &block.kind else {
-            return None;
-        };
-        if let Some(row) = self.measured_row(block.block_id, None) {
-            return Some(row);
-        }
+        id: CustomBlockId,
+        height: Pixels,
+        width_em: f32,
+        height_em: f32,
+        numbers: Option<NumbersPlace>,
+    ) -> Option<gpui::Bounds<Pixels>> {
         let setting = self.setting?;
-        let key = block.math_keys.first()?;
-        let MathEntry::Ready {
-            rows: places,
-            width_em,
-            height_em,
-            numbers,
-            ..
-        } = cx.try_global::<MathCache>()?.entries.get(key)?
-        else {
-            return None;
-        };
-        let height = setting.line_height * rows as f32;
-        let starts = math_render::row_starts(source);
-        if starts.len() != places.len() || starts.len() < 2 {
-            return Some(px(0.)..height);
-        }
-        let start = block.range.start.to_offset(snapshot).0 + block.source.find(source.as_str())?;
-        let offset = at.to_offset(snapshot).0.saturating_sub(start);
-        let index = starts
-            .partition_point(|&row| row <= offset)
-            .saturating_sub(1);
-        let place = places.get(index)?;
-        let input = self.inputs.get(&block.block_id)?;
-        let ink = setting.formula_height(*width_em, *height_em, *numbers, input.left);
+        let input = self.inputs.get(&id)?;
+        let ink = setting.formula_height(width_em, height_em, numbers, input.left);
         let top = (height - ink + setting.beside_formula.0 - setting.beside_formula.1
             + setting.line_height * input.above)
             / 2.;
-        let em = ink / *height_em;
-        Some((top + em * place.top_em)..(top + em * place.bottom_em))
+        Some(gpui::Bounds::new(
+            gpui::point(px(0.), top),
+            size(ink * (width_em / height_em), ink),
+        ))
     }
 
     pub(crate) fn opening_changed(&self) {

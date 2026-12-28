@@ -794,10 +794,9 @@ pub(crate) fn drawn_formula_row(
     let page = Page::of(editor_id, editor, cx)?;
     let place = page.place(formula)?;
     let offset = position.to_offset(&page.snapshot).0;
-    let row = page.formula_rows(formula).and_then(|rows| {
-        let is_at_or_after = |row: &FormulaRow| row.range.start <= offset;
-        rows.bounds(rows.rows.iter().rposition(is_at_or_after)?, place.ink?)
-    });
+    let row = page
+        .formula_rows(formula)
+        .and_then(|rows| rows.at(offset, place.ink?));
     // The block of a formula that is beside its reason is only what is below that.
     let book = &page.addon.reading.book;
     let is_beside = book.beside(&formula.range.start, &page.snapshot).is_some();
@@ -922,6 +921,29 @@ impl gpui::Element for Placed {
     }
 }
 
+/// The same row as in the drawing, relative to the measured block.
+pub(crate) fn measured_formula_row(
+    addon: &LivePreviewAddon,
+    block: &AppliedBlock,
+    position: text::Point,
+    snapshot: &MultiBufferSnapshot,
+    height: Pixels,
+    cx: &App,
+) -> Range<Pixels> {
+    let Some(rows) = FormulaRows::of(block, snapshot, cx) else {
+        return px(0.)..height;
+    };
+    let ink = addon.heights.formula_ink(
+        block.block_id,
+        height,
+        rows.width_em,
+        rows.height_em,
+        rows.numbers,
+    );
+    ink.and_then(|ink| rows.at(position.to_offset(snapshot).0, ink))
+        .map_or(px(0.)..height, |bounds| bounds.top()..bounds.bottom())
+}
+
 /// A row of a formula, in the note and in the drawing.
 struct FormulaRow {
     range: Range<usize>,
@@ -935,9 +957,70 @@ struct FormulaRows {
     /// How many of them the sheet leaves showing.
     shown: usize,
     width_em: f32,
+    height_em: f32,
+    numbers: Option<math_render::NumbersPlace>,
 }
 
 impl FormulaRows {
+    fn of(applied: &AppliedBlock, snapshot: &MultiBufferSnapshot, cx: &App) -> Option<Self> {
+        let BlockRenderKind::Math { source } = &applied.kind else {
+            return None;
+        };
+        let key = applied.math_keys.first()?;
+        let Some(MathEntry::Ready {
+            rows,
+            width_em,
+            height_em,
+            numbers,
+            ..
+        }) = cx.try_global::<MathCache>()?.entries.get(key)
+        else {
+            return None;
+        };
+        let source_start =
+            applied.range.start.to_offset(snapshot).0 + applied.source.find(source.as_str())?;
+        let starts = math_render::row_starts(source);
+        if starts.len() < 2 || starts.len() != rows.len() {
+            return None;
+        }
+        // Rows are only told where theirs is the only environment, so the last
+        // one to close is it.
+        let ends = starts
+            .iter()
+            .skip(1)
+            .copied()
+            .chain([source.rfind(r"\end").unwrap_or(source.len())]);
+        let rows = starts
+            .iter()
+            .zip(ends)
+            .zip(rows.iter())
+            .map(|((start, end), place)| {
+                let written = source.get(*start..end).unwrap_or_default().trim_end();
+                let start = source_start + start;
+                FormulaRow {
+                    range: start..start + written.len(),
+                    place: *place,
+                }
+            })
+            .collect::<Vec<_>>();
+        Some(Self {
+            shown: rows.len(),
+            rows,
+            width_em: *width_em,
+            height_em: *height_em,
+            numbers: *numbers,
+        })
+    }
+
+    fn at(&self, offset: usize, ink: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        self.bounds(
+            self.rows
+                .iter()
+                .rposition(|row| row.range.start <= offset)?,
+            ink,
+        )
+    }
+
     fn bounds(&self, index: usize, ink: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         self.rows
             .get(..self.shown)?
@@ -1206,46 +1289,11 @@ impl<'a> Page<'a> {
     /// The rows of a derivation that is drawn with all of them, or `None` for
     /// anything else.
     fn formula_rows(&self, applied: &AppliedBlock) -> Option<FormulaRows> {
-        let BlockRenderKind::Math { source } = &applied.kind else {
-            return None;
-        };
-        let has_open_row = self.place(applied).is_some_and(|place| place.has_open_row);
-        if applied.held || has_open_row {
+        if applied.held || self.place(applied).is_some_and(|place| place.has_open_row) {
             return None;
         }
-        let key = applied.math_keys.first()?;
-        let Some(MathEntry::Ready { rows, width_em, .. }) =
-            self.cx.try_global::<MathCache>()?.entries.get(key)
-        else {
-            return None;
-        };
-        let block = self.offsets(&applied.range);
-        let source_start = block.start + self.source(block).find(source.as_str())?;
-        let starts = math_render::row_starts(source);
-        if starts.len() < 2 || starts.len() != rows.len() {
-            return None;
-        }
-        // Rows are only told where theirs is the only environment, so the last
-        // one to close is it.
-        let ends = starts
-            .iter()
-            .skip(1)
-            .copied()
-            .chain([source.rfind(r"\end").unwrap_or(source.len())]);
-        let rows = starts
-            .iter()
-            .zip(ends)
-            .zip(rows.iter())
-            .map(|((start, end), place)| {
-                let written = source.get(*start..end).unwrap_or_default().trim_end();
-                let start = source_start + start;
-                FormulaRow {
-                    range: start..start + written.len(),
-                    place: *place,
-                }
-            })
-            .collect::<Vec<_>>();
-        let shown = self
+        let mut rows = FormulaRows::of(applied, &self.snapshot, self.cx)?;
+        if let Some(shown) = self
             .addon
             .sheet
             .as_ref()
@@ -1253,12 +1301,10 @@ impl<'a> Page<'a> {
                 sheet.from.to_offset(&self.snapshot) == applied.range.end.to_offset(&self.snapshot)
             })
             .and_then(|sheet| sheet.shown_rows)
-            .unwrap_or(rows.len());
-        Some(FormulaRows {
-            rows,
-            shown,
-            width_em: *width_em,
-        })
+        {
+            rows.shown = shown;
+        }
+        Some(rows)
     }
 
     /// See [`text_on_page`]. `editor` draws this page.

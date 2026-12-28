@@ -10,10 +10,7 @@ use crate::{
     property_card::{ActivePropertyEdit, PropertyEditTarget, resolve_property_value_span},
     tables::parse_table_at,
 };
-use editor::{
-    Editor, EditorEvent,
-    display_map::{HighlightKey, ToDisplayPoint as _},
-};
+use editor::{Editor, EditorEvent, display_map::HighlightKey};
 use gpui::{App, Context, Entity, Focusable as _, Subscription, Window};
 use multi_buffer::{
     Anchor, MultiBuffer, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _,
@@ -482,26 +479,7 @@ pub(super) fn watch(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
-    let opening = field.downgrade();
-    editor.hold_measured::<OpenField>(at, cx, move |editor, page, cx| {
-        current(editor).filter(|field| field.downgrade() == opening)?;
-        let addon = editor.addon::<LivePreviewAddon>()?;
-        let snapshot = page.map.buffer_snapshot();
-        let offset = at.to_offset(snapshot);
-        let block = addon.applied_blocks.iter().find(|block| {
-            block.range.start.to_offset(snapshot) <= offset
-                && offset <= block.range.end.to_offset(snapshot)
-        })?;
-        let Some(field) = addon.heights.measured_row(block.block_id, None) else {
-            return Some(page.scrolled);
-        };
-        let row = block.range.start.to_display_point(page.map).row();
-        let top = page.map.visual_y_for_row(f64::from(row.0));
-        let span = top + page.lines(field.start)..top + page.lines(field.end);
-        let covered =
-            crate::question_strip::covered_at(editor, f64::from(row.0), page.line_height, cx);
-        Some(page.fit(span, covered, crate::page_layer::covered_foot(editor)))
-    });
+    crate::reading::show_line(editor, at, Some(field.entity_id()), cx);
     let mut watching = unwritten::watch(editor, window, cx);
     let mut composing = false;
     watching.extend([

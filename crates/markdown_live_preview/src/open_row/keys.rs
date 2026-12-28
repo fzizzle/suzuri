@@ -184,7 +184,7 @@ fn go_to(
 
 fn show_open_row(editor: &mut Editor, cx: &mut Context<Editor>) {
     let cursor = editor.selections.newest_anchor().head();
-    crate::reading::show_line(editor, cursor, cx);
+    crate::reading::show_line(editor, cursor, None, cx);
 }
 
 /// Moves the one selection without making another of it: the editor keeps the brackets it closed

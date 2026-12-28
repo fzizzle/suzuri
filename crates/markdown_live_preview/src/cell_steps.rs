@@ -395,7 +395,7 @@ fn unfold_at(editor: &mut Editor, at: MultiBufferOffset, cx: &mut Context<Editor
 }
 
 fn show(note: &WeakEntity<Editor>, place: Anchor, cx: &mut App) {
-    note.update(cx, |note, cx| reading::show_line(note, place, cx))
+    note.update(cx, |note, cx| reading::show_line(note, place, None, cx))
         .ok();
 }
 
@@ -467,7 +467,7 @@ fn place_to_show(
     let cursor = editor.selections.newest_anchor().head().to_point(&after);
     let rows = changed.start.to_point(&after).row..=changed.end.to_point(&after).row;
     if rows.contains(&cursor.row) {
-        reading::show_line(editor, editor.selections.newest_anchor().head(), cx);
+        reading::show_line(editor, editor.selections.newest_anchor().head(), None, cx);
         return None;
     }
     editor.scroll_manager.take_autoscroll_request();

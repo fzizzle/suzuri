@@ -535,6 +535,27 @@ async fn zooming_a_diagram_takes_over_from_a_match_below_it(cx: &mut TestAppCont
     assert_eq!(after.top(), before.top());
 }
 
+#[gpui::test]
+async fn the_match_in_a_box_stays_on_the_way_back_to_a_wide_page(cx: &mut TestAppContext) {
+    let words = "and more words that make it a line that needs two rows or three of them";
+    let boxed = callout("Long box", 0..60).replace("of the *box*", words);
+    let note = format!(
+        "{}{boxed}\n{}",
+        long_note(),
+        long_note().replace("para", "tail")
+    );
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    switch(&mut vault);
+    super::reading_hits::go_to(&mut vault, "line030");
+    settle(&mut vault);
+    let y = y_of(&mut vault, "line030");
+    for width in [520., 460., 800.] {
+        vault.cx.simulate_resize(gpui::size(px(width), px(600.)));
+        settle(&mut vault);
+        assert_at(&mut vault, "line030", y);
+    }
+}
+
 /// Leave the screen in the middle of a box. What comes in above the visible text
 /// changes its position inside the box. Even on reopening it must stand still.
 #[gpui::test]

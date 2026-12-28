@@ -282,14 +282,23 @@ pub(super) fn bring_into_view(
 ) {
     super::uncover(editor, position..position, cx);
     super::chosen_row::moved_otherwise(editor);
-    show_line(editor, position, cx);
+    show_line(editor, position, None, cx);
 }
 
-/// Keep the line in view. Undo can point to a change far from the cursor.
-pub(crate) fn show_line(editor: &mut Editor, position: Anchor, cx: &mut Context<Editor>) {
+/// The cursor, a search result or the open field. Undo can point away from the cursor.
+pub(crate) fn show_line(
+    editor: &mut Editor,
+    position: Anchor,
+    field: Option<EntityId>,
+    cx: &mut Context<Editor>,
+) {
+    let keep = is_reading(editor) && field.is_none();
     let cursor = editor.selections.newest_anchor().head();
+    let arrived = std::cell::Cell::new(None);
     editor.hold_measured::<Place>(position, cx, move |editor, page, cx| {
-        if cursor != editor.selections.newest_anchor().head() {
+        if let Some(field) = field {
+            crate::field_source::current(editor).filter(|open| open.entity_id() == field)?;
+        } else if cursor != editor.selections.newest_anchor().head() {
             return None;
         }
         let span = editor.text_span(position, None, page.map, page.line_height, page.window, cx);
@@ -302,7 +311,16 @@ pub(crate) fn show_line(editor: &mut Editor, position: Anchor, cx: &mut Context<
         let foot = page_layer::covered_foot(editor);
         // Keep the text clear of the layer's top rule.
         let below = if foot > px(0.) { foot + px(1.) } else { foot };
-        let to = page.fit(span, covered, below);
+        // Find the match with the least scroll. If the lines wrap again,
+        // keep those same words at the height where the reader found them.
+        let top = span.start;
+        let from = arrived
+            .get()
+            .map_or(page.scrolled, |y: Pixels| top - page.lines(y));
+        let to = page.fit_at(from, span, covered, below);
+        if keep {
+            arrived.set(Some(page.line_height * (top - to) as f32));
+        }
         // A table row includes the padding around its text. If only that
         // padding is clipped, a search hit is already fully in sight.
         if to != page.scrolled && is_reading(editor) {
@@ -375,14 +393,22 @@ pub(crate) fn measured_text(
     let row = block.range.start.to_display_point(map).row();
     let top = map.visual_y_for_row(row.as_f64());
     let start = block.range.start.to_point(snapshot);
+    if let Some(open) = addon.heights.measured_row(block.block_id, None) {
+        return Some(top + f64::from(open.start / height)..top + f64::from(open.end / height));
+    }
     if position > start {
         let line = (position.row - start.row) as usize;
         let part = match block.kind {
             BlockRenderKind::Math { .. } => {
                 let rows = map.rows_of(&map.block_for_id(BlockId::Custom(block.block_id))?);
-                addon
-                    .heights
-                    .formula_row(block, position, snapshot, rows, cx)
+                Some(page::measured_formula_row(
+                    addon,
+                    block,
+                    position,
+                    snapshot,
+                    height * rows as f32,
+                    cx,
+                ))
             }
             BlockRenderKind::Table(_) => addon
                 .heights
