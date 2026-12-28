@@ -815,7 +815,7 @@ pub(crate) fn go_to(
     };
     window.focus(&editor.focus_handle(cx), cx);
     if matches!(strip, Strip::PinnedQuestion(_))
-        && reading::jump_to(editor, offset, true, window, cx)
+        && reading::jump_to(editor, offset, true, false, window, cx)
     {
         return;
     }

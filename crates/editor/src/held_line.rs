@@ -62,6 +62,8 @@ enum Goal {
     Incoming(ScrollOffset),
     /// The bars above a note can come and go.
     Window(Pixels),
+    /// Leave room to read the section under a heading.
+    Heading,
     /// Returning to writing can also require the cursor line to fit.
     Page { y: Pixels, cursor: Option<Anchor> },
     /// Remember the last page for the next change of height, until an edit or scroll.
@@ -147,6 +149,20 @@ impl Editor {
     /// Keeps the text at `y` in the window, clear of the bars above the editor.
     pub fn scroll_text_to_window_y(&mut self, text: Anchor, y: Pixels, cx: &mut Context<Self>) {
         self.hold(text, Goal::Window(y), cx);
+    }
+
+    pub fn show_heading(&mut self, text: Anchor, cx: &mut Context<Self>) {
+        self.hold(text, Goal::Heading, cx);
+    }
+
+    /// The Line also uses this as the end of its glide to a heading.
+    pub fn heading_y(y: Pixels, bounds: Bounds<Pixels>, line_height: Pixels) -> Pixels {
+        let near = bounds.top() + (line_height * 3.).min(bounds.size.height * 0.25);
+        if y >= bounds.top() && y <= near {
+            y
+        } else {
+            near
+        }
     }
 
     pub fn has_scroll_goal(&self) -> bool {
@@ -377,6 +393,13 @@ impl Editor {
                 let below = match *goal {
                     Goal::Measured(..) => unreachable!(),
                     Goal::Incoming(lines) | Goal::Opened { lines, .. } => lines,
+                    Goal::Heading => {
+                        let y = bounds.top()
+                            + line_height * (top - map.visual_y_for_row(position.y)) as f32;
+                        f64::from(
+                            (Self::heading_y(y, bounds, line_height) - bounds.top()) / line_height,
+                        )
+                    }
                     Goal::Window(y) | Goal::Page { y, .. } | Goal::Inside { y, .. } => {
                         f64::from((y - bounds.top()) / line_height)
                     }

@@ -1436,10 +1436,8 @@ impl TheLine {
                         cx,
                     );
                     if let Some((start, source)) = heading {
-                        go_to(&copy, &source, start, false, window, cx);
-                        copy.update(cx, |note, cx| {
-                            note.request_autoscroll(Autoscroll::center(), cx)
-                        });
+                        let place = go_to(&copy, &source, start, false, window, cx);
+                        copy.update(cx, |note, cx| note.show_heading(place.start, cx));
                     }
                 })
                 .log_err();
@@ -1670,7 +1668,7 @@ impl TheLine {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let page = self.place(window, cx).map(|(page, _)| page);
+        let page = self.place(window, cx);
         if let Some(page) = &self.page {
             if page.note == note {
                 page.close(cx);
@@ -1687,7 +1685,19 @@ impl TheLine {
 
         let now = cx.background_executor().now();
         let lasts = self.motion(ARRIVES, cx);
-        let goal = page.map_or(y, |page| y.min(page.top() + page.size.height * 0.22));
+        let goal = page.map_or(y, |(page, column)| {
+            if self
+                .rows
+                .get(index)
+                .is_some_and(|row| matches!(row.target, Target::Heading { .. }))
+            {
+                let top = markdown_live_preview::drawn_line(&note, place.start, window, cx)
+                    .map_or(y, |line| line.top());
+                Editor::heading_y(top, page, column.line_height(cx))
+            } else {
+                y.min(page.top() + page.size.height * 0.22)
+            }
+        });
         let mut glide = Glide::at(y.into(), now);
         glide.go(goal.into(), now, lasts);
         let mut veil = Glide::at(1., now);

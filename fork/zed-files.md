@@ -373,6 +373,12 @@ Go to Symbol in a note is its contents list: only the headings, without the prop
 
 Files: `crates/outline/src/headings.rs`, `crates/outline/src/outline.rs` (tagged hunks)
 
+## outline_panel
+
+A jump to a heading leaves room for the section below it, as in the contents list of a note.
+
+Files: `crates/outline_panel/src/outline_panel.rs` (tagged hunk in `scroll_editor_to_entry`)
+
 ## project
 
 ### A folder of notes opens without the "Unrecognized Project" window

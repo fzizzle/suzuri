@@ -404,7 +404,8 @@ async fn the_hint_i_open_takes_over_from_the_line_below_it(cx: &mut TestAppConte
     use super::reading_hits::go_to;
     let hint = format!("> [!note]- Hint\n{}\n", "> A paragraph.\n>\n".repeat(12));
     let note = long_note().replace("para040 ", &format!("{hint}para040 "));
-    let linked = note.replace("para041 ", "## Goal\n\npara041 ");
+    // The title should also be in view with the section near the top.
+    let linked = note.replace("para040 ", "## Goal\n\npara040 ");
     let inner = "> > [!note]- Hint\n> > one\n> >\n> > two\n> >\n> > three\n>\n";
     let boxed = callout("Long box", 0..80).replace("> line056 ", &format!("{inner}> line056 "));
     let nested = format!("{}{boxed}\n{}", long_note(), long_note());
@@ -518,24 +519,6 @@ async fn the_words_in_a_box_after_a_page_turn_survive_a_change_of_width(cx: &mut
 }
 
 #[gpui::test]
-async fn zooming_a_diagram_takes_over_from_a_match_below_it(cx: &mut TestAppContext) {
-    let note = long_note().replace(
-        "para040 ",
-        "```mermaid\nflowchart LR\n  Load --> Stress\n```\n\npara040 ",
-    );
-    let mut vault = open(cx, &[("Note.md", &note)]).await;
-    switch(&mut vault);
-    super::reading_hits::go_to(&mut vault, "para042");
-    let diagram = |vault: &mut Vault| super::book::place_of(vault, "Load --> Stress");
-    let before = diagram(&mut vault);
-    zoom_mermaid(vault.cx, before.center());
-    settle(&mut vault);
-    let after = diagram(&mut vault);
-    assert!(after.size.height > before.size.height);
-    assert_eq!(after.top(), before.top());
-}
-
-#[gpui::test]
 async fn the_match_in_a_box_stays_on_the_way_back_to_a_wide_page(cx: &mut TestAppContext) {
     let words = "and more words that make it a line that needs two rows or three of them";
     let boxed = callout("Long box", 0..60).replace("of the *box*", words);
@@ -554,6 +537,55 @@ async fn the_match_in_a_box_stays_on_the_way_back_to_a_wide_page(cx: &mut TestAp
         settle(&mut vault);
         assert_at(&mut vault, "line030", y);
     }
+}
+
+#[gpui::test]
+async fn a_heading_leaves_room_to_read_its_section(cx: &mut TestAppContext) {
+    let note = long_note().replace("para041 ", "## Goal\n\npara041 ");
+    for reading in [false, true] {
+        let mut cx = cx.clone();
+        let mut vault = open(&mut cx, &[("Note.md", &note)]).await;
+        if reading {
+            switch(&mut vault);
+        }
+        for start in [None, Some(69.)] {
+            if let Some(y) = start {
+                show(&mut vault, "## Goal", y);
+            }
+            let y = start.map(|_| y_of(&mut vault, "## Goal"));
+            active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+                crate::links::jump_to_heading(editor, "Goal", true, window, cx);
+            });
+            settle(&mut vault);
+            let now = y_of(&mut vault, "## Goal");
+            assert!(
+                (29. ..150.).contains(&now),
+                "reading {reading}, heading at {now}"
+            );
+            assert!(y_of(&mut vault, "para042") < 600.);
+            if let Some(y) = y {
+                assert_at(&mut vault, "## Goal", y);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn zooming_a_diagram_takes_over_from_a_match_below_it(cx: &mut TestAppContext) {
+    let note = long_note().replace(
+        "para040 ",
+        "```mermaid\nflowchart LR\n  Load --> Stress\n```\n\npara040 ",
+    );
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    switch(&mut vault);
+    super::reading_hits::go_to(&mut vault, "para042");
+    let diagram = |vault: &mut Vault| super::book::place_of(vault, "Load --> Stress");
+    let before = diagram(&mut vault);
+    zoom_mermaid(vault.cx, before.center());
+    settle(&mut vault);
+    let after = diagram(&mut vault);
+    assert!(after.size.height > before.size.height);
+    assert_eq!(after.top(), before.top());
 }
 
 /// Leave the screen in the middle of a box. What comes in above the visible text
