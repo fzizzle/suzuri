@@ -1560,14 +1560,12 @@ async fn test_the_foot_cuts_no_row_and_tells_of_more(cx: &mut TestAppContext) {
 /// wholly below it.
 #[gpui::test]
 async fn test_no_formula_is_cut_by_the_foot(cx: &mut TestAppContext) {
-    let given = "The pump is long, and so is what is given for it.\n\n".repeat(6);
-    let text = format!(
-        "# A pump\n\n## Question 1\n\n{given}Find the speed from these laws:\n\n\
-         $$\nA \\frac{{dh}}{{dt}} = -a\\,v\n$$\n\n\
-         $$\nA \\frac{{dh}}{{dt}} = -a\\,\\sqrt{{2 g h}}\n$$\n\n\
-         **Answer.** It is namely low.\n"
-    );
-    let (desk, cx) = Desk::new(&[("note.md", &text)], cx).await;
+    let text = "# A pump\n\n## Question 1\n\nHow fast does the level fall?\n\n\
+         **Answer.** It is low, as this shows:\n\n\
+         $$\nA \\frac{dh}{dt} = -a\\,v\n$$\n\n\
+         @why{Insert the speed from question (a):}\n\n\
+         $$\nA \\frac{dh}{dt} = -a\\,\\sqrt{2 g h}\n$$\n\nMore of the answer.\n";
+    let (desk, cx) = Desk::new(&[("note.md", text)], cx).await;
     let note = desk.read("note.md", cx).await;
     let mut seen = 0;
     let mut cut = Vec::new();
@@ -1575,6 +1573,7 @@ async fn test_no_formula_is_cut_by_the_foot(cx: &mut TestAppContext) {
         for height in 330..400 {
             cx.simulate_resize(size(px(width), px(height as f32)));
             begin(cx);
+            tap("space", cx);
             for _ in 0..4 {
                 draw(cx);
             }
@@ -1589,7 +1588,9 @@ async fn test_no_formula_is_cut_by_the_foot(cx: &mut TestAppContext) {
                     ));
                 }
             }
-            tap("escape", cx);
+            while takes_exam(&note, cx) {
+                tap("escape", cx);
+            }
         }
     }
     assert!(seen > 0, "no formula was on the page in the sweep");
