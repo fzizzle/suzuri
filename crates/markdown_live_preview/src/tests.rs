@@ -4518,22 +4518,22 @@ async fn test_collapsed_callout_hides_its_body(cx: &mut TestAppContext) {
 
 #[test]
 fn test_what_begins_folded_inside_a_quote() {
-    let cases: [(&str, &[Range<u32>]); 6] = [
+    let cases: [(&str, &[&str]); 8] = [
         (
             "> Words.\n>\n> > [!hint]- Title\n> > Folded.\n> >\n> > Too.\n>\n> Not.",
-            &[3..6],
+            &["> > Folded.\n> >\n> > Too.\n"],
         ),
         (
             "> > [!hint]- One\n> > Folded.\n>\n> > [!hint]- Two\n> > Folded.",
-            &[1..2, 4..5],
+            &["> > Folded.\n", "> > Folded."],
         ),
         (
-            "> [!note] Outer\n> > [!tip] Open\n> > > [!hint]- Deep\n> > > Folded.\n> > Not.",
-            &[3..4],
+            "> [!note] Outer\n> > [!tip] Open\n> > > [!hint]- Deep\n> > > Folded.\n>\n> > Not.",
+            &["> > > Folded.\n"],
         ),
         (
             "> > [!hint]- Outer\n> > > [!tip] Inside\n> > > Folded.",
-            &[1..3],
+            &["> > > [!tip] Inside\n> > > Folded."],
         ),
         (
             "> > [!hint]+ Open\n> > Not.\n>\n> > [!hint] No mark\n> > Not.",
@@ -4541,9 +4541,17 @@ fn test_what_begins_folded_inside_a_quote() {
         ),
         // The quote's own title: whether that is folded is the reader's to say.
         ("> [!hint]- Opened\n> Not.", &[]),
+        // A row that goes on without the mark of its quote, and a mark in code.
+        (
+            "> > [!hint]- Title\n> > Folded,\n> as is this,\nand this é",
+            &["> > Folded,\n> as is this,\nand this é"],
+        ),
+        ("> ```\n> > [!hint]- Code\n> > Not.\n> ```", &[]),
     ];
     for (quote, folded) in cases {
-        assert_eq!(folded_by_mark(quote, 2), folded, "{quote}");
+        let found = folded_by_mark(quote, 2).into_iter();
+        let found = found.map(|body| &quote[body]).collect::<Vec<_>>();
+        assert_eq!(found, folded, "{quote}");
     }
 }
 

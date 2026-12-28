@@ -9,7 +9,8 @@ use std::ops::Range;
 
 use collections::HashSet;
 use markdown_live_preview::question_text::{
-    self, asks, fence_marker, heading, is_question_heading, names_solution, part_name, unquoted,
+    self, asks, fence_marker, heading, holds_answer, holds_hint, is_question_heading,
+    names_solution, part_name, unquoted,
 };
 
 use crate::sentences::{Below, Reader, heads_givens, opens_answer, sentences};
@@ -194,12 +195,9 @@ impl Line<'_> {
             return names_solution(title).then_some(self.start);
         }
         if let Some((kind, title)) = text.strip_prefix("[!").and_then(|it| it.split_once(']')) {
-            let kind = kind.trim().to_ascii_lowercase();
-            let is_folded = title.starts_with('-') && !["question", "hint"].contains(&&*kind);
-            let is_answer = is_folded
-                || ["solution", "answer", "success", "check", "done"].contains(&&*kind)
-                || names_solution(title);
-            return is_answer.then_some(self.start);
+            let is_question = kind.trim().eq_ignore_ascii_case("question");
+            let is_folded = title.starts_with('-') && !is_question && !holds_hint(kind, title);
+            return (is_folded || holds_answer(kind, title)).then_some(self.start);
         }
         if text.starts_with("<details") || opens_answer(text) {
             return Some(self.start);

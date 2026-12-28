@@ -4,6 +4,7 @@
 //! Of files that are no notes it knows the names that the project has, and does not open them.
 
 use std::{
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -17,6 +18,7 @@ use gpui::{
     App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, Global, Priority,
     Subscription, Task, WeakEntity,
 };
+use markdown_live_preview::{answers_in_source, folded_on_page, note_editors};
 use project::Project;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use util::ResultExt as _;
@@ -26,7 +28,7 @@ use worktree::{Snapshot, Worktree};
 use crate::{
     course::Course,
     files::{Entry, Files},
-    note::Note,
+    note::{Note, in_both},
     reply::Known,
     words::OtherWords,
 };
@@ -90,6 +92,8 @@ pub struct CourseReader {
     project: WeakEntity<Project>,
     fs: Arc<dyn Fs>,
     course: Course,
+    /// The notes that are open, as they were in the last [`Self::course_now`].
+    on_pages: Vec<Arc<Note>>,
     others: Arc<OtherWords>,
     files: Files,
     /// Changes with the names, and not with what stands in the files.
@@ -186,6 +190,7 @@ impl CourseReader {
             project: project.downgrade(),
             fs: project.read(cx).fs().clone(),
             course: Course::default(),
+            on_pages: Vec::new(),
             others: Arc::default(),
             files: Files::default(),
             names: 0,
@@ -206,6 +211,43 @@ impl CourseReader {
     /// Cheap to clone, and it does not change while something is asked.
     pub fn course(&self) -> Course {
         self.course.clone()
+    }
+
+    /// The course as its pages show it now: a hint or an answer that is folded in every view of its
+    /// note is not in it, and one that is open in some view is. What no view has drawn is as its
+    /// own marks say.
+    pub fn course_now(&mut self, cx: &App) -> Course {
+        let mut pages = HashMap::<Arc<Path>, (Entity<Editor>, Vec<Range<usize>>)>::default();
+        for page in note_editors(cx) {
+            if let Some(path) = path_of(&page, cx)
+                && let Some(note) = self.course.note(&path)
+                && !answers_in_source(&note.text).is_empty()
+                && let Some(folded) = folded_on_page(page.read(cx), cx)
+            {
+                pages
+                    .entry(path)
+                    .and_modify(|(_, in_all)| *in_all = in_both(in_all, &folded))
+                    .or_insert((page, folded));
+            }
+        }
+        let mut course = self.course.clone();
+        let before = std::mem::take(&mut self.on_pages);
+        for (path, (page, folded)) in pages {
+            let Some(read) = self.course.note(&path) else {
+                continue;
+            };
+            let text = page.read(cx).text(cx);
+            let kept = in_both(&folded, &answers_in_source(&text));
+            let mut known = before.iter().filter(|note| note.path == path).chain([read]);
+            let known = known.find(|note| note.kept == kept && *note.text == *text);
+            let note = known.cloned().unwrap_or_else(|| {
+                let folder = read.folder.clone();
+                Arc::new(Note::read_folded(path, folder, text.into(), &folded))
+            });
+            course.put(note.clone());
+            self.on_pages.push(note);
+        }
+        course
     }
 
     pub fn files(&self) -> &Files {

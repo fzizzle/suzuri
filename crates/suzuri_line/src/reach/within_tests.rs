@@ -864,7 +864,7 @@ impl Desk<'_> {
     fn typeset_around(&mut self) -> (usize, usize) {
         self.rest_at("The line itself");
         let folded = self.note.read_with(self.cx, |note, cx| {
-            markdown_live_preview::folded_on_page(note, cx)
+            markdown_live_preview::folded_on_page(note, cx).unwrap_or_default()
         });
         self.reach.read_with(self.cx, |reach, _| {
             let page = reach.note.as_ref().expect("the line is ready");
@@ -876,6 +876,23 @@ impl Desk<'_> {
             };
             (around.filter(is_folded).count(), page.below.len())
         })
+    }
+
+    /// Goes to the tab of another note of the folder, in reading mode.
+    async fn go_to(&mut self, name: &str) {
+        let opened = self.workspace.update_in(self.cx, |workspace, window, cx| {
+            let path = Path::new(path!("/course")).join(name);
+            workspace.open_abs_path(path, OpenOptions::default(), window, cx)
+        });
+        let note = opened.await.expect("it opens").downcast::<Editor>();
+        self.wait(300);
+        let note = note.expect("in an editor");
+        if !note.read_with(self.cx, |note, _| {
+            markdown_live_preview::reading::is_reading(note)
+        }) {
+            self.cx.dispatch_action(ToggleReadingMode);
+        }
+        self.wait(500);
     }
 
     fn press_title(&mut self, name: &'static str) {
@@ -1074,15 +1091,40 @@ async fn a_formula_in_a_folded_hint_is_not_offered_by_the_book(cx: &mut TestAppC
         ("Note.study", study.into()),
     ];
     let mut desk = Desk::new(note, &files, 1280., cx).await;
-    let mut offered = Vec::new();
-    // A matching formula, an explicit place in the study file, a link and an open hint.
-    for line in ["$$q = k", "Find the flux.", "See ", "$$F = m"] {
-        desk.rest_at(line);
-        desk.hold();
-        offered.push(desk.drawn().contains(&NAMES[1]));
-        desk.let_go();
+    let (mut offered, mut at_once) = (Vec::new(), Vec::new());
+    let last_line = note.find("$$F = m").expect("the note has this line");
+    // As the file has it, and then as its own open tab has it, where both hints are turned twice.
+    for is_turned in [false, true, true] {
+        if is_turned {
+            // The key can go down before the last line is made ready again.
+            let mut hold = |desk: &mut Desk| {
+                let held = desk.reach.update(desk.cx, |reach, cx| {
+                    reach.hold(last_line, cx).contains(&Thing::Book)
+                });
+                at_once.push(held);
+            };
+            desk.go_to("Formula Book.md").await;
+            hold(&mut desk);
+            desk.press_title("mdlp-callout-title-Try first");
+            desk.press_title("mdlp-callout-title-Open");
+            hold(&mut desk);
+            desk.go_to("Note.md").await;
+        }
+        // A matching formula, an explicit place in the study file, a link and an open hint.
+        offered.push(
+            ["$$q = k", "Find the flux.", "See ", "$$F = m"].map(|line| {
+                desk.rest_at(line);
+                desk.hold();
+                let is_offered = desk.drawn().contains(&NAMES[1]);
+                desk.let_go();
+                is_offered
+            }),
+        );
     }
-    assert_eq!(offered, [false, false, false, true]);
+    let as_in_the_file = [false, false, false, true];
+    let turned = [true, true, true, false];
+    assert_eq!(offered, [as_in_the_file, turned, as_in_the_file]);
+    assert_eq!(at_once, [true, false, false, false]);
 }
 
 /// Its formula needs the sheet that the note links to, and nothing else.

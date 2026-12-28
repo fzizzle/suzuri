@@ -148,8 +148,8 @@ impl BookPage {
         } = place;
         let at = formula.unwrap_or(*heading);
         let block = blocks.all.get(at)?;
-        let folded = &note.folded;
-        if is_hidden(folded, &block.range) {
+        let kept = &note.kept;
+        if is_hidden(kept, &block.range) {
             return None;
         }
         // The headings over it, without the title of the book.
@@ -187,7 +187,7 @@ impl BookPage {
             start: block.range.start,
             source: source.to_string(),
             whence: whence.into(),
-            above: above(&note.text, blocks, folded, chapter, at, |index| {
+            above: above(&note.text, blocks, kept, chapter, at, |index| {
                 over.contains(&index)
             }),
             place: match picture {
@@ -200,7 +200,7 @@ impl BookPage {
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
-            below: below(&note.text, blocks, folded, at, is_below_lit),
+            below: below(&note.text, blocks, kept, at, is_below_lit),
         })
     }
 

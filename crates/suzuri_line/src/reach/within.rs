@@ -169,12 +169,12 @@ impl WithinReach {
                 }),
                 // The notes of the course are read a while after the window has opened.
                 cx.observe(&reader, |this, reader, cx| {
-                    let reader = reader.read(cx);
+                    let course = reader.update(cx, |reader, cx| reader.course_now(cx));
                     let is_new = this
                         .prepared
                         .as_ref()
-                        .is_some_and(|prepared| !prepared.course.is_same(&reader.course()));
-                    if is_new && !reader.is_reading() {
+                        .is_some_and(|prepared| !prepared.course.is_same(&course));
+                    if is_new && !reader.read(cx).is_reading() {
                         this.revision += 1;
                         this.redraw(cx);
                     }
@@ -224,9 +224,10 @@ impl WithinReach {
             line: offset,
             page,
             ink: ink(cx),
-            course: self.reader.read(cx).course(),
+            course: self.reader.update(cx, |reader, cx| reader.course_now(cx)),
             folded: (self.editor.upgrade())
-                .map_or_else(Vec::new, |editor| folded_on_page(editor.read(cx), cx)),
+                .and_then(|editor| folded_on_page(editor.read(cx), cx))
+                .unwrap_or_default(),
         };
         let is_same_line = offset.map(|offset| self.block_at(offset))
             == self
@@ -326,7 +327,7 @@ impl WithinReach {
 
     /// The key goes down at the line at `offset`. What gets ready later does not come while it is
     /// down.
-    pub fn hold(&mut self, offset: usize, cx: &mut App) -> &[Thing] {
+    pub fn hold(&mut self, offset: usize, cx: &mut Context<Self>) -> &[Thing] {
         let block = self.block_at(offset);
         self.held = if block.is_some() && block == self.block {
             self.ready(cx)
@@ -337,6 +338,20 @@ impl WithinReach {
             && is_hidden(&hidden_in_view(&editor, cx), &question.range)
         {
             self.held.retain(|thing| *thing != Thing::Question);
+        }
+        let course = self.reader.update(cx, |reader, cx| reader.course_now(cx));
+        let prepared = self.prepared.as_ref();
+        if let Some(before) = prepared.map(|prepared| &prepared.course)
+            && !before.is_same(&course)
+        {
+            // A hint may have been opened or closed in the book since.
+            let book = self.book.as_ref().map(|book| &book.path);
+            let note = |course: &Course| course.note(book?).map(Arc::as_ptr);
+            if note(before) != note(&course) {
+                self.held.retain(|thing| *thing != Thing::Book);
+            }
+            self.revision += 1;
+            self.redraw(cx);
         }
         &self.held
     }
@@ -547,13 +562,14 @@ impl WithinReach {
         let editor = self.editor.upgrade()?;
         let path = path_of(&editor, cx)?;
         let project = editor.read(cx).project()?.read(cx);
+        let prepared = self.prepared.as_ref()?;
         Some(Beginning {
             fs: project.fs().clone(),
             text: editor.read(cx).buffer().read(cx).snapshot(cx).text().into(),
-            course: self.reader.read(cx).course(),
+            course: prepared.course.clone(),
             read: self.read.clone(),
-            drawn: self.prepared.as_ref().and_then(|it| it.drawn.clone()),
-            folded: (self.prepared.as_ref()).map_or_else(Vec::new, |it| it.folded.clone()),
+            drawn: prepared.drawn.clone(),
+            folded: prepared.folded.clone(),
             path,
         })
     }

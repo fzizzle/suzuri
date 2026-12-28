@@ -40,7 +40,7 @@ use workspace::{
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    course::{Asked, Course, FoundPlace, Said},
+    course::{Asked, Course, Said},
     files::{Named, TypedPlace},
     glide::Glide,
     help,
@@ -740,7 +740,7 @@ impl TheLine {
 
     fn show(
         &mut self,
-        (reply, mut rows): (Reply, Vec<Row>),
+        (reply, rows): (Reply, Vec<Row>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -751,26 +751,6 @@ impl TheLine {
         }
         if rows.is_empty() && reply.is_nothing() {
             return;
-        }
-        // A hint may have opened or closed since this note was indexed.
-        for hit in &reply.answer.found {
-            let FoundPlace::Piece(index) = hit.place else {
-                continue;
-            };
-            let note = &hit.note;
-            if !note.source(index).contains('>') {
-                continue;
-            }
-            let (path, place, start) = hit.key();
-            let view = note_editors(cx)
-                .into_iter()
-                .find(|view| path_of(view, cx).as_ref() == Some(&path));
-            let live = view.map(|view| folded_on_page(view.read(cx), cx));
-            let folded = live.as_deref().unwrap_or(&note.folded);
-            if note.hides_answer(index, folded) {
-                let key = RowKey::Found(path, place, start);
-                rows.retain(|row| row.key != key);
-            }
         }
         self.said = reply.answer.said;
         self.asked = reply.answer.asked;
@@ -847,10 +827,10 @@ impl TheLine {
         &mut self,
         kept_off: &HashSet<Arc<Path>>,
         kept_here: Option<&[Range<usize>]>,
-        cx: &App,
+        cx: &mut App,
     ) -> Course {
-        let reader = self.reader.read(cx);
-        let mut course = reader.course().without(kept_off);
+        let all = self.reader.update(cx, |reader, cx| reader.course_now(cx));
+        let mut course = all.clone().without(kept_off);
         if let (Some(page), Some(covered)) = (&self.page, kept_here)
             && let Some(path) = path_of(&page.note, cx)
         {
@@ -863,8 +843,7 @@ impl TheLine {
             let note = match known {
                 Some((_, _, note)) => note.clone(),
                 None => {
-                    let folder = reader
-                        .course()
+                    let folder = all
                         .note(&path)
                         .map(|note| note.folder.clone())
                         .unwrap_or_default();
@@ -2715,7 +2694,7 @@ pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Ra
 /// What the page keeps from the student now: what is folded on it, and what is covered.
 pub(crate) fn hidden_in_view(view: &Entity<Editor>, cx: &mut App) -> Vec<Range<usize>> {
     let mut hidden = covered_in_view(view, cx).unwrap_or_default();
-    hidden.extend(folded_on_page(view.read(cx), cx));
+    hidden.extend(folded_on_page(view.read(cx), cx).unwrap_or_default());
     hidden
 }
 

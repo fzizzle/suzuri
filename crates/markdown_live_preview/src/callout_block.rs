@@ -6,7 +6,7 @@ use crate::{
     callout_title::{self, CalloutTitle},
     clicked_in_sight, column,
     formulas::awaits_formulas,
-    frame_wait, frames_page, heights, leave_formula_cursor,
+    frame_wait, frames_page, heights, is_enabled, leave_formula_cursor,
     markers::BlockRenderKind,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
@@ -942,23 +942,24 @@ fn set_callout_collapsed(
 }
 
 /// What the folded callouts of a note keep from view now, in bytes of the note: all of them but
-/// their titles. Those inside quotes and other callouts are among them.
-pub fn folded_on_page(editor: &Editor, cx: &App) -> Vec<Range<usize>> {
+/// their titles. Those inside quotes and other callouts are among them. None as long as nothing of
+/// its page is drawn.
+pub fn folded_on_page(editor: &Editor, cx: &App) -> Option<Vec<Range<usize>>> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
-    folded_rows(editor, cx)
-        .into_iter()
-        .map(|rows| {
-            let last = rows.end - 1;
-            let end = Point::new(last, snapshot.line_len(MultiBufferRow(last)));
-            Point::new(rows.start, 0).to_offset(&snapshot).0..end.to_offset(&snapshot).0
-        })
-        .collect()
+    let bytes = folded_rows(editor, cx)?.into_iter().map(|rows| {
+        let last = rows.end - 1;
+        let end = Point::new(last, snapshot.line_len(MultiBufferRow(last)));
+        Point::new(rows.start, 0).to_offset(&snapshot).0..end.to_offset(&snapshot).0
+    });
+    Some(bytes.collect())
 }
 
-fn folded_rows(editor: &Editor, cx: &App) -> Vec<Range<u32>> {
-    let Some(addon) = editor.addon::<LivePreviewAddon>() else {
-        return Vec::new();
-    };
+fn folded_rows(editor: &Editor, cx: &App) -> Option<Vec<Range<u32>>> {
+    let addon = editor.addon::<LivePreviewAddon>()?;
+    if addon.markers.is_none() {
+        // The source shows all of it.
+        return (!is_enabled(addon, cx)).then(Vec::new);
+    }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let mut folded = Vec::new();
     let boxes = addon.applied_blocks.iter().filter(|block| {
@@ -980,27 +981,26 @@ fn folded_rows(editor: &Editor, cx: &App) -> Vec<Range<u32>> {
             (state.parent.range.start.to_point(&snapshot).row == start)
                 .then(|| (state.parent.clone(), state.editor.clone()))
         });
-        let is_read = |body: &Entity<Editor>| {
-            let addon = body.read(cx).addon::<LivePreviewAddon>();
-            addon.is_some_and(|addon| addon.markers.is_some())
-        };
-        if let Some((parent, Some(body))) = body
-            && is_read(&body)
-        {
+        let inside = body.and_then(|(parent, body)| {
+            let rows = folded_rows(body?.read(cx), cx)?;
+            Some((parent, rows))
+        });
+        if let Some((parent, inside)) = inside {
             let row = |row| parent.position(Point::new(row, 0), &snapshot).row;
-            let inside = folded_rows(body.read(cx), cx).into_iter();
+            let inside = inside.into_iter();
             folded.extend(inside.map(|rows| row(rows.start)..row(rows.end - 1) + 1));
         } else {
             // Nobody has opened or closed anything in a body that has not been drawn.
             let source = snapshot
                 .text_for_range(Point::new(start, 0)..end)
                 .collect::<String>();
+            let row = |at: usize| start + source[..at].lines().count() as u32;
             let inside = folded_by_mark(&source, 2).into_iter();
-            folded.extend(inside.map(|rows| start + rows.start..start + rows.end));
+            folded.extend(inside.map(|body| row(body.start)..row(body.end)));
         }
     }
     folded.retain(|rows| !rows.is_empty());
-    folded
+    Some(folded)
 }
 
 /// Unfolds the callouts around `row`, and those inside them, down to the one
