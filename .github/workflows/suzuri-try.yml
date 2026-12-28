@@ -28,9 +28,6 @@ on:
         default: ''
 permissions:
   contents: read
-concurrency:
-  group: ${{ (inputs.parts == '2' || inputs.parts == '3') && 'suzuri-try-partitioned' || format('suzuri-try-{0}', github.run_id) }}
-  queue: max
 env:
   CC: clang
   CXX: clang++
