@@ -40,7 +40,7 @@ use workspace::{
 use zed_actions::editor::{MoveDown, MoveUp};
 
 use crate::{
-    course::{Asked, Course, Said},
+    course::{Asked, Course, FoundPlace, Said},
     files::{Named, TypedPlace},
     glide::Glide,
     help,
@@ -740,7 +740,7 @@ impl TheLine {
 
     fn show(
         &mut self,
-        (reply, rows): (Reply, Vec<Row>),
+        (reply, mut rows): (Reply, Vec<Row>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -751,6 +751,26 @@ impl TheLine {
         }
         if rows.is_empty() && reply.is_nothing() {
             return;
+        }
+        // A hint may have opened or closed since this note was indexed.
+        for hit in &reply.answer.found {
+            let FoundPlace::Piece(index) = hit.place else {
+                continue;
+            };
+            let note = &hit.note;
+            if !note.source(index).contains('>') {
+                continue;
+            }
+            let (path, place, start) = hit.key();
+            let view = note_editors(cx)
+                .into_iter()
+                .find(|view| path_of(view, cx).as_ref() == Some(&path));
+            let live = view.map(|view| folded_on_page(view.read(cx), cx));
+            let folded = live.as_deref().unwrap_or(&note.folded);
+            if note.hides_answer(index, folded) {
+                let key = RowKey::Found(path, place, start);
+                rows.retain(|row| row.key != key);
+            }
         }
         self.said = reply.answer.said;
         self.asked = reply.answer.asked;

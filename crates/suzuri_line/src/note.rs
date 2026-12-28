@@ -45,6 +45,8 @@ pub struct Note {
     /// The folders it is in, from the one that is open.
     pub folder: String,
     pub text: Arc<str>,
+    /// The ranges the file folds, shared by search and the formula book.
+    pub folded: Vec<Range<usize>>,
     pub pieces: Vec<Piece>,
     pub headings: Vec<Heading>,
     /// With the piece each belongs to.
@@ -74,6 +76,15 @@ pub fn headings(text: &str) -> Vec<Heading> {
     reader.headings
 }
 
+pub fn is_hidden<'a>(
+    hidden: impl IntoIterator<Item = &'a Range<usize>>,
+    range: &Range<usize>,
+) -> bool {
+    hidden
+        .into_iter()
+        .any(|body| body.start < range.end && range.start < body.end)
+}
+
 impl Note {
     /// `folder` is where the note is in the folder that is open.
     pub fn read(path: Arc<Path>, folder: String, text: Arc<str>) -> Self {
@@ -88,6 +99,7 @@ impl Note {
             is_open: false,
         };
         reader.read();
+        let folded = markdown_live_preview::folded_in_source(&text);
         let Reader {
             pieces, headings, ..
         } = reader;
@@ -156,6 +168,7 @@ impl Note {
             name,
             folder,
             text,
+            folded,
             pieces,
             headings,
             formulas,
@@ -180,10 +193,7 @@ impl Note {
             .collect::<Vec<_>>();
         for heading in headings(text) {
             let range = heading.range;
-            let is_covered = covered
-                .iter()
-                .any(|kept| kept.start < range.end && range.start < kept.end);
-            if !is_covered
+            if !is_hidden(covered, &range)
                 && let Some(into) = left.get_mut(range.clone())
                 && let Some(from) = text.as_bytes().get(range)
             {
@@ -195,6 +205,22 @@ impl Note {
             is_in_part: true,
             ..Self::read(path, folder, text.into())
         }
+    }
+
+    /// Search can still find the contents of an ordinary collapsed box.
+    pub fn hides_answer(&self, piece: u32, folded: &[Range<usize>]) -> bool {
+        let answers = folded.iter().filter(|body| {
+            let before = self.text.get(..body.start).unwrap_or_default();
+            let title = before.lines().next_back().unwrap_or_default();
+            let Some((_, name)) = title.split_once("[!") else {
+                return false;
+            };
+            let kind = name.split(']').next().unwrap_or_default().trim();
+            ["hint", "answer", "solution"]
+                .iter()
+                .any(|name| kind.eq_ignore_ascii_case(name))
+        });
+        is_hidden(answers, &self.pieces[piece as usize].range)
     }
 
     pub fn source(&self, piece: u32) -> &str {
@@ -270,6 +296,7 @@ impl Note {
         let formulas = self.formulas.iter().map(|(_, formula)| formula.bytes() + 4);
         size_of::<Self>()
             + self.text.len()
+            + size_of_val(&*self.folded)
             + size_of_val(&*self.pieces)
             + size_of_val(&*self.headings)
             + size_of_val(&*self.words)

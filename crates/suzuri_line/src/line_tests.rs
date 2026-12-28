@@ -2260,3 +2260,51 @@ async fn first_save_with_the_same_name_in_two_panes(cx: &mut TestAppContext) {
         "It floats."
     );
 }
+
+#[gpui::test]
+async fn search_keeps_a_formula_book_hint_folded(cx: &mut TestAppContext) {
+    let (desk, cx) = Desk::new(cx).await;
+    let book = "# Formula Book
+
+> [!hint]- Check the units
+> Zirconium has a flux of $q = 4207$.
+
+> [!answer]- Result
+> Hafnium has a flux of $q = 1703$.
+
+> [!note]- A plain box
+> Copper has a flux of $q = 3109$.
+";
+    let path = path!("/course/Formula Book.md");
+    desk.file_system.insert_file(path, book.into()).await;
+    desk.open_note(cx).await;
+    wait(2500, cx);
+    let found = |typed: &str, cx: &mut VisualTestContext| {
+        press("secondary-p", cx);
+        cx.simulate_input(typed);
+        wait(1500, cx);
+        let names = desk.found(cx);
+        close(cx);
+        names.iter().any(|name| name == "Formula Book")
+    };
+    let closed = ["zirconium", "4207", "hafnium", "copper"].map(|word| found(word, cx));
+    let note = open_at(&desk, path, cx).await;
+    if !note.read_with(cx, |note, _| is_reading(note)) {
+        cx.dispatch_action(ToggleReadingMode);
+    }
+    wait(800, cx);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let title = cx
+            .debug_bounds("mdlp-callout-title-Check the units")
+            .expect("hint");
+        cx.simulate_click(title.center(), Modifiers::none());
+        wait(500, cx);
+        seen.push(found("zirconium", cx));
+        seen.push(found("4207", cx));
+    }
+    assert_eq!(
+        (closed, seen),
+        ([false, false, false, true], vec![true, true, false, false])
+    );
+}

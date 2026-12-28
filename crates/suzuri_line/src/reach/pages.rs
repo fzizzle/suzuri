@@ -9,7 +9,7 @@ use std::{
 
 use gpui::SharedString;
 use markdown_live_preview::{
-    FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart, folded_in_source, only_picture,
+    FormulaOnPage, FormulaText, FoundPiece, Lights, TextPart, only_picture,
 };
 use suzuri_study::Study;
 
@@ -19,15 +19,11 @@ use super::{
     typeset::{Marked, Part, Typeset},
 };
 use crate::note;
+pub use crate::note::is_hidden;
 
 /// How many blocks are typeset on each side of the one that matters. A window has no room for more.
 const MOST_BLOCKS: usize = 16;
 const MOST_ROWS_OF_CODE: usize = 24;
-
-pub fn is_hidden(hidden: &[Range<usize>], range: &Range<usize>) -> bool {
-    let mut hidden = hidden.iter();
-    hidden.any(|hidden| hidden.start < range.end && range.start < hidden.end)
-}
 
 /// A block of a page.
 pub struct Piece {
@@ -152,8 +148,8 @@ impl BookPage {
         } = place;
         let at = formula.unwrap_or(*heading);
         let block = blocks.all.get(at)?;
-        let folded = folded_in_source(&note.text);
-        if is_hidden(&folded, &block.range) {
+        let folded = &note.folded;
+        if is_hidden(folded, &block.range) {
             return None;
         }
         // The headings over it, without the title of the book.
@@ -191,7 +187,7 @@ impl BookPage {
             start: block.range.start,
             source: source.to_string(),
             whence: whence.into(),
-            above: above(&note.text, blocks, &folded, chapter, at, |index| {
+            above: above(&note.text, blocks, folded, chapter, at, |index| {
                 over.contains(&index)
             }),
             place: match picture {
@@ -204,7 +200,7 @@ impl BookPage {
             line: own.and_then(|own| own.typeset(&parts)),
             parts: parts.iter().map(|part| text(&part.means)).collect(),
             names: parts.iter().map(|part| words(&part.means)).collect(),
-            below: below(&note.text, blocks, &folded, at, is_below_lit),
+            below: below(&note.text, blocks, folded, at, is_below_lit),
         })
     }
 
