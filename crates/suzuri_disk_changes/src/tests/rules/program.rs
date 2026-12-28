@@ -754,6 +754,22 @@ fn file_name(item: &dyn ItemHandle, cx: &gpui::App) -> String {
     name.unwrap_or_else(|| "untitled".into())
 }
 
+/// Tabs have the link's name, but the disk and the kept versions have the file's.
+fn source_name(item: &dyn ItemHandle, cx: &gpui::App) -> String {
+    item.read_only_toggle_buffer(cx)
+        .and_then(|buffer| {
+            let target = buffer.read(cx).read_link_target.as_ref()?;
+            Some(
+                target
+                    .strip_prefix(NOTES)
+                    .ok()?
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            )
+        })
+        .unwrap_or_else(|| file_name(item, cx))
+}
+
 fn windows(cx: &gpui::App) -> Vec<gpui::WindowHandle<MultiWorkspace>> {
     let windows = cx.windows().into_iter();
     let mut windows = windows
@@ -1140,7 +1156,7 @@ impl App {
             let (pages, front) = window
                 .update(&mut running.cx, |window, _, cx| {
                     let page = |editor: &Entity<Editor>, cx: &gpui::App| {
-                        (file_name(editor, cx), editor.read(cx).text(cx))
+                        (source_name(editor, cx), editor.read(cx).text(cx))
                     };
                     let mut pages = Vec::new();
                     for workspace in window.workspaces() {
@@ -1169,7 +1185,7 @@ impl App {
                 .read(cx)
                 .active_item(cx)
                 .expect("a tab is in front");
-            file_name(item.as_ref(), cx)
+            source_name(item.as_ref(), cx)
         })
     }
 
@@ -1192,7 +1208,7 @@ impl App {
         let item = self.held.as_ref()?;
         cx.read(|cx| {
             let editor = item.downcast::<Editor>()?;
-            Some((file_name(item.as_ref(), cx), editor.read(cx).text(cx)))
+            Some((source_name(item.as_ref(), cx), editor.read(cx).text(cx)))
         })
     }
 
