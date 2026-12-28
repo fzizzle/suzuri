@@ -552,6 +552,7 @@ async fn test_remote_telemetry_event_forwarding(
 
     let ssh = RemoteClient::connect_mock(opts, cx).await;
     let project = build_project(ssh, cx);
+    cx.update(settings::zed_defaults::usage_counted); // SUZURI: Zed's default
     project
         .update(cx, {
             let headless = headless.clone();

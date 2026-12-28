@@ -15295,6 +15295,7 @@ mod tests {
     #[gpui::test]
     async fn test_failed_close_window_resets_removing(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
 
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, None, cx).await;
@@ -15579,6 +15580,7 @@ mod tests {
     #[gpui::test]
     async fn test_prompting_to_save_only_on_last_item_for_entry(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
 
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
@@ -18947,6 +18949,7 @@ mod tests {
     #[gpui::test]
     async fn test_no_save_prompt_when_multi_buffer_dirty_items_closed(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
 
         let fs = FakeFs::new(cx.background_executor.clone());
         let project = Project::test(fs, [], cx).await;
@@ -19092,6 +19095,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         init_test(cx);
+        cx.update(settings::zed_defaults::autosave_off); // SUZURI: Zed's default
 
         let fs = FakeFs::new(cx.background_executor.clone());
         let project = Project::test(fs, [], cx).await;

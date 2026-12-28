@@ -419,6 +419,8 @@ async fn undo_create_cancel_trash(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 async fn undo_create_dirty_file(cx: &mut gpui::TestAppContext) {
     let mut cx = TestContext::new(cx).await;
+    cx.cx
+        .update(|_, cx| settings::zed_defaults::autosave_off(cx)); // SUZURI: Zed's default
 
     cx.create_file("c.txt").await;
 

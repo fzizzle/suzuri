@@ -74,8 +74,7 @@ program. A change of words in a `FORK.md`, in `fork/` or here needs only `script
 try in the app. Clippy stops the
 check only for what is an error; mend its other remarks in the lines you wrote, and leave the rest.
 GitHub runs the same script for each branch `lane/c<number>-<word>` or `lane/zed-<version>` that is
-pushed. Green means that nothing fails but the tests listed in the script, which fail for known
-reasons (`fork/merging.md`). Push when a step is done: a new push stops the run before it.
+pushed. Green means that nothing fails. Push when a step is done: a new push stops the run before it.
 
 Reuse the working copy and build folder that you were given. Each new one costs tens of gigabytes
 and a build from nothing.

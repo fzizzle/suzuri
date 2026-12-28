@@ -303,7 +303,7 @@ Files: `crates/grammars/src/markdown/config.toml`
 
 ### No LaTeX colors between the dollars of a note
 
-The inline grammar of Markdown takes far more for a formula than the live preview draws, so that "$120 and $85" was colored as LaTeX. The fork does not inject LaTeX there. Zed's test of that injection stays on `FAIL_ANYWAY` in `script/suzuri-check`
+The inline grammar of Markdown takes far more for a formula than the live preview draws, so that "$120 and $85" was colored as LaTeX. The fork does not inject LaTeX there. Zed's test of layers with one start brings that injection itself
 
 Files: `crates/grammars/src/markdown-inline/injections.scm`
 
