@@ -9,7 +9,7 @@ use gpui::{Bounds, Pixels, px, size};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 
 use super::{Drawn, Find, Run, VSYNC, Widget, World};
-use crate::tests::any_note::{Kind, Seen, Stays};
+use crate::tests::any_note::{Kind, Seen, Stays, Step};
 
 /// A page that still asks for frames after so many does not come to rest.
 const RESTLESS: usize = 120;
@@ -124,24 +124,30 @@ impl Drawn {
     }
 
     /// How far a page that was moved by so much had to be moved at the least, for the line of the
-    /// cursor to be whole on the screen.
-    fn had_to_move(&self, by: Pixels) -> Pixels {
+    /// cursor and, on F7, the instructions at the edge of the sheet to be whole on the screen.
+    fn had_to_move(&self, by: Pixels, hint_bottom: Option<Pixels>) -> Pixels {
         let map = &self.text.snapshot().display_snapshot;
         let line = self
             .text
             .height_of_row(self.cursor.to_display_point(map).row());
         let to_top = self.bounds.top() - (line.start - by);
-        let to_bottom = self.bounds.bottom() - (line.end - by);
+        let bottom = hint_bottom.map_or(line.end, |hint| hint.max(line.end));
+        let to_bottom = self.bounds.bottom() - (bottom - by);
         // A line that is higher than the screen shows its beginning.
         to_bottom.min(px(0.)).max(to_top)
     }
 
     /// Which of these lines stand elsewhere in the next frame, but for what it took to show the
     /// line of the cursor.
-    fn moved_lines(&self, lines: &[Anchor], next: &Drawn) -> Vec<String> {
+    fn moved_lines(
+        &self,
+        lines: &[Anchor],
+        next: &Drawn,
+        hint_bottom: Option<Pixels>,
+    ) -> Vec<String> {
         let moved = lines.iter().filter_map(|line| {
             let (was, is) = (self.row_top(*line), next.row_top(*line));
-            let least = next.had_to_move(is - was);
+            let least = next.had_to_move(is - was, hint_bottom);
             let words = self.words(*line);
             let beyond = (is - was) - (is - was).clamp(least.min(px(0.)), least.max(px(0.)));
             (beyond.abs() >= SAME)
@@ -281,12 +287,20 @@ impl World {
                     before.lines()
                 }
             };
+            let hint_bottom = if run.steps[step] == Step::Cover {
+                self.desk
+                    .cx
+                    .debug_bounds("sheet-hint")
+                    .map(|hint| hint.bottom())
+            } else {
+                None
+            };
             // Another cell can have the name on a page that had to scroll.
             has_to_scroll = lines.first().is_some_and(|line| {
                 let by = now.row_top(*line) - before.row_top(*line);
-                now.had_to_move(by).abs() >= SAME
+                now.had_to_move(by, hint_bottom).abs() >= SAME
             });
-            let lines = before.moved_lines(&lines, now);
+            let lines = before.moved_lines(&lines, now, hint_bottom);
             if let Some(first) = lines.first() {
                 let count = lines.len();
                 moved.push(format!(
