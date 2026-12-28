@@ -552,6 +552,17 @@ impl Desk<'_> {
             .read(|cx| assert_ne!(text(&first, cx), text(&self.note, cx)));
     }
 
+    pub(super) async fn redirect_link(&mut self) {
+        let fs = &self.desk.file_system;
+        let link = path!("/notes/Twin.md");
+        fs.pause_events();
+        fs.remove_file(link.as_ref(), Default::default())
+            .await
+            .unwrap();
+        fs.insert_symlink(link, path!("/notes/Other.md").into())
+            .await;
+    }
+
     fn keep_draft(&mut self, draft: &str) {
         let note = self.note.clone();
         self.desk.update_view(self.cx, |view, _, cx| {
@@ -1606,6 +1617,64 @@ mod review53 {
     use markdown_live_preview::{LayerOwner, has_page_layer};
     use pretty_assertions::assert_eq;
     use std::path::Path;
+
+    async fn waiting_question(cx: &mut TestAppContext, agreed: bool, same_text: bool) {
+        let mut desk = if agreed {
+            Desk::new(cx).await
+        } else {
+            Desk::first(cx).await
+        };
+        let first = desk.note.clone();
+        desk.open_link().await;
+        let question = "Why does it cool?";
+        if !agreed {
+            desk.write(question);
+            assert!(desk.notice().is_some());
+        }
+        desk.redirect_link().await;
+        if same_text {
+            desk.desk
+                .file_system
+                .insert_file(path!("/notes/Other.md"), NOTE.as_bytes().to_vec())
+                .await;
+        }
+        let buffer = desk
+            .note
+            .read_with(desk.cx, |n, cx| n.buffer().read(cx).as_singleton().unwrap());
+        let read = buffer.update(desk.cx, |buffer, cx| buffer.reload(cx));
+        if agreed {
+            let note = desk.note.clone();
+            desk.desk
+                .view
+                .update(desk.cx, |view, cx| view.write(&note, question.into(), cx));
+        }
+        assert_eq!(desk.sessions(), 0);
+        read.await.expect("the page follows the link");
+        desk.wait(1);
+        if !agreed && desk.notice().is_some() {
+            desk.press(NoticeAction::Agree);
+        }
+        desk.wait(1);
+        assert_eq!((desk.sessions(), desk.questions()), (0, 0));
+        assert!(desk.draft().is_empty());
+        desk.note = first;
+        assert_eq!(desk.draft(), question);
+    }
+
+    #[gpui::test]
+    async fn link_changes_before_agreement(cx: &mut TestAppContext) {
+        waiting_question(cx, false, false).await;
+    }
+
+    #[gpui::test]
+    async fn link_changes_before_agreement_with_identical_text(cx: &mut TestAppContext) {
+        waiting_question(cx, false, true).await;
+    }
+
+    #[gpui::test]
+    async fn link_changes_while_gathering(cx: &mut TestAppContext) {
+        waiting_question(cx, true, false).await;
+    }
 
     #[gpui::test]
     async fn link_retargeted(cx: &mut TestAppContext) {

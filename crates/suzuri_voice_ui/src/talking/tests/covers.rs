@@ -35,9 +35,8 @@ It is hidden-4 more.
 What does it cost?
 ";
 
-/// It is read, and nobody has asked anything yet.
-async fn steps(cx: &mut TestAppContext) -> Desk<'_> {
-    let mut desk = Desk::new(cx).await;
+async fn with_keys(cx: &mut TestAppContext) -> Desk<'_> {
+    let desk = Desk::new(cx).await;
     desk.cx.update(|_, cx| {
         let keys = settings::KeymapFile::load_asset_allow_partial_failure(
             settings::DEFAULT_KEYMAP_PATH,
@@ -45,11 +44,64 @@ async fn steps(cx: &mut TestAppContext) -> Desk<'_> {
         );
         cx.bind_keys(keys.expect("the shipped keys are read"));
     });
+    desk
+}
+
+/// It is read, and nobody has asked anything yet.
+async fn steps(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = with_keys(cx).await;
     let method = "A linked-secret way.\n";
     desk.desk.open_text("Method.md", method, desk.cx).await;
     desk.note = desk.desk.open_text("Beam.md", STEPS, desk.cx).await;
     desk.read();
     desk
+}
+
+async fn through_a_third_note(cx: &mut TestAppContext, covered: bool) {
+    let mut desk = with_keys(cx).await;
+    let fs = desk.desk.file_system.clone();
+    let beam = path!("/notes/Beam.md");
+    fs.insert_file(beam, STEPS.as_bytes().to_vec()).await;
+    fs.insert_symlink(path!("/notes/Twin.md"), beam.into())
+        .await;
+    desk.wait(2);
+    desk.note = desk.desk.open("Twin.md", desk.cx).await;
+    let first = desk.note.clone();
+    let links = if covered {
+        desk.read();
+        desk.cover("Step 1");
+        "See [[Beam]] and [[Note]].\n"
+    } else {
+        desk.change("hidden-1", "private-edit");
+        "See [[Other]] and [[Note]].\n"
+    };
+    desk.note = desk.desk.open_text("Reading.md", links, desk.cx).await;
+    desk.redirect_link().await;
+    if covered {
+        assert!(first.read_with(desk.cx, |n, _| is_partly_off_page(n)));
+    } else {
+        assert!(first.read_with(desk.cx, |n, cx| n.text(cx).contains("private-edit")));
+    }
+    desk.write("Why?");
+    let sent = format!("{}{}", desk.opening(), desk.question());
+    assert!(sent.contains("The plate cools."), "{sent}");
+    assert!(
+        !sent.contains("hidden-1") && !sent.contains("private-edit"),
+        "{sent}"
+    );
+    if !covered {
+        assert!(sent.contains("The rod is long."), "{sent}");
+    }
+}
+
+#[gpui::test]
+async fn link_changes_while_a_step_is_covered(cx: &mut TestAppContext) {
+    through_a_third_note(cx, true).await;
+}
+
+#[gpui::test]
+async fn link_changes_while_edits_are_unsaved(cx: &mut TestAppContext) {
+    through_a_third_note(cx, false).await;
 }
 
 impl Desk<'_> {
