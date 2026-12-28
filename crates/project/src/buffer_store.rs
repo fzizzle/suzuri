@@ -650,9 +650,16 @@ impl LocalBufferStore {
         let root_moved = previous.abs_path() != snapshot.abs_path();
         if root_moved {
             for entry in snapshot.files(true, 0) {
-                let from = previous.absolutize(&entry.path);
-                let to = snapshot.absolutize(&entry.path);
-                moves.insert(from, (None, to));
+                // A link may be the only scanned name of a note in an ignored folder.
+                let from = suzuri_note::file_behind(previous, &entry.path);
+                if let Ok(rest) = from.strip_prefix(previous.abs_path()) {
+                    let to = snapshot
+                        .abs_path()
+                        .components()
+                        .chain(rest.components())
+                        .collect();
+                    moves.insert(from, (None, to));
+                }
             }
         }
         let mut following = Vec::new();
