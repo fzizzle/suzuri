@@ -472,27 +472,7 @@ pub(super) fn render_image_block(
                 });
         }
 
-        // The bordered container has to hug the image: as a plain child it would
-        // stretch to its own `max_w` cap, leaving the selection border, the
-        // `</>` button and the resize handle floating out to the right of any
-        // narrower image. Pinned by
-        // `test_a_block_child_fills_its_parent_but_a_flex_child_hugs`.
-        let content = page::placed_ink(
-            &editor,
-            content.into_any_element(),
-            block_cx.block_id,
-            block_cx.app,
-        );
-        room.in_the_middle(content)
-            .when(look.is_reading(), |this| {
-                this.cursor(gpui::CursorStyle::Arrow).on_mouse_down(
-                    MouseButton::Left,
-                    move |_, window, cx| {
-                        cx.stop_propagation();
-                        reading::press_widget(&read_editor, window, cx);
-                    },
-                )
-            })
+        let content = content
             // The editor's own right-click menu acts on the markdown buffer,
             // so its "Reveal in Finder" would open the note's folder, not the
             // image's. Stopping propagation here keeps that menu from
@@ -524,6 +504,28 @@ pub(super) fn render_image_block(
                         cx.notify();
                     })
                     .log_err();
+            });
+
+        // The bordered container has to hug the image: as a plain child it would
+        // stretch to its own `max_w` cap, leaving the selection border, the
+        // `</>` button and the resize handle floating out to the right of any
+        // narrower image. Pinned by
+        // `test_a_block_child_fills_its_parent_but_a_flex_child_hugs`.
+        let content = page::placed_ink(
+            &editor,
+            content.into_any_element(),
+            block_cx.block_id,
+            block_cx.app,
+        );
+        room.in_the_middle(content)
+            .when(look.is_reading(), |this| {
+                this.cursor(gpui::CursorStyle::Arrow).on_mouse_down(
+                    MouseButton::Left,
+                    move |_, window, cx| {
+                        cx.stop_propagation();
+                        reading::press_widget(&read_editor, window, cx);
+                    },
+                )
             })
             .on_drag_move::<ImageResizeDrag>(move |event, _window, cx| {
                 let drag = event.drag(cx);

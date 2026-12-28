@@ -330,6 +330,43 @@ async fn test_the_cursor_is_seen_beside_a_picture(cx: &mut TestAppContext) {
     assert_eq!(vault.cx.debug_bounds(CURSOR), None);
 }
 
+#[gpui::test]
+async fn test_a_selected_drawing_stays_selected_under_its_menu(cx: &mut TestAppContext) {
+    let mut vault = open(cx, "").await;
+    let note = format!("top\n\n{TABLE}\n\nend");
+    set_note(&mut vault, &note);
+    let start = note.find(TABLE).unwrap();
+    vault.editor.update_in(vault.cx, |editor, window, cx| {
+        editor.change_selections(Default::default(), window, cx, |selections| {
+            selections
+                .select_ranges([MultiBufferOffset(start)..MultiBufferOffset(start + TABLE.len())]);
+        });
+    });
+    draw(&mut vault);
+    for side in [Left, Right] {
+        let at = margin_beside(&mut vault, side, 0.9);
+        vault
+            .cx
+            .simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        vault
+            .cx
+            .simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        draw(&mut vault);
+        let copy = vault
+            .cx
+            .debug_bounds("MENU_ITEM-Copy")
+            .expect("Copy selection");
+        vault.cx.simulate_click(copy.center(), Modifiers::none());
+        draw(&mut vault);
+        let copied = vault
+            .cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(TABLE), "{side:?}");
+    }
+    type_text(&mut vault, "z");
+    assert_eq!(note_text(&mut vault), note.replace(TABLE, "z"));
+}
+
 /// Dragging from the margin still selects text, and opens no cell.
 #[gpui::test]
 async fn test_text_is_selected_from_beside_a_table(cx: &mut TestAppContext) {
@@ -666,11 +703,6 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
             if is_diagram && matches!(press, Press::Near(_)) {
                 continue;
             }
-            // On the page and beside an embed only the left button is aimed at a line.
-            let is_not_aimed = holder == Holder::Page || is_embed;
-            if is_not_aimed && matches!(press, Press::Menu(_)) {
-                continue;
-            }
             let head = if is_properties { "" } else { "Text.\n\n" };
             let note = if matches!(press, Press::Below) && !is_properties {
                 format!("{head}{widget}")
@@ -724,6 +756,12 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                     vault.cx.simulate_mouse_down(at, button, Modifiers::none());
                     vault.cx.simulate_mouse_up(at, button, Modifiers::none());
                     draw(&mut vault);
+                    assert!(
+                        vault
+                            .editor
+                            .read_with(vault.cx, |editor, _| editor.has_mouse_context_menu()),
+                        "{press:?} of {note:?}"
+                    );
                     vault.cx.dispatch_action(menu::Cancel);
                     draw(&mut vault);
                 }

@@ -107,7 +107,7 @@ impl Beside {
         let pressed_editor = editor.clone();
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase.bubble()
-                && event.button == MouseButton::Left
+                && matches!(event.button, MouseButton::Left | MouseButton::Right)
                 && !event.modifiers.modified()
                 && !window.default_prevented()
                 && hitbox.is_hovered(window)
@@ -224,7 +224,8 @@ fn place_beside(
 }
 
 /// A line of a table or of the properties.
-struct WrittenLine {
+#[derive(Clone)]
+pub(super) struct WrittenLine {
     /// Of all of the table.
     range: Range<Anchor>,
     is_table: bool,
@@ -241,7 +242,15 @@ fn written_line(
     cx: &App,
 ) -> Option<WrittenLine> {
     let (_, place) = editor.aimed_press().filter(|(at, _)| at.y < bottom)?;
-    let applied = find_widget(editor, widget)?;
+    line_at(editor, find_widget(editor, widget)?, place, cx)
+}
+
+pub(super) fn line_at(
+    editor: &Editor,
+    applied: &AppliedBlock,
+    place: Anchor,
+    cx: &App,
+) -> Option<WrittenLine> {
     let is_table = match applied.kind {
         BlockRenderKind::Table(_) => true,
         BlockRenderKind::Frontmatter => false,
@@ -269,7 +278,12 @@ enum Field {
     Source,
 }
 
-fn open_field(editor: &Entity<Editor>, line: WrittenLine, window: &mut Window, cx: &mut App) {
+pub(super) fn open_field(
+    editor: &Entity<Editor>,
+    line: WrittenLine,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some((field, at_end)) = field_at(editor.read(cx), &line, cx) else {
         return;
     };
