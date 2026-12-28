@@ -7,7 +7,7 @@ use settings::Settings as _;
 use suzuri_voice::{
     partner::ModelChoice,
     reply::{Piece, Sentence},
-    talk::{Input, Show, State},
+    talk::{Input, Show, State, Talk},
 };
 use util::ResultExt as _;
 
@@ -16,12 +16,14 @@ use crate::{
     line::LineLook,
     sentences::{BROKE_OFF, Condition, notice},
     timings::NOTICE_STAYS,
+    view::{Microphone, Status},
     words::Words,
 };
 
 /// What a running talk has to do with a request, if anything.
 pub(crate) fn input_of(request: &UserRequest) -> Option<Input> {
     match request {
+        UserRequest::PutAwayUnsent => Some(Input::PutAwayUnsent),
         UserRequest::StopSpeech => Some(Input::Hush),
         UserRequest::Quiet(quiet) => Some(Input::SetQuiet(*quiet)),
         UserRequest::Pause => Some(Input::NoteLeft),
@@ -207,25 +209,32 @@ impl Page {
         }
     }
 
-    /// Has the line say what the computer does. Without a microphone it is there
-    /// only for what is being thought about or was answered, as it would seem to
-    /// listen otherwise.
-    pub(crate) fn follow(&self, state: State, microphone_is_open: bool, cx: &mut App) {
-        let look = match state {
-            State::Hearing => Some(LineLook::Hearing),
-            State::Thinking => Some(LineLook::Thinking),
-            State::Speaking => Some(LineLook::Speaking),
-            State::CannotHear => Some(LineLook::CannotHear),
-            State::Listening if microphone_is_open => Some(LineLook::Listening),
-            // It lies beside what the answer is about for as long as that is read.
-            State::Listening
-                if self.has_written_answer && !self.view.read(cx).is_answer_put_away() =>
-            {
-                Some(LineLook::Speaking)
-            }
-            State::Listening | State::Away | State::Stuck | State::Ended => None,
+    pub(crate) fn follow(&self, talk: &Talk, sound_is_open: bool, cx: &mut App) {
+        use LineLook::*;
+        let mic = if !sound_is_open {
+            Microphone::Off
+        } else if talk.microphone_is_missing() {
+            Microphone::Missing
+        } else {
+            Microphone::On
+        };
+        let written = self.has_written_answer && !self.view.read(cx).is_answer_put_away();
+        let state = talk.state();
+        let (look, status) = match state {
+            State::Listening if mic == Microphone::On => (Some(Listening), Status::Listening),
+            State::Listening if written => (Some(Speaking), Status::WrittenAnswer),
+            State::Listening => (None, Status::InWriting),
+            State::Hearing => (Some(Hearing), Status::Hearing),
+            State::Thinking => (Some(Thinking), Status::Thinking(mic)),
+            State::Speaking => (Some(Speaking), Status::Speaking(mic)),
+            State::CannotHear => (Some(CannotHear), Status::NoAudio(mic)),
+            State::Away => (None, Status::Paused),
+            State::Stuck => (None, Status::NeedsAttention),
+            State::Ended => return,
         };
         self.view.update(cx, |view, cx| {
+            view.show_unsent(&talk.not_sent, cx);
+            view.set_status(status, cx);
             view.set_look(look, cx);
             view.set_speaking(state == State::Speaking, cx);
         });

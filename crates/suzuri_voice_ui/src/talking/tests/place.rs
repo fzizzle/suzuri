@@ -778,10 +778,10 @@ async fn test_a_download_finds_the_note_in_another_pane(cx: &mut TestAppContext)
 }
 
 #[derive(Clone, Default)]
-struct Call(Arc<AtomicBool>);
+pub(super) struct Call(Arc<AtomicBool>);
 
 impl Call {
-    fn set(&self, is_running: bool) {
+    pub(super) fn set(&self, is_running: bool) {
         self.0.store(is_running, Ordering::SeqCst);
     }
 }
@@ -902,7 +902,7 @@ impl AnyActiveCall for Calls {
 }
 
 impl Desk<'_> {
-    fn have_calls(&mut self) -> Call {
+    pub(super) fn have_calls(&mut self) -> Call {
         let call = Call::default();
         self.cx.update(|_, cx| {
             let calls = Calls {
@@ -1460,7 +1460,7 @@ async fn test_without_ai_nothing_is_open(cx: &mut TestAppContext) {
     assert_eq!(desk.devices().openings(), 1);
 }
 
-fn stand(desk: &mut Desk<'_>, open: bool) {
+pub(super) fn stand(desk: &mut Desk<'_>, open: bool) {
     use gpui::{IntoElement as _, Styled as _, div, px};
     use markdown_live_preview::{LayerElements, LayerOwner, PageLayer, set_page_layer};
     struct Stand;

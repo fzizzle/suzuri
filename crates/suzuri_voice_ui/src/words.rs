@@ -743,11 +743,6 @@ pub(crate) struct NoticeStrip {
 }
 
 impl NoticeStrip {
-    /// Whether the student can do this now.
-    pub(crate) fn offers(&self, action: NoticeAction) -> bool {
-        !self.fade.is_leaving() && self.notice.actions.contains(&action)
-    }
-
     pub(crate) fn draw(
         &self,
         page: &TextOverlayContext,
@@ -792,7 +787,12 @@ impl NoticeStrip {
         let shown = self.fade.shown(now, cx);
         let done = self.notice.progress.zip(voice_color);
         let content = content(window, cx);
-        let strip = strip(NOTICE, texts, page, column, shown, done, content, cx);
+        let name = if self.scroll.is_some() {
+            "unsent-strip"
+        } else {
+            NOTICE
+        };
+        let strip = strip(name, texts, page, column, shown, done, content, cx);
         (strip.into_any_element(), hidden_by(height))
     }
 
@@ -807,21 +807,21 @@ impl NoticeStrip {
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let colors = cx.theme().colors();
         let detail = self.notice.detail.clone();
-        let has_keyboard = keys.chosen(window).is_some();
         let sentence = div()
             .text_size(font_size * SENTENCE_SIZE)
             .line_height(font_size * SENTENCE_LINE)
             .text_color(colors.text)
             .child(self.notice.sentence.clone());
         if let Some(scroll) = &self.scroll {
-            let focus = keys.focused(window);
+            let focus = keys.handle(Some(NoticeAction::Copy), window);
             return v_flex()
                 .w(width)
                 .child(
                     h_flex()
                         .flex_none()
                         .justify_between()
-                        .child(sentence)
+                        .gap_x(BETWEEN_ACTIONS)
+                        .child(sentence.min_w_0().flex_1().whitespace_normal())
                         .child(draw_action(NoticeAction::Copy, focus, view, window, cx)),
                 )
                 .child(
@@ -857,16 +857,10 @@ impl NoticeStrip {
                         .text_color(colors.text_muted)
                         .child(detail)
                 }))
-                .children(
-                    self.notice
-                        .actions
-                        .iter()
-                        .enumerate()
-                        .map(|(index, action)| {
-                            let focus = has_keyboard.then(|| keys.handle(index)).flatten();
-                            draw_action(*action, focus, view, window, cx)
-                        }),
-                )
+                .children(self.notice.actions.iter().map(|action| {
+                    let focus = keys.handle(Some(*action), window);
+                    draw_action(*action, focus, view, window, cx)
+                }))
         });
         v_flex()
             // What is chosen has a border around it.
@@ -1960,19 +1954,12 @@ mod tests {
             cx.bind_keys([gpui::KeyBinding::new("f6", workspace::FocusNextPart, None)])
         });
         let text = long_sentence().repeat(6);
-        tell(
-            Condition::Ended(Ending {
-                reason: EndReason::Asked,
-                questions: 0,
-                lasted: Duration::ZERO,
-                not_sent: Some(text.clone()),
-            }),
-            &desk,
-            cx,
-        );
+        desk.update_view(cx, |view, _, cx| {
+            view.show_unsent(std::slice::from_ref(&text), cx)
+        });
         wait(10_000, cx);
         let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn").bounds());
-        let strip = bounds(NOTICE, cx);
+        let strip = bounds("unsent-strip", cx);
         assert!(
             strip.size.height <= page.size.height / 2. + px(1.),
             "{strip:?} {page:?}"
@@ -1998,7 +1985,7 @@ mod tests {
             reason: EndReason::Asked,
             questions: 6,
             lasted: Duration::from_secs(300),
-            not_sent: None,
+            still_recognising: false,
         };
         tell(Condition::Ended(ending), &desk, cx);
         assert_eq!(

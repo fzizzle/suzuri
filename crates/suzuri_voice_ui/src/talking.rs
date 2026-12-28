@@ -232,6 +232,7 @@ impl Talking {
             // "Not now". There is no talk to look back on.
             UserRequest::End if self.running.is_none() => self.give_up_wanted(cx),
             UserRequest::End
+            | UserRequest::PutAwayUnsent
             | UserRequest::StopSpeech
             | UserRequest::Quiet(_)
             | UserRequest::Pause
@@ -269,7 +270,10 @@ impl Talking {
             .map_or_else(Vec::new, |wanted| wanted.questions);
 
         self.handle(Input::End, cx);
-        self.view.update(cx, |view, cx| view.close(cx));
+        self.view.update(cx, |view, cx| {
+            view.detach(cx);
+            view.close(cx);
+        });
         self.want(note, by, questions, cx);
     }
 
@@ -516,7 +520,10 @@ impl Talking {
                 ModelChoice::App { .. } => PATIENCE_WITH_OTHERS,
             },
         };
-        let (talk, outputs) = Talk::start(options, cx.background_executor().now());
+        let (mut talk, outputs) = Talk::start(options, cx.background_executor().now());
+        if let Some(strip) = &self.view.read(cx).unsent {
+            talk.not_sent.clone_from(&strip.notice.interrupted);
+        }
         self.running = Some(RunningTalk {
             talk,
             note: note.downgrade(),
@@ -534,7 +541,7 @@ impl Talking {
         self.carry_out_all(outputs, cx);
         if let Some(running) = &mut self.running
             && quiet
-            && running.speech.microphone_is_open()
+            && running.speech.sound_is_open()
         {
             // The talk says so only when it changes.
             running.page.tell(&Condition::Talk(Notice::Quiet), cx);
@@ -661,13 +668,13 @@ impl Talking {
         let Some(running) = &mut self.running else {
             return;
         };
-        let state = running.talk.state();
-        let microphone_is_open = running.speech.microphone_is_open();
-        running.page.follow(state, microphone_is_open, cx);
+        running
+            .page
+            .follow(&running.talk, running.speech.sound_is_open(), cx);
         let is_in_writing = !running.speech.is_on;
         self.view
             .update(cx, |view, _| view.set_in_writing(is_in_writing));
-        if state == State::Stuck {
+        if running.talk.state() == State::Stuck {
             // It opens another one when the student has done something. This one
             // would leave its program waiting until then.
             running.session = Session::default();
@@ -743,12 +750,14 @@ impl Talking {
     }
 
     fn end(&mut self, ending: Ending, cx: &mut Context<Self>) {
-        let Some(running) = self.running.take() else {
+        let Some(mut running) = self.running.take() else {
             return;
         };
         let model = running.model.clone();
+        let not_sent = std::mem::take(&mut running.talk.not_sent);
         drop(running);
         self.view.update(cx, |view, cx| {
+            view.show_unsent(&not_sent, cx);
             view.set_level(0., cx);
             view.set_look(None, cx);
             view.set_speaking(false, cx);

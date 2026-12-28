@@ -6,71 +6,74 @@ use editor::Editor;
 use gpui::{AnyWindowHandle, App, Context, Entity, FocusHandle, Keystroke, Subscription, Window};
 use workspace::FocusNextPart;
 
-use crate::{TalkView, talk_view};
+use crate::{TalkView, sentences::NoticeAction, talk_view};
 
-/// One handle for each thing that can be done, by its place, or one for a written
-/// answer. The strip has the keyboard while one of them has the focus.
+/// Keep the same button focused when another notice comes or goes.
+/// A written answer has a handle but no action.
 #[derive(Default)]
 pub(crate) struct StripKeys {
-    handles: Vec<FocusHandle>,
+    focus: Option<(Option<NoticeAction>, FocusHandle)>,
 }
 
 impl StripKeys {
-    pub(crate) fn chosen(&self, window: &Window) -> Option<usize> {
-        self.handles
-            .iter()
-            .position(|handle| handle.is_focused(window))
+    pub(crate) fn chosen(&self, window: &Window) -> Option<Option<NoticeAction>> {
+        let (action, handle) = self.focus.as_ref()?;
+        handle.is_focused(window).then_some(*action)
     }
 
-    pub(crate) fn handle(&self, index: usize) -> Option<&FocusHandle> {
-        self.handles.get(index)
+    pub(crate) fn handle(
+        &self,
+        action: Option<NoticeAction>,
+        window: &Window,
+    ) -> Option<&FocusHandle> {
+        let (chosen, handle) = self.focus.as_ref()?;
+        (*chosen == action && handle.is_focused(window)).then_some(handle)
     }
 
-    pub(crate) fn focused(&self, window: &Window) -> Option<&FocusHandle> {
-        self.handle(self.chosen(window)?)
+    pub(crate) fn choose(
+        &mut self,
+        action: Option<NoticeAction>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let handle = cx.focus_handle();
+        window.focus(&handle, cx);
+        self.focus = Some((action, handle));
     }
 
-    pub(crate) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut App) {
-        while self.handles.len() <= index {
-            self.handles.push(cx.focus_handle());
-        }
-        if let Some(handle) = self.handles.get(index) {
-            window.focus(handle, cx);
-        }
-    }
-
-    /// The pane goes back to what had the focus in the note last, and must not
-    /// find a strip there that may be gone. So no handle outlives its use.
     pub(crate) fn forget_unused(&mut self, window: &Window) {
         if self.chosen(window).is_none() {
-            self.handles.clear();
+            self.focus = None;
         }
     }
 
-    /// When only the first few can still be chosen, the last of them gets the
-    /// focus of the others, and with none `outside` gets it.
     pub(crate) fn keep_within(
-        &self,
-        count: usize,
+        &mut self,
+        actions: &[NoticeAction],
         outside: FocusHandle,
         window: AnyWindowHandle,
         cx: &mut App,
     ) {
-        let Some(gone) = self.handles.get(count..).filter(|gone| !gone.is_empty()) else {
+        let Some((chosen, handle)) = &mut self.focus else {
             return;
         };
-        let gone = gone.to_vec();
-        let last = count.checked_sub(1).and_then(|last| self.handles.get(last));
-        let target = last.cloned().unwrap_or(outside);
-        // This can come from a window that is being updated.
+        if chosen.is_some_and(|action| actions.contains(&action)) {
+            return;
+        }
+        if let Some(last) = actions.last() {
+            *chosen = Some(*last);
+            return;
+        }
+        let handle = handle.clone();
+        self.focus = None;
+        // The window itself may be updating.
         cx.defer(move |cx| {
             window
                 .update(cx, |_, window, cx| {
-                    if gone.iter().any(|handle| handle.is_focused(window)) {
-                        window.focus(&target, cx);
+                    if handle.is_focused(window) {
+                        window.focus(&outside, cx);
                     }
                 })
-                // Without the window there is no focus either.
                 .ok();
         });
     }
@@ -95,12 +98,16 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
     let Some(view) = talk_view(cx) else {
         return;
     };
-    if view.read(cx).chosen_action(window).is_none()
-        || keystroke.is_modifier_key()
-        || keystroke.key == "f6"
-    {
+    if keystroke.is_modifier_key() || keystroke.key == "f6" {
         return;
     }
+    let Some(view) = std::iter::once(&view)
+        .chain(&view.read(cx).waiting)
+        .find(|view| view.read(cx).chosen_action(window).is_some())
+        .cloned()
+    else {
+        return;
+    };
     cx.stop_propagation();
     let modifiers = &keystroke.modifiers;
     if modifiers.number_of_modifiers() > u8::from(modifiers.shift) {
