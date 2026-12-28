@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor/gpui"]
 members = [
     "crates/acp_thread",
     "crates/acp_tools",
@@ -1111,3 +1112,14 @@ nonminimal_bool = "allow"
 # this workspace on purpose.
 [workspace.metadata.dylint]
 libraries = [{ path = "tooling/lints" }]
+
+# SUZURI: Our copy of GPUI, with our changes to it.
+[patch."https://github.com/zed-industries/gpui"]
+gpui = { path = "vendor/gpui/crates/gpui" }
+gpui-macros = { path = "vendor/gpui/crates/gpui_macros" }
+gpui_platform = { path = "vendor/gpui/crates/gpui_platform" }
+gpui_shared_string = { path = "vendor/gpui/crates/gpui_shared_string" }
+gpui_util = { path = "vendor/gpui/crates/gpui_util" }
+gpui_http_client = { path = "vendor/gpui/crates/http_client" }
+gpui_refineable = { path = "vendor/gpui/crates/refineable" }
+gpui_sum_tree = { path = "vendor/gpui/crates/sum_tree" }
