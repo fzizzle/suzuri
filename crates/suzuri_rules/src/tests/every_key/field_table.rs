@@ -259,6 +259,16 @@ async fn tab_in_properties_keeps_the_visit_as_one_undo_step(cx: &mut TestAppCont
         if open != to {
             faults.push(format!("{field} {key} reached {open:?}, wanted {to:?}"));
         }
+        if to.is_none() {
+            desk.one_key("z");
+            assert_eq!(desk.see().text, wanted);
+            let notices = desk.workspace.read_with(&desk.cx, |workspace, _| {
+                workspace.notification_views().len()
+            });
+            if notices != 1 {
+                faults.push(format!("{field} {key} then z: {notices} messages"));
+            }
+        }
         desk.one_key("ctrl-z");
         let undone = desk.see().text;
         if undone != note {
