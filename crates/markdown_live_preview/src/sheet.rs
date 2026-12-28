@@ -210,7 +210,7 @@ pub(crate) fn register(
                     see_text(editor, cx);
                 }
             }
-            EditorEvent::SelectionsChanged { .. } => follow_selections(editor, window, cx),
+            EditorEvent::SelectionsChanged { .. } => follow_selections(editor, true, window, cx),
             _ => {}
         },
     ));
@@ -589,7 +589,7 @@ fn put_sheet_away(editor: &mut Editor, window: &Window, cx: &mut Context<Editor>
 /// copies that line, or the rest of it, would take the whole note along. What a
 /// widget stands in for is on one line in the same way.
 pub(crate) fn prepare_edit(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
-    follow_selections(editor, window, cx);
+    follow_selections(editor, false, window, cx);
     put_sheet_away(editor, window, cx);
 }
 
@@ -620,6 +620,7 @@ fn set_sheet(
     };
     let is_laid = sheet.is_some();
     addon.sheet = sheet;
+    addon.sheet_stopped = false;
     if !is_laid {
         addon.sheet_hint = None;
     }
@@ -1139,8 +1140,14 @@ fn is_on_last_row(editor: &Editor, cx: &mut Context<Editor>) -> bool {
 /// of the last line showing, so moving or clicking there can put a selection
 /// at the end of the note. Typing would then write there instead of where the
 /// cursor is drawn. A selection that starts among the covered text is a jump
-/// to it, from a search or a link, and that asks to see it.
-fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+/// to it, from a search or a link: it `stops` at the edge of the sheet, which
+/// only the reader lifts. A command that writes is no jump, and lifts it.
+fn follow_selections(
+    editor: &mut Editor,
+    stops: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
     if !keeps_page_drawn(editor)
         && let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
     {
@@ -1191,10 +1198,21 @@ fn follow_selections(editor: &mut Editor, window: &mut Window, cx: &mut Context<
             let at_top = start.0 == 0 && selection.end.to_offset(&snapshot).0 == 0;
             (!at_top && covered.contains(&start)) || covered_rows.contains(&start)
         });
-    if jumped {
-        lift_sheet(editor, window, cx);
-    } else {
+    if !jumped {
         keep_selections_before(editor, from.0, window, cx);
+    } else if stops {
+        // Before the first row of a derivation that is still to come.
+        let edge = if covered_rows.is_empty() {
+            from.0
+        } else {
+            covered_rows.start.0 - 1
+        };
+        keep_selections_before(editor, edge, window, cx);
+        editor.request_autoscroll(Autoscroll::center(), cx);
+        if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            addon.sheet_stopped = true;
+            addon.sheet_hint.get_or_insert_default();
+        }
     }
 }
 
