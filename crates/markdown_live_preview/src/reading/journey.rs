@@ -36,7 +36,7 @@ const OPEN: Pixels = px(40.);
 /// A place on the page that stays with its line, whatever becomes known of the heights above it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Spot {
-    line: Anchor,
+    pub(super) line: Anchor,
     /// In lines of text, down the page.
     from_line: f64,
 }

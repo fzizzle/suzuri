@@ -11,7 +11,7 @@ use gpui::{App, Context, Entity, EntityId, Pixels, WeakEntity, Window, WindowId,
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _, ToPoint as _};
 use text::{Bias, Point};
 
-use super::{arrival::arrive_with, book, is_reading, page::Look};
+use super::{book, is_reading, page::Look};
 use crate::{
     LivePreviewAddon,
     blocks::AppliedBlock,
@@ -312,21 +312,29 @@ fn past_edge_of(editor: &Editor, y: Range<Pixels>, scrolled: Pixels) -> Option<P
 pub(super) fn bring_into_view(
     editor: &mut Editor,
     position: Anchor,
-    window: &Window,
+    _window: &Window,
     cx: &mut Context<Editor>,
 ) {
     super::uncover(editor, position..position, cx);
     super::chosen_row::moved_otherwise(editor);
-    arrive_with(editor, window, cx, move |editor, window, cx| {
-        let Some(bounds) = editor.last_bounds().copied() else {
-            return;
-        };
-        if !is_on_screen(editor, position, window, cx)
-            && let Some(y) = screen_y(editor, position, window, cx)
-        {
-            let target = bounds.top() + bounds.size.height / 4.;
-            scroll_by(editor, y.start - target, window, cx);
+    show_line(editor, position, cx);
+}
+
+/// Keep the line in view. Undo can point to a change far from the cursor.
+pub(crate) fn show_line(editor: &mut Editor, position: Anchor, cx: &mut Context<Editor>) {
+    let cursor = editor.selections.newest_anchor().head();
+    editor.hold_measured::<Place>(position, cx, move |editor, page, cx| {
+        if cursor != editor.selections.newest_anchor().head() {
+            return None;
         }
+        let span = editor.text_span(position, None, page.map, page.line_height, page.window, cx);
+        let covered = question_strip::covered_at(
+            editor,
+            page.map.row_for_visual_y(span.start),
+            page.line_height,
+            cx,
+        );
+        Some(page.fit(span, covered, page_layer::covered_foot(editor)))
     });
 }
 
@@ -382,6 +390,33 @@ pub(crate) fn measured_text(
             + f64::from(offset / height);
         return Some(top..top + f64::from((size / height).max(1.)));
     }
+    let row = block.range.start.to_display_point(map).row();
+    let top = map.visual_y_for_row(row.as_f64());
+    let start = block.range.start.to_point(snapshot);
+    if position > start {
+        let line = (position.row - start.row) as usize;
+        let part = match block.kind {
+            BlockRenderKind::Math { .. } => {
+                let rows = map.rows_of(&map.block_for_id(BlockId::Custom(block.block_id))?);
+                addon
+                    .heights
+                    .formula_row(block, position, snapshot, rows, cx)
+            }
+            BlockRenderKind::Table(_) => addon
+                .heights
+                .table_row(block.block_id, Some(line.saturating_sub(1))),
+            BlockRenderKind::Markdown => {
+                lines_of_code(block, Look::of(editor), window, cx).map(|(above, height)| {
+                    let y = above + height * line.saturating_sub(1) as f32;
+                    y..y + height
+                })
+            }
+            _ => None,
+        };
+        if let Some(part) = part {
+            return Some(top + f64::from(part.start / height)..top + f64::from(part.end / height));
+        }
+    }
     let (body, inset) = addon.heights.body(block.block_id)?;
     let parent = body
         .read(cx)
@@ -390,8 +425,7 @@ pub(crate) fn measured_text(
         .as_ref()?;
     let local = inside.filter(|(id, _)| *id == body.entity_id());
     let at = parent.body_position(position, snapshot);
-    let row = block.range.start.to_display_point(map).row();
-    let top = map.visual_y_for_row(row.as_f64()) + f64::from(inset / height);
+    let top = top + f64::from(inset / height);
     body.update(cx, |body, cx| {
         let map = body.display_snapshot(cx);
         let snapshot = map.buffer_snapshot();
@@ -660,9 +694,9 @@ pub(super) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut Ap
         body_in(body.entity_id())
     });
     let body = innermost.last()?.clone();
-    let text = place::first_text_in(&body, top, window, cx)?;
+    let text = first_text_in(&body, top, window, cx)?;
     // As it is asked for next time: a text can start lower than the widget that has it.
-    let y = place::screen_y_in(&body, text, window, cx)?;
+    let y = screen_y_in(&body, text, window, cx)?;
     let (_, range) = crate::callout_block::range_in_note(&body, text..text, cx);
     editor.update(cx, |editor, cx| {
         editor.remember_body_line(range.start, (body.entity_id(), text), y, cx);

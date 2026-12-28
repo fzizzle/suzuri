@@ -18,7 +18,7 @@ use zed_actions::{
     editor::{MoveDown, MoveUp},
 };
 
-use super::{arrive_with, chosen_row, copied, edge, is_reading, journey, place};
+use super::{chosen_row, copied, edge, is_reading, journey, place};
 use crate::{
     LivePreviewAddon,
     callout_block::{note_editor, range_in_note},
@@ -359,13 +359,13 @@ fn go_to_start(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor
     scroll_by_lines(editor, f64::NEG_INFINITY, window, cx);
 }
 
-fn go_to_end(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+fn go_to_end(editor: &mut Editor, _window: &mut Window, cx: &mut Context<Editor>) {
     stop(editor);
     edge::end_movement(editor, cx);
-    scroll_by_lines(editor, f64::INFINITY, window, cx);
-    // The widgets there get their height when they are drawn.
-    arrive_with(editor, window, cx, |editor, window, cx| {
-        scroll_by_lines(editor, f64::INFINITY, window, cx);
+    editor.hold_measured::<Glide>(multi_buffer::Anchor::Max, cx, |editor, page, _| {
+        let visible = page.lines(page.bounds.size.height - page_layer::covered_foot(editor));
+        let end = page.map.max_scroll_row(visible, 0.);
+        Some(page.map.visual_y_for_row(end.max(0.)))
     });
 }
 

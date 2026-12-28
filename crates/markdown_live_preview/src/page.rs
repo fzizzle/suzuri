@@ -612,6 +612,11 @@ enum Part {
         around: Edges<Pixels>,
     },
     OpenRow,
+    /// The active field itself has no index.
+    Table {
+        index: Option<usize>,
+        editor: WeakEntity<Editor>,
+    },
 }
 
 /// Records where a block is drawn.
@@ -689,18 +694,32 @@ pub(crate) fn table_row_place(
     block_id: BlockId,
     cx: &App,
 ) -> Option<AnyElement> {
-    let BlockId::Custom(block_id) = block_id else {
-        return None;
+    let part = Part::Table {
+        index: Some(index),
+        editor: editor.clone(),
     };
-    let editor = editor.upgrade()?;
-    let places = editor.read(cx).addon::<LivePreviewAddon>()?.places.clone();
-    let key = (editor.entity_id(), block_id, index);
-    let record = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| {
-        let row = bounds.top()..bounds.bottom();
-        places.lock().drawing.table_rows.insert(key, row);
+    let child = gpui::div().absolute().inset_0().into_any_element();
+    Some(placed(editor, part, child, block_id, cx))
+}
+
+/// Give the editor its own measured bounds. A single cell can be much
+/// shorter than another cell in its row.
+pub(super) fn placed_field(
+    editor: &WeakEntity<Editor>,
+    field: Entity<Editor>,
+    block: &BlockContext,
+) -> AnyElement {
+    let part = Part::Table {
+        index: None,
+        editor: editor.clone(),
     };
-    let place = canvas(record, |_, _, _, _| {}).absolute().inset_0();
-    Some(place.into_any_element())
+    placed(
+        editor,
+        part,
+        field.into_any_element(),
+        block.block_id,
+        block.app,
+    )
 }
 
 /// Where a row of a table was drawn last, from the top of the window.
@@ -837,7 +856,15 @@ impl gpui::Element for Placed {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        (self.child.request_layout(window, cx), ())
+        let layout = self.child.request_layout(window, cx);
+        if let Part::Table { index, editor } = &self.part
+            && let Some(editor) = editor.upgrade()
+            && editor.read(cx).is_measuring_ahead()
+            && let Some(addon) = editor.read(cx).addon::<LivePreviewAddon>()
+        {
+            addon.heights.table.borrow_mut().push((*index, layout));
+        }
+        (layout, ())
     }
 
     fn prepaint(
@@ -853,6 +880,14 @@ impl gpui::Element for Placed {
             let mut places = self.places.lock();
             let place = places.drawing.blocks.entry(self.key).or_default();
             match self.part {
+                Part::Table { index, .. } => {
+                    if let Some(index) = index {
+                        places.drawing.table_rows.insert(
+                            (self.key.0, self.key.1, index),
+                            bounds.top()..bounds.bottom(),
+                        );
+                    }
+                }
                 Part::Whole { text_left } => {
                     bounds.origin.x += text_left;
                     bounds.size.width = (bounds.size.width - text_left).max(px(0.));

@@ -103,10 +103,64 @@ pub(crate) struct Heights {
     pub(super) has_live_inputs: bool,
     /// Set by the loader used for the current intrinsic measurement only.
     resource: std::cell::Cell<Option<Status>>,
+    pub(super) table: std::cell::RefCell<Vec<(Option<usize>, gpui::LayoutId)>>,
     cells: Vec<Subscription>,
 }
 
 impl Heights {
+    /// Bounds of one row within a finished formula. Its dimensions and
+    /// padding come from the same calculation as the whole block.
+    pub(crate) fn formula_row(
+        &self,
+        block: &AppliedBlock,
+        at: text::Point,
+        snapshot: &MultiBufferSnapshot,
+        rows: f64,
+        cx: &App,
+    ) -> Option<Range<Pixels>> {
+        let BlockRenderKind::Math { source } = &block.kind else {
+            return None;
+        };
+        let setting = self.setting?;
+        let key = block.math_keys.first()?;
+        let MathEntry::Ready {
+            rows: places,
+            width_em,
+            height_em,
+            numbers,
+            ..
+        } = cx.try_global::<MathCache>()?.entries.get(key)?
+        else {
+            return None;
+        };
+        let height = setting.line_height * rows as f32;
+        let starts = math_render::row_starts(source);
+        if starts.len() != places.len() || starts.len() < 2 {
+            return Some(px(0.)..height);
+        }
+        let start = block.range.start.to_offset(snapshot).0 + block.source.find(source.as_str())?;
+        let offset = at.to_offset(snapshot).0.saturating_sub(start);
+        let index = starts
+            .partition_point(|&row| row <= offset)
+            .saturating_sub(1);
+        let place = places.get(index)?;
+        let input = self.inputs.get(&block.block_id)?;
+        let ink = setting.formula_height(*width_em, *height_em, *numbers, input.left);
+        let top = (height - ink + setting.beside_formula.0 - setting.beside_formula.1
+            + setting.line_height * input.above)
+            / 2.;
+        let em = ink / *height_em;
+        Some((top + em * place.top_em)..(top + em * place.bottom_em))
+    }
+
+    pub(crate) fn table_row(
+        &self,
+        block: CustomBlockId,
+        index: Option<usize>,
+    ) -> Option<Range<Pixels>> {
+        self.measured.get(&block)?.rows.get(&index).cloned()
+    }
+
     pub(crate) fn body(&self, block: CustomBlockId) -> Option<(Entity<Editor>, Pixels)> {
         self.measured.get(&block)?.body()
     }
@@ -185,12 +239,22 @@ impl Setting {
         room_above: f32,
         stands_in: Pixels,
     ) -> f64 {
+        let ink = self.formula_height(width_em, height_em, numbers, stands_in);
+        let (above, below) = self.beside_formula;
+        self.rows(&[self.line_height * room_above, above, ink, below])
+    }
+
+    fn formula_height(
+        &self,
+        width_em: f32,
+        height_em: f32,
+        numbers: Option<NumbersPlace>,
+        stands_in: Pixels,
+    ) -> Pixels {
         let em = self.text_size * self.formula_scale;
         let column = (self.width - stands_in).max(self.em);
         let available = room_for_formula(width_em, numbers, column, column - self.em * 2.);
-        let formula = fit_display_math(size(em * width_em, em * height_em), available);
-        let (above, below) = self.beside_formula;
-        self.rows(&[self.line_height * room_above, above, formula.height, below])
+        fit_display_math(size(em * width_em, em * height_em), available).height
     }
 }
 

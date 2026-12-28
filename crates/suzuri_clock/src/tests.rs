@@ -1250,8 +1250,11 @@ async fn test_a_question_is_seen_that_does_not_fit_below_its_statement(cx: &mut 
         );
         assert!(is_drawn(MORE, cx) && !is_drawn(ABOVE, cx));
         for asks in ["Compute how far", "Which angle"] {
+            editor::page_counts::take();
             tap("down", cx);
             settle(cx);
+            let counts = editor::page_counts::take()[&note.entity_id()];
+            assert_eq!(counts.late_moves, 0, "{asks}, {counts:?}");
             let foot = cx.debug_bounds(FOOT).expect("the thread lies there");
             let asked = line(asks, cx);
             assert!(

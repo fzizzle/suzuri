@@ -1192,7 +1192,11 @@ pub(super) fn render_table_block(
                             cx,
                         );
                     })
-                    .child(div().w_full().child(active_editor));
+                    .child(div().w_full().child(page::placed_field(
+                        &editor,
+                        active_editor,
+                        block_cx,
+                    )));
             } else if is_sentinel {
                 // Clicking a cell the source omitted first rewrites the table
                 // in normalized form so the cell exists to edit.

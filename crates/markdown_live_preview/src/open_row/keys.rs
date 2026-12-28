@@ -417,7 +417,7 @@ fn leave_to(
     let effects = if scroll.is_some() {
         SelectionEffects::no_scroll()
     } else {
-        SelectionEffects::default()
+        crate::clicked_in_sight()
     };
     editor.change_selections(effects, window, cx, |selections| {
         selections.select_ranges([place..place]);

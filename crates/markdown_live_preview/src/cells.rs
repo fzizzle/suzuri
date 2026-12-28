@@ -204,7 +204,13 @@ pub(super) fn start_cell_edit(
     let bars = cell_bars::OriginalBars::new(text.trim(), cell_editor.read(cx), cx);
     let mut subscriptions = Vec::new();
     main_editor.update(cx, |editor, cx| {
-        subscriptions.extend(field_source::watch(editor, &cell_editor, window, cx));
+        subscriptions.extend(field_source::watch(
+            editor,
+            &cell_editor,
+            cell_range.start,
+            window,
+            cx,
+        ));
         // Ask for a finished formula while the cell still has the keys.
         // On leaving it, the table can draw it on the very first frame.
         let formulas = Rc::new(std::cell::RefCell::new(PieceFormulas::new(

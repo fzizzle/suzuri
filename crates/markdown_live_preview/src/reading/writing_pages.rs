@@ -11,7 +11,6 @@ use gpui::{Context, Pixels, Subscription, Window, px};
 use multi_buffer::Anchor;
 
 use super::{
-    arrival::arrive_with,
     behaviour::{put_cursor, scrolled},
     is_note, is_reading,
     journey::Spot,
@@ -288,44 +287,19 @@ fn show(
     go_to(editor, top, window, cx);
 }
 
-/// Scrolls there, and again while the source that was open closes, the widgets are measured and
-/// the question at the top is drawn.
-fn go_to(editor: &mut Editor, top: Top, window: &mut Window, cx: &mut Context<Editor>) {
-    let line_height = line_height(editor, window, cx);
-    let guessed = match top {
-        Top::InSight(spot) => {
-            let map = editor.display_snapshot(cx);
-            let row = map.row_for_visual_y(spot.y(&map)).max(0.);
-            question_strip::covered_at(editor, row, line_height, cx)
-        }
-        Top::AtEdge(_) => px(0.),
-    };
-    scroll_to(editor, top, guessed, window, cx);
-    // Once it was there it keeps its room, or the page would go up and down.
-    let most = std::cell::Cell::new(px(0.));
-    arrive_with(editor, window, cx, move |editor, window, cx| {
-        most.set(most.get().max(question_strip::covered(editor)));
-        scroll_to(editor, top, most.get(), window, cx);
+/// The same spot follows changes to the source above it. A question
+/// pinned there has the first lines of the page to itself.
+fn go_to(editor: &mut Editor, top: Top, _window: &mut Window, cx: &mut Context<Editor>) {
+    let (Top::InSight(spot) | Top::AtEdge(spot)) = top;
+    editor.hold_measured::<Top>(spot.line, cx, move |editor, page, cx| {
+        let y = spot.y(page.map);
+        let covered = match top {
+            Top::InSight(_) => {
+                let row = page.map.row_for_visual_y(y.max(0.));
+                question_strip::covered_at(editor, row, page.line_height, cx)
+            }
+            Top::AtEdge(_) => px(0.),
+        };
+        Some(y - page.lines(covered))
     });
-}
-
-fn scroll_to(
-    editor: &mut Editor,
-    top: Top,
-    covered: Pixels,
-    window: &mut Window,
-    cx: &mut Context<Editor>,
-) {
-    let line_height = line_height(editor, window, cx);
-    let map = editor.display_snapshot(cx);
-    let y = match top {
-        Top::InSight(spot) => spot.y(&map) - f64::from(covered / line_height),
-        Top::AtEdge(spot) => spot.y(&map),
-    };
-    let mut position = editor.scroll_position(cx);
-    let is_there = (map.visual_y_for_row(position.y) - y).abs() * f64::from(line_height) < 0.5;
-    if !is_there {
-        position.y = map.row_for_visual_y(y.max(0.));
-        editor.set_scroll_position(position, window, cx);
-    }
 }

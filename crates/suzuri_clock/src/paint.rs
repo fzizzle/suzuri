@@ -24,7 +24,7 @@ pub(crate) const BESIDE_TEXT: Pixels = px(66.);
 /// The same for the words as well.
 pub(crate) const WORDS_BESIDE_TEXT: Pixels = px(236.);
 /// How high it is when it lies at the foot of the page.
-const LYING_HEIGHT: Pixels = px(84.);
+pub(crate) const LYING_HEIGHT: Pixels = px(84.);
 const NUMBERS_TO_TEXT: Pixels = px(10.);
 const FLAME_TO_WORDS: Pixels = px(32.);
 const WIDTH_OF_LETTER: f32 = 11.;

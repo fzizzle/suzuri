@@ -53,18 +53,6 @@ pub fn arrive(
     });
 }
 
-/// The same, for what needs nothing but the editor.
-pub(crate) fn arrive_with(
-    editor: &mut Editor,
-    window: &Window,
-    cx: &mut Context<Editor>,
-    act: impl Fn(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
-) {
-    arrive(editor, window, cx, move |editor, window, cx| {
-        editor.update(cx, |editor, cx| act(editor, window, cx));
-    });
-}
-
 /// For `editor::Addon`: runs in every layout of a note, once it is known where all of it is drawn.
 pub(crate) fn after_layout(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) {
     let drawn_at = scrolled_to(editor.read(cx), cx);

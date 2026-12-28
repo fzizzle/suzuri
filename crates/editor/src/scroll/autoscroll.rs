@@ -24,7 +24,7 @@ impl Autoscroll {
         Self::Strategy(AutoscrollStrategy::Fit, None)
     }
 
-    /// SUZURI: Scrolls only if the cursor is not to be seen at all, and leaves no margin around it.
+    /// SUZURI: Scrolls just enough to see the entire cursor line, without adding a margin.
     /// For a click on something drawn: nobody has to be shown what they have just clicked, and the
     /// next click would hit another line.
     pub fn in_sight() -> Self {
@@ -315,10 +315,10 @@ impl Editor {
             AutoscrollStrategy::InSight => {
                 let start_row = display_map.visual_y_for_row(scroll_position.y);
                 let end_row = start_row + visible_lines;
-                let top = if target_bottom <= start_row {
+                let top = if target_top < start_row {
                     Some(target_top)
-                } else if target_top >= end_row {
-                    Some(target_bottom - visible_lines)
+                } else if target_bottom > end_row {
+                    Some((target_bottom - visible_lines).min(target_top))
                 } else {
                     None
                 };

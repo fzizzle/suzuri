@@ -44,8 +44,8 @@ use crate::{
 use settings::Settings as _;
 use workspace::Workspace;
 
+pub(crate) use arrival::after_layout;
 pub use arrival::arrive;
-pub(crate) use arrival::{after_layout, arrive_with};
 pub use behaviour::selected_on_page;
 pub(crate) use behaviour::{
     body_selected, go_back_by, has_selected_text, is_selecting, leave_widget, press_widget,
@@ -67,7 +67,7 @@ pub use journey::{is_page_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text};
 pub use place::{WayBack, show_text};
 pub(crate) use place::{
-    first_text_on_screen, hold_page, line_height, measured_text, screen_y, scroll_by,
+    first_text_on_screen, hold_page, line_height, measured_text, screen_y, scroll_by, show_line,
 };
 #[cfg(test)]
 pub(crate) use screens::{TestScreen, test_screens};

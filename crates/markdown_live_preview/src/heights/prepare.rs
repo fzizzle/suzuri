@@ -58,6 +58,7 @@ struct Body {
 
 pub(super) struct Measured {
     body: Option<Body>,
+    pub(super) rows: HashMap<Option<usize>, Range<Pixels>>,
     resource: Option<Status>,
 }
 
@@ -108,7 +109,11 @@ impl Measured {
         });
         // What the box has told of itself while it was measured is in this height.
         parent.dirty.borrow_mut().remove(&id);
-        Self { resource, body }
+        Self {
+            resource,
+            body,
+            rows: HashMap::default(),
+        }
     }
 
     pub(super) fn body(&self) -> Option<(Entity<Editor>, Pixels)> {
@@ -188,6 +193,7 @@ impl Pass<'_> {
         if !is_known {
             let live = input.live;
             heights.resource.set(None);
+            heights.table.borrow_mut().clear();
             let Some(size) = self.space.measure(self.editor, block, exact, window, cx) else {
                 return f64::from(block.height());
             };
@@ -196,7 +202,16 @@ impl Pass<'_> {
                 .read(cx)
                 .addon::<LivePreviewAddon>()
                 .and_then(|addon| addon.heights.resource.take());
-            let measured = Measured::new(id, size.body, &self.version, resource, cx);
+            let mut measured = Measured::new(id, size.body, &self.version, resource, cx);
+            if let Some(addon) = self.editor.read(cx).addon::<LivePreviewAddon>() {
+                let origin = window.pixel_snap(window.element_offset().y);
+                for (index, layout) in addon.heights.table.borrow_mut().drain(..) {
+                    let bounds = window.layout_bounds(layout);
+                    measured
+                        .rows
+                        .insert(index, (bounds.top() - origin)..(bounds.bottom() - origin));
+                }
+            }
             self.live |= live || !measured.current(cx);
             self.measured.insert(id, measured);
             self.sizes.insert(id, size.rows);
