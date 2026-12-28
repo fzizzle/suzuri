@@ -371,6 +371,22 @@ const PARSED_LATE: &[Once] = &[
 /// Shortened from random runs. Some still move, as recorded in STILL_MOVES.
 pub(super) const FOUND: &[Once] = &[
     Once {
+        what: "an embedded note that shows its source until reading begins",
+        seed: 0,
+        note: "![[tables#Tables]]\n\nBelow.\n",
+        steps: &[Step::Reading],
+    },
+    Once {
+        what: "an embedded note that an undo brings back",
+        seed: 362053,
+        note: "![[tables#Tables]]\n",
+        steps: &[
+            Step::Outside(5, false),
+            Step::Drag(274, 701, 859, 403),
+            Step::Undo,
+        ],
+    },
+    Once {
         what: "copying the properties on the stand",
         seed: 18716,
         note: PROPERTIES,

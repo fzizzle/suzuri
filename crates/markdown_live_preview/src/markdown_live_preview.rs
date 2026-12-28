@@ -26,7 +26,7 @@ use editor::{
     Addon, Editor, EditorEvent, RowMotion,
     display_map::{Concealment, CustomBlockId},
 };
-use embeds::{EmbedCache, EmbedKey, evict_embeds};
+use embeds::{EmbedCache, EmbedKey, embed_state, evict_embeds};
 use extraction::extract_markers;
 use formulas::{MathCache, MathKey};
 use gpui::{
@@ -1239,10 +1239,12 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
                 .any(|block| matches!(block.kind, BlockRenderKind::Embed { .. }))
         })
     {
-        // Keep a note cached while its source is revealed, but do not retain
-        // its text for the rest of the session after the last reader closes.
+        // Keep a note cached while its source is revealed, and when its link is
+        // gone: an undo brings that back, and the text below would jump while the
+        // note is read again. Do not retain its text for the rest of the session
+        // after the last reader closes.
         let directory = buffer_base_directory(editor, cx);
-        let keys = markers
+        let mut keys = markers
             .iter()
             .flat_map(|markers| &markers.blocks)
             .filter_map(|block| match &block.kind {
@@ -1256,7 +1258,15 @@ fn recompute(editor: &mut Editor, cx: &mut Context<Editor>) {
                 _ => None,
             })
             .collect::<HashSet<_>>();
+        // Read each of them while its source shows, or all below would jump when
+        // it is drawn.
+        for key in &keys {
+            embed_state(key.clone(), editor.project().cloned(), cx.weak_entity(), cx);
+        }
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
+            if markers.is_some() {
+                keys.extend(addon.embed_keys.iter().cloned());
+            }
             let cache = cx.default_global::<EmbedCache>();
             for key in addon.embed_keys.difference(&keys) {
                 cache.release(key);
