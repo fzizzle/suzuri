@@ -1877,8 +1877,10 @@ impl TheLine {
                 .child(self.draw_foot(foot, column, cx))
                 .into_any_element();
             elements.push((foot, point(column.left, top + height + ABOVE_FOOT)));
-            height += foot_height;
         }
+        // The results already leave room for these words. Keep that room
+        // when an answer takes the place of the loading message.
+        height += foot_height;
         height += if self.wish.is_some() {
             BELOW_WISH
         } else {
