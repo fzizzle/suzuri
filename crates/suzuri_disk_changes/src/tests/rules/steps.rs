@@ -69,6 +69,8 @@ pub(super) enum Step {
     Start(Start),
     /// From the next start on no drafts are kept.
     NoDrafts,
+    /// From the next start on the program has not loaded Markdown.
+    NoMarkdown,
     /// From the next start on the program is set to open with an empty page.
     EmptyStart,
     Open(&'static str),
@@ -342,6 +344,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
     match step {
         Start(start) => app.start(start),
         NoDrafts => app.keep_no_drafts(),
+        NoMarkdown => app.no_markdown(),
         EmptyStart => app.restore_at_start(workspace::RestoreOnStartupBehavior::EmptyTab),
         Open(name) => app.open(name),
         NewWindow(name) => {

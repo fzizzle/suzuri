@@ -80,6 +80,7 @@ pub(super) struct App {
     database: ThreadSafeConnection,
     autosave: AutosaveSetting,
     keeps_drafts: bool,
+    markdown: bool,
     restores: RestoreOnStartupBehavior,
     no_ai: bool,
     starts: usize,
@@ -117,6 +118,7 @@ impl App {
             database: db::AppDatabase::test_new().0,
             autosave,
             keeps_drafts: true,
+            markdown: true,
             restores: RestoreOnStartupBehavior::LastSession,
             no_ai: false,
             starts: 0,
@@ -130,6 +132,11 @@ impl App {
     /// keeps no draft of what was not saved.
     pub(super) fn keep_no_drafts(&mut self) {
         self.keeps_drafts = false;
+    }
+
+    /// From the next start on the program has not loaded Markdown.
+    pub(super) fn no_markdown(&mut self) {
+        self.markdown = false;
     }
 
     /// From the next start on the setting `restore_on_startup` is this.
@@ -200,8 +207,20 @@ impl App {
         let session = Session::new(id.clone(), kvp).await;
         let (autosave, keeps_drafts) = (self.autosave, self.keeps_drafts);
         let (restores, no_ai) = (self.restores, self.no_ai);
+        let markdown = self.markdown;
         let fs = self.fs.clone();
-        let state = cx.update(|cx| boot(fs, session, autosave, keeps_drafts, restores, no_ai, cx));
+        let state = cx.update(|cx| {
+            boot(
+                fs,
+                session,
+                autosave,
+                keeps_drafts,
+                restores,
+                no_ai,
+                markdown,
+                cx,
+            )
+        });
 
         let asked = start.paths();
         let last = cx.read(|cx| state.session.read(cx).last_session_id().map(String::from));
@@ -809,6 +828,7 @@ fn boot(
     keeps_drafts: bool,
     restores: RestoreOnStartupBehavior,
     no_ai: bool,
+    markdown: bool,
     cx: &mut gpui::App,
 ) -> Arc<AppState> {
     // The app's own settings, not those of the tests, which format a note on saving.
@@ -830,7 +850,9 @@ fn boot(
     let mut state = Arc::into_inner(AppState::test(cx)).expect("nobody else has it yet");
     state.fs = fs.clone();
     state.session = cx.new(|cx| AppSession::new(session, cx));
-    add_markdown(&state.languages);
+    if markdown {
+        add_markdown(&state.languages);
+    }
     let state = Arc::new(state);
     AppState::set_global(state.clone(), cx);
     <dyn project::Fs>::set_global(fs, cx);
