@@ -267,10 +267,7 @@ impl Store {
         };
         let mut owner = NoteHome::first(name);
         if home.folder != owner.folder {
-            let is_taken = |table: Arc<Table>| table.homes.iter().any(|h| h.folder == owner.folder);
-            // If that cannot be read, nothing is claimed.
-            let is_taken = self.view(fs, Some(name)).await.map_or(true, is_taken);
-            owner.is_first_here = !is_taken && !self.known(fs, &Home::first(name)).await;
+            owner.first_text = self.seen(fs, &Home::first(name), "file").await?;
             owner.folder = home.folder;
         }
         Ok(Some(owner))

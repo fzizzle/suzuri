@@ -59,6 +59,8 @@ const AT_THE_LATEST: Duration = Duration::from_secs(2);
 pub(crate) struct AskedLine {
     /// `None` until it is written down.
     pub id: Option<i64>,
+    /// `None` as long as nobody could tell whose it is.
+    pub home: Option<String>,
     /// Empty as long as there are only unsaved words.
     pub question: String,
     /// What was typed and neither saved nor given up.
@@ -247,7 +249,6 @@ struct Note {
     database: SuzuriAskedLinesDb,
     /// Where an older version of the app looks for the questions.
     abs_path: String,
-    first_home: NoteHome,
     home: Task<Result<Option<NoteHome>>>,
     snapshot: MultiBufferSnapshot,
 }
@@ -260,7 +261,6 @@ impl Note {
             database: SuzuriAskedLinesDb::try_global(cx)?,
             // A lossy copy of a path that is not UTF-8 would name another file.
             abs_path: local_file(editor, cx)?.abs_path(cx).to_str()?.to_string(),
-            first_home: NoteHome::first(&read),
             home: KeptVersions::home_of(buffer.entity_id(), read, cx),
             snapshot: editor.buffer().read(cx).snapshot(cx),
         })
@@ -270,11 +270,9 @@ impl Note {
     /// written, so that a box finds what the one before it left.
     async fn read(self) -> Result<(Vec<AskedLine>, String)> {
         let (text, abs_path) = (self.snapshot.text(), self.abs_path);
-        let Some(home) = self.home.await? else {
-            return Ok((Vec::new(), text));
-        };
+        let home = self.home.await.log_err().flatten();
         let read = move |database: &Connection| {
-            let asked = asked_lines(database, &home, &abs_path, &text)?;
+            let asked = asked_lines(database, home.as_ref(), None, &abs_path, &text)?;
             Ok((asked, text))
         };
         self.database.write(read).await
@@ -333,18 +331,17 @@ impl Note {
             now.is_some() || due_at.is_none() || words.is_empty(),
             "The line for this question is gone."
         );
-        // What is there under the first home may be about another note, if the record of the names
-        // cannot be read. A new row does no harm to that.
+        // Words are also safe while the record of the names cannot be read. They get a home later.
         let home = self.home.await.transpose();
         let home = home.context("It is not clear yet whose note this is.")?;
-        let is_sure = home.is_ok();
-        let (home, abs_path) = (home.unwrap_or(self.first_home), self.abs_path);
+        let (home, abs_path) = (home.log_err(), self.abs_path);
         // Two windows with the same box meet in one row, as nothing comes in between.
         let write = move |database: &Connection| {
-            let asked = asked_lines(database, &home, &abs_path, &text)?;
+            let asked = asked_lines(database, home.as_ref(), own.id, &abs_path, &text)?;
             let row = asked.iter().find(|asked| asked.id == own.id);
-            let row = row.or_else(|| about(&asked, &text, now.as_ref()?.row).filter(|_| is_sure));
+            let row = row.or_else(|| about(&asked, &text, now.as_ref()?.row));
             let mut asked = row.cloned().unwrap_or_default();
+            asked.home = asked.home.or(home.map(|home| home.folder));
             if asked.unsaved == own.unsaved {
                 asked.unsaved = None;
             }
@@ -360,7 +357,7 @@ impl Note {
                 let due_at = due_at.filter(|_| !asked.question.is_empty());
                 asked.due_at = due_at.unwrap_or(NEVER);
             }
-            asked.id = put(database, &home.folder, &abs_path, &asked)?;
+            asked.id = put(database, &abs_path, &asked)?;
             Ok(AskedLine { unsaved, ..asked })
         };
         self.database.write(write).await
@@ -857,6 +854,8 @@ pub(crate) struct QuestionBox {
     /// The row after the last write, and what went wrong with that. Each write waits for the one
     /// before.
     turn: Turn,
+    /// What was read about the line when the box opened.
+    loaded: Turn,
     /// The text of the field that needs no writing any more.
     written: String,
     /// Since when there are words that are not written down.
@@ -968,6 +967,7 @@ impl QuestionBox {
                     this.turn.clone().map(|_| ())
                 });
                 let _watching = [cx.subscribe(&input, Self::typed), quitting];
+                let loaded = Self::load(note, own, line, window, cx);
                 Self {
                     editor,
                     line,
@@ -981,7 +981,8 @@ impl QuestionBox {
                     is_filled: false,
                     lost: None,
                     brought: String::new(),
-                    turn: Self::load(note, own, line, window, cx),
+                    turn: loaded.clone(),
+                    loaded,
                     written: String::new(),
                     typing: None,
                     _watching,
@@ -1061,12 +1062,17 @@ impl QuestionBox {
         }
     }
 
-    fn write(&mut self, words: String, due_at: Option<i64>, cx: &mut App) {
+    fn write(&mut self, mut words: String, due_at: Option<i64>, cx: &mut App) {
         let note = Note::new(self.editor.read(cx), cx).context("The note has no file.");
         let (before, line) = (self.turn.clone(), self.line);
         self.written = self.input.read(cx).text(cx);
+        // Words from before that the box does not show yet stay in front, as when it shows them.
+        let unseen = (!self.is_filled).then(|| self.loaded.clone());
         let turn = cx.background_spawn(async move {
             let (own, _) = before.await;
+            if let Some(unseen) = unseen {
+                words.insert_str(0, &unseen.await.0.unsaved.unwrap_or_default());
+            }
             let written = async { note?.write(own.clone(), line, words.clone(), due_at).await };
             match written.await {
                 Ok(own) => (own, None),
@@ -1083,8 +1089,12 @@ impl QuestionBox {
         self.turn = turn.shared();
         let turn = self.turn.clone();
         // Also when the box has gone by then.
+        let last = turn.clone();
+        let quitting = cx.on_app_quit(move |_| last.clone().map(|_| ()));
         cx.spawn(async move |cx| {
-            if let (_, Some(error)) = turn.await {
+            let (_, error) = turn.await;
+            drop(quitting);
+            if let Some(error) = error {
                 cx.update(|cx| Err::<(), _>(error).notify_app_err(cx));
             }
         })
@@ -1135,12 +1145,11 @@ impl QuestionBox {
         .detach();
     }
 
-    fn cancel<A: gpui::Action>(&mut self, _: &A, _: &mut Window, cx: &mut Context<Self>) {
+    fn cancel<A: gpui::Action>(&mut self, _: &A, window: &mut Window, cx: &mut Context<Self>) {
         // Words that were brought here stay until they are saved or cleared.
         let before = std::mem::take(&mut self.brought);
-        if self.is_filled && self.input.read(cx).text(cx) != before {
-            self.write(before, None, cx);
-        }
+        self.fill(&before, window, cx);
+        self.keep(cx);
         cx.emit(DismissEvent);
     }
 }

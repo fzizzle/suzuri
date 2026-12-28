@@ -194,10 +194,10 @@ A question and the unsaved words about the same line are one row of `suzuri_aske
 belongs to the home of its note, which `KeptVersions::home_of` tells, and not to a path. While it
 is not clear whose note a page shows, nothing is asked and no earlier words are offered.
 
-A row without a home was written by an older version. It belongs to the home that was made from
-its path (`NoteHome::first`). If no note began under that name, the note was renamed before it was
-asked about, or opened through a link. Then the row belongs to the note that is open under that name
-and still has the line. A row that fits no note stays in the database, and nobody is asked it.
+Whose a row is gets decided in one place, `asked_lines`. A row without a home was written by an
+older version, or while the record of the names could not be read. It can only be about a note that
+has its line now: the one that began under its path, or else the one that is there now. That note
+gives it its home. Otherwise it stays in the database, and nobody is asked it.
 
 The box writes its words 0.4 seconds after the last key, every 2 seconds while typing goes on, and
 when it closes. Enter closes it only once the question is saved. Escape takes back only the words

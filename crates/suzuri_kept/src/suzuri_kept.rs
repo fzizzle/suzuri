@@ -415,9 +415,9 @@ impl KeptVersions {
 pub struct NoteHome {
     /// The lasting name.
     pub folder: String,
-    /// No other note began under the name that it has now, so what was once written down under that
-    /// name alone can be about this one.
-    pub is_first_here: bool,
+    /// If another note began under the name that this one has now, what was last seen in it. Words
+    /// that were once written down under the name alone can be about either.
+    pub first_text: Option<String>,
 }
 
 impl NoteHome {
@@ -425,7 +425,7 @@ impl NoteHome {
     pub fn first(name: &Path) -> Self {
         Self {
             folder: Home::first(name).folder,
-            is_first_here: true,
+            first_text: None,
         }
     }
 }

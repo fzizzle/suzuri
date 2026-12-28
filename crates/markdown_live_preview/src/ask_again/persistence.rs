@@ -9,7 +9,7 @@ use db::{
 use gpui::App;
 use suzuri_kept::NoteHome;
 
-use super::{AskedLine, LineMark, row_now};
+use super::{AskedLine, LineMark, places};
 
 /// A domain of its own, since a migration appended to one of Zed's would
 /// collide with Zed's next one.
@@ -56,42 +56,55 @@ impl SuzuriAskedLinesDb {
 
 type Mark = (String, String, String, u32);
 
-/// What there is about the lines of a note, the one that is due first at the front.
+/// What there is about the lines of a note, the one that is due first at the front. Whose a row is
+/// gets decided here alone.
 ///
-/// An older version wrote down no home. Its rows belong to the home that was made from their path,
-/// and never to another note that has the name since. If no note began under that name, they belong
-/// to the one that is open under it now and still has their line. Once found they get its home.
+/// While nobody can tell which note it is there is no `home`, and only the row `own` of the box that
+/// asks. A row has no home if it was written then, or by an older version. It can only be about a
+/// note that has its line now: the one that began under its path, or else the one that is there now.
+/// Once found it gets the home.
 pub(crate) fn asked_lines(
     database: &Connection,
-    home: &NoteHome,
+    home: Option<&NoteHome>,
+    own: Option<i64>,
     abs_path: &str,
     text: &str,
 ) -> Result<Vec<AskedLine>> {
-    type Row = ((i64, String, Option<String>, i64), Mark, Option<String>);
-    let rows = database.select_bound::<&str, Row>(
-        "SELECT id, question, unsaved, due_at, line, previous_line, heading, row,
-            CASE WHEN home IS NULL THEN abs_path END
-        FROM suzuri_asked_lines WHERE home = ? OR home IS NULL ORDER BY due_at, id",
-    )?(&home.folder)?;
+    type Row = (
+        (i64, String, Option<String>, i64),
+        Mark,
+        (Option<String>, String),
+    );
+    let rows = database.select_bound::<(Option<&str>, Option<i64>), Row>(
+        "SELECT id, question, unsaved, due_at, line, previous_line, heading, row, home, abs_path
+        FROM suzuri_asked_lines WHERE home = ? OR home IS NULL OR id = ? ORDER BY due_at, id",
+    )?((home.map(|home| &*home.folder), own))?;
     let mut claim = database.exec_bound("UPDATE suzuri_asked_lines SET home = ? WHERE id = ?")?;
     let mut asked = Vec::new();
-    for ((id, question, unsaved, due_at), (line, before, heading, row), path) in rows {
+    for ((id, question, unsaved, due_at), (line, before, heading, row), (row_home, path)) in rows {
         let mark = LineMark {
             line,
             before,
             heading,
             row,
         };
-        if let Some(path) = path {
+        let has_line = |text: &str| places(text).any(|place| place.line == mark.line);
+        let is_about = |home: &&NoteHome| {
             let began_there = NoteHome::first(Path::new(&path)).folder == home.folder;
-            let has_name = home.is_first_here && path == abs_path;
-            if !began_there && !(has_name && row_now(text, &mark).is_some()) {
-                continue;
-            }
+            let is_there = path == abs_path && !home.first_text.as_deref().is_some_and(has_line);
+            has_line(text) && (began_there || is_there)
+        };
+        let found = home.filter(|home| row_home.is_none() && is_about(home));
+        if let Some(home) = found {
             claim((&*home.folder, id))?;
+        }
+        let home = row_home.or(found.map(|home| home.folder.clone()));
+        if home.is_none() && own != Some(id) {
+            continue;
         }
         asked.push(AskedLine {
             id: Some(id),
+            home,
             question,
             unsaved,
             mark,
@@ -102,12 +115,7 @@ pub(crate) fn asked_lines(
 }
 
 /// Gives the row the text of `asked`, and says which it is. One with no words left goes.
-pub(crate) fn put(
-    database: &Connection,
-    home: &str,
-    abs_path: &str,
-    asked: &AskedLine,
-) -> Result<Option<i64>> {
+pub(crate) fn put(database: &Connection, abs_path: &str, asked: &AskedLine) -> Result<Option<i64>> {
     if asked.question.is_empty() && asked.unsaved.is_none() {
         database.exec_bound("DELETE FROM suzuri_asked_lines WHERE id = ?")?(asked.id)?;
         return Ok(None);
@@ -118,7 +126,7 @@ pub(crate) fn put(
             line, previous_line, heading, row)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
     )?((
-        (asked.id, home, abs_path),
+        (asked.id, asked.home.as_deref(), abs_path),
         (&*asked.question, asked.unsaved.as_deref(), asked.due_at),
         (&*mark.line, &*mark.before, &*mark.heading, mark.row),
     ))
@@ -137,11 +145,12 @@ mod tests {
         let going_back = database.write(|connection| {
             let path = "/notes/note.md";
             let unsaved = AskedLine {
+                home: Some("another".into()),
                 unsaved: Some("Why is".into()),
                 due_at: NEVER,
                 ..Default::default()
             };
-            put(connection, "another", path, &unsaved)?;
+            put(connection, path, &unsaved)?;
             let steps = &SuzuriAskedLinesDb::MIGRATIONS[..1];
             connection.migrate(SuzuriAskedLinesDb::NAME, steps, &mut |_, _, _| false)?;
             let year_9000 = 221_845_392_000_i64;
@@ -157,13 +166,14 @@ mod tests {
             let steps = SuzuriAskedLinesDb::MIGRATIONS;
             connection.migrate(SuzuriAskedLinesDb::NAME, steps, &mut |_, _, _| false)?;
             let words = |home: &NoteHome| {
-                let asked = asked_lines(connection, home, path, "After it.")?.into_iter();
+                let asked =
+                    asked_lines(connection, Some(home), None, path, "After it.")?.into_iter();
                 let words = asked.map(|asked| (asked.question, asked.unsaved));
                 anyhow::Ok(words.collect::<Vec<_>>())
             };
             let another = NoteHome {
                 folder: "another".into(),
-                is_first_here: false,
+                first_text: Some("After it.".into()),
             };
             assert_eq!(words(&another)?, [("".into(), unsaved.unsaved)]);
             let first = NoteHome::first(Path::new(path));

@@ -1,6 +1,6 @@
 //! What is asked about a line stays with its note and with that line, and typed words are not lost.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use db::{AppDatabase, sqlez::thread_safe_connection::ThreadSafeConnection};
 use project::Fs as _;
@@ -9,7 +9,9 @@ use super::fields::save_after_delay;
 use super::*;
 
 const NOTE: &str = "First.\n\nAfter it.\n\nEnd.\n";
+const OTHER: &str = "North.\n\nSouth.\n\nWest.\n";
 const FIRST: usize = 2;
+/// In the other note this is the line "South.".
 const AFTER: usize = 10;
 const HALF: &str = "Why is";
 const BOX: &str = "mdlp-question-box";
@@ -28,6 +30,31 @@ async fn change(database: &ThreadSafeConnection, sql: impl Into<String>) {
 fn read(database: &ThreadSafeConnection, column: &str) -> Vec<String> {
     let sql = format!("SELECT {column} FROM suzuri_asked_lines");
     database.select(&sql).unwrap()().unwrap()
+}
+
+/// What was asked since the questions were due.
+fn asked(database: &ThreadSafeConnection) -> Vec<String> {
+    let mut asked = read(database, "CASE WHEN due_at > 0 THEN question ELSE '' END");
+    asked.retain(|question| !question.is_empty());
+    asked
+}
+
+/// The record of the names, and what stood in it before nobody could read it.
+async fn names_cannot_be_read(fs: &FakeFs) -> (PathBuf, Option<Vec<u8>>) {
+    let store = fs.paths(true).into_iter();
+    let store = store.filter(|path| path.to_string_lossy().contains(".kept-"));
+    let names = store.min().unwrap().join(".names0");
+    let before = fs.load_bytes(&names).await.ok();
+    fs.insert_file(&names, b"2 of a newer version".to_vec())
+        .await;
+    (names, before)
+}
+
+async fn names_can_be_read(fs: &FakeFs, (names, before): (PathBuf, Option<Vec<u8>>)) {
+    match before {
+        Some(before) => fs.insert_file(&names, before).await,
+        None => fs.remove_file(&names, Default::default()).await.unwrap(),
+    }
 }
 
 impl Desk {
@@ -60,6 +87,23 @@ impl Desk {
         self.comes_to_the_front();
         self.one_key(key);
         self.settle(500);
+    }
+
+    /// Before anything has ended that the key before began, as with a slow disk.
+    fn presses_at_once(&mut self, keys: &[&'static str]) {
+        for key in keys {
+            self.cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            });
+        }
+    }
+
+    fn leaves_the_box_at_once(&mut self) {
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                assert!(workspace.hide_modal(window, cx))
+            });
     }
 
     fn clicks_into_the_box(&mut self) {
@@ -157,6 +201,62 @@ async fn a_question_goes_with_its_note(cx: &mut TestAppContext) {
     }
 }
 
+/// An older version wrote down only under which name it was asked. Another note can have had that
+/// name before. The line says which of them it is about, and none is asked about a line that it
+/// does not have.
+#[gpui::test]
+async fn an_old_question_goes_to_the_note_with_its_line(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    for new in ["renamed.md", "other.md"] {
+        let mut desk = open_note(NOTE, cx, Desk::settle).await;
+        let (fs, database) = (desk.fs.clone(), questions(&mut desk));
+        let file = |name: &str| Path::new(path!("/notes")).join(name);
+        let [first, new_path, between] = ["note.md", new, "between.md"].map(file);
+        if new == "other.md" {
+            fs.insert_file(&new_path, OTHER.into()).await;
+            desk.settle(500);
+            fs.rename(&new_path, &between, Default::default())
+                .await
+                .unwrap();
+            desk.settle(6000);
+        }
+        fs.rename(&first, &new_path, Default::default())
+            .await
+            .unwrap();
+        desk.settle(6000);
+        if new == "other.md" {
+            fs.rename(&between, &first, Default::default())
+                .await
+                .unwrap();
+        } else {
+            fs.insert_file(&first, OTHER.into()).await;
+        }
+        desk.settle(6000);
+        desk.closes();
+        let mut desk = Desk::reopen(fs.clone(), path!("/notes"), "note.md", cx).await;
+        desk.settle(500);
+        desk.ask_at(AFTER);
+        desk.types("Why south?");
+        desk.presses("enter");
+        desk.closes();
+        now_due(&database, Some(&first)).await;
+
+        let is_asked: [(&str, &[&str]); 2] = [(new, &[]), ("note.md", &["Why south?"])];
+        for (name, questions) in is_asked {
+            let mut desk = Desk::reopen(fs.clone(), path!("/notes"), name, cx).await;
+            desk.settle(500);
+            assert_eq!(asked(&database), questions, "{name}, the first is {new}");
+            desk.closes();
+        }
+        now_due(&database, Some(&first)).await;
+        fs.insert_file(&first, "North.\n\nWest.\n".into()).await;
+        let mut desk = Desk::reopen(fs.clone(), path!("/notes"), "note.md", cx).await;
+        desk.settle(500);
+        assert_eq!(asked(&database), [""; 0], "the line is gone");
+        desk.closes();
+    }
+}
+
 /// Also to one that an older version was asked through the link, as long as the line is there.
 #[gpui::test]
 async fn a_link_leads_to_the_questions_of_its_note(cx: &mut TestAppContext) {
@@ -172,8 +272,7 @@ async fn a_link_leads_to_the_questions_of_its_note(cx: &mut TestAppContext) {
         let link = Path::new(path!("/notes/link.md"));
         now_due(&questions(&mut desk), is_older.then_some(link)).await;
         desk.closes();
-        let other = "North.\n\nSouth.\n\nWest.\n".into();
-        fs.insert_file(path!("/notes/other.md"), other).await;
+        fs.insert_file(path!("/notes/other.md"), OTHER.into()).await;
         let target = Path::new(path!("/notes")).join(leads_to);
         fs.insert_symlink(link, target).await;
         let mut desk = Desk::reopen(fs, path!("/notes"), "link.md", cx).await;
@@ -191,10 +290,7 @@ async fn a_link_leads_to_the_questions_of_its_note(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn words_about_a_line_that_is_gone_are_offered(cx: &mut TestAppContext) {
     save_after_delay(cx);
-    for (text, line) in [
-        ("North.\n\nSouth.\n\nWest.\n", "South."),
-        ("First.\n\nEnd.\n", "End."),
-    ] {
+    for (text, line) in [(OTHER, "South."), ("First.\n\nEnd.\n", "End.")] {
         let mut desk = open_note(NOTE, cx, Desk::settle).await;
         desk.ask_at(AFTER);
         desk.types(HALF);
@@ -282,6 +378,50 @@ async fn escape_gives_up_only_the_words_of_its_own_window(cx: &mut TestAppContex
     }
 }
 
+/// With a slow disk a box can be left before it shows the words that were there already.
+#[gpui::test]
+async fn a_box_that_is_left_at_once_loses_no_words_from_before(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    let mut wrong = Vec::new();
+    for (before, last_key, after) in [
+        ("", Some("escape"), "".to_string()),
+        (HALF, Some("escape"), HALF.to_string()),
+        (HALF, None, format!("{HALF}so")),
+    ] {
+        let mut desk = open_note(NOTE, cx, Desk::settle).await;
+        desk.ask_at(AFTER);
+        desk.types(before);
+        desk.clicks_beside_the_box();
+        desk.comes_to_the_front();
+        desk.select(&[AFTER..AFTER]);
+        desk.presses_at_once(&["shift-f7", "s", "o"]);
+        match last_key {
+            Some(key) => desk.presses_at_once(&[key]),
+            None => desk.leaves_the_box_at_once(),
+        }
+        desk.settle(500);
+        assert_eq!(desk.in_the_box(), None);
+        let found = desk.ask_at(AFTER);
+        if found != after {
+            wrong.push((before, last_key, found));
+        }
+        desk.closes();
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[gpui::test]
+async fn quitting_waits_for_the_words_of_a_box_that_has_just_closed(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    let mut desk = open_note(NOTE, cx, Desk::settle).await;
+    let database = questions(&mut desk);
+    desk.ask_at(AFTER);
+    desk.presses_at_once(&["s", "o"]);
+    desk.leaves_the_box_at_once();
+    cx.quit();
+    assert_eq!(read(&database, "unsaved"), ["so"]);
+}
+
 /// Without a pause no more than two seconds of typing are lost when the power fails.
 #[gpui::test]
 async fn half_a_question_is_soon_safe(cx: &mut TestAppContext) {
@@ -311,12 +451,7 @@ async fn one_can_ask_while_the_names_of_the_notes_cannot_be_read(cx: &mut TestAp
     now_due(&database, None).await;
     let fs = desk.fs.clone();
     desk.closes();
-    let store = fs.paths(true).into_iter();
-    let store = store.filter(|path| path.to_string_lossy().contains(".kept-"));
-    let names = store.min().unwrap().join(".names0");
-    let before = fs.load_bytes(&names).await.ok();
-    fs.insert_file(&names, b"2 of a newer version".to_vec())
-        .await;
+    let names = names_cannot_be_read(&fs).await;
 
     let mut desk = Desk::reopen(fs.clone(), path!("/notes"), "note.md", cx).await;
     desk.settle(500);
@@ -327,12 +462,44 @@ async fn one_can_ask_while_the_names_of_the_notes_cannot_be_read(cx: &mut TestAp
     assert_eq!(desk.in_the_box(), None);
     desk.closes();
 
-    match before {
-        Some(before) => fs.insert_file(&names, before).await,
-        None => fs.remove_file(&names, Default::default()).await.unwrap(),
-    }
+    names_can_be_read(&fs, names).await;
     let mut desk = Desk::reopen(fs, path!("/notes"), "note.md", cx).await;
     desk.settle(500);
     assert!(desk.shows("mdlp-question-strip"));
     assert_eq!(desk.ask_at(AFTER), "Why after?");
+}
+
+/// What is asked meanwhile waits for its own note. Escape gives words up as always.
+#[gpui::test]
+async fn nobody_gets_a_question_of_another_note_when_the_names_come_back(cx: &mut TestAppContext) {
+    save_after_delay(cx);
+    let mut desk = open_note(NOTE, cx, Desk::settle).await;
+    let (fs, database) = (desk.fs.clone(), questions(&mut desk));
+    let [from, to] = ["note.md", "renamed.md"].map(|name| Path::new(path!("/notes")).join(name));
+    fs.rename(&from, &to, Default::default()).await.unwrap();
+    desk.settle(6000);
+    desk.closes();
+    fs.insert_file(&from, OTHER.into()).await;
+    let notes = [("note.md", "Why south?"), ("renamed.md", "Why after?")];
+
+    let names = names_cannot_be_read(&fs).await;
+    for (name, question) in notes {
+        let mut desk = Desk::reopen(fs.clone(), path!("/notes"), name, cx).await;
+        desk.settle(500);
+        for words in ["Not this.", question] {
+            assert_eq!(desk.ask_at(AFTER), "", "{name}");
+            desk.types(words);
+            desk.presses(if words == question { "enter" } else { "escape" });
+        }
+        desk.closes();
+    }
+    names_can_be_read(&fs, names).await;
+    for (name, question) in notes {
+        now_due(&database, None).await;
+        let mut desk = Desk::reopen(fs.clone(), path!("/notes"), name, cx).await;
+        desk.settle(500);
+        assert_eq!(asked(&database), [question], "{name}");
+        assert_eq!(desk.ask_at(AFTER), question, "{name}");
+        desk.closes();
+    }
 }
