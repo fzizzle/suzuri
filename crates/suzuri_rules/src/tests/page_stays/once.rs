@@ -368,8 +368,34 @@ const PARSED_LATE: &[Once] = &[
     },
 ];
 
+macro_rules! five_times {
+    ($text:expr) => {
+        concat!($text, $text, $text, $text, $text)
+    };
+}
+
+const ONE_LONG_LINE: &str = concat!(
+    five_times!(five_times!(five_times!(five_times!(
+        "a long line with $x$ and more, "
+    )))),
+    "\n"
+);
+
 /// Shortened from random runs. Some still move, as recorded in STILL_MOVES.
 pub(super) const FOUND: &[Once] = &[
+    Once {
+        what: "one long line with formulas in two columns, after an exam",
+        seed: 248730,
+        note: ONE_LONG_LINE,
+        steps: &[
+            Step::Line,
+            Step::Reading,
+            Step::Leave,
+            Step::Exam,
+            Step::Column(0),
+            Step::Leave,
+        ],
+    },
     Once {
         what: "an embedded note that shows its source until reading begins",
         seed: 0,
