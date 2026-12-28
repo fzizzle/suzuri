@@ -36,11 +36,10 @@ impl StaticColumnCount for SerializedEditor {
 impl Bind for SerializedEditor {
     fn bind(&self, statement: &Statement, start_index: i32) -> Result<i32> {
         let start_index = statement.bind(&self.abs_path, start_index)?;
+        // The tab reopens by its own name. Unopened text is rescued under the file it came from.
+        let buffer_path = self.file_read.as_ref().or(self.abs_path.as_ref());
         let start_index = statement.bind(
-            &self
-                .abs_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
+            &buffer_path.map(|p| p.to_string_lossy().into_owned()),
             start_index,
         )?;
         let start_index = statement.bind(&self.contents, start_index)?;
