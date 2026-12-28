@@ -424,7 +424,7 @@ async fn test_a_line_break_before_an_unfinished_equation_keeps_its_drawing(
     let mut cx = markdown_test_context(cx).await;
     cx.set_state("above\n\n$$\na = \\frac{1}{2}ˇ\n$$\n\nbelow");
     cx.executor().run_until_parked();
-    type_text(&mut cx, " + \\frac{");
+    type_text(&mut cx, " + }");
     let (height, _) = first_block_height(&mut cx);
     move_to(&mut cx, 2, 0);
     cx.dispatch_action(editor::actions::Newline);
