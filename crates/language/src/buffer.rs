@@ -1507,15 +1507,14 @@ impl Buffer {
     }
 
     pub fn check_link(&mut self, target: &Option<PathBuf>, cx: &mut Context<Self>) -> Result<()> {
-        if self.read_link_target != *target {
-            if !self.link_changed {
-                self.link_changed = true;
-                self.set_conflict();
-                cx.emit(BufferEvent::FileHandleChanged);
-                cx.notify();
-            }
-            anyhow::bail!("The link leads to another file. Use Save As.");
+        let changed = self.read_link_target != *target;
+        if self.link_changed != changed {
+            self.link_changed = changed;
+            self.was_changed();
+            cx.emit(BufferEvent::FileHandleChanged);
+            cx.notify();
         }
+        anyhow::ensure!(!changed, "The link leads to another file. Use Save As.");
         Ok(())
     }
     // SUZURI: end
@@ -2710,7 +2709,7 @@ impl Buffer {
         if self.capability == Capability::ReadOnly {
             return false;
         }
-        if self.has_conflict {
+        if self.has_conflict || self.link_changed {
             return true;
         }
         match self.file.as_ref().map(|f| f.disk_state()) {
@@ -2732,7 +2731,7 @@ impl Buffer {
     /// Checks if the buffer and its file have both changed since the buffer
     /// was last saved or reloaded.
     pub fn has_conflict(&self) -> bool {
-        if self.has_conflict {
+        if self.has_conflict || self.link_changed {
             return true;
         }
         // SUZURI: Only when the write ends can we tell whose time this is.

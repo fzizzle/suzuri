@@ -740,6 +740,11 @@ impl LocalBufferStore {
             return None;
         }
 
+        if buffer.read(cx).link_changed
+            && let Some(check) = suzuri_note::check_note_link(&buffer, cx)
+        {
+            check.detach();
+        }
         let events = buffer.update(cx, |buffer, cx| {
             let file = buffer.file()?;
             let old_file = File::from_dyn(Some(file))?;
