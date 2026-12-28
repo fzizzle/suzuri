@@ -98,17 +98,11 @@ fn section(book: &str, heading: &str) -> Option<Range<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use suzuri_note_text::awkward::{AwkwardNote, ExpectKind, awkward_notes};
+    use suzuri_note_text::awkward::{AwkwardNote, ExpectKind, KnownFailure, check_table};
 
     use super::section;
 
-    /// Known failing `(note_name, tool_name, reason)` cells for `stand_book`.
-    /// Every entry must fail and every failing cell must be listed here.
-    const KNOWN: &[(&str, &str, &str)] = &[(
-        "14-comments-obsidian-and-html",
-        "stand_book",
-        "book::section does not strip Obsidian %% comments, so it matches Hidden Obsidian Heading.",
-    )];
+    const KNOWN_STAND_BOOK: &[KnownFailure] = &[];
 
     const FAKE_HEADINGS: &[&str] = &[
         "Fake Heading",
@@ -120,7 +114,7 @@ mod tests {
         "fake heading",
     ];
 
-    fn check_stand_book(note: &AwkwardNote) -> Option<String> {
+    fn check_stand_book(note: &AwkwardNote) -> Vec<String> {
         let mut issues = Vec::new();
         for expect in &note.expected {
             match expect.kind {
@@ -146,7 +140,7 @@ mod tests {
                 issues.push(format!("returned Some for fake heading {fake:?}"));
             }
         }
-        (!issues.is_empty()).then(|| issues.join("; "))
+        issues
     }
 
     #[test]
@@ -159,31 +153,6 @@ mod tests {
 
     #[test]
     fn readers_stand_book() {
-        let notes = awkward_notes();
-        let mut unexpected_red = Vec::new();
-        let mut unexpectedly_green = Vec::new();
-
-        for note in &notes {
-            let known = KNOWN
-                .iter()
-                .find(|(n, t, _)| *n == note.name && *t == "stand_book");
-            match (check_stand_book(note), known) {
-                (None, None) | (Some(_), Some(_)) => {}
-                (Some(reason), None) => {
-                    unexpected_red.push(format!("({}, stand_book): {reason}", note.name));
-                }
-                (None, Some((_, _, why))) => unexpectedly_green.push(format!(
-                    "({}, stand_book): KNOWN cell is now green — remove from KNOWN ({why})",
-                    note.name
-                )),
-            }
-        }
-
-        assert!(
-            unexpected_red.is_empty() && unexpectedly_green.is_empty(),
-            "tool stand_book table mismatch:\nRED (not in KNOWN):\n{}\nGREEN (still in KNOWN):\n{}",
-            unexpected_red.join("\n"),
-            unexpectedly_green.join("\n")
-        );
+        check_table("stand_book", KNOWN_STAND_BOOK, check_stand_book);
     }
 }

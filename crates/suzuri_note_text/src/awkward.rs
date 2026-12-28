@@ -52,6 +52,93 @@ pub struct AwkwardNote {
     pub expected: Vec<Expected>,
 }
 
+/// One expected failing `(note, tool)` cell and its exact failure string.
+#[derive(Clone, Copy, Debug)]
+pub struct KnownFailure {
+    pub note: &'static str,
+    pub tool: &'static str,
+    pub failure: &'static str,
+    pub reason: &'static str,
+}
+
+/// Runs `check` on every note in the awkward corpus and asserts exact agreement
+/// with `known` in both directions, including exact failure strings.
+pub fn check_table(
+    tool: &str,
+    known: &[KnownFailure],
+    check: impl Fn(&AwkwardNote) -> Vec<String>,
+) {
+    let notes = awkward_notes();
+    let mut bad_known = Vec::new();
+    for (idx, entry) in known.iter().enumerate() {
+        if entry.tool != tool {
+            bad_known.push(format!(
+                "KNOWN[{idx}] ({}, {}): expected tool {tool:?}",
+                entry.note, entry.tool
+            ));
+        }
+        if !notes.iter().any(|note| note.name == entry.note) {
+            bad_known.push(format!(
+                "KNOWN[{idx}] ({}, {}): unknown note name",
+                entry.note, entry.tool
+            ));
+        }
+        if known[..idx]
+            .iter()
+            .any(|prev| prev.note == entry.note && prev.tool == entry.tool)
+        {
+            bad_known.push(format!(
+                "KNOWN[{idx}] ({}, {}): duplicate KNOWN entry",
+                entry.note, entry.tool
+            ));
+        }
+    }
+
+    let mut unexpected_red = Vec::new();
+    let mut mismatch_red = Vec::new();
+    let mut unexpectedly_green = Vec::new();
+
+    for note in &notes {
+        let issues = check(note);
+        let entry = known
+            .iter()
+            .find(|item| item.note == note.name && item.tool == tool);
+        match (issues.is_empty(), entry) {
+            (true, None) => {}
+            (false, None) => {
+                unexpected_red.push(format!("({}, {}): {}", note.name, tool, issues.join("; ")));
+            }
+            (true, Some(entry)) => {
+                unexpectedly_green.push(format!(
+                    "({}, {}): KNOWN cell is now green — remove from KNOWN ({})",
+                    note.name, tool, entry.reason
+                ));
+            }
+            (false, Some(entry)) => {
+                let actual = issues.join("; ");
+                if actual != entry.failure {
+                    mismatch_red.push(format!(
+                        "({}, {}): KNOWN failure mismatch\n  expected: {:?}\n  actual:   {:?}",
+                        note.name, tool, entry.failure, actual
+                    ));
+                }
+            }
+        }
+    }
+
+    assert!(
+        bad_known.is_empty()
+            && unexpected_red.is_empty()
+            && mismatch_red.is_empty()
+            && unexpectedly_green.is_empty(),
+        "tool {tool} table mismatch:\nINVALID KNOWN:\n{}\nRED (not in KNOWN):\n{}\nRED (failure changed):\n{}\nGREEN (still in KNOWN):\n{}",
+        bad_known.join("\n"),
+        unexpected_red.join("\n"),
+        mismatch_red.join("\n"),
+        unexpectedly_green.join("\n")
+    );
+}
+
 /// 1-indexed line number containing `byte_offset` in `text`.
 pub fn line_number(text: &str, byte_offset: usize) -> usize {
     let clamped = byte_offset.min(text.len());

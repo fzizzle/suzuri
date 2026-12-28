@@ -1,28 +1,13 @@
 use std::{path::Path, sync::Arc};
 
-use suzuri_note_text::awkward::{AwkwardNote, ExpectKind, awkward_notes, line_number};
+use suzuri_note_text::awkward::{AwkwardNote, ExpectKind, KnownFailure, check_table, line_number};
 
-use crate::note::{Note, headings};
+use crate::{
+    note::{Note, headings},
+    signs::{Formula, Reading},
+};
 
-/// Known failing `(note_name, tool_name, reason)` cells.
-/// Every entry must fail and every failing cell must be listed here.
-const KNOWN: &[(&str, &str, &str)] = &[
-    (
-        "07-four-backticks-with-three",
-        "line_note",
-        "note::headings closes a four-backtick fence on a three-backtick line, exposing Fake Heading Inside.",
-    ),
-    (
-        "08-inline-triple-backticks",
-        "line_note",
-        "note::headings treats an inline triple-backtick code span as opening a fenced block and hides After Inline.",
-    ),
-    (
-        "11-dollars-blank-line",
-        "line_note",
-        "note::headings lets display math cross a blank line, hiding Real Heading After Blank.",
-    ),
-];
+const KNOWN_LINE_NOTE: &[KnownFailure] = &[];
 
 /// Notes in the corpus that contain zero real display or inline formulas.
 const NO_REAL_FORMULAS: &[&str] = &[
@@ -39,12 +24,17 @@ const NO_REAL_FORMULAS: &[&str] = &[
     "14-comments-obsidian-and-html",
 ];
 
-fn check_line_note(note: &AwkwardNote) -> Option<String> {
+fn check_line_note(note: &AwkwardNote) -> Vec<String> {
+    let mut issues = Vec::new();
     let mut expected_headings = Vec::new();
+    let mut expected_display_formulas = Vec::new();
     for expect in &note.expected {
         match expect.kind {
             ExpectKind::Heading => expected_headings.push((expect.line, expect.text.as_str())),
-            // Formula absence is checked via NO_REAL_FORMULAS; other kinds belong to other tools.
+            ExpectKind::Formula if expect.id == "display" => {
+                expected_display_formulas.push(expect.text.as_str());
+            }
+            // Checked by other tools or inline-only.
             ExpectKind::Formula
             | ExpectKind::Question
             | ExpectKind::Step
@@ -57,6 +47,7 @@ fn check_line_note(note: &AwkwardNote) -> Option<String> {
         }
     }
 
+    // `Heading.level` is private, so only line and title can be checked here.
     let got_headings: Vec<(usize, &str)> = headings(note.text)
         .into_iter()
         .map(|h| {
@@ -67,7 +58,7 @@ fn check_line_note(note: &AwkwardNote) -> Option<String> {
         })
         .collect();
     if got_headings != expected_headings {
-        return Some(format!(
+        issues.push(format!(
             "headings() mismatch: expected {expected_headings:?}, got {got_headings:?}"
         ));
     }
@@ -85,47 +76,33 @@ fn check_line_note(note: &AwkwardNote) -> Option<String> {
         })
         .collect();
     if parsed_headings != expected_headings {
-        return Some(format!(
+        issues.push(format!(
             "Note::read headings mismatch: expected {expected_headings:?}, got {parsed_headings:?}"
         ));
     }
 
     if NO_REAL_FORMULAS.contains(&note.name) && !parsed.formulas.is_empty() {
-        return Some(format!(
+        issues.push(format!(
             "Note::read expected 0 formulas, got {}",
             parsed.formulas.len()
         ));
     }
 
-    None
+    for latex in expected_display_formulas {
+        let wanted = Formula::read(latex, Reading::Note);
+        if !parsed
+            .formulas
+            .iter()
+            .any(|(_, found)| found.is_same_as(&wanted))
+        {
+            issues.push(format!("Note::read missing display formula {latex:?}"));
+        }
+    }
+
+    issues
 }
 
 #[test]
 fn readers_line_note() {
-    let notes = awkward_notes();
-    let mut unexpected_red = Vec::new();
-    let mut unexpectedly_green = Vec::new();
-
-    for note in &notes {
-        let known = KNOWN
-            .iter()
-            .find(|(n, t, _)| *n == note.name && *t == "line_note");
-        match (check_line_note(note), known) {
-            (None, None) | (Some(_), Some(_)) => {}
-            (Some(reason), None) => {
-                unexpected_red.push(format!("({}, line_note): {reason}", note.name));
-            }
-            (None, Some((_, _, why))) => unexpectedly_green.push(format!(
-                "({}, line_note): KNOWN cell is now green — remove from KNOWN ({why})",
-                note.name
-            )),
-        }
-    }
-
-    assert!(
-        unexpected_red.is_empty() && unexpectedly_green.is_empty(),
-        "tool line_note table mismatch:\nRED (not in KNOWN):\n{}\nGREEN (still in KNOWN):\n{}",
-        unexpected_red.join("\n"),
-        unexpectedly_green.join("\n")
-    );
+    check_table("line_note", KNOWN_LINE_NOTE, check_line_note);
 }

@@ -1,46 +1,23 @@
-use suzuri_note_text::awkward::{AwkwardNote, ExpectKind, Expected, awkward_notes, line_number};
+use suzuri_note_text::awkward::{
+    AwkwardNote, ExpectKind, Expected, KnownFailure, check_table, line_number,
+};
 
 use crate::steps::{PieceKind, blocks, exercises};
 
-/// Known failing `(note_name, tool_name, reason)` cells.
-/// Starts empty for the first discovery run; every entry must fail and every
-/// failing cell must be listed here.
-const KNOWN: &[(&str, &str, &str)] = &[];
+const KNOWN_STAND_BLOCKS: &[KnownFailure] = &[];
+const KNOWN_STAND_EXERCISES: &[KnownFailure] = &[];
 
-fn check_table(tool: &str, check: impl Fn(&AwkwardNote) -> Option<String>) {
-    let notes = awkward_notes();
-    let mut unexpected_red = Vec::new();
-    let mut unexpectedly_green = Vec::new();
-
-    for note in &notes {
-        let known = KNOWN.iter().find(|(n, t, _)| *n == note.name && *t == tool);
-        match (check(note), known) {
-            (None, None) => {}
-            (Some(_), Some(_)) => {}
-            (Some(reason), None) => {
-                unexpected_red.push(format!("({}, {}): {reason}", note.name, tool))
-            }
-            (None, Some((_, _, why))) => unexpectedly_green.push(format!(
-                "({}, {}): KNOWN cell is now green — remove from KNOWN ({why})",
-                note.name, tool
-            )),
-        }
-    }
-
-    assert!(
-        unexpected_red.is_empty() && unexpectedly_green.is_empty(),
-        "tool {tool} table mismatch:\nRED (not in KNOWN):\n{}\nGREEN (still in KNOWN):\n{}",
-        unexpected_red.join("\n"),
-        unexpectedly_green.join("\n")
-    );
-}
-
-fn check_stand_blocks(note: &AwkwardNote) -> Option<String> {
+fn check_stand_blocks(note: &AwkwardNote) -> Vec<String> {
+    let mut issues = Vec::new();
     let mut expected_headings = Vec::new();
     let mut expected_formulas = Vec::new();
     for expect in &note.expected {
         match expect.kind {
-            ExpectKind::Heading => expected_headings.push((expect.line, expect.text.as_str())),
+            ExpectKind::Heading => expected_headings.push((
+                expect.line,
+                expect.id.parse::<usize>().unwrap_or(0),
+                expect.text.as_str(),
+            )),
             ExpectKind::Formula if expect.id == "display" => {
                 expected_formulas.push((expect.line, expect.text.as_str()));
             }
@@ -58,18 +35,20 @@ fn check_stand_blocks(note: &AwkwardNote) -> Option<String> {
     }
 
     let parsed = blocks(note.text);
-    let got_headings: Vec<(usize, &str)> = parsed
+    let got_headings: Vec<(usize, usize, &str)> = parsed
         .iter()
-        .filter(|block| block.heading.is_some())
-        .map(|block| {
-            (
-                line_number(note.text, block.piece.range.start),
-                block.text().unwrap_or("").trim(),
-            )
+        .filter_map(|block| {
+            block.heading.map(|level| {
+                (
+                    line_number(note.text, block.piece.range.start),
+                    level,
+                    block.text().unwrap_or("").trim(),
+                )
+            })
         })
         .collect();
     if got_headings != expected_headings {
-        return Some(format!(
+        issues.push(format!(
             "headings mismatch: expected {expected_headings:?}, got {got_headings:?}"
         ));
     }
@@ -85,23 +64,25 @@ fn check_stand_blocks(note: &AwkwardNote) -> Option<String> {
         })
         .collect();
     if got_formulas != expected_formulas {
-        return Some(format!(
+        issues.push(format!(
             "display formulas mismatch: expected {expected_formulas:?}, got {got_formulas:?}"
         ));
     }
 
-    None
+    issues
 }
 
-fn check_stand_exercises(note: &AwkwardNote) -> Option<String> {
+fn check_stand_exercises(note: &AwkwardNote) -> Vec<String> {
+    let mut issues = Vec::new();
     let mut expected_steps: Vec<&Expected> = Vec::new();
+    let mut expected_questions = 0usize;
     for expect in &note.expected {
         match expect.kind {
             ExpectKind::Step => expected_steps.push(expect),
+            ExpectKind::Question => expected_questions += 1,
             // Checked by stand_blocks, stand_book, or other crates.
             ExpectKind::Heading
             | ExpectKind::Formula
-            | ExpectKind::Question
             | ExpectKind::AnswerHidden
             | ExpectKind::Link
             | ExpectKind::Words
@@ -112,6 +93,13 @@ fn check_stand_exercises(note: &AwkwardNote) -> Option<String> {
     }
 
     let found = exercises(note.text);
+    if expected_questions > 0 && found.len() != expected_questions {
+        issues.push(format!(
+            "exercise count mismatch: expected {expected_questions}, got {}",
+            found.len()
+        ));
+    }
+
     let got_steps: Vec<(usize, String)> = found
         .iter()
         .flat_map(|exercise| &exercise.steps)
@@ -121,9 +109,9 @@ fn check_stand_exercises(note: &AwkwardNote) -> Option<String> {
 
     if expected_steps.is_empty() {
         if !got_steps.is_empty() {
-            return Some(format!("expected 0 named steps, got {got_steps:?}"));
+            issues.push(format!("expected 0 named steps, got {got_steps:?}"));
         }
-        return None;
+        return issues;
     }
 
     let got_count = got_steps.len();
@@ -145,20 +133,24 @@ fn check_stand_exercises(note: &AwkwardNote) -> Option<String> {
         .collect();
 
     if got_count != expected_steps.len() || normalized_got != expected_ids {
-        return Some(format!(
+        issues.push(format!(
             "steps mismatch: expected {expected_ids:?}, got {got_steps:?} (normalized {normalized_got:?})"
         ));
     }
 
-    None
+    issues
 }
 
 #[test]
 fn readers_stand_blocks() {
-    check_table("stand_blocks", check_stand_blocks);
+    check_table("stand_blocks", KNOWN_STAND_BLOCKS, check_stand_blocks);
 }
 
 #[test]
 fn readers_stand_exercises() {
-    check_table("stand_exercises", check_stand_exercises);
+    check_table(
+        "stand_exercises",
+        KNOWN_STAND_EXERCISES,
+        check_stand_exercises,
+    );
 }

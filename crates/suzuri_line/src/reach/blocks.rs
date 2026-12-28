@@ -434,46 +434,16 @@ impl Block {
 
 #[cfg(test)]
 mod tests {
-    use suzuri_note_text::awkward::{AwkwardNote, ExpectKind, awkward_notes, line_number};
+    use suzuri_note_text::awkward::{
+        AwkwardNote, ExpectKind, KnownFailure, check_table, line_number,
+    };
 
     use super::*;
 
-    /// Known failing `(note_name, tool_name, reason)` cells for `line_reach`.
-    /// Every entry must fail and every failing cell must be listed here.
-    const KNOWN: &[(&str, &str, &str)] = &[
-        (
-            "07-four-backticks-with-three",
-            "line_reach",
-            "reach::blocks closes a four-backtick fence on a three-backtick line, exposing Fake Heading Inside.",
-        ),
-        (
-            "08-inline-triple-backticks",
-            "line_reach",
-            "reach::blocks treats an inline triple-backtick code span as opening a fenced block and hides After Inline.",
-        ),
-        (
-            "09-code-in-quote",
-            "line_reach",
-            "reach::blocks does not close a code fence when the surrounding blockquote ends, hiding Real After Quote.",
-        ),
-        (
-            "11-dollars-blank-line",
-            "line_reach",
-            "reach::blocks lets display math cross a blank line, hiding Real Heading After Blank.",
-        ),
-        (
-            "17-questions-letter-digit",
-            "line_reach",
-            "ExerciseName::at_start only matches named headings or bold openings, not letter+digit sub-questions A1. and A2.",
-        ),
-        (
-            "18-question-repeated-in-callout",
-            "line_reach",
-            "reach::blocks counts both the Exercise 1 heading and the repeated [!question] callout as separate exercises.",
-        ),
-    ];
+    const KNOWN_LINE_REACH: &[KnownFailure] = &[];
 
-    fn check_line_reach(note: &AwkwardNote) -> Option<String> {
+    fn check_line_reach(note: &AwkwardNote) -> Vec<String> {
+        let mut issues = Vec::new();
         let mut expected_headings = Vec::new();
         let mut expected_formulas = Vec::new();
         let mut expected_questions = 0usize;
@@ -515,7 +485,7 @@ mod tests {
             })
             .collect();
         if got_headings != expected_headings {
-            return Some(format!(
+            issues.push(format!(
                 "reach headings mismatch: expected {expected_headings:?}, got {got_headings:?}"
             ));
         }
@@ -531,13 +501,13 @@ mod tests {
             })
             .collect();
         if got_formulas != expected_formulas {
-            return Some(format!(
+            issues.push(format!(
                 "reach display formulas mismatch: expected {expected_formulas:?}, got {got_formulas:?}"
             ));
         }
 
         if blocks.exercises.len() != expected_questions {
-            return Some(format!(
+            issues.push(format!(
                 "reach exercises count mismatch: expected {expected_questions}, got {} ({:?})",
                 blocks.exercises.len(),
                 blocks
@@ -548,7 +518,7 @@ mod tests {
             ));
         }
 
-        None
+        issues
     }
 
     #[test]
@@ -571,31 +541,6 @@ mod tests {
 
     #[test]
     fn readers_line_reach() {
-        let notes = awkward_notes();
-        let mut unexpected_red = Vec::new();
-        let mut unexpectedly_green = Vec::new();
-
-        for note in &notes {
-            let known = KNOWN
-                .iter()
-                .find(|(n, t, _)| *n == note.name && *t == "line_reach");
-            match (check_line_reach(note), known) {
-                (None, None) | (Some(_), Some(_)) => {}
-                (Some(reason), None) => {
-                    unexpected_red.push(format!("({}, line_reach): {reason}", note.name));
-                }
-                (None, Some((_, _, why))) => unexpectedly_green.push(format!(
-                    "({}, line_reach): KNOWN cell is now green — remove from KNOWN ({why})",
-                    note.name
-                )),
-            }
-        }
-
-        assert!(
-            unexpected_red.is_empty() && unexpectedly_green.is_empty(),
-            "tool line_reach table mismatch:\nRED (not in KNOWN):\n{}\nGREEN (still in KNOWN):\n{}",
-            unexpected_red.join("\n"),
-            unexpectedly_green.join("\n")
-        );
+        check_table("line_reach", KNOWN_LINE_REACH, check_line_reach);
     }
 }
