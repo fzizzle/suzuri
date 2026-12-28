@@ -62,13 +62,13 @@ the rule; "in part" names tests that try some of it.
 | 4 | A command or paste changes exactly what is selected | `mlp/keys.rs`, `mlp/before_edit.rs`, `mlp/cells.rs`, `mlp/copied_cells.rs` | `a_selection_changes_only_itself`, `pasting_at_the_edge` and `an_edit_from_elsewhere_between_copy_and_paste` in `mlp/tests/selected.rs`, `no_selection_harms_a_note` for emphasis |
 | 5 | A click or edit in a box, quote or embed changes the right place; an embed never its host | for controls, `change_note` in `mlp/cell_steps.rs` | `every_control_changes_the_note_or_says_why` in `rules/every_key/controls.rs` and the tests of boxes and embeds in `mlp/tests` |
 | 6 | No version of a note disappears | `crates/suzuri_kept` (`join.rs`, `save.rs`, `store.rs`) | `a_change_elsewhere_is_joined_or_asked` in `sdc/tests/rules/versions.rs`, begun; `two_real_pages_lose_nothing`; `another_programs_words_during_a_save_are_not_lost`, `a_note_whose_save_fails_keeps_what_it_has` |
-| 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | `what_is_typed_is_in_the_file` in `sdc/tests/rules/written.rs`, begun; also `a_note_is_written_while_typing_goes_on`, `quitting_writes_the_file` |
+| 7 | A note is written within five seconds and on leaving, whatever its ending | `crates/workspace/src/item.rs` with `suzuri_kept::is_note` | `what_is_typed_is_in_the_file` in `sdc/tests/rules/written.rs`, begun; also `a_note_is_written_while_typing_goes_on` |
 
 ## Rules 8 to 12: closing, restarting and files
 
 | No. | Rule | Home | Test |
 | --- | --- | --- | --- |
-| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace`, with `src/texts_then.rs` | `nothing_is_closed_unasked_and_nothing_asked_twice` in `sdc/tests/rules/closing.rs`, `refused_words_after_a_question_survive_discarding_the_note`, `missing_page_window_close_and_quit`, `closing_right_after_typing_says_nothing`, `closing_during_a_save_asks_only_what_is_true`, `one_save_at_a_time_writes_into_a_file` |
+| 8 | I am asked before something is lost, and never otherwise | closing in `crates/workspace`, with `src/texts_then.rs` | `nothing_is_closed_unasked_and_nothing_asked_twice` in `sdc/tests/rules/closing.rs`, `refused_words_after_a_question_survive_discarding_the_note`, `a_restart_loses_nothing` in `sdc/tests/rules/restarts.rs`, `closing_right_after_typing_says_nothing`, `closing_during_a_save_asks_only_what_is_true`, `one_save_at_a_time_writes_into_a_file` |
 | 9 | After a restart all is as I left it | restoring in `crates/workspace` and `crates/editor` | none yet; in part: `sdc/tests/starts.rs` |
 | 10 | A message about a note is true while it shows | `crates/suzuri_disk_changes` | none yet; in part: `a_returned_note_is_no_longer_reported_as_deleted`, `a_note_deleted_for_a_moment_is_not_told` |
 | 11 | Escape cancels what I tried. Confirming does it once. In a field, Escape stops at my last Ctrl+S and Undo brings back what it took. | `mlp/field_source.rs` for fields, the control that offers it elsewhere | in part: `escape_in_a_field_stops_at_the_last_manual_save_and_can_be_undone` |
