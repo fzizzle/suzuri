@@ -862,7 +862,7 @@ struct LivePreviewAddon {
     heading_passes: usize,
     #[cfg(test)]
     math_blocks_rendered: Rc<Cell<usize>>,
-    markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>, Subscription)>,
+    markdown_blocks: HashMap<(usize, usize), (String, Entity<Markdown>)>,
     callout_bodies: Vec<Arc<CalloutBody>>,
     /// The Markdown of the text in each table's cells, by where the table
     /// starts, then by the data row (`None` for the header), the column and

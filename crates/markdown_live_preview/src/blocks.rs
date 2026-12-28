@@ -1028,7 +1028,7 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                 );
                 if !markdown_blocks
                     .get(&key)
-                    .is_some_and(|(cached_source, _, _)| cached_source == source)
+                    .is_some_and(|(cached_source, _)| cached_source == source)
                 {
                     let markdown = frame_wait::wait(cx, |time, cx| {
                         cx.new(|cx| {
@@ -1046,12 +1046,18 @@ pub(super) fn apply_decorations(editor: &mut Editor, cx: &mut Context<Editor>) {
                             )
                         })
                     });
-                    let subscription = cx.observe(&markdown, |editor, _, cx| {
+                    // A diagram can change size on zoom or when showing its code.
+                    // Its block keeps the same renderer when an edit moves it out
+                    // of this offset cache, so watch it for as long as it lives.
+                    let start = marker.range.start;
+                    cx.observe(&markdown, move |editor, _, cx| {
+                        heights::invalidate(editor, |block| block.range.start == start);
                         apply_decorations(editor, cx);
-                    });
-                    markdown_blocks.insert(key, (source.clone(), markdown, subscription));
+                    })
+                    .detach();
+                    markdown_blocks.insert(key, (source.clone(), markdown));
                 }
-                let Some((_, markdown, _)) = markdown_blocks.get(&key) else {
+                let Some((_, markdown)) = markdown_blocks.get(&key) else {
                     continue;
                 };
                 // A fresh Markdown entity is empty until its background parse

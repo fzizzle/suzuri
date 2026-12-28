@@ -1243,7 +1243,7 @@ async fn test_the_search_marks_what_is_drawn(cx: &mut TestAppContext) {
             .expect("live preview is attached")
             .markdown_blocks
             .values()
-            .map(|(_, markdown, _)| markdown.read(cx).search_highlights().to_vec())
+            .map(|(_, markdown)| markdown.read(cx).search_highlights().to_vec())
             .collect::<Vec<_>>()
     });
     assert_eq!(in_code, [vec![12..13]]);

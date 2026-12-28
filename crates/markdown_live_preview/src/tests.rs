@@ -8618,7 +8618,7 @@ async fn test_fenced_code_block_nested_in_list_keeps_its_language(cx: &mut TestA
             let languages: Vec<_> = addon
                 .markdown_blocks
                 .values()
-                .flat_map(|(_, markdown, _)| {
+                .flat_map(|(_, markdown)| {
                     markdown
                         .read(cx)
                         .parsed_markdown()
@@ -10202,7 +10202,7 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
     let scroll_before =
         cx.update_editor(|editor, window, cx| editor.snapshot(window, cx).scroll_position());
 
-    for _ in 0..5 {
+    let zoom = |cx: &mut EditorTestContext| {
         cx.cx.simulate_event(gpui::ScrollEvent {
             position: before.center(),
             delta: gpui::ScrollDelta::Lines(gpui::point(0., 1.)),
@@ -10213,6 +10213,10 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
             touch_phase: gpui::TouchPhase::Moved,
             source: Default::default(),
         });
+    };
+    editor::page_counts::take();
+    for _ in 0..5 {
+        zoom(&mut cx);
     }
     settle_mermaid(&mut cx);
 
@@ -10240,6 +10244,16 @@ async fn test_mermaid_zooms_in_place_with_modified_scroll(cx: &mut TestAppContex
     assert_eq!(
         after_edit.size, zoomed.size,
         "an edit above the diagram must keep its zoom"
+    );
+
+    zoom(&mut cx);
+    settle_mermaid(&mut cx);
+    let larger = cx.cx.debug_bounds("mdlp-prose-block").expect("the diagram");
+    assert!(larger.size.height > zoomed.size.height);
+    let counts = editor::page_counts::take();
+    assert!(
+        counts.values().all(|count| count.new_heights == 0),
+        "zoom changed the height during layout: {counts:?}"
     );
 }
 
