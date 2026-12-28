@@ -564,7 +564,7 @@ fn book_near(here: &Path, course: &Course) -> Option<Arc<Note>> {
 /// The note that a link names: the one beside it, or the only one of that name.
 fn named_note(link: &str, here: &Path, course: &Course) -> Option<Arc<Note>> {
     let key = link.trim().to_lowercase();
-    let explicit = key.ends_with(".md") || key.ends_with(".qmd");
+    let explicit = suzuri_note_text::is_markdown(Path::new(&key));
     let mut named = course
         .notes()
         .filter(|note| {
@@ -589,9 +589,10 @@ fn named_note(link: &str, here: &Path, course: &Course) -> Option<Arc<Note>> {
 /// The last part of a path, without the ending of a note.
 fn name_of(path: &str) -> &str {
     let name = path.rsplit('/').next().unwrap_or(path).trim();
-    name.strip_suffix(".md")
-        .or_else(|| name.strip_suffix(".qmd"))
-        .unwrap_or(name)
+    match name.rsplit_once('.') {
+        Some((title, ending)) if suzuri_note_text::is_note_ending(ending) => title,
+        _ => name,
+    }
 }
 
 /// Where the links of some Markdown lead, also those that are hidden in a comment.

@@ -21,6 +21,7 @@ use gpui::{
 use markdown_live_preview::{callout_bodies, folded_on_page, in_both, note_editors};
 use project::Project;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
+pub use suzuri_note_text::is_markdown as is_note;
 use util::ResultExt as _;
 use workspace::Workspace;
 use worktree::{Snapshot, Worktree};
@@ -162,16 +163,6 @@ pub fn path_of(editor: &Entity<Editor>, cx: &App) -> Option<Arc<Path>> {
     let buffer = buffer.read(cx);
     let path = buffer.file()?.as_local()?.abs_path(cx);
     is_note(&path).then(|| path.into())
-}
-
-pub fn is_note(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ending| ending.to_str())
-        .is_some_and(|ending| {
-            ["md", "markdown", "qmd"]
-                .iter()
-                .any(|known| ending.eq_ignore_ascii_case(known))
-        })
 }
 
 impl CourseReader {

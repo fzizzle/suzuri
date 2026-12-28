@@ -328,6 +328,11 @@ impl DrawingCache {
         self.entries.values().any(|entry| entry.pending.is_some())
     }
 
+    /// While a changed file loads, `load` still returns the previous picture.
+    pub fn is_stale(&self, file: &Path) -> bool {
+        self.entries.get(file).is_some_and(|entry| entry.stale)
+    }
+
     /// Marks `file` as stale so the next [`Self::load`] re-reads its bytes from
     /// disk. The previously rendered picture stays in place until the new one
     /// is ready.

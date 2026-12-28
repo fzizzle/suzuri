@@ -1208,6 +1208,15 @@ async fn test_clicking_the_strip_goes_to_the_question(cx: &mut TestAppContext) {
     cx.set_state(&note);
     strip_after_scrolling_to(40., &mut cx);
 
+    let at = cx.cx.debug_bounds(STRIP).expect("the strip").center();
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.cx.simulate_mouse_down(at, left, none);
+    let to = at + gpui::point(gpui::px(3.), gpui::px(3.));
+    cx.cx.simulate_mouse_up(to, left, none);
+    draw_frame(&mut cx);
+    let top_row = cx.update_editor(|editor, _, cx| editor.scroll_position(cx).y);
+    assert!(top_row > 1., "a drag goes nowhere: {top_row}");
+
     click_debug_element(&mut cx, STRIP);
     draw_frame(&mut cx);
     let (cursor, top_row) = cx.update_editor(|editor, _, cx| {

@@ -27,7 +27,7 @@ use editor::{
     display_map::{Concealment, CustomBlockId},
 };
 use embeds::{EmbedCache, EmbedKey, evict_embeds};
-use extraction::{QUARTO_EXTENSION, extract_markers};
+use extraction::extract_markers;
 use formulas::{MathCache, MathKey};
 use gpui::{
     App, Context, Entity, Focusable as _, MouseDownEvent, Resource, RetainAllImageCache,
@@ -75,12 +75,13 @@ pub use found_piece::{FoundPiece, Lights, PieceFormulas, PieceInk, drawn_line};
 #[cfg(any(test, feature = "test-support"))]
 pub use frame_wait::have_boxes_come_late;
 pub use frames_page::{ExportedPage, brackets_on_paper, words_on_paper};
+pub use let_go::{PageClick, is_a_click, on_a_click, on_a_click_in_window};
 pub use links::WikilinkTarget;
 pub use note_files::{LinkedFile, find_linked_file, find_picture_of};
 pub use note_style::{
     MarkdownHeadingStyle, MarkdownHeadingStyles, MarkdownLivePreviewSettings, note_font,
 };
-pub use other_views::{NoteCovers, note_is_covered, note_path};
+pub use other_views::{NoteCovers, NoteKey, is_same_note, note_is_covered, note_path};
 pub use page::{
     BookStep, FigureOnPage, FormulaOnPage, TextOnPage, Thing, ThingKind, TintedBox, book_step,
     bounds_of, drawn_end, drawn_in, evening_line, evening_line_as_drawn, evening_line_at,
@@ -111,6 +112,7 @@ pub use sheet::{
     lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
     uncover_next,
 };
+pub use suzuri_note_text::is_note_ending as is_note_extension;
 
 actions!(
     markdown,
@@ -173,6 +175,7 @@ fn attach_live_preview(
     subscriptions.push(
         cx.subscribe_self(|editor, event: &EditorEvent, cx| match event {
             EditorEvent::Reparsed(_) => {
+                heights::reparsed(editor);
                 if !quiet_letter::can_wait(editor, cx) {
                     recompute(editor, cx);
                 }
@@ -654,8 +657,10 @@ fn attach_live_preview(
                     if images_moved {
                         note_files::refresh(editor, cx);
                     }
-                    // The widgets keep their blocks; they just need to redraw
-                    // so the evicted images are fetched again.
+                    heights::invalidate(editor, |block| {
+                        matches!(&block.image_file, Some(note_files::Lookup::Found(path))
+                            if changed_images.contains(path))
+                    });
                     cx.notify();
                 }
 
@@ -885,7 +890,7 @@ struct LivePreviewAddon {
     /// on mouse-up only if the pointer barely moved; recording this must NOT
     /// notify — a re-render between press and move would drop gpui's
     /// per-frame drag-arming listeners and kill the drag gesture.
-    handle_press: Option<gpui::Point<gpui::Pixels>>,
+    handle_press: Option<(Anchor, tables::TableUnit, gpui::Point<gpui::Pixels>)>,
     /// Block explicitly revealed via its `</>` button. Tables and images
     /// only show source through this, never from cursor overlap alone.
     source_revealed: Option<Range<Anchor>>,
@@ -1011,12 +1016,12 @@ impl Addon for LivePreviewAddon {
             return Some(type_over_selected_cells);
         }
         if self.open_row.is_open() {
-            return Some(open_row::type_in_row);
+            return Some(open_row::type_in_formula);
         }
-        self.applied_blocks
-            .iter()
-            .any(|block| beside::has_ends_of_its_own(&block.kind))
-            .then_some(beside::type_beside_widget as editor::TypedText)
+        Some(|editor, text, window, cx| {
+            beside::type_beside_widget(editor, text, window, cx);
+            open_row::type_in_formula(editor, text, window, cx)
+        })
     }
 
     fn blocks_to_reveal_before(
@@ -1055,6 +1060,12 @@ impl Addon for LivePreviewAddon {
         self.markers
             .is_some()
             .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
+    }
+
+    fn before_layout(&self) -> Option<editor::BeforeLayout> {
+        self.markers
+            .as_ref()
+            .map(|_| heights::before_layout as editor::BeforeLayout)
     }
 
     fn after_layout(&self) -> Option<editor::AfterLayout> {
@@ -1303,12 +1314,6 @@ fn reveal_source_on_mouse_down(
     }
 }
 
-/// Extensions of the files that are notes: what wikilinks resolve to and
-/// the note graph draws. Quarto documents are Markdown with extras.
-pub fn is_note_extension(extension: &str) -> bool {
-    extension == "md" || extension == QUARTO_EXTENSION
-}
-
 mod aim;
 mod ask_again;
 #[cfg(any(test, feature = "test-support"))]
@@ -1347,6 +1352,7 @@ mod heights;
 mod held_space;
 mod highlights;
 mod keys;
+mod let_go;
 mod level_text;
 mod line_break;
 mod line_pictures;

@@ -2589,8 +2589,18 @@
       "**/{zed,Zed}/{settings,keymap,tasks,debug}.json",
       "tsconfig*.json",
     ],
-    // SUZURI: `qmd` opens Quarto documents with live preview (#201).
-    "Markdown": [".rules", ".cursorrules", ".windsurfrules", ".clinerules", "qmd"],
+    // SUZURI: `qmd` opens Quarto documents with live preview (#201). The ending of a note counts
+    // in capitals too: here are the spellings the language does not name itself.
+    "Markdown": [
+      ".rules",
+      ".cursorrules",
+      ".windsurfrules",
+      ".clinerules",
+      "Md",
+      "mD",
+      "[qQ][mM][dD]",
+      "[mM][aA][rR][kK][dD][oO][wW][nN]",
+    ],
     "Env": [".env.*"],
   },
   // Settings for which version of Node.js and NPM to use when installing

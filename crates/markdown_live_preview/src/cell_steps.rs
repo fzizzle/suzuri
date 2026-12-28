@@ -20,7 +20,7 @@ use crate::{
     keys,
     markers::BlockRenderKind,
     page::page_in_sight,
-    property_card::start_property_edit,
+    property_card::{PropertyAddress, start_property_edit},
     reading, table_arrows,
     tables::{TableCellPosition, TableStructure, parse_table_at},
 };
@@ -156,6 +156,8 @@ pub(super) fn change_note(
         return Err(reason);
     }
     field_source::leave(editor, field_source::Exit::Move, cx).ok_or(Refusal::Changed)?;
+    // The first letter over a rectangle starts the visit to its first cell.
+    let typing = asks == Asks::Field && keys::selected_cells(editor).is_some();
     let step = editor.buffer().update(cx, |buffer, cx| {
         let previous = buffer.last_transaction_id(cx);
         buffer.finalize_last_transaction(cx);
@@ -175,7 +177,9 @@ pub(super) fn change_note(
         {
             buffer.group_until_transaction(first, cx);
         }
-        buffer.finalize_last_transaction(cx);
+        if !typing {
+            buffer.finalize_last_transaction(cx);
+        }
         buffer.last_transaction_id(cx)
     });
     let step = step.ok_or(Refusal::Changed)?;
@@ -187,7 +191,7 @@ pub(super) fn change_note(
 /// Where a step of the note is to be seen.
 enum Shown {
     Cell(Range<Anchor>),
-    Property(Range<Anchor>, String),
+    Property(Range<Anchor>, PropertyAddress),
     /// The cursor is there, or else the place itself is given.
     Text(Option<Anchor>),
 }
@@ -214,7 +218,7 @@ fn step(
         .open_cell()
         .and_then(|cell| cell.came_from.clone())
         .filter(|(added, _)| is_back && next == *added);
-    let field = if here {
+    let field = if here && came_from.is_none() {
         None
     } else {
         Some(field_source::leave(editor, field_source::Exit::Move, cx)?.at?)

@@ -95,6 +95,7 @@ mod rewrap;
 mod selection;
 
 pub(crate) use actions::*;
+pub use blocks_ahead::{BeforeLayout, BlockSize, BlockSpace, block_rows}; // SUZURI
 pub use clipboard::ClipboardSelection;
 pub use code_actions::CodeActionProvider;
 use collections::TypeIdHashMap;
@@ -1026,6 +1027,11 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: Once the text has a width, before even the scroll limits are known.
+    fn before_layout(&self) -> Option<BeforeLayout> {
+        None
+    }
+
     // SUZURI: Runs once all of the editor is laid out, before that is shown. What it moves is laid
     // out again. See `settled_layout`.
     fn after_layout(&self) -> Option<settled_layout::AfterLayout> {
@@ -1301,6 +1307,7 @@ pub struct Editor {
     pub(crate) show_cursor_when_unfocused: bool,
     hide_local_cursors: bool, // SUZURI: see `set_show_local_cursors`
     line_indents: line_indents::LineIndents, // SUZURI
+    pressed_page_link: Option<Anchor>, // SUZURI
     is_over_page_link: bool,  // SUZURI: see `page`
     selection_color: Option<Hsla>, // SUZURI: see `page`
     page_column: Option<PageColumn>, // SUZURI
@@ -1505,7 +1512,6 @@ pub struct Editor {
     next_scroll_position: NextScrollCursorCenterTopBottom,
     addons: TypeIdHashMap<Box<dyn Addon>>,
     text_overlay: Option<TextOverlay>,       // SUZURI
-    frames_resizing_blocks: usize,           // SUZURI
     settling: settled_layout::Settling,      // SUZURI
     blocks_ahead: blocks_ahead::BlocksAhead, // SUZURI
     place: note_place::PlaceMemory,          // SUZURI
@@ -2700,6 +2706,7 @@ impl Editor {
             show_cursor_when_unfocused: false,
             hide_local_cursors: false,        // SUZURI
             line_indents: Default::default(), // SUZURI
+            pressed_page_link: None,          // SUZURI
             is_over_page_link: false,         // SUZURI
             selection_color: None,            // SUZURI
             page_column: None,                // SUZURI
@@ -2910,7 +2917,6 @@ impl Editor {
             next_scroll_position: NextScrollCursorCenterTopBottom::default(),
             addons: Default::default(),
             text_overlay: None,               // SUZURI
-            frames_resizing_blocks: 0,        // SUZURI
             settling: Default::default(),     // SUZURI
             blocks_ahead: Default::default(), // SUZURI
             place: Default::default(),        // SUZURI

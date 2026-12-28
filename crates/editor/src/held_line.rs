@@ -27,7 +27,7 @@ pub(crate) struct HeldLine {
 }
 
 impl HeldLine {
-    fn scroll_top(&self, map: &DisplaySnapshot) -> ScrollOffset {
+    pub(crate) fn scroll_top(&self, map: &DisplaySnapshot) -> ScrollOffset {
         map.row_for_visual_y((text_top(self.line, map) - self.below_top).max(0.))
     }
 }

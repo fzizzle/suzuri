@@ -60,11 +60,14 @@ pub trait Vault {
     fn read(&self, path: &Path) -> Option<String>;
 }
 
+/// Why a Quarto note is neither exported nor taken into an export.
+pub const QUARTO_WAITS: &str = "Quarto notes can’t be exported yet";
+
 /// The result of rewriting one document.
 pub struct Preprocessed {
     /// Markdown in Pandoc's dialect.
     pub text: String,
-    /// Embed targets that named a note the vault does not hold, in the order
+    /// Embed targets that are not in the output, a Quarto note with the reason, in the order
     /// they appeared. The export still succeeds; these are reported so the
     /// user learns which sections are missing from the output rather than
     /// discovering the hole themselves.
@@ -527,6 +530,7 @@ fn place_drawing(page: ExportedPage, source: &Source, state: &mut State) -> Stri
 enum Embedded {
     Text(String),
     Missing,
+    Quarto,
     /// It is inside itself, or too deep.
     Endless,
 }
@@ -545,7 +549,7 @@ fn expand_embed(
     };
     let converted = match embedded {
         Embedded::Text(converted) => converted,
-        Embedded::Missing | Embedded::Endless => {
+        Embedded::Missing | Embedded::Quarto | Embedded::Endless => {
             let label = match section {
                 Some(section) => format!("{target}#{section}"),
                 None => target.to_string(),
@@ -553,8 +557,12 @@ fn expand_embed(
             output.push_str(prefix);
             output.push_str(&escape_text(&label));
             output.push('\n');
-            if matches!(embedded, Embedded::Missing) {
-                state.missing_embeds.push(label);
+            match embedded {
+                Embedded::Missing => state.missing_embeds.push(label),
+                Embedded::Quarto => state
+                    .missing_embeds
+                    .push(format!("{label} ({QUARTO_WAITS})")),
+                _ => {}
             }
             return;
         }
@@ -596,6 +604,9 @@ fn embed_note(
     let Some(path) = state.vault.resolve(target, source_directory) else {
         return Embedded::Missing;
     };
+    if suzuri_note_text::is_quarto(&path) {
+        return Embedded::Quarto;
+    }
     if state.open.contains(&path) || state.depth >= MAX_EMBED_DEPTH {
         return Embedded::Endless;
     }

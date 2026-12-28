@@ -1,7 +1,7 @@
 //! Notes inside a note.
 
 use crate::{
-    LivePreviewAddon,
+    LivePreviewAddon, PageClick as _,
     callout_block::{CalloutBodyEditor, note_editor},
     links::{open_wikilink, resolve_embed_target},
     note_files::{self, OpenIn},
@@ -351,9 +351,13 @@ pub(super) fn render_embed_block(
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
         let header_id = block_cx.block_id;
         let start = range.start;
-        let body_element = body
-            .as_ref()
-            .map(|body| body.render(block_cx.window, block_cx.app));
+        let width = crate::column::prose_width(block_cx);
+        let body_element = body.as_ref().map(|body| {
+            let inset = block_cx.window.rem_size() * 0.75;
+            let insets = [gutter_width, inset, inset, gpui::px(1.), gpui::px(1.)];
+            let width = crate::column::body_width(width, &insets, block_cx.window);
+            body.render(width, block_cx.window, block_cx.app)
+        });
         let open_editor = editor.clone();
         let open_path = match &state {
             EmbedState::Ready { absolute, .. } => Some(absolute.clone()),
@@ -381,7 +385,7 @@ pub(super) fn render_embed_block(
 
         div()
             .pl(gutter_width)
-            .w(block_cx.max_width)
+            .w(width)
             .cursor(reading::widget_cursor(&editor, block_cx.app))
             .on_mouse_down(
                 MouseButton::Left,
@@ -408,19 +412,13 @@ pub(super) fn render_embed_block(
                                 // Opening the note is the header's job, so it
                                 // claims the click instead of letting the
                                 // wrapper reveal the embed's source.
-                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(move |_, window, cx| {
+                                this.on_page_click(move |_, window, cx| {
                                     open_embedded_note(&open_editor, path.clone(), window, cx);
                                 })
                             })
                             .when_some(own_section, |this, target| {
                                 let editor = editor.clone();
-                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(move |_, window, cx| {
+                                this.on_page_click(move |_, window, cx| {
                                     open_wikilink(&editor, &target, window, cx);
                                 })
                             })

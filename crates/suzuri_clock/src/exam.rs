@@ -26,7 +26,7 @@ use gpui::{
 use markdown_live_preview::{
     FootHeight, LayerElements, LayerOwner, LineMark, NoteCovers, PageLayer, TextColumn,
     covered_from, drawn_end, foot_below_line, hide_on_page, hint_words, is_live_preview_enabled,
-    lay_sheet_again, line_cut_at, note_editors, note_path,
+    is_same_note, lay_sheet_again, line_cut_at, note_editors, on_a_click,
     reading::{ToggleReadingMode, arrive, follow_window, is_page_on_its_way, is_reading, read},
     set_page_layer, show_and_cover_below, text_column,
 };
@@ -1031,16 +1031,6 @@ fn owner_beside(editor: &Editor, cx: &Context<Editor>) -> Option<Entity<Editor>>
         .or_else(|| owners().find(|other| is_same_note(editor, other.read(cx), cx)))
 }
 
-fn is_same_note(editor: &Editor, other: &Editor, cx: &App) -> bool {
-    // As the covers know it, which follow a link to its note.
-    let known_path = |editor: &Editor| {
-        let path = path(editor, cx)?;
-        Some(note_path(path.as_ref(), editor.project(), cx))
-    };
-    editor.buffer().read(cx).as_singleton() == other.buffer().read(cx).as_singleton()
-        || known_path(editor).is_some_and(|own| Some(own) == known_path(other))
-}
-
 fn is_open(note: &Entity<Editor>, cx: &App) -> bool {
     note.read(cx)
         .workspace()
@@ -1699,12 +1689,11 @@ impl ExamLayer {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            .on_click(move |event, window, cx| {
-                cx.stop_propagation();
-                if event.click_count() == 1 {
+            .on_click(on_a_click(move |click, window, cx| {
+                if click.click_count() == 1 {
                     choose(window, cx);
                 }
-            })
+            }))
     }
 
     fn directions(&self, exam: &Exam, short: bool, more: bool, cx: &App) -> gpui::Div {
@@ -1831,13 +1820,12 @@ impl ExamLayer {
         let page = page
             .id("exam-page")
             .h(height)
-            .on_click(move |event, window, cx| {
-                cx.stop_propagation();
+            .on_click(on_a_click(move |click, window, cx| {
                 // A double click would turn past a question, or bring the answers after the last.
-                if event.click_count() == 1 {
+                if click.click_count() == 1 {
                     turn(window, cx);
                 }
-            });
+            }));
         div()
             .size_full()
             .block_mouse_except_scroll()

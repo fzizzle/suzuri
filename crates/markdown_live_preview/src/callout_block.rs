@@ -1,12 +1,10 @@
 //! A callout or quote as it is drawn, with a body that is an editor of its own.
 
 use crate::{
-    LivePreviewAddon, attach_live_preview,
+    LivePreviewAddon, PageClick as _, attach_live_preview,
     callout_text::{CalloutKind, callout_bodies, parse_callout_header, quote_line_prefix_len},
     callout_title::{self, CalloutTitle},
-    clicked_in_sight, column,
-    formulas::awaits_formulas,
-    frame_wait, frames_page, heights, is_enabled, leave_formula_cursor,
+    clicked_in_sight, column, frame_wait, frames_page, is_enabled, leave_formula_cursor,
     markers::BlockRenderKind,
     note_style::{MarkdownLivePreviewSettings, block_quote_border_color},
     page, pdf_page,
@@ -17,8 +15,8 @@ use crate::{
 use collections::HashMap;
 use editor::{Editor, EditorEvent, EditorMode, display_map::RenderBlock};
 use gpui::{
-    App, AppContext as _, Context, ElementId, Entity, EntityId, Focusable as _, IntoElement,
-    MouseButton, RetainAllImageCache, SharedString, TextStyleRefinement, WeakEntity, Window, rems,
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement, MouseButton,
+    RetainAllImageCache, SharedString, TextStyleRefinement, WeakEntity, Window, rems,
 };
 use language::{Buffer, Capability, Language, LanguageRegistry, language_settings::SoftWrap};
 use multi_buffer::{
@@ -51,12 +49,32 @@ const WARM_CALLOUT_BODIES: usize = 16;
 pub(super) struct CalloutBodyCache {
     drawn: HashMap<gpui::EntityId, std::sync::Weak<CalloutBody>>,
     /// Laid out only to know how high they are. See `heights`.
-    measured: Vec<std::sync::Weak<CalloutBody>>,
+    measured: HashMap<gpui::EntityId, Measurement>,
+    scheduled: bool,
     recent: std::collections::VecDeque<(gpui::EntityId, std::sync::Weak<CalloutBody>)>,
 }
 
+struct Measurement {
+    body: std::sync::Weak<CalloutBody>,
+    needed: bool,
+}
+
 impl CalloutBodyCache {
+    /// A jump can leave all the boxes behind, so the last measured bodies
+    /// need a sweep even when there is no new body to draw.
+    pub(super) fn after_frame(
+        cache: &Arc<parking_lot::Mutex<Self>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !std::mem::replace(&mut cache.lock().scheduled, true) {
+            let cache = cache.clone();
+            window.defer(cx, move |window, cx| cache.lock().finish_frame(window, cx));
+        }
+    }
+
     fn finish_frame(&mut self, window: &Window, cx: &App) {
+        self.scheduled = false;
         self.recent
             .retain(|(id, body)| body.strong_count() > 0 && !self.drawn.contains_key(id));
         while self.recent.len() > WARM_CALLOUT_BODIES {
@@ -73,23 +91,36 @@ impl CalloutBodyCache {
             }
         }
         self.recent.extend(self.drawn.drain());
-        for body in std::mem::take(&mut self.measured) {
-            let Some(body) = body.upgrade() else {
-                continue;
+        self.measured.retain(|id, measurement| {
+            let needed = std::mem::take(&mut measurement.needed);
+            if self.recent.iter().any(|(recent, _)| recent == id) {
+                return false;
+            }
+            let Some(body) = measurement.body.upgrade() else {
+                return false;
             };
             let mut state = body.state.lock();
-            if let Some(editor) = &state.editor
-                && !self.recent.iter().any(|(id, _)| *id == editor.entity_id())
-                && !Self::has_reader_state(editor, window, cx)
-                // Those are measured once more.
-                && !editor
-                    .read(cx)
-                    .addon::<LivePreviewAddon>()
-                    .is_some_and(|addon| awaits_formulas(addon, cx))
+            let Some(editor) = state
+                .editor
+                .as_ref()
+                .filter(|editor| editor.entity_id() == *id)
+            else {
+                return false;
+            };
+            let addon = editor.read(cx).addon::<LivePreviewAddon>();
+            // Live sizes (for example a picture in a table) are measured on
+            // every visit. Keep that editor only while it is being visited.
+            let is_live = addon.is_some_and(|addon| addon.heights.has_live_inputs);
+            if needed && is_live {
+                return true;
+            }
+            if !Self::has_reader_state(editor, window, cx)
+                && (is_live || crate::heights::is_settled(editor.read(cx), cx))
             {
                 state.editor = None;
             }
-        }
+            false
+        });
     }
 
     // A nested toggle is anchored in a particular read-only buffer. Keep
@@ -144,17 +175,7 @@ pub(super) fn render_callout_block(
         let line_color = block_cx.app.theme().colors().border_variant;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // The scroll range and the scrollbar are both in `max_width`, and the
-        // text must wrap short of them.
-        let right_margin = block_cx.margins.right;
-        let width = editor
-            .upgrade()
-            .and_then(|entity| entity.read(block_cx.app).last_bounds().copied())
-            .map_or(block_cx.max_width, |bounds| {
-                (bounds.size.width - right_margin)
-                    .max(gpui::px(1.))
-                    .min(block_cx.max_width)
-            });
+        let width = column::prose_width(block_cx);
         // The title row is the only stateful element in the block, so the
         // block's own id is enough to keep it distinct from every other
         // callout on screen.
@@ -195,9 +216,15 @@ pub(super) fn render_callout_block(
             block_cx.app,
         );
         let title_element = reading::marked_title(title_element, &editor, &range, block_cx.app);
-        let editor_body = body
-            .as_ref()
-            .map(|body| body.render(block_cx.window, block_cx.app));
+        let editor_body = body.as_ref().map(|body| {
+            let side = if side_line {
+                SIDE_LINE_WIDTH + SIDE_LINE_GAP
+            } else {
+                Pixels::ZERO
+            };
+            let width = column::body_width(width, &[gutter_width, side], block_cx.window);
+            body.render(width, block_cx.window, block_cx.app)
+        });
         let toggle_editor = editor.clone();
         let toggle_range = range.clone();
 
@@ -241,10 +268,7 @@ pub(super) fn render_callout_block(
                             .gap(title_gap)
                             .items_center()
                             .when(collapsible, |this| {
-                                this.on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.prevent_default()
-                                })
-                                .on_click(move |_, _, cx| {
+                                this.on_page_click(move |_, _, cx| {
                                     toggle_callout(&toggle_editor, &toggle_range, collapsed, cx);
                                 })
                             })
@@ -281,23 +305,16 @@ pub(super) fn render_quote_block(
         let start = range.start;
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // The scroll range can exceed the pane width because of other source
-        // lines. Rendered prose must wrap inside the visible editor instead.
-        let visible_width = editor
-            .upgrade()
-            .and_then(|entity| {
-                entity
-                    .read(block_cx.app)
-                    .last_bounds()
-                    .map(|bounds| bounds.size.width)
-            })
-            .unwrap_or(block_cx.max_width);
-        let max_width = block_cx
-            .max_width
-            .min((visible_width - block_cx.margins.right).max(gpui::px(1.)));
-        let body_element = body
-            .as_ref()
-            .map(|body| body.render(block_cx.window, block_cx.app));
+        let max_width = crate::column::prose_width(block_cx);
+        let body_element = body.as_ref().map(|body| {
+            let insets = [
+                gutter_width,
+                border_width.unwrap_or(gpui::px(4.)),
+                gap.unwrap_or(block_cx.window.rem_size()),
+            ];
+            let width = column::body_width(max_width, &insets, block_cx.window);
+            body.render(width, block_cx.window, block_cx.app)
+        });
 
         div()
             .debug_selector(|| "mdlp-prose-block".into())
@@ -475,7 +492,12 @@ impl CalloutParent {
 }
 
 impl CalloutBodyEditor {
-    pub(super) fn render(&self, window: &mut Window, cx: &mut App) -> CalloutBodyElement {
+    pub(super) fn render(
+        &self,
+        width: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> CalloutBodyElement {
         let (editor, muted, look) = {
             let state = self.body.state.lock();
             let look = if state.parent.reading {
@@ -501,21 +523,17 @@ impl CalloutBodyEditor {
             editor
         });
         let outer_editor = self.body.state.lock().parent.editor.clone();
-        heights::follow_note(&editor, &outer_editor, cx);
         {
+            CalloutBodyCache::after_frame(&self.cache, window, cx);
             let mut cache = self.cache.lock();
-            if cache.drawn.is_empty() && cache.measured.is_empty() {
-                // A frame may measure the same block repeatedly. Evict only
-                // after the full set of visible bodies is known.
-                let cache = self.cache.clone();
-                window.defer(cx, move |window, cx| cache.lock().finish_frame(window, cx));
-            }
             let is_only_measured = outer_editor
                 .upgrade()
                 .is_some_and(|outer| outer.read(cx).is_measuring_ahead());
             let body = Arc::downgrade(&self.body);
             if is_only_measured {
-                cache.measured.push(body);
+                cache
+                    .measured
+                    .insert(editor.entity_id(), Measurement { body, needed: true });
             } else {
                 cache.drawn.insert(editor.entity_id(), body);
             }
@@ -530,9 +548,10 @@ impl CalloutBodyEditor {
             editor.set_page_column(column, cx);
         });
         CalloutBodyElement {
+            width,
             child: editor.clone().into_any_element(),
             editor,
-            outer: outer_editor.entity_id(),
+            outer: outer_editor,
             places: self.places.clone(),
         }
     }
@@ -652,29 +671,15 @@ impl CalloutBodyEditor {
     }
 }
 
-/// Draws a callout's body, and has the note laid out again when drawing it
-/// changed its height. The body's own widgets are measured while it is
-/// prepainted, by which time the block around it has been given the height they
-/// were estimated to need.
+/// Prepare the body before its child reports a height to the surrounding block.
+/// Prepaint only records the body that was actually drawn.
 pub(super) struct CalloutBodyElement {
+    width: Pixels,
     editor: Entity<Editor>,
     child: AnyElement,
     /// The editor that the callout or the quote is in.
-    outer: EntityId,
+    outer: WeakEntity<Editor>,
     places: Arc<parking_lot::Mutex<page::Places>>,
-}
-
-/// In rows, far less than a pixel. Heights go to the editor and back in pixels.
-const ROUNDING: f64 = 0.01;
-
-impl CalloutBodyElement {
-    /// In rows, of which some are higher than others.
-    fn height(&self, cx: &mut App) -> f64 {
-        self.editor.update(cx, |editor, cx| {
-            let map = editor.display_snapshot(cx);
-            map.visual_y_for_row(f64::from(map.max_point().row().0) + 1.)
-        })
-    }
 }
 
 impl gpui::Element for CalloutBodyElement {
@@ -696,7 +701,14 @@ impl gpui::Element for CalloutBodyElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
-        (self.child.request_layout(window, cx), ())
+        editor::BlockSpace::prepare_body(&self.editor, self.width, window, cx);
+        let layout = self.child.request_layout(window, cx);
+        if let Some(outer) = self.outer.upgrade()
+            && outer.read(cx).is_measuring_ahead()
+        {
+            outer.update(cx, |outer, _| outer.measuring_body(self.editor.downgrade()));
+        }
+        (layout, ())
     }
 
     fn prepaint(
@@ -708,19 +720,8 @@ impl gpui::Element for CalloutBodyElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        page::record_body(&self.places, self.outer, &self.editor);
-        let measured = self.height(cx);
+        page::record_body(&self.places, self.outer.entity_id(), &self.editor);
         self.child.prepaint(window, cx);
-        let grown = self.height(cx) - measured;
-        if grown.abs() > ROUNDING {
-            let body = self.editor.downgrade();
-            if let Some(parent) = callout_parent(&body, cx) {
-                heights::body_has_grown(&parent.editor, parent.range.start, grown, cx);
-            }
-            note_editor(&body, cx)
-                .update(cx, |note, _| note.height_changed_in_layout())
-                .log_err();
-        }
     }
 
     fn paint(

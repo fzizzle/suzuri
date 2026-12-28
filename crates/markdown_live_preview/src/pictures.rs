@@ -219,7 +219,7 @@ pub(super) fn render_image_block(
         // hugs the image instead of leaving a gap beneath it.
         style.height_is_multiple_of_line_height = true;
         let start = range.start;
-        let room = TextRoom::of(&editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let max_width = room.width;
         // Images render at their explicit width, or capped at two thirds of
         // the pane so screenshots do not dominate the note. A column is narrow
@@ -312,6 +312,29 @@ pub(super) fn render_image_block(
                     preview_name.clone()
                 } else {
                     alt.clone()
+                };
+                let source = if crate::heights::is_measuring(&editor, block_cx.app)
+                    && let ImageSource::Custom(load) = &source
+                {
+                    let owner = editor.clone();
+                    let load = load.clone();
+                    let replacing = image_path
+                        .as_deref()
+                        .is_some_and(|path| drawing_cache.read(block_cx.app).is_stale(path));
+                    ImageSource::Custom(Arc::new(move |window, cx| {
+                        use crate::heights::Status;
+                        let loaded = load(window, cx);
+                        let status = match &loaded {
+                            _ if replacing => Status::Pending,
+                            None => Status::Pending,
+                            Some(Ok(_)) => Status::Ready,
+                            Some(Err(_)) => Status::Failed,
+                        };
+                        crate::heights::resource(&owner, status, cx);
+                        loaded
+                    }))
+                } else {
+                    source
                 };
                 gpui::img(source)
                     .id(("mdlp-image", f32::from(max_width) as u64))
@@ -421,8 +444,7 @@ pub(super) fn render_image_block(
                     div().absolute().top_1().right_1().child(
                         IconButton::new("mdlp-show-source", IconName::Code)
                             .style(ButtonStyle::Filled)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
+                            .on_click(crate::let_go::on_a_click(move |_, window, cx| {
                                 reveal_editor
                                     .update(cx, |editor, cx| {
                                         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>()
@@ -441,7 +463,7 @@ pub(super) fn render_image_block(
                                         );
                                     })
                                     .log_err();
-                            }),
+                            })),
                     ),
                 )
                 .when(editable && written.is_none(), |this| {

@@ -17,8 +17,10 @@ use crate::{
     folds::hidden_placeholder,
     formula_ink::LitPart,
     highlights::apply_heading_line_styles,
+    let_go::PageClick as _,
     markers::MarkerSet,
     math_rows::InlineMath,
+    other_views::is_same_note,
     question_strip::DrawnStrip,
     reading::{self, measures::Measures, page::Look},
     sheet,
@@ -28,8 +30,8 @@ use editor::{
     display_map::{Concealment, ToDisplayPoint as _},
 };
 use gpui::{
-    App, Bounds, Context, ElementId, Entity, Focusable as _, Font, Hsla, IntoElement, MouseButton,
-    SharedString, Subscription, WeakEntity, Window, canvas, px, size,
+    App, Bounds, Context, ElementId, Entity, Focusable as _, Font, Hsla, IntoElement, SharedString,
+    Subscription, WeakEntity, Window, canvas, px, size,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use strum::{EnumCount as _, IntoEnumIterator as _};
@@ -373,14 +375,12 @@ pub(crate) fn ranges_kept_by_layers(editor: &Editor) -> Vec<Range<Anchor>> {
 /// What quotes a note asks this, since what it shows could be what is kept. No view of the note may
 /// be in an update.
 pub fn is_note_partly_off_page(editor: &Entity<Editor>, cx: &App) -> bool {
-    let buffer = |editor: &Editor| editor.buffer().read(cx).as_singleton();
-    let own = buffer(editor.read(cx));
-    is_partly_off_page(editor.read(cx))
-        || own.is_some()
-            && note_editors(cx).iter().any(|other| {
-                let other = other.read(cx);
-                buffer(other) == own && is_partly_off_page(other)
-            })
+    let editor = editor.read(cx);
+    is_partly_off_page(editor)
+        || note_editors(cx).iter().any(|other| {
+            let other = other.read(cx);
+            is_partly_off_page(other) && is_same_note(editor, other, cx)
+        })
 }
 
 /// Whether the layer of `owner` takes a click at `position`, see [`PageLayer::takes_click`].
@@ -958,14 +958,9 @@ pub fn hint_words(
         .text_color(cx.theme().colors().text_muted)
         .hover(move |style| style.text_color(color))
         .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-            window.prevent_default();
-            cx.stop_propagation();
-        })
-        .on_click(move |event, window, cx| {
-            cx.stop_propagation();
+        .on_page_click(move |click, window, cx| {
             // A double click must not also answer what its first half asked.
-            if event.click_count() == 1 {
+            if click.click_count() == 1 {
                 act(window, cx);
             }
         })
@@ -1039,14 +1034,7 @@ fn draw_sheet(
                 .top(top.max(px(0.)))
                 .bottom_0()
                 .w_full()
-                .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                })
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
-                    click(window, cx);
-                }),
+                .on_page_click(move |_, window, cx| click(window, cx)),
         );
     let Some(hint) = addon.sheet_hint.as_ref() else {
         return Some(surface.into_any_element());

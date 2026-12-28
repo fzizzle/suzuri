@@ -25,13 +25,14 @@ use language::TransactionId;
 use markdown_live_preview::{
     FormulaOnPage, FormulaText, LayerElements, LayerOwner, LitFormula, LitPart, PageLayer, RowLine,
     TextPart, Thing, bounds_of, choose_row, covered_from, dismiss_page_layer, formulas_on_page,
-    has_page_layer, layer_takes_click, light_formulas, ranges_kept_from_view,
+    has_page_layer, is_a_click, layer_takes_click, light_formulas, ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
 use math_render::MathStyle;
 use multi_buffer::{Anchor, MultiBufferSnapshot, ToOffset as _};
 use suzuri_claude::{INSTALL_PAGE, Problem, find, sign_in_task};
+use suzuri_kept::study_list_beside;
 use suzuri_study::{BEFORE_YES, KeptReason, hold_row, let_go_of_row, one_line};
 use util::ResultExt as _;
 
@@ -57,8 +58,6 @@ pub(crate) const COME: Duration = Duration::from_millis(260);
 pub(crate) const GO: Duration = Duration::from_millis(160);
 /// A kept answer makes way before what takes its place can be read.
 pub(crate) const GIVE_WAY: Duration = Duration::from_millis(100);
-/// How far the pointer may slip in a click.
-const SLIP: f32 = 4.;
 
 pub(crate) const NO_PLACE: &str = "This line has no place for a footnote.";
 const GENERAL: &str = "In general, not from this note.";
@@ -798,7 +797,8 @@ impl NoteAsked {
             let file_system = editor
                 .project()
                 .map(|project| project.read(cx).fs().clone());
-            (text, second_file_of(editor, cx), file_system)
+            let second_file = path_of(editor, cx).map(|path| study_list_beside(&path));
+            (text, second_file, file_system)
         };
         self.asking = Some(cx.spawn_in(window, async move |note, cx| {
             let reading = cx
@@ -1328,10 +1328,8 @@ impl NoteAsked {
 
     /// Where the note is on the disk, or nothing.
     pub(crate) fn path_of_note(&self, cx: &App) -> String {
-        let path = self.editor.upgrade().and_then(|editor| {
-            let buffer = editor.read(cx).buffer().read(cx).as_singleton()?;
-            Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
-        });
+        let editor = self.editor.upgrade();
+        let path = editor.and_then(|editor| path_of(editor.read(cx), cx));
         path.map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default()
     }
@@ -1959,14 +1957,6 @@ impl NoteAsked {
             was_open,
             asked,
         });
-        // A click can bring the window forward without a blur. Free the row
-        // now, before the page acts on the same click.
-        if was_open {
-            self.close(cx);
-            if self.focus.is_focused(window) {
-                window.focus(&editor.focus_handle(cx), cx);
-            }
-        }
     }
 
     /// A click on a sign of the chosen row asks what it is. The first click on a row chooses it,
@@ -1975,16 +1965,22 @@ impl NoteAsked {
         let Some(press) = self.press.take() else {
             return;
         };
-        let slipped = event.position - press.at;
-        if slipped.x.abs().max(slipped.y.abs()) > px(SLIP)
-            || self.question.is_some()
-            || self.is_kept_from_view(cx)
-        {
-            return;
-        }
         let Some(editor) = self.editor.upgrade() else {
             return;
         };
+        if !is_a_click(MouseButton::Left, press.at, event) {
+            return;
+        }
+        // A click on the page closes the answer, and may ask anew.
+        if press.was_open {
+            self.close(cx);
+            if self.focus.is_focused(window) {
+                window.focus(&editor.focus_handle(cx), cx);
+            }
+        }
+        if self.question.is_some() || self.is_kept_from_view(cx) {
+            return;
+        }
         if !press.was_open && !was_pressed_when_chosen(editor.read(cx)) {
             return;
         }
@@ -2000,13 +1996,14 @@ impl NoteAsked {
             None
         };
         self.read_note(window, cx, move |note, reading, window, cx| {
-            note.clicked(reading, position, asked, window, cx);
+            note.clicked(reading, press.at, position, asked, window, cx);
         });
     }
 
     fn clicked(
         &mut self,
         reading: Rc<Reading>,
+        down: Point<Pixels>,
         position: Point<Pixels>,
         asked: Option<Sign>,
         window: &mut Window,
@@ -2054,7 +2051,12 @@ impl NoteAsked {
             };
             in_window(&note, cx, |note, window, cx| {
                 let picture = cut.fit(picture);
-                if let Some(sign) = cut.sign_at(position, picture, scale).cloned() {
+                if let Some(sign) = cut.sign_at(position, picture, scale).cloned()
+                    && (down == position
+                        || cut
+                            .sign_at(down, picture, scale)
+                            .is_some_and(|first| first.range == sign.range))
+                {
                     // Once more on a letter of a derivative or of a named piece means the whole.
                     let is_again = asked.is_some_and(|asked| asked.range == sign.range);
                     let sign = if is_again {
@@ -2210,10 +2212,9 @@ fn scrolled_down(editor: &Entity<Editor>, cx: &mut App) -> f64 {
     })
 }
 
-pub(crate) fn second_file_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
+pub(crate) fn path_of(editor: &Editor, cx: &App) -> Option<PathBuf> {
     let buffer = editor.buffer().read(cx).as_singleton()?;
-    let path = buffer.read(cx).file()?.as_local()?.abs_path(cx);
-    Some(path.with_extension("study"))
+    Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
 }
 
 impl Question {

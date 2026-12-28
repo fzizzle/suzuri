@@ -2344,13 +2344,13 @@ impl WorkspaceDb {
 
     query! {
         fn table_named(name: String) -> Result<Option<i64>> {
-            SELECT 1 FROM sqlite_master WHERE name = ?
+            SELECT rootpage FROM sqlite_master WHERE name = ?
         }
     }
 
     query! {
         fn unsaved_tab(workspace_id: WorkspaceId) -> Result<Option<i64>> {
-            SELECT 1 FROM editors WHERE workspace_id = ? AND contents IS NOT NULL LIMIT 1
+            SELECT workspace_id FROM editors WHERE workspace_id = ? AND contents IS NOT NULL LIMIT 1
         }
     }
     // SUZURI: end

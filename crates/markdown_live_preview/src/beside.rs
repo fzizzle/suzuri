@@ -32,7 +32,9 @@ use crate::{
     column::TextRoom,
     markers::BlockRenderKind,
     page,
-    property_card::{FrontmatterValue, parse_frontmatter_properties, start_property_edit},
+    property_card::{
+        FrontmatterValue, PropertyAddress, parse_frontmatter_properties, start_property_edit,
+    },
     reading::is_reading,
     tables::{exclude_math_pipes, fresh_table_at, unescaped_table_pipes},
 };
@@ -59,7 +61,7 @@ impl Beside {
         let BlockId::Custom(widget) = block_cx.block_id else {
             return None;
         };
-        let room = TextRoom::of(editor, indent_columns, block_cx);
+        let room = TextRoom::of(indent_columns, block_cx);
         let entity = editor.upgrade()?;
         let note = entity.read(block_cx.app);
         let bounds = note.last_bounds().filter(|_| !is_reading(note))?;
@@ -115,7 +117,8 @@ impl Beside {
             if phase.bubble()
                 && event.button == MouseButton::Left
                 && let Some(editor) = editor.upgrade()
-                && let Some(line) = written_line(editor.read(cx), editor.entity_id(), widget, cx)
+                && let Some(line) =
+                    written_line(editor.read(cx), editor.entity_id(), widget, event, cx)
             {
                 // First the editor hears of it too, and ends its press.
                 window.defer(cx, move |window, cx| open_field(&editor, line, window, cx));
@@ -275,9 +278,13 @@ fn written_line(
     editor: &Editor,
     editor_id: EntityId,
     widget: CustomBlockId,
+    event: &MouseUpEvent,
     cx: &App,
 ) -> Option<WrittenLine> {
     let (at, place) = editor.aimed_press()?;
+    if !crate::let_go::is_a_click(MouseButton::Left, at, event) {
+        return None;
+    }
     let applied = find_widget(editor, widget)?;
     if is_below(editor_id, editor, applied, at.y) {
         return None;
@@ -313,7 +320,7 @@ pub(super) fn line_at(
 /// What can be written in at an end of a line.
 enum Field {
     Cell(Range<Anchor>),
-    Property(String),
+    Property(PropertyAddress),
     /// A property that is written in its source.
     Source,
 }
@@ -392,8 +399,8 @@ fn field_at(editor: &Editor, line: &WrittenLine, cx: &App) -> Option<(Field, boo
             before.matches('\n').count() == index as usize
         })?;
     let field = match property.value {
-        FrontmatterValue::Scalar(_) => Field::Property(property.key),
-        FrontmatterValue::List(_) | FrontmatterValue::Mapping(_) => Field::Source,
+        FrontmatterValue::Scalar(_) => Field::Property(property.address()),
+        _ => Field::Source,
     };
     Some((field, place.column > 0))
 }
@@ -454,14 +461,13 @@ pub(crate) fn type_beside_widget(
     text: Option<&str>,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> bool {
+) {
     if text != Some("")
         && (!text.is_some_and(goes_on) || crate::keys::at_end(editor))
         && let Some(room) = room_at_cursor(editor, cx)
     {
         room.make(editor, window, cx);
     }
-    false
 }
 
 pub(crate) fn goes_on(text: &str) -> bool {
@@ -471,7 +477,7 @@ pub(crate) fn goes_on(text: &str) -> bool {
 /// `None` where the cursor is not at an end of a drawn table or of the properties.
 pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
     let addon = editor.addon::<LivePreviewAddon>()?;
-    if editor.selections.count() != 1 || editor.read_only(cx) {
+    if addon.applied_blocks.is_empty() || editor.selections.count() != 1 || editor.read_only(cx) {
         return None;
     }
     let snapshot = editor.buffer().read(cx).snapshot(cx);
@@ -484,7 +490,7 @@ pub(crate) fn room_at_cursor(editor: &Editor, cx: &App) -> Option<Room> {
     addon
         .applied_blocks
         .iter()
-        .filter(|applied| !applied.below)
+        .filter(|applied| !applied.below && has_ends_of_its_own(&applied.kind))
         .find_map(|applied| room_at(applied, cursor, from_field, &snapshot))
 }
 

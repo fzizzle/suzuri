@@ -1,4 +1,4 @@
-//! Which `$$` belong together where a formula takes lines of its own.
+//! Which `$$` or `\[` and `\]` belong together where a formula takes lines of its own.
 
 use std::ops::Range;
 
@@ -168,6 +168,12 @@ fn words_in(formula: &str) -> usize {
 /// Where the `$$` are, in lines without an empty one between them, that begin a formula nobody has
 /// closed yet.
 pub fn unclosed_dollars(lines: &str) -> Vec<usize> {
+    let mut starts = unclosed_displays(lines);
+    starts.retain(|&at| lines[at..].starts_with("$$"));
+    starts
+}
+
+pub(crate) fn unclosed_displays(lines: &str) -> Vec<usize> {
     let mut unclosed = Vec::new();
     let mut signs = Vec::new();
     let mut finish = |signs: &mut Vec<DisplaySign>| {
@@ -180,7 +186,10 @@ pub fn unclosed_dollars(lines: &str) -> Vec<usize> {
             if paired
                 .next_if(|range| range.start == sign.range.start)
                 .is_none()
-                && matches!(sign.kind, SignKind::Dollars { opens: true, .. })
+                && matches!(
+                    sign.kind,
+                    SignKind::Dollars { opens: true, .. } | SignKind::OpenBracket
+                )
             {
                 unclosed.push(sign.range.start);
             }

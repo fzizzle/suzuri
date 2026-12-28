@@ -129,7 +129,7 @@ fn file_of(destination: &LinkDestination) -> Option<String> {
     (!file.is_empty()).then_some(file)
 }
 
-/// In small letters and without `.md`, as [`WikilinkTarget`] has them.
+/// As [`WikilinkTarget`] compares them.
 fn names_of_notes(project: &Entity<Project>, cx: &App) -> HashSet<String> {
     let mut names = HashSet::default();
     for worktree in project.read(cx).worktrees(cx) {
@@ -139,8 +139,7 @@ fn names_of_notes(project: &Entity<Project>, cx: &App) -> HashSet<String> {
                 continue;
             }
             names.extend(path.file_stem().map(str::to_lowercase));
-            let path = path.as_unix_str().to_lowercase();
-            names.insert(path.trim_end_matches(".md").to_string());
+            names.insert(WikilinkTarget::key(path.as_unix_str()));
         }
     }
     names

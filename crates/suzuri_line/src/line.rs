@@ -25,8 +25,8 @@ use gpui::{
 };
 use markdown_live_preview::{
     PieceFormulas, PieceInk, TextColumn, covered_from, empty_column, folded_on_page,
-    is_live_preview_enabled, is_partly_off_page, note_editors, ranges_kept_from_view,
-    uncover_below,
+    is_live_preview_enabled, is_partly_off_page, is_same_note, note_editors, on_a_click,
+    ranges_kept_from_view, uncover_below,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::ProjectPath;
@@ -2583,9 +2583,9 @@ impl TheLine {
                 Some(press) => shown
                     .cursor_pointer()
                     .hover(|shown| shown.text_color(colors.text))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.press(press, window, cx)),
-                    ),
+                    .on_click(on_a_click(cx.listener(move |this, _, window, cx| {
+                        this.press(press, window, cx)
+                    }))),
                 None => shown,
             }
         });
@@ -2666,21 +2666,32 @@ fn under_sheet(note: &Entity<Editor>, cx: &mut App) -> Option<Range<usize>> {
     })
 }
 
-/// The byte ranges kept from view in `note` (and any other open view of the same buffer).
+/// The byte ranges kept from view in `note`, here or in any other open view of the same note.
 /// `None` when nothing in the note is kept from view.
 pub(crate) fn here_covered(note: &Entity<Editor>, cx: &mut App) -> Option<Vec<Range<usize>>> {
-    let buffer = |note: &Entity<Editor>, cx: &App| note.read(cx).buffer().read(cx).as_singleton();
-    let own = buffer(note, cx);
-    let mut views = vec![note.clone()];
-    if own.is_some() {
-        let others = note_editors(cx).into_iter();
-        views.extend(others.filter(|other| other != note && buffer(other, cx) == own));
-    }
+    let others = note_editors(cx)
+        .into_iter()
+        .filter(|other| other != note && is_same_note(note.read(cx), other.read(cx), cx));
+    let views = std::iter::once(note.clone())
+        .chain(others)
+        .collect::<Vec<_>>();
+    let own = note.read(cx).buffer().read(cx).as_singleton();
     let mut is_covered = false;
     let mut ranges = Vec::new();
     for view in views {
-        if let Some(covered) = covered_in_view(&view, cx) {
-            is_covered = true;
+        let Some(covered) = covered_in_view(&view, cx) else {
+            continue;
+        };
+        is_covered = true;
+        // A window of its own can have other words in it, unsaved ones. Nobody can then say which
+        // of these lines its covers mean.
+        let theirs = view.read(cx).buffer().read(cx).as_singleton();
+        if theirs != own
+            && theirs.map(|theirs| theirs.read(cx).text())
+                != own.as_ref().map(|own| own.read(cx).text())
+        {
+            ranges.push(0..note.read(cx).buffer().read(cx).snapshot(cx).len().0);
+        } else {
             ranges.extend(covered);
         }
     }
@@ -2765,7 +2776,7 @@ fn by_name_alone(rows: &mut Vec<Row>, kept_off: &HashSet<Arc<Path>>) {
             return true;
         };
         let mut kept = kept_off.iter();
-        !kept.any(|note| note.with_extension("study") == **path)
+        !kept.any(|note| suzuri_note_text::study_list_beside(note) == **path)
     });
     for row in rows {
         if let Target::File { path, place } = &mut row.target

@@ -31,6 +31,16 @@ pub(super) fn render_markdown_block(
     Arc::new(move |block_cx| {
         let look = Look::of_weak(&editor, block_cx.app);
         let style = block_markdown_style(look, block_cx.window, block_cx.app);
+        if diagram.is_some() && crate::heights::is_measuring(&editor, block_cx.app) {
+            use crate::heights::Status;
+            let status = if markdown.read(block_cx.app).has_pending_render() {
+                Status::Pending
+            } else {
+                // Markdown has finished laying out a diagram or its error text.
+                Status::Ready
+            };
+            crate::heights::resource(&editor, status, block_cx.app);
+        }
         let diagram_button = diagram.clone().map(|diagram| {
             let editor = editor.clone();
             let start = range.start;
@@ -51,8 +61,7 @@ pub(super) fn render_markdown_block(
                         .style(ButtonStyle::Filled)
                         .visible_on_hover("mdlp-diagram")
                         .tooltip(ui::Tooltip::text("Open Diagram in New Tab"))
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
+                        .on_click(crate::let_go::on_a_click(move |_, window, cx| {
                             let (note, range) = range_in_note(&editor, start..start, cx);
                             let Some(line) = note
                                 .read_with(cx, |note, cx| {
@@ -70,7 +79,7 @@ pub(super) fn render_markdown_block(
                                 window,
                                 cx,
                             );
-                        }),
+                        })),
                 )
         });
         let editor = editor.clone();
@@ -81,20 +90,7 @@ pub(super) fn render_markdown_block(
         let drawing_cache = drawing_cache.clone();
         let gutter_width =
             block_cx.margins.gutter.full_width() + block_cx.em_width * indent_columns as f32;
-        // The scroll range can exceed the pane width because of other source
-        // lines. Rendered prose must wrap inside the visible editor instead.
-        let visible_width = editor
-            .upgrade()
-            .and_then(|entity| {
-                entity
-                    .read(block_cx.app)
-                    .last_bounds()
-                    .map(|bounds| bounds.size.width)
-            })
-            .unwrap_or(block_cx.max_width);
-        let max_width = block_cx
-            .max_width
-            .min((visible_width - block_cx.margins.right).max(gpui::px(1.)));
+        let max_width = crate::column::prose_width(block_cx);
         let source_click_editor = editor.clone();
         div()
             .debug_selector(|| "mdlp-prose-block".into())

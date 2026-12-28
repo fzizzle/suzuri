@@ -12,6 +12,7 @@ use super::{
     measures::{CALLOUT_FILL, Measures},
 };
 use crate::{
+    PageClick as _,
     callout_block::{CalloutBodyEditor, toggle_callout},
     callout_text::CalloutKind,
     callout_title::CalloutTitle,
@@ -57,7 +58,11 @@ pub(crate) fn render(
         block_cx.app,
     );
     let title_element = marked_title(title_element, editor, range, block_cx.app);
-    let body = body.map(|body| body.render(block_cx.window, block_cx.app));
+    let body = body.map(|body| {
+        let inset = measures.callout_inset();
+        let width = crate::column::body_width(width, &[left, inset, inset], block_cx.window);
+        body.render(width, block_cx.window, block_cx.app)
+    });
 
     let in_title_line = |child: AnyElement| {
         div()
@@ -101,10 +106,7 @@ pub(crate) fn render(
                     .into_any_element(),
             ))
             .cursor_pointer()
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                window.prevent_default()
-            })
-            .on_click(move |_, _, cx| {
+            .on_page_click(move |_, _, cx| {
                 toggle_callout(&editor, &range, folding.is_folded, cx);
             })
         });
