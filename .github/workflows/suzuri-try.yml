@@ -91,5 +91,9 @@ jobs:
           for crate in $CRATES; do packages+=(-p "$crate"); done
           for setting in $SETTINGS; do export "${setting?}"; done
           partition=()
-          [[ "$PARTS" == 1 ]] || partition=(--partition "count:$PART/$PARTS")
+          if [[ "$PARTS" != 1 ]]; then
+            partition=(--partition "count:$PART/$PARTS")
+            # Later partitions can be empty, while part one still requires a matching test.
+            [[ "$PART" == 1 ]] || partition+=(--no-tests=pass)
+          fi
           cargo nextest run --locked "${packages[@]}" --profile github --no-fail-fast "${partition[@]}" -E "$FILTER"
