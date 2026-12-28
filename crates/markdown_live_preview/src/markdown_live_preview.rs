@@ -27,7 +27,7 @@ use editor::{
     display_map::{Concealment, CustomBlockId},
 };
 use embeds::{EmbedCache, EmbedKey, evict_embeds};
-use extraction::{QUARTO_EXTENSION, extract_markers};
+use extraction::extract_markers;
 use formulas::{MathCache, MathKey};
 use gpui::{
     App, Context, Entity, Focusable as _, MouseDownEvent, Resource, RetainAllImageCache,
@@ -110,6 +110,7 @@ pub use sheet::{
     lay_sheet_again, lift_sheet, put_sheet_aside, show_and_cover_below, uncover_below,
     uncover_next,
 };
+pub use suzuri_note_text::is_note_ending as is_note_extension;
 
 actions!(
     markdown,
@@ -1309,12 +1310,6 @@ fn reveal_source_on_mouse_down(
             })
             .log_err();
     }
-}
-
-/// Extensions of the files that are notes: what wikilinks resolve to and
-/// the note graph draws. Quarto documents are Markdown with extras.
-pub fn is_note_extension(extension: &str) -> bool {
-    extension == "md" || extension == QUARTO_EXTENSION
 }
 
 mod aim;

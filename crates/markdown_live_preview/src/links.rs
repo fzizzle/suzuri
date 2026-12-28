@@ -74,14 +74,16 @@ pub struct WikilinkTarget {
 impl WikilinkTarget {
     /// `target` is what precedes any `#heading` or `|alias`.
     pub fn new(target: &str) -> Option<Self> {
-        let target = target.trim().trim_end_matches(".md");
-        if target.is_empty() {
-            return None;
-        }
+        let path = Self::key(target.trim());
         Some(Self {
-            path: target.to_lowercase(),
-            stem: Path::new(target).file_stem()?.to_str()?.to_lowercase(),
+            stem: Path::new(&path).file_stem()?.to_str()?.to_string(),
+            path,
         })
+    }
+
+    /// A link or the path of a note, in small letters and without `.md`, to be compared.
+    pub fn key(path: &str) -> String {
+        path.to_lowercase().trim_end_matches(".md").to_string()
     }
 
     /// The lowercase path a note must have, without `.md`, to match in full.
@@ -104,7 +106,7 @@ impl WikilinkTarget {
         stem: Option<&str>,
         beside: impl FnOnce() -> bool,
     ) -> Option<u32> {
-        if relative_path.to_lowercase().trim_end_matches(".md") == self.path {
+        if Self::key(relative_path) == self.path {
             Some(0)
         } else if stem.map(str::to_lowercase).as_deref() == Some(self.stem.as_str()) {
             Some(if beside() { 1 } else { 2 })

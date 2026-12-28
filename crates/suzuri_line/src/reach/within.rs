@@ -671,7 +671,7 @@ struct Found {
 }
 
 async fn second_file(fs: &Arc<dyn Fs>, note: &Path) -> Option<String> {
-    let path = note.with_extension("study");
+    let path = suzuri_note_text::study_list_beside(note);
     // Most notes have none.
     if !fs.is_file(&path).await {
         return None;

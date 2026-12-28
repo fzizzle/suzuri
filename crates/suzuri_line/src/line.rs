@@ -2761,7 +2761,7 @@ fn by_name_alone(rows: &mut Vec<Row>, kept_off: &HashSet<Arc<Path>>) {
             return true;
         };
         let mut kept = kept_off.iter();
-        !kept.any(|note| note.with_extension("study") == **path)
+        !kept.any(|note| suzuri_note_text::study_list_beside(note) == **path)
     });
     for row in rows {
         if let Target::File { path, place } = &mut row.target

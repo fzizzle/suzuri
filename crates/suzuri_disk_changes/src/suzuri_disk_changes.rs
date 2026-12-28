@@ -1010,10 +1010,12 @@ fn note_key(item: &dyn ItemHandle, cx: &App) -> EntityId {
 
 fn note_name(item: &dyn ItemHandle, cx: &App) -> SharedString {
     let name = item.tab_content_text(0, cx);
-    [".md", ".qmd", ".markdown"]
-        .iter()
-        .find_map(|extension| name.strip_suffix(*extension))
-        .map_or_else(|| name.clone(), |name| name.to_string().into())
+    if suzuri_kept::is_markdown(Path::new(name.as_str()))
+        && let Some((title, _)) = name.rsplit_once('.')
+    {
+        return SharedString::new(title);
+    }
+    name
 }
 
 /// Nothing on a page in reading mode can be undone before it is left.

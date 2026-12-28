@@ -21,6 +21,7 @@ pub use own::{Own, has_to_be_told};
 pub use questions::{Asked, Asking, Question, Questions};
 pub use save::{Expected, Format, IS_GONE, NewText, Saved, save};
 pub use store::{Kept, Store, Why, base_digest};
+pub use suzuri_note_text::{is_markdown, study_file_for, study_list_beside};
 pub use taking_apart::TakingApart;
 pub use unread::Unread;
 
@@ -293,13 +294,4 @@ pub fn is_note(path: &Path) -> bool {
         || path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("study"))
-}
-
-/// Study files need the same protection, but cannot be joined as Markdown paragraphs.
-pub fn is_markdown(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| {
-        ["md", "markdown", "qmd"]
-            .iter()
-            .any(|note| extension.eq_ignore_ascii_case(note))
-    })
 }
