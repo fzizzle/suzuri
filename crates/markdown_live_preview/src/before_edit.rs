@@ -35,7 +35,7 @@ use crate::{
         AppliedBlock, apply_decorations, rows_intersect, selection_offset_ranges,
         selection_row_ranges,
     },
-    comments, sheet, still_page,
+    comments, folds, sheet, still_page,
 };
 
 /// What of the page is source for now, until the command is done.
@@ -94,6 +94,7 @@ pub(crate) fn prepare_edit(
     cx: &mut Context<Editor>,
 ) {
     sheet::prepare_edit(editor, window, cx);
+    folds::open_at_cursors(editor, cx);
     let Some(command) = command else {
         let reach = if editor.input_enabled() {
             Reach::Selections

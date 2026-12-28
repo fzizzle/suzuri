@@ -263,7 +263,9 @@ pub fn go_to(
         let range = snapshot.anchor_after(MultiBufferOffset(start))
             ..snapshot.anchor_before(MultiBufferOffset(end));
         note.change_selections(
-            SelectionEffects::no_scroll().nav_history(record_history),
+            SelectionEffects::no_scroll()
+                .nav_history(record_history)
+                .unfold(),
             window,
             cx,
             |all| all.select_anchor_ranges([range.start..range.start]),

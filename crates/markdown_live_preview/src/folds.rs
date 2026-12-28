@@ -3,6 +3,7 @@
 use crate::{
     LivePreviewAddon, LivePreviewFoldTag, PageClick as _,
     aim::DrawnFormula,
+    blocks::apply_decorations,
     callout_block::{callout_parent, range_in_callout_parent},
     cell_steps, cell_text,
     field_source::Asks,
@@ -60,6 +61,31 @@ pub(super) fn remove_stale_restored_folds(editor: &mut Editor, cx: &mut Context<
         .collect();
     if !stale.is_empty() {
         editor.unfold_ranges(&stale, false, false, cx);
+    }
+}
+
+/// Opens the folded parts that the cursors are in. To the editor such a cursor stands for all of its
+/// part, which the next letter would replace and Backspace delete.
+pub(super) fn open_at_cursors(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let map = editor.display_snapshot(cx);
+    let buffer = map.buffer_snapshot();
+    let is_in_fold = |cursor: &Range<MultiBufferOffset>| {
+        cursor.is_empty()
+            && map.folds_in_range(cursor.clone()).any(|fold| {
+                fold.placeholder.type_tag.is_none()
+                    && fold.range.start.to_offset(buffer) < cursor.start
+                    && cursor.start < fold.range.end.to_offset(buffer)
+            })
+    };
+    let selections = editor.selections.disjoint_anchors().iter();
+    let folded = selections
+        .map(|selection| selection.start.to_offset(buffer)..selection.end.to_offset(buffer))
+        .filter(is_in_fold)
+        .collect::<Vec<_>>();
+    if !folded.is_empty() {
+        editor.unfold_ranges(&folded, true, false, cx);
+        // Unfolding takes away the widgets in its way.
+        apply_decorations(editor, cx);
     }
 }
 
