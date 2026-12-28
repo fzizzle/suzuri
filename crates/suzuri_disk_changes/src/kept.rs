@@ -804,7 +804,7 @@ fn mark_told(kept: Vec<Kept>, cx: &mut App) {
 /// Also of a kept version.
 fn path_in_front(item: &dyn ItemHandle, cx: &App) -> Option<PathBuf> {
     let buffer = note_buffer(item, cx)?;
-    Some(buffer.read(cx).file()?.as_local()?.abs_path(cx))
+    buffer.read(cx).file_read(cx)
 }
 
 pub(super) fn note_path(item: &dyn ItemHandle, cx: &App) -> Option<PathBuf> {

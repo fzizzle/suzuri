@@ -243,7 +243,10 @@ impl TalkView {
                     note: Some(note.downgrade()),
                     window,
                     unsent,
-                    note_events: Some(until_closed),
+                    note_events: Some(Subscription::join(
+                        until_closed,
+                        cx.subscribe(&note, Self::note_event),
+                    )),
                     next_part: Some(strip_keys::register(&note, cx)),
                     ..Self::default()
                 }));
@@ -358,7 +361,7 @@ impl TalkView {
                 // The talk asks what is not answered yet once more, with this after it.
                 question = format!("{} {question}", before.question);
             } else {
-                self.keep_unanswered(before, cx);
+                self.keep_unanswered(before.note, before.question, cx);
             }
         }
         self.sent = Some(Sent { note, question });
@@ -371,15 +374,15 @@ impl TalkView {
     /// What was sent gets no answer, and stands in the field when that opens.
     pub(crate) fn give_question_back(&mut self, cx: &mut Context<Self>) {
         if let Some(sent) = self.sent.take() {
-            self.keep_unanswered(sent, cx);
+            self.keep_unanswered(sent.note, sent.question, cx);
             cx.notify();
         }
     }
 
     /// What has been begun in the field since comes first.
-    fn keep_unanswered(&mut self, sent: Sent, cx: &App) {
-        if self.drafts.of(&sent.note, cx).is_empty() {
-            self.drafts.set(sent.note, sent.question, cx);
+    pub(crate) fn keep_unanswered(&mut self, note: NoteKey, question: String, cx: &App) {
+        if self.drafts.of(&note, cx).is_empty() {
+            self.drafts.set(note, question, cx);
         }
     }
 
@@ -2109,6 +2112,45 @@ mod tests {
         put_cursor(&format!("Paragraph {}.", low + 2), &note, cx);
         assert_eq!(cx.debug_bounds(NOTICE), None);
         assert!(line(&desk, cx).is_some());
+    }
+
+    #[gpui::test]
+    async fn unsent_words_give_way_even_after_the_talk_moves(cx: &mut TestAppContext) {
+        let (desk, note, cx) = open(&long_note(), cx).await;
+        desk.start(&note, cx);
+        desk.update_view(cx, |view, _, cx| {
+            view.show_unsent(&["The load is ten.".into()], cx)
+        });
+        for waiting in [false, true] {
+            if waiting {
+                let other = desk.open("Other.md", cx).await;
+                desk.start(&other, cx);
+                desk.open("Made up.md", cx).await;
+            }
+            let mut resize = |width| {
+                cx.simulate_resize(size(px(width), px(800.)));
+                draw(cx);
+                cx.debug_bounds("unsent-strip")
+                    .expect("the words are visible")
+            };
+            let wide = resize(1200.);
+            let narrow = resize(540.);
+            assert!(narrow.size.width < wide.size.width);
+            let under = (0..paragraphs_on_screen(&note, cx))
+                .map(|n| format!("Paragraph {n}."))
+                .find(|text| bounds(text, &note, cx).bottom() > narrow.top() + px(1.))
+                .expect("a line under the words");
+            put_cursor(&under, &note, cx);
+            assert_eq!(
+                cx.debug_bounds("unsent-strip"),
+                None,
+                "{under}, waiting={waiting}"
+            );
+            scroll_to(12., &note, cx);
+            assert!(cx.debug_bounds("unsent-strip").is_some());
+            scroll_to(0., &note, cx);
+            put_cursor("Paragraph 0.", &note, cx);
+        }
     }
 
     #[gpui::test]

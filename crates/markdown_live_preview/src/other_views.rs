@@ -15,7 +15,6 @@ use language::Buffer;
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use project::{File, Project, Worktree};
 use suzuri_ink::DrawingCache;
-use util::rel_path::RelPath;
 
 #[derive(Default)]
 pub(crate) struct OtherViews {
@@ -56,12 +55,11 @@ impl NoteKey {
 
     fn of_text(text: Option<Entity<Buffer>>, cx: &App) -> Self {
         let buffer = text.as_ref().map(|text| text.read(cx));
-        let target = buffer.and_then(|buffer| buffer.read_link_target.as_deref());
         Self {
-            file: buffer.and_then(|buffer| file_of(buffer, target, cx)),
+            file: buffer.and_then(|buffer| file_of(buffer, cx)),
             text: text
                 .as_ref()
-                .filter(|_| target.is_none())
+                .filter(|_| buffer.is_none_or(|b| b.read_link_target.is_none()))
                 .map(Entity::downgrade),
         }
     }
@@ -69,7 +67,7 @@ impl NoteKey {
     /// A link identifies the file that supplied the text when this key was made.
     pub fn file(&self, cx: &App) -> Option<PathBuf> {
         match self.text.as_ref().and_then(WeakEntity::upgrade) {
-            Some(text) => file_of(text.read(cx), None, cx),
+            Some(text) => file_of(text.read(cx), cx),
             None => self.file.clone(),
         }
     }
@@ -82,11 +80,9 @@ impl NoteKey {
     }
 }
 
-fn file_of(buffer: &Buffer, target: Option<&Path>, cx: &App) -> Option<PathBuf> {
-    let file = File::from_dyn(buffer.file()).filter(|file| file.is_local)?;
-    let tree = file.worktree.read(cx);
-    let path = target.map_or_else(|| tree.absolutize(&file.path), Path::to_owned);
-    Some(fold_case(tree, path))
+fn file_of(buffer: &Buffer, cx: &App) -> Option<PathBuf> {
+    let file = File::from_dyn(buffer.file())?;
+    Some(fold_case(file.worktree.read(cx), buffer.file_read(cx)?))
 }
 
 /// A preview or a quoted passage can include anything in the note, even a hidden answer. A preview
@@ -329,25 +325,12 @@ fn follow(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
 /// The path as the worktree knows it, following a link in the name or any of its folders.
 pub fn note_path(path: &Path, project: Option<&Entity<Project>>, cx: &App) -> PathBuf {
     match project.and_then(|project| project.read(cx).find_worktree(path, cx)) {
-        Some((tree, relative)) => file_behind(tree.read(cx), &relative, path.to_owned()),
+        Some((tree, relative)) => {
+            let tree = tree.read(cx);
+            fold_case(tree, project::file_behind(tree, &relative))
+        }
         None => path.to_owned(),
     }
-}
-
-/// Reading the worktree keeps file system calls off the drawing thread. A link that leads nowhere
-/// any more is a name of its own.
-fn file_behind(tree: &Worktree, relative: &RelPath, path: PathBuf) -> PathBuf {
-    let known = relative
-        .ancestors()
-        .find_map(|ancestor| {
-            let target = tree.entry_for_path(ancestor)?.canonical_path.as_ref()?;
-            let rest = relative.strip_prefix(ancestor).ok()?;
-            // `join` with nothing puts a slash at the end, and what is kept goes by the name as text.
-            let rest = rest.as_std_path().components();
-            Some(target.components().chain(rest).collect())
-        })
-        .unwrap_or(path);
-    fold_case(tree, known)
 }
 
 fn fold_case(tree: &Worktree, known: PathBuf) -> PathBuf {

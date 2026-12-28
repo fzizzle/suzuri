@@ -1005,6 +1005,11 @@ impl Item for Editor {
             .collect::<HashSet<_>>();
         cx.spawn(async move |_, cx| {
             let still_saving = wait_for_saves(&buffers, wait_at_most, cx).await;
+            for buffer in &buffers {
+                if let Some(check) = cx.update(|cx| project::check_note_link(buffer, cx)) {
+                    check.await.ok();
+                }
+            }
             let buffers = buffers
                 .into_iter()
                 .filter(|buffer| {

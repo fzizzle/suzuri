@@ -6,7 +6,10 @@ use fs::MTime;
 use futures::channel::oneshot;
 use gpui::{App, AppContext as _, Entity, Task};
 use language::{Buffer, DiskState};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use suzuri_kept::{Expected, Format, KeptVersions, NewText};
 use util::rel_path::RelPath;
 use worktree::{File, Worktree};
@@ -39,19 +42,50 @@ pub(crate) async fn move_study_file(fs: &dyn fs::Fs, old: &Path, new: &Path) -> 
     Some(left())
 }
 
+/// What the worktree knows about a new name, including links in its parents.
+pub fn file_behind(tree: &worktree::Snapshot, path: &RelPath) -> PathBuf {
+    path.ancestors()
+        .find_map(|parent| {
+            let target = tree.entry_for_path(parent)?.canonical_path.as_ref()?;
+            let rest = path.strip_prefix(parent).ok()?.as_std_path().components();
+            Some(target.components().chain(rest).collect())
+        })
+        .unwrap_or_else(|| tree.absolutize(path))
+}
+
+/// Check also before asking what to do with a page. A sync can preserve the file's date.
+pub fn check_note_link(page: &Entity<Buffer>, cx: &App) -> Option<Task<Result<PathBuf>>> {
+    let buffer = page.read(cx);
+    let file = File::from_dyn(buffer.file())?;
+    let tree = file.worktree.read(cx).as_local()?;
+    let name = tree.absolutize(&file.path);
+    let deleted = file.disk_state.is_deleted() && buffer.read_link_target.is_none();
+    if deleted || !suzuri_kept::is_note(&name) {
+        return None;
+    }
+    let fs = tree.fs().clone();
+    let page = page.clone();
+    Some(cx.spawn(async move |cx| {
+        let path = fs.canonicalize(&name).await?;
+        let target = (path != name).then(|| path.clone());
+        page.update(cx, |page, cx| page.check_link(&target, cx))?;
+        Ok(path)
+    }))
+}
+
 /// Resolves to the file and the time at which the page was written into it. None if it is no note,
 /// or if there is no place for kept versions, as on a server.
 pub(crate) fn save(
-    buffer: &Entity<Buffer>,
+    handle: &Entity<Buffer>,
     is_saved_as: bool,
     worktree: &Entity<Worktree>,
     path: Arc<RelPath>,
     cx: &mut App,
-) -> Option<Task<Result<(Arc<File>, Option<MTime>)>>> {
+) -> Option<Task<Result<(Arc<File>, Option<MTime>, Option<PathBuf>)>>> {
     let versions = KeptVersions::global(cx)
         .filter(|_| suzuri_kept::is_note(&worktree.read(cx).absolutize(&path)))?;
-    let page = buffer.entity_id().as_u64();
-    let buffer = buffer.read(cx);
+    let page = handle.entity_id().as_u64();
+    let buffer = handle.read(cx);
     let text = buffer.text_snapshot();
     let has_file = !is_saved_as && matches!(buffer.file()?.disk_state(), DiskState::Present { .. });
     let is_new_note = File::from_dyn(buffer.file()).is_none_or(|file| {
@@ -65,30 +99,42 @@ pub(crate) fn save(
         has_bom: buffer.has_bom(),
     };
 
+    let existing = (!is_new_note).then_some(handle);
+    let checked = existing.and_then(|page| check_note_link(page, cx));
     let executor = cx.background_executor().clone();
     let (tell, told) = oneshot::channel();
     let saved = worktree.update(cx, |worktree, cx| {
         let worktree = worktree.as_local()?;
         let fs = worktree.fs().clone();
-        let note = worktree.absolutize(&path);
-        let check = versions.update(cx, |versions, cx| {
-            versions.for_save(page, note.clone(), is_new_note, cx)
-        });
-        let write = cx.background_spawn(async move {
-            let (store, available, mut kept) = check.await?;
-            let new = NewText {
-                page,
-                expected: saved_version.map_or(Expected::NoFile, |version| {
-                    Expected::Text(text.rope_for_version(&version).to_string())
-                }),
-                text: text.text(),
-                format,
+        let name = worktree.absolutize(&path);
+        let new_name = file_behind(worktree, &path);
+        let write = cx.spawn(async move |_, cx| {
+            let note = match checked {
+                Some(checked) => checked.await?,
+                None => fs.canonicalize(&name).await.unwrap_or(new_name),
             };
-            let saved = suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await;
+            let target = (note != name).then(|| note.clone());
+            let check = versions.update(cx, |versions, cx| {
+                versions.for_save(page, note.clone(), is_new_note, cx)
+            });
+            let (store, available, mut kept) = check.await?;
+            let saved = cx
+                .background_spawn(async move {
+                    let new = NewText {
+                        page,
+                        expected: saved_version.map_or(Expected::NoFile, |version| {
+                            Expected::Text(text.rope_for_version(&version).to_string())
+                        }),
+                        text: text.text(),
+                        format,
+                    };
+                    suzuri_kept::save(fs.as_ref(), &executor, &store, &note, new).await
+                })
+                .await;
             // Nobody waits for it if the page has gone. It is told of at the next start then.
             kept.extend(saved.kept);
             tell.send((kept, available && saved.recorded)).ok();
-            saved.mtime
+            saved.mtime.map(|at| (at, target))
         });
         Some(worktree.write_with(path, write, cx))
     })?;
@@ -101,16 +147,15 @@ pub(crate) fn save(
         for kept in kept {
             cx.update(|cx| KeptVersions::tell(kept, cx));
         }
-        let (file, mtime) = saved?;
-        Ok((file, Some(mtime)))
+        let (file, (mtime, target)) = saved?;
+        Ok((file, Some(mtime), target))
     }))
 }
 
 /// The page has another name because it was saved under it. If its file is still there, that is one
 /// more note, and the kept versions stay with the first.
 pub(crate) fn saved_as(page: &Entity<Buffer>, old: Option<&dyn language::File>, cx: &mut App) {
-    if let Some(new) = page.read(cx).file().and_then(|file| file.as_local()) {
-        let name = new.abs_path(cx);
+    if let Some(name) = page.read(cx).file_read(cx) {
         if let Some(old) = old
             .and_then(|f| f.as_local())
             .filter(|f| f.disk_state().is_deleted())

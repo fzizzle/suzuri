@@ -1445,8 +1445,12 @@ fn offered(
 ) -> fn(&mut Keeper, EntityId, &mut Window, &mut Context<Keeper>) {
     let key = key(editor, cx);
     let keeper = cx.read(|cx| cx.global::<Keepers>().0.last().unwrap().upgrade().unwrap());
-    let answers = keeper.read_with(cx, |keeper, _| {
-        keeper.notes[&key].notice.as_ref().unwrap().answers()
+    let answers = keeper.read_with(cx, |keeper, cx| {
+        keeper.notes[&key]
+            .notice
+            .as_ref()
+            .unwrap()
+            .answers(link_changed(editor, cx))
     });
     let names = answers.iter().map(|(name, _)| *name).collect::<Vec<_>>();
     let answer = answers.into_iter().find(|(answer, _)| *answer == name);

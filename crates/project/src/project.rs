@@ -31,7 +31,7 @@ use context_server_store::ContextServerStore;
 pub use environment::ProjectEnvironmentEvent;
 use git::repository::get_git_committer;
 use git_store::{Repository, RepositoryId};
-pub use suzuri_note::study_file_for;
+pub use suzuri_note::{check_note_link, file_behind, study_file_for};
 pub mod search_history;
 pub mod yarn;
 

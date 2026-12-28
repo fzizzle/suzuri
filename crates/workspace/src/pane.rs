@@ -404,6 +404,8 @@ impl fmt::Debug for Event {
 pub trait KeepsBoth {
     fn deleted_elsewhere(&self, item: &dyn ItemHandle, cx: &App) -> bool;
 
+    fn link_changed(&self, item: &dyn ItemHandle, cx: &App) -> bool;
+
     fn can_keep_both(&self, item: &dyn ItemHandle, cx: &App) -> bool;
 
     /// Resolves to whether both are in the file.
@@ -2603,11 +2605,18 @@ impl Pane {
             } else {
                 // SUZURI: begin. Enter gives the first answer, and with both in the note nothing
                 // is lost.
-                let keeps_both = pane.read_with(cx, |pane, cx| {
-                    let keeps_both = pane.keeps_both.clone();
-                    keeps_both.filter(|keeps_both| keeps_both.can_keep_both(item, cx))
+                let (keeps_both, link_changed) = pane.read_with(cx, |pane, cx| {
+                    let keeper = pane.keeps_both.clone();
+                    let changed = keeper.as_ref().is_some_and(|k| k.link_changed(item, cx));
+                    let both = keeper.filter(|k| !changed && k.can_keep_both(item, cx));
+                    (both, changed)
                 });
-                let mut answers = vec!["Keep this one", "Take the other one", "Cancel"];
+                let keep = if link_changed {
+                    "Save As"
+                } else {
+                    "Keep this one"
+                };
+                let mut answers = vec![keep, "Take the other one", "Cancel"];
                 if keeps_both.is_some() {
                     answers.insert(0, "Keep both");
                 }
@@ -2626,6 +2635,10 @@ impl Pane {
                     pane.save_modals_spawned.remove(&item.item_id())
                 });
                 let answer = match (answer, keeps_both) {
+                    (Ok(0), _) if link_changed => {
+                        let save = Self::save_item(project, pane, item, SaveIntent::SaveAs, cx);
+                        return Box::pin(save).await;
+                    }
                     (Ok(0), Some(keeps_both)) => {
                         return cx
                             .update(|window, cx| {

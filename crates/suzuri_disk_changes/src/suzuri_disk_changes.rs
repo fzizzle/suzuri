@@ -124,6 +124,10 @@ pub fn watch_notes(cx: &mut App) {
 struct WhileClosing(WeakEntity<Keeper>);
 
 impl KeepsBoth for WhileClosing {
+    fn link_changed(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        link_changed(item, cx)
+    }
+
     fn deleted_elsewhere(&self, item: &dyn ItemHandle, cx: &App) -> bool {
         self.0
             .upgrade()
@@ -387,7 +391,9 @@ impl Keeper {
             // While it is asked about one version, another can come.
             if let Some(Notice::Changed { at, .. }) = note.notice
                 && note.watch.is_none()
-                && buffer.is_some_and(|buffer| file_time(buffer.read(cx)) != at)
+                && let Some(buffer) = buffer.as_ref().map(|b| b.read(cx))
+                && !buffer.link_changed
+                && file_time(buffer) != at
             {
                 note.watch = Some(Self::look(key, Trouble::Changed, window, cx));
             }
@@ -734,15 +740,13 @@ impl Keeper {
         cx: &mut Context<Self>,
     ) {
         let key = note_key(item.as_ref(), cx);
-        if trouble(item.as_ref(), cx) == Some(Trouble::Changed) {
-            self.keep_both(key, false, window, cx);
-            return;
-        }
         let look = item.look_at_files(None, cx);
         cx.spawn_in(window, async move |keeper, cx| {
             look.await;
             let save = keeper.update_in(cx, |keeper, window, cx| {
-                if trouble(item.as_ref(), cx) == Some(Trouble::Changed) {
+                if trouble(item.as_ref(), cx) == Some(Trouble::Changed)
+                    && !link_changed(item.as_ref(), cx)
+                {
                     keeper.check_all(window, cx);
                     keeper.keep_both(key, false, window, cx);
                     return None;
@@ -1005,6 +1009,10 @@ fn note_key(item: &dyn ItemHandle, cx: &App) -> EntityId {
     note_buffer(item, cx).map_or_else(|| item.item_id(), |buffer| buffer.entity_id())
 }
 
+fn link_changed(item: &dyn ItemHandle, cx: &App) -> bool {
+    note_buffer(item, cx).is_some_and(|buffer| buffer.read(cx).link_changed)
+}
+
 fn note_name(item: &dyn ItemHandle, cx: &App) -> SharedString {
     let name = item.tab_content_text(0, cx);
     if suzuri_kept::is_markdown(Path::new(name.as_str()))
@@ -1116,10 +1124,16 @@ impl Notice {
         }
     }
 
-    fn answers(&self) -> Vec<Answer> {
+    fn answers(&self, link_changed: bool) -> Vec<Answer> {
         match self {
             Self::Changed { can_keep_both, .. } => {
-                let keep: Answer = if *can_keep_both {
+                let keep: Answer = if link_changed {
+                    ("Save As", |keeper, key, window, cx| {
+                        if let Some(item) = keeper.notes[&key].item.upgrade() {
+                            keeper.save_by_hand(item, SaveIntent::SaveAs, window, cx);
+                        }
+                    })
+                } else if *can_keep_both {
                     ("Keep both", |keeper, key, window, cx| {
                         keeper.keep_both(key, true, window, cx)
                     })
@@ -1171,10 +1185,9 @@ impl Keeper {
 
         let (key, message, answers) = match in_front.and_then(|key| Some((key, told(&key)?))) {
             Some((key, notice)) => {
-                let is_note = self.notes[&key].item.upgrade().is_some_and(|item| {
-                    note_buffer(item.as_ref(), cx)
-                        .is_some_and(|buffer| is_markdown(buffer.read(cx), cx))
-                });
+                let item = self.notes[&key].item.upgrade()?;
+                let buffer = note_buffer(item.as_ref(), cx);
+                let is_note = buffer.as_ref().is_some_and(|b| is_markdown(b.read(cx), cx));
                 let mut message = notice.message(if is_note { "note" } else { "file" });
                 match others.len() {
                     0 => {}
@@ -1183,7 +1196,8 @@ impl Keeper {
                         message.push_str(&format!(" {more} more notes are not being saved either."))
                     }
                 }
-                (key, message, notice.answers())
+                let changed = buffer.is_some_and(|b| b.read(cx).link_changed);
+                (key, message, notice.answers(changed))
             }
             None => {
                 let key = *others.first()?;

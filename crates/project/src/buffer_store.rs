@@ -500,13 +500,13 @@ impl LocalBufferStore {
                 });
                 cx.background_spawn(async move {
                     let (file, written_at) = save.await?;
-                    Ok((file, Some(written_at)))
+                    Ok((file, Some(written_at), None))
                 })
             }
         };
 
         let saved = cx.spawn(async move |this, cx| {
-            let (new_file, mtime) = match save.await {
+            let (new_file, mtime, target) = match save.await {
                 Ok(saved) => saved,
                 Err(error) => {
                     let half_written = error.downcast_ref::<fs::HalfWritten>();
@@ -547,6 +547,13 @@ impl LocalBufferStore {
             // has already reported a different change since the write.
             buffer_handle.update(cx, |buffer, cx| {
                 let current = buffer.file().map(|file| file.disk_state());
+                if has_changed_file {
+                    buffer.read_link_target = target.or_else(|| {
+                        let tree = new_file.worktree.read(cx);
+                        let path = suzuri_note::file_behind(tree, &new_file.path);
+                        (path != tree.absolutize(&new_file.path)).then_some(path)
+                    });
+                }
                 if new_name
                     || (current != Some(new_file.disk_state())
                         && (current == old_disk_state
@@ -626,13 +633,26 @@ impl LocalBufferStore {
         };
         let worktree_id = snapshot.id();
         let moves = moved.iter().filter_map(|(id, &path)| {
-            let entry = snapshot.entry_for_id(*id).filter(|_| !replacement(path))?;
-            let from = snapshot.absolutize(path);
+            let entry = snapshot
+                .entry_for_id(*id)
+                .filter(|e| e.canonical_path.is_none() && !replacement(path))?;
+            let from = suzuri_note::file_behind(&snapshot, path);
             let path = path.clone();
             let page = this.get_by_path(&ProjectPath { worktree_id, path });
-            let to = snapshot.absolutize(&entry.path);
+            let to = suzuri_note::file_behind(&snapshot, &entry.path);
             Some((page.map(|p| p.entity_id()), from, to, Some(entry.inode)))
         });
+        // A rename can arrive under the real folder alone, leaving its alias untouched.
+        let moves: Vec<_> = moves.collect();
+        if !moves.is_empty() {
+            for page in this.buffers() {
+                if let Some(target) = &page.read(cx).read_link_target
+                    && let Some((_, _, to, _)) = moves.iter().find(|(_, from, ..)| from == target)
+                {
+                    page.update(cx, |page, _| page.read_link_target = Some(to.clone()));
+                }
+            }
+        }
         KeptVersions::moved(moves, cx);
         for (path, entry_id, _) in changes {
             Self::local_worktree_entry_changed(
@@ -1231,8 +1251,8 @@ impl BufferStore {
         });
         let is_remote = buffer.replica_id().is_remote();
         // SUZURI: Remember the home before a delayed rename reaches this page.
-        if let Some(file) = buffer.file().and_then(|file| file.as_local()) {
-            KeptVersions::observe(&buffer_entity, file.abs_path(cx), cx);
+        if let Some(name) = buffer.file_read(cx) {
+            KeptVersions::observe(&buffer_entity, name, cx);
         }
         let open_buffer = OpenBuffer::Complete {
             buffer: buffer_entity.downgrade(),
@@ -1430,8 +1450,8 @@ impl BufferStore {
             }
             BufferEvent::Reloaded => {
                 // SUZURI: A page belongs to the note whose file it has read.
-                if let Some(file) = buffer.read(cx).file().and_then(|file| file.as_local()) {
-                    KeptVersions::observe(&buffer, file.abs_path(cx), cx);
+                if let Some(name) = buffer.read(cx).file_read(cx) {
+                    KeptVersions::observe(&buffer, name, cx);
                 }
                 let Some((downstream_client, project_id)) = self.downstream_client.as_ref() else {
                     return;
