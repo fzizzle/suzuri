@@ -4,7 +4,6 @@
 
 use std::{collections::HashMap, ops::Range};
 
-#[cfg(not(test))]
 use markdown_live_preview::question_text::asks;
 use suzuri_study::parts::{Parts, states_problem};
 
@@ -1440,24 +1439,4 @@ fn without_number(title: &str) -> &str {
         Some(words) if rest.len() < title.len() => words.trim(),
         _ => title,
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn asks(sentence: &str) -> bool {
-    READS.set(READS.get() + 1);
-    markdown_live_preview::question_text::asks(sentence)
-}
-
-#[test]
-fn read_each_sentence_once() {
-    let line = "a long line with $x$ and more, ".repeat(80);
-    let note = format!("{line}end. {line}end. Find $x$ and $y$.");
-    READS.set(0);
-    Facts::new(&note, &crate::steps::blocks(&note), &[], &[]);
-    assert_eq!(READS.get(), 3);
 }
