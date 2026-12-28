@@ -61,7 +61,8 @@ fn check(notes: &[Note]) {
                 "Space says {by_space:?} and not {told:?} in {text}"
             );
             // Claude is not told something else.
-            let question = sent::question(&reading, Some(sign.tex.clone()), sign.range.start, &[]);
+            let question =
+                sent::question(&reading, Some(sign.tex.clone()), sign.range.start, &[], &[]);
             let start = format!("${}$: ", sign.tex);
             let names = question.context.lines();
             let names = names
@@ -262,7 +263,7 @@ fn a_function_is_what_its_letter_is() {
     }
     // Claude reads it too.
     let reading = read(text, &list);
-    let question = sent::question(&reading, Some("M(x)".into()), 2, &[]);
+    let question = sent::question(&reading, Some("M(x)".into()), 2, &[], &[]);
     assert!(question.context.contains("$M$: bending moment"));
     // The other way round.
     let reading = read("$v(t)$ is the speed of the cart.\n\nSo $v = 3$.", &[]);

@@ -11,6 +11,7 @@ use suzuri_study::BEFORE_YES;
 use super::*;
 use crate::{
     About, AgentQuestion, AgentReply, Answerer,
+    agent::CLOSED,
     asked::{AgentAnswer, ENTER_ASKS, OLD_NOTE, SILENT},
     set_answerer,
 };
@@ -438,4 +439,41 @@ async fn asking_does_not_deny_a_sign_in_the_next_row(cx: &mut TestAppContext) {
     assert_eq!(desk.stage(), Some(Stage::Waiting));
     assert_eq!(crate::asked::ASKING, "Asking Claude…");
     assert_eq!(desk.words_shown(), 2);
+}
+
+#[gpui::test]
+async fn a_box_closed_on_the_page_is_marked_for_the_agent_until_it_is_opened(
+    cx: &mut TestAppContext,
+) {
+    let note = NOTE.replace(
+        "Now $b$ and $P$ stay.  ",
+        "Now $b$ and $P$ stay.\n\n> [!solution]- Answer\n> The drag $c$ is the answer.\n",
+    );
+    let mut desk = Desk::open(cx, &note).await;
+    let claude = StandIn::new(&mut desk);
+    desk.ask_the_unsaid();
+    let (question, _reply) = claude.waiting();
+    assert!(
+        question
+            .context
+            .contains("[closed] > The drag $c$ is the answer."),
+        "{}",
+        question.context
+    );
+    assert!(!question.row.contains(CLOSED), "{}", question.row);
+
+    // Opened on the page, the same question is asked anew, with no mark.
+    let opened = note.replace("[!solution]-", "[!solution]");
+    desk.fs
+        .insert_file(
+            Path::new(path!("/notes/Swing.md")),
+            opened.clone().into_bytes(),
+        )
+        .await;
+    desk.draw();
+    assert_eq!(desk.text(), opened);
+    desk.ask_the_unsaid();
+    let (question, _reply) = claude.waiting();
+    assert!(question.context.contains("> The drag $c$ is the answer."));
+    assert!(!question.context.contains(CLOSED), "{}", question.context);
 }

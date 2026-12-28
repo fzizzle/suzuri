@@ -259,6 +259,6 @@ async fn a_sign_itself_cannot_be_taken_from_under_a_sheet(cx: &mut TestAppContex
     desk.cx.read(|cx| {
         let question = asked.read(cx).question.as_ref().expect("offered");
         let range = question.asked.as_ref().expect("a sign").range.clone();
-        assert!(question.question_for_agent(&[range]).is_none());
+        assert!(question.question_for_agent(&[range], &[]).is_none());
     });
 }

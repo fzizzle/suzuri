@@ -176,7 +176,8 @@ impl NoteAsked {
         if !confirmed {
             return;
         }
-        let asked = question.question_for_agent(&covered);
+        // The row is the same with or without the marks of closed lines, and only the row is used.
+        let asked = question.question_for_agent(&covered, &[]);
         let (sign, row) = match asked.map(|asked| (asked.about, asked.row)) {
             Some((About::Sign { tex }, row)) => (Some(tex), row),
             Some((About::Row, row)) => (None, row),

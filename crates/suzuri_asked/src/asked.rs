@@ -24,8 +24,9 @@ use gpui::{
 use language::TransactionId;
 use markdown_live_preview::{
     FormulaOnPage, FormulaText, LayerElements, LayerOwner, LitFormula, LitPart, PageLayer, RowLine,
-    TextPart, Thing, bounds_of, choose_row, covered_from, dismiss_page_layer, formulas_on_page,
-    has_page_layer, is_a_click, layer_takes_click, light_formulas, ranges_kept_from_view,
+    TextPart, Thing, bounds_of, choose_row, covered_from, dismiss_page_layer, folded_on_page,
+    formulas_on_page, has_page_layer, is_a_click, layer_takes_click, light_formulas,
+    ranges_kept_from_view,
     reading::{default_study_row, is_reading, row_for_study},
     set_layer_formulas, set_page_layer, was_pressed_when_chosen,
 };
@@ -1206,10 +1207,11 @@ impl NoteAsked {
             return self.go_home(window, cx);
         }
         let covered = self.covered(cx);
+        let folded = folded_on_page(editor.read(cx), cx).unwrap_or_default();
         let Some(asked) = self
             .question
             .as_ref()
-            .and_then(|question| question.question_for_agent(&covered))
+            .and_then(|question| question.question_for_agent(&covered, &folded))
         else {
             // What was typed belongs to no line.
             return self.show(Stage::Silent, SILENT.into(), None, cx);
@@ -2281,7 +2283,11 @@ impl Question {
         })
     }
 
-    pub(crate) fn question_for_agent(&self, covered: &[Range<usize>]) -> Option<AgentQuestion> {
+    pub(crate) fn question_for_agent(
+        &self,
+        covered: &[Range<usize>],
+        folded: &[Range<usize>],
+    ) -> Option<AgentQuestion> {
         let reading = self.reading.as_ref()?;
         let at = self.at()?;
         if self.is_covered(at, covered) {
@@ -2292,6 +2298,7 @@ impl Question {
             (!self.is_about_row).then(|| self.tex()),
             at,
             covered,
+            folded,
         ))
     }
 

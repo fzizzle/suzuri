@@ -35,7 +35,7 @@ fn a_covered_result_is_not_given_by_a_longer_name() {
     let from = text.find("##").unwrap();
     let sign = at(&note, "P", 0);
     let shown = note.above_sheet(sign, sign.range.start, from);
-    let question = sent::question(&note, None, sign.range.start, &[from..text.len()]);
+    let question = sent::question(&note, None, sign.range.start, &[from..text.len()], &[]);
     assert!(!question.context.contains("738"), "{}", question.context);
     assert!(!matches!(shown,Some(Reply::Says(answer)) if answer.words.contains("738")));
 }
@@ -55,7 +55,7 @@ fn a_disputed_name_is_not_sent_as_two_answers() {
     let note = read(text, &["h  height of the object", "h  heat flux"]);
     let sign = at(&note, "h", 0);
     assert_eq!(answer(&note, "h", 0), "");
-    let question = sent::question(&note, Some("h".into()), sign.range.start, &[]);
+    let question = sent::question(&note, Some("h".into()), sign.range.start, &[], &[]);
     assert!(!question.context.contains("$h$:"), "{}", question.context);
 }
 
@@ -69,7 +69,7 @@ fn the_same_quantity_of_a_different_object_cannot_replace_the_words_of_the_note(
     ] {
         let note = read(text, &[&format!("m  {wrong}")]);
         assert_eq!(answer(&note, "m", 1), "is the mass of the shell");
-        let question = sent::question(&note, None, text.find("P=").unwrap(), &[]);
+        let question = sent::question(&note, None, text.find("P=").unwrap(), &[], &[]);
         assert!(!question.context.contains(&format!("$m$: {wrong}")));
     }
 }
@@ -116,7 +116,7 @@ fn a_long_name_cannot_send_private_words() {
         "$$W=f x$$",
         &["f  force on a tray, see [[hidden-page|parts]] and %%hidden-answer%%"],
     );
-    let question = sent::question(&note, None, 3, &[]);
+    let question = sent::question(&note, None, 3, &[], &[]);
     assert!(
         !question.context.contains("hidden-"),
         "{}",
@@ -234,7 +234,7 @@ fn a_quoted_formula_in_a_definition_keeps_the_case_of_its_letters() {
 fn a_function_does_not_send_the_other_meaning_of_its_letter() {
     let text = "$R(t)$ is the radius of the circle.\n\n$$A=R(t)$$";
     let note = read(text, &["R  reaction at the wall"]);
-    let question = sent::question(&note, None, text.find("A=").unwrap(), &[]);
+    let question = sent::question(&note, None, text.find("A=").unwrap(), &[], &[]);
     assert!(
         !question.context.contains("reaction"),
         "{}",
@@ -249,7 +249,7 @@ fn a_named_index_does_not_send_the_other_meaning_of_its_letter() {
         text,
         &["R  reaction at the wall", "R_1  radius of the circle"],
     );
-    let question = sent::question(&note, None, text.find("A=").unwrap(), &[]);
+    let question = sent::question(&note, None, text.find("A=").unwrap(), &[], &[]);
     assert!(
         !question.context.contains("reaction"),
         "{}",
@@ -303,7 +303,7 @@ fn spacing_in_a_covered_result_cannot_uncover_it() {
     let from = text.find("##").unwrap();
     let sign = at(&note, "P", 0);
     let shown = note.above_sheet(sign, sign.range.start, from);
-    let question = sent::question(&note, None, sign.range.start, &[from..text.len()]);
+    let question = sent::question(&note, None, sign.range.start, &[from..text.len()], &[]);
     assert!(!question.context.contains("r+z"), "{}", question.context);
     assert!(!matches!(shown,Some(Reply::Says(answer)) if answer.words.contains("r+z")));
 }
@@ -312,7 +312,7 @@ fn spacing_in_a_covered_result_cannot_uncover_it() {
 fn a_unit_is_not_sent_as_a_variable() {
     let text = r"$$L=2\,m$$";
     let note = read(text, &["m  mass"]);
-    let question = sent::question(&note, None, text.find("L=").unwrap(), &[]);
+    let question = sent::question(&note, None, text.find("L=").unwrap(), &[], &[]);
     assert!(!question.context.contains("mass"), "{}", question.context);
 }
 
@@ -365,7 +365,7 @@ fn the_small_letter_above_the_sheet_does_not_uncover_the_capital() {
     let note = read(text, &["P  pressure of the gate, $P=r+z$"]);
     let from = text.find("##").unwrap();
     let sign = at(&note, "P", 0);
-    let question = sent::question(&note, None, sign.range.start, &[from..text.len()]);
+    let question = sent::question(&note, None, sign.range.start, &[from..text.len()], &[]);
     assert!(!question.context.contains("P=r+z"), "{}", question.context);
 }
 
@@ -377,7 +377,7 @@ fn the_imaginary_unit_in_a_phase_is_not_a_current() {
     for power in [r"i t", r"-i t", r"i\omega t"] {
         let text = format!("$$y=e^{{{power}}}$$");
         let note = read(&text, &["i  electric current", "e  thickness"]);
-        let question = sent::question(&note, None, text.find("y=").unwrap(), &[]);
+        let question = sent::question(&note, None, text.find("y=").unwrap(), &[], &[]);
         for word in ["current", "thickness"] {
             assert!(!question.context.contains(word), "{}", question.context);
             assert!(

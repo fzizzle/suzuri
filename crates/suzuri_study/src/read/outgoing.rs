@@ -1074,4 +1074,17 @@ After. %%secret%%";
         lines.retain(|line| for_talk(line) != *line || asked(line) != *line);
         assert_eq!(lines, Vec::<&str>::new());
     }
+
+    #[test]
+    fn a_box_closed_on_the_page_keeps_its_title_and_its_quarto_opener_in_a_talk() {
+        let note = r#"> [!solution]- Answer
+> The load is $F$.
+
+::: {.callout-note collapse="true"}
+## Answer
+The load is $F$.
+:::
+"#;
+        assert_eq!(for_talk(note), note);
+    }
 }

@@ -47,6 +47,19 @@ row stands above it, say where the row comes from. Give no lesson.
 Write in the language of the note and in plain words. Put formulas between single dollars. Use no \
 headings, lists or bold words. If the note does not settle it, write only: UNSURE";
 
+/// The mark in front of a line of the note that stands in a box closed on the page.
+pub(crate) const CLOSED: &str = "[closed]";
+
+const FOLDED: &str = "Lines marked [closed] stand in a box that is closed on the page: the student \
+does not see them now. Use them to understand the note, but do not tell what stands in them. If the \
+answer needs it, say that it stands in a closed box.";
+
+/// What the assistant is told for a sign or for a row.
+pub(crate) fn instructions(is_sign: bool) -> String {
+    let about = if is_sign { ABOUT_SIGN } else { ABOUT_ROW };
+    format!("{about}\n\n{FOLDED}")
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum About {
     Sign {
@@ -108,7 +121,7 @@ impl Answerer for AskClaude {
         let is_sign = matches!(question.about, About::Sign { .. });
         let asked = OneQuestion {
             model: MODEL,
-            instructions: if is_sign { ABOUT_SIGN } else { ABOUT_ROW }.into(),
+            instructions: instructions(is_sign),
             message: message(&question),
         };
         let answered = ask_once(asked, cx);

@@ -782,7 +782,8 @@ fn a_named_piece_obeys_the_cover_on_both_clicks() {
             !matches!(reading.above_sheet(asked,sign.range.start,from),Some(Reply::Says(answer)) if answer.words.contains("738"))
         );
     }
-    let question = crate::sent::question(&reading, None, sign.range.start, &[from..text.len()]);
+    let question =
+        crate::sent::question(&reading, None, sign.range.start, &[from..text.len()], &[]);
     assert!(!question.context.contains("738"));
     assert_eq!(reading.text, text);
 }

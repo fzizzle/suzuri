@@ -8,7 +8,7 @@ use suzuri_claude::Problem;
 use suzuri_study::shortened;
 
 use crate::{
-    agent::{About, AgentReply, message, read_reply, trouble},
+    agent::{About, AgentReply, CLOSED, instructions, message, read_reply, trouble},
     read::Reading,
     sent::{MOST, MOST_FORMULA, question},
 };
@@ -54,7 +54,7 @@ fn asked(note: &str, at: &str, covered: &[std::ops::Range<usize>]) -> crate::Age
     let list = json!({"study": 1, "list": ["k  stiffness of one spring", "@x  hidden"]});
     let reading = Reading::new(note.into(), Some(&list.to_string()));
     let at = note.find(at).expect("the place is in the note");
-    question(&reading, Some("u_2".into()), at, covered)
+    question(&reading, Some("u_2".into()), at, covered, &[])
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn outgoing_study_names_keep_private_words_here() {
     let note = "$$\nx = k + p\n$$";
     let list = json!({"study":1,"list":["k  stiffness %%secret-one%%","p  pressure /srv/secret-two/z","x  distance"]});
     let reading = Reading::new(note.into(), Some(&list.to_string()));
-    let sent = question(&reading, None, 3, &[]);
+    let sent = question(&reading, None, 3, &[], &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
     assert!(sent.context.contains("distance"));
     assert!(sent.context.contains("stiffness") && sent.context.contains("pressure"));
@@ -343,6 +343,7 @@ fn outgoing_sign_does_not_repeat_a_private_fragment() {
         Some(r"x \text{/srv/secret/a} % secret".into()),
         1,
         &[],
+        &[],
     );
     assert!(!message(&sent).contains("secret"), "{sent:?}");
 }
@@ -351,7 +352,7 @@ fn outgoing_sign_does_not_repeat_a_private_fragment() {
 fn outgoing_row_and_sign_have_a_limit_too() {
     let long = "x".repeat(MOST * 2);
     let reading = Reading::new(format!("$$\n{long}\n$$"), None);
-    let sent = question(&reading, Some(long), 3, &[]);
+    let sent = question(&reading, Some(long), 3, &[], &[]);
     assert!(sent.row.len() <= MOST_FORMULA + 20 && message(&sent).len() < MOST * 2);
 }
 
@@ -391,7 +392,7 @@ fn outgoing_names_belong_to_visible_signs() {
     let list =
         json!({"study":1,"list":["x  distance","y  secret answer","z  secret unused entry"]});
     let reading = Reading::new(note.into(), Some(&list.to_string()));
-    let sent = question(&reading, None, 3, &[at..note.len()]);
+    let sent = question(&reading, None, 3, &[at..note.len()], &[]);
     assert!(!message(&sent).contains("secret"), "{sent:?}");
     assert!(sent.context.contains("distance"));
 }
@@ -399,7 +400,14 @@ fn outgoing_names_belong_to_visible_signs() {
 /// Asks about the first formula of a note with only this line, and gives the row that is sent.
 fn row_sent(line: &str) -> String {
     let reading = Reading::new(line.into(), None);
-    question(&reading, None, line.find('$').map_or(0, |at| at + 1), &[]).row
+    question(
+        &reading,
+        None,
+        line.find('$').map_or(0, |at| at + 1),
+        &[],
+        &[],
+    )
+    .row
 }
 
 #[test]
@@ -414,7 +422,7 @@ fn a_colon_or_a_slash_in_a_formula_begins_no_path() {
     }
     let reading = Reading::new("$x$".into(), None);
     let map = r"f:\mathbb{R}\to\mathbb{R}".to_string();
-    let About::Sign { tex } = question(&reading, Some(map.clone()), 1, &[]).about else {
+    let About::Sign { tex } = question(&reading, Some(map.clone()), 1, &[], &[]).about else {
         panic!("it is about a sign");
     };
     assert_eq!(tex, map);
@@ -473,7 +481,7 @@ fn what_a_name_means_is_sent_whole() {
     ]});
     let reading = Reading::new(note.into(), Some(&list.to_string()));
     let covered = note.find("$$\n\n").expect("the first ends") + 3;
-    let context = question(&reading, None, 3, &[covered..note.len()]).context;
+    let context = question(&reading, None, 3, &[covered..note.len()], &[]).context;
     for wanted in [
         r"$f$: a map $f:\R\to\R$ with $a<b$",
         "$x$: place, see the table",
@@ -489,7 +497,7 @@ fn what_a_name_means_is_sent_whole() {
     let note = "$$\ny_1 = 2\n$$\n\n$$\ny = 3\n$$";
     let reading = Reading::new(note.into(), Some(&list.to_string()));
     let covered = note.find("y = 3").expect("the second row");
-    let context = question(&reading, None, 3, &[covered..note.len()]).context;
+    let context = question(&reading, None, 3, &[covered..note.len()], &[]).context;
     assert!(!context.contains("secret"), "{context}");
 }
 
@@ -504,7 +512,7 @@ fn a_long_formula_is_sent_whole_or_says_that_it_is_cut() {
         let note = format!("$$\nM = {matrix}\n$$");
         let at = note.find(at).expect("it is in the note");
         let reading = Reading::new(note, None);
-        let sent = question(&reading, Some(matrix.into()), at, &[]);
+        let sent = question(&reading, Some(matrix.into()), at, &[], &[]);
         let About::Sign { tex } = sent.about else {
             panic!("it is about a sign");
         };
@@ -525,7 +533,14 @@ fn a_long_formula_is_sent_whole_or_says_that_it_is_cut() {
     let words = "so it is ".repeat(80);
     let line = format!("{words}${whole}$ and $x$ {words}");
     let reading = Reading::new(line.clone(), None);
-    let row = question(&reading, None, line.find("$ and").expect("the end"), &[]).row;
+    let row = question(
+        &reading,
+        None,
+        line.find("$ and").expect("the end"),
+        &[],
+        &[],
+    )
+    .row;
     assert!(row.contains(&format!("${whole}$ and $x$")), "{row}");
     assert!(row.starts_with("[…]") && row.ends_with("[…]"), "{row}");
 }
@@ -583,7 +598,7 @@ fn study_keys_keep_covered_words_out_of_the_names_and_the_row() {
 fn a_question_in_own_words_is_sent_as_one() {
     let reading = Reading::new(BAR.into(), None);
     let at = BAR.find("k u_2 - k u_1").expect("a row");
-    let sent = |typed: &str| message(&question(&reading, Some(typed.into()), at, &[]));
+    let sent = |typed: &str| message(&question(&reading, Some(typed.into()), at, &[], &[]));
     assert!(sent("why is it zero").ends_with("\nThe question: why is it zero?"));
     assert!(sent("u_2").ends_with("\nThe sign: $u_2$"));
 }
@@ -592,6 +607,159 @@ fn a_question_in_own_words_is_sent_as_one() {
 fn a_question_in_own_words_has_just_one_question_mark() {
     let reading = Reading::new(BAR.into(), None);
     let at = BAR.find("k u_2 - k u_1").unwrap();
-    let sent = |typed: &str| message(&question(&reading, Some(typed.into()), at, &[]));
+    let sent = |typed: &str| message(&question(&reading, Some(typed.into()), at, &[], &[]));
     assert!(sent("why is it zero?").ends_with("\nThe question: why is it zero?"));
+}
+
+const BOXES: &str = indoc! {r"
+    > [!solution]- Answer
+    > The load is $F = 3$ newton.
+    > Then $u_2 = 4$ follows.
+
+    > [!note] Open
+    > The load is $F = 5$ too.
+
+    It is $u_2 = 4$.
+"};
+
+/// The question about the row at `at`, with the lines that stand in a box closed on the page.
+fn folded_question(
+    note: &str,
+    at: &str,
+    folded: &[std::ops::Range<usize>],
+) -> crate::AgentQuestion {
+    let reading = Reading::new(note.into(), None);
+    let at = note.find(at).expect("the place is in the note");
+    question(&reading, None, at, &[], folded)
+}
+
+/// Where the lines `lines` stand in the note.
+fn lines_of(note: &str, lines: &str) -> std::ops::Range<usize> {
+    let at = note.find(lines).expect("the lines are in the note");
+    at..at + lines.len()
+}
+
+/// The lines of the context that have the mark.
+fn marked(sent: &crate::AgentQuestion) -> Vec<&str> {
+    sent.context
+        .lines()
+        .filter(|line| line.contains(CLOSED))
+        .collect()
+}
+
+#[test]
+fn each_line_of_a_closed_box_is_marked_and_an_open_box_is_not() {
+    let lines = "> The load is $F = 3$ newton.\n> Then $u_2 = 4$ follows.\n";
+    let sent = folded_question(BOXES, "It is", &[lines_of(BOXES, lines)]);
+    assert_eq!(
+        marked(&sent),
+        [
+            "[closed] > The load is $F = 3$ newton.",
+            "[closed] > Then $u_2 = 4$ follows.",
+        ],
+        "{}",
+        sent.context
+    );
+    assert!(sent.context.contains("> The load is $F = 5$ too."));
+    assert!(!sent.row.contains(CLOSED), "{}", sent.row);
+}
+
+#[test]
+fn every_line_of_a_long_closed_box_that_is_sent_has_its_mark() {
+    let lines: String = (0..400)
+        .map(|step| format!("> Step {step} gives $x_{step} = {step}$ of the load.\n"))
+        .collect();
+    let note = format!("> [!solution]- Answer\n{lines}\nIt is $u_2 = 4$.\n");
+    let sent = folded_question(&note, "It is", &[lines_of(&note, &lines)]);
+    let steps = sent
+        .context
+        .lines()
+        .filter(|line| line.contains("Step "))
+        .collect::<Vec<_>>();
+    assert!(steps.len() > 20, "{}", sent.context);
+    assert!(
+        steps
+            .iter()
+            .all(|line| line.starts_with("[closed] > Step ")),
+        "{steps:?}"
+    );
+}
+
+#[test]
+fn what_a_closed_box_leaves_out_is_not_sent_and_its_line_is_marked() {
+    let lines = "> /srv/secret/a.md is where the load stands.\n/srv/secret/b.md is the second file.\n> %% secret comment %% The support is here.\n> The support keeps secret words.\n";
+    let note = format!("> [!solution]- Answer\n{lines}\nIt is $u_2 = 4$.\n");
+    let covered = lines_of(&note, "secret words.\n");
+    let reading = Reading::new(note.clone(), None);
+    let at = note.find("It is").expect("the row");
+    let sent = question(&reading, None, at, &[covered], &[lines_of(&note, lines)]);
+    assert!(!sent.context.contains("secret"), "{}", sent.context);
+    for words in [
+        "load stands.",
+        "second file.",
+        "The support is here.",
+        "The support keeps",
+    ] {
+        let line = sent
+            .context
+            .lines()
+            .find(|line| line.contains(words))
+            .expect(words);
+        assert!(line.contains(CLOSED), "{line}");
+    }
+}
+
+#[test]
+fn a_formula_of_a_closed_box_has_each_line_marked() {
+    let lines = "> $$\n> a = b\n> c = d\n> $$\n";
+    let note = format!("> [!solution]- Answer\n{lines}\nIt is $u_2 = 4$.\n");
+    let sent = folded_question(&note, "It is", &[lines_of(&note, lines)]);
+    assert_eq!(marked(&sent).len(), 4, "{}", sent.context);
+    assert!(sent.context.contains("a = b") && sent.context.contains("c = d"));
+}
+
+#[test]
+fn a_closed_line_without_a_quote_that_begins_with_a_link_is_marked_before_its_caption() {
+    let lines =
+        "> The load is $F = 3$ newton.\n[the table](file:///srv/me/table.pdf) shows the load.\n";
+    let note = format!("> [!solution]- Answer\n{lines}\nIt is $u_2 = 4$.\n");
+    let sent = folded_question(&note, "It is", &[lines_of(&note, lines)]);
+    assert_eq!(
+        marked(&sent),
+        [
+            "[closed] > The load is $F = 3$ newton.",
+            "[closed] the table shows the load.",
+        ],
+        "{}",
+        sent.context
+    );
+    assert!(!sent.context.contains("file:"), "{}", sent.context);
+}
+
+#[test]
+fn a_sign_that_stands_only_in_a_closed_box_has_no_name() {
+    let closed_box = "> [!solution]- Answer\n> $$\n> k = 3\n> $$\n";
+    let only_closed = format!("$$\nx = 2\n$$\n\n{closed_box}\nIt is $u_2 = 4$.\n");
+    let also_open = format!("$$\nx = 2\n$$\n\n$$\nk = 1\n$$\n\n{closed_box}\nIt is $u_2 = 4$.\n");
+    let list = json!({"study": 1, "list": ["x  distance", "k  stiffness of one spring"]});
+    for (note, has_name) in [(only_closed, false), (also_open, true)] {
+        let reading = Reading::new(note.clone(), Some(&list.to_string()));
+        let at = note.find("x = 2").expect("the row");
+        let closed = [lines_of(&note, "> $$\n> k = 3\n> $$\n")];
+        let sent = question(&reading, None, at, &[], &closed);
+        assert!(sent.context.contains("distance"), "{}", sent.context);
+        assert_eq!(
+            sent.context.contains("stiffness"),
+            has_name,
+            "{}",
+            sent.context
+        );
+    }
+}
+
+#[test]
+fn the_instructions_name_the_mark_as_it_is_sent() {
+    for is_sign in [true, false] {
+        assert!(instructions(is_sign).contains(CLOSED), "{is_sign}");
+    }
 }

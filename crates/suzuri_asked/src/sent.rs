@@ -14,7 +14,7 @@ use suzuri_study::{
 };
 
 use crate::{
-    agent::{About, AgentQuestion},
+    agent::{About, AgentQuestion, CLOSED},
     read::{Reading, line_around},
 };
 
@@ -32,11 +32,13 @@ const GAP: &str = "\n\n[…]\n\n";
 const CUT: &str = "[…]";
 
 /// The question about a sign, or about the row itself where `sign` is `None`. `at` is in the row.
+/// `folded` are the lines of the note that stand in a box closed on the page.
 pub(crate) fn question(
     reading: &Reading,
     sign: Option<String>,
     at: usize,
     covered: &[Range<usize>],
+    folded: &[Range<usize>],
 ) -> AgentQuestion {
     let changes = outgoing::changes(&reading.text, &reading.study.formulas, covered);
     AgentQuestion {
@@ -47,7 +49,7 @@ pub(crate) fn question(
             None => About::Row,
         },
         row: row(reading, &changes, at),
-        context: context(reading, &changes, at, covered),
+        context: context(reading, &changes, at, covered, folded),
     }
 }
 
@@ -111,8 +113,15 @@ fn piece_around(reading: &Reading, line: &Range<usize>, at: usize, most: usize) 
     start.max(line.start)..end.min(line.end)
 }
 
-fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<usize>]) -> String {
+fn context(
+    reading: &Reading,
+    changes: &[Change],
+    at: usize,
+    covered: &[Range<usize>],
+    folded: &[Range<usize>],
+) -> String {
     let text = &reading.text;
+    let marked = with_closed_marks(text, changes, folded);
     let sections = reading.sections();
     let own = sections.partition_point(|section| section.start <= at);
     let own = own.saturating_sub(1);
@@ -120,7 +129,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
     let mut top = String::new();
     let headings = reading.headings_above(at).into_iter();
     let headings = headings
-        .map(|heading| plain(one_line(&written(text, changes, heading)).trim_end_matches('#')))
+        .map(|heading| plain(one_line(&written(text, &marked, heading)).trim_end_matches('#')))
         .map(|heading| heading.trim().to_string())
         .filter(|heading| !heading.is_empty())
         .collect::<Vec<_>>()
@@ -130,10 +139,17 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
     }
     // Omissions can overlap. At each start remember the furthest end so a
     // short link under a long sheet cannot make the rest of the sheet visible.
-    let mut end = 0;
-    let hidden = changes
+    // A closed line is sent, but its signs are hidden from the names.
+    let mut omitted = changes
         .iter()
-        .map(|(range, _)| {
+        .map(|(range, _)| range.clone())
+        .chain(folded.iter().cloned())
+        .collect::<Vec<_>>();
+    omitted.sort_by_key(|range| range.start);
+    let mut end = 0;
+    let hidden = omitted
+        .into_iter()
+        .map(|range| {
             end = end.max(range.end);
             range.start..end
         })
@@ -163,7 +179,7 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
         let Some(range) = sections.get(section).cloned() else {
             continue;
         };
-        let mut part = written(text, changes, range.clone());
+        let mut part = written(text, &marked, range.clone());
         let left = room.saturating_sub(GAP.len());
         if section == own {
             // The rest is for the statement of the problem.
@@ -175,8 +191,8 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
             if part.len() > left {
                 let line = line_around(text, at).start.max(range.start);
                 part = around(
-                    &written(text, changes, range.start..line),
-                    &written(text, changes, line..range.end),
+                    &written(text, &marked, range.start..line),
+                    &written(text, &marked, line..range.end),
                     left,
                 );
             }
@@ -204,6 +220,45 @@ fn context(reading: &Reading, changes: &[Change], at: usize, covered: &[Range<us
         last = Some(section);
     }
     top
+}
+
+/// The changes with a mark in front of the first thing that is sent of each line of a box closed on
+/// the page. A line of which nothing is sent gets none.
+fn with_closed_marks(text: &str, changes: &[Change], folded: &[Range<usize>]) -> Vec<Change> {
+    let mut marked = changes.to_vec();
+    for range in folded {
+        let mut start = range.start;
+        while start < range.end {
+            let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+            let mut at = start;
+            while at < end {
+                let covering = changes
+                    .iter()
+                    .position(|(r, _)| r.start <= at && at < r.end);
+                if let Some(index) = covering {
+                    let (r, instead) = &changes[index];
+                    // A link is sent as its caption, and the mark goes before that.
+                    if r.start == at && !instead.is_empty() {
+                        marked[index].1 = format!("{CLOSED} {instead}");
+                        break;
+                    }
+                    at = r.end;
+                    continue;
+                }
+                let Some(ch) = text[at..].chars().next() else {
+                    break;
+                };
+                if !ch.is_whitespace() {
+                    marked.push((at..at + ch.len_utf8(), format!("{CLOSED} {ch}")));
+                    break;
+                }
+                at += ch.len_utf8();
+            }
+            start = end + 1;
+        }
+    }
+    marked.sort_by_key(|(range, _)| range.start);
+    marked
 }
 
 /// The start of a text, up to the end of a line where that is possible, and a mark that there
