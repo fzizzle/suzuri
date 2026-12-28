@@ -212,8 +212,15 @@ impl Look {
     /// A page, file and kept version can learn the new name at different times.
     fn renamed(&mut self, old: &str, new: &str) {
         for (names, _) in &mut self.written {
-            if names.iter().any(|name| name == old) {
-                names.push(new.to_string());
+            if let Some(rest) = names
+                .iter()
+                .find_map(|name| Path::new(name).strip_prefix(old).ok())
+            {
+                let renamed: std::path::PathBuf = Path::new(new)
+                    .components()
+                    .chain(rest.components())
+                    .collect();
+                names.push(renamed.to_string_lossy().replace('\\', "/"));
             }
         }
         self.names.insert(new.to_string());

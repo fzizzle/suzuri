@@ -1862,6 +1862,82 @@ mod a_link_to_a_note {
     }
 
     #[gpui::test]
+    fn when_the_file_behind_a_link_moves(cx: &mut TestAppContext) {
+        let mut table = Table::new(cx, KNOWN);
+        let typed = note!("Beta:The long beam holds.", "The wall stands.");
+        for swap in [false, true] {
+            let mut steps = vec![
+                Links(LINK, N),
+                Start(Start::Folder),
+                Open(LINK),
+                Top("Alpha:"),
+                Writes(N, SHORT_THEIRS),
+                Wait(AT_REST),
+                Button(THE_OTHER),
+                Wait(AT_REST),
+                PutAside(N, Why::GaveWay, "Alpha:"),
+                Top("Beta:"),
+                HoldNews(true),
+            ];
+            let notes = if swap {
+                // The link still points to the same name, now occupied by the other note.
+                steps.extend([Renames(N, ASIDE), Renames(NEW, N), Renames(ASIDE, NEW)]);
+                json!({ N: SHORT, NEW: THIRD_NOTE })
+            } else {
+                steps.extend([Renames(N, NEW), Links(LINK, NEW)]);
+                json!({ N: SHORT })
+            };
+            steps.extend([
+                HoldNews(false),
+                Wait(AT_REST),
+                Front(typed),
+                PutAside(NEW, Why::GaveWay, "Alpha:"),
+                NothingPutAside(N),
+                NothingPutAside(LINK),
+            ]);
+            if swap {
+                steps.extend([
+                    File(N, THIRD_NOTE),
+                    File(NEW, SHORT_THEIRS),
+                    ShowsAnywhere("suzuri-answer-Save As"),
+                ]);
+            } else {
+                steps.extend([NoFile(N), File(NEW, typed)]);
+            }
+            table.row(
+                format!("the linked file moves, swap {swap}"),
+                notes,
+                Saves::ByItself,
+                &steps,
+            );
+        }
+        table.row(
+            "the linked folder moves before Save".into(),
+            json!({ "first": { N: NOTE } }),
+            Saves::ByHand,
+            &[
+                Links("here", "first"),
+                Start(Start::Folder),
+                Open("here/note.md"),
+                Top("Alpha:"),
+                HoldNews(true),
+                Renames("first", "second"),
+                Links("here", "second"),
+                HoldNews(false),
+                Wait(AT_REST),
+                Front(MINE),
+                File("second/note.md", NOTE),
+                Press(keys::SAVE),
+                Wait(AT_REST),
+                File("second/note.md", MINE),
+                NoFile("first/note.md"),
+                NothingPutAside("here/note.md"),
+            ],
+        );
+        table.done();
+    }
+
+    #[gpui::test]
     fn a_change_during_the_write_cannot_redirect_it(cx: &mut TestAppContext) {
         let mut table = Table::new(cx, KNOWN);
         for over in [false, true] {
