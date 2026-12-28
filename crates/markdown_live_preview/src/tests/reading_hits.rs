@@ -16,7 +16,7 @@ fn page(vault: &mut Vault) -> Range<f32> {
 }
 
 /// Goes to the only place `words` are at, as Enter in the search does.
-fn go_to(vault: &mut Vault, words: &str) {
+pub(super) fn go_to(vault: &mut Vault, words: &str) {
     active(vault).update_in(vault.cx, |editor, window, cx| {
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let start = snapshot.text().find(words).expect("in the note");
@@ -72,9 +72,12 @@ async fn test_a_hit_in_a_table_is_brought_into_view(cx: &mut TestAppContext) {
     let mut vault = read(cx, &files, "Note.md").await;
     switch(&mut vault);
     for row in [25, 39, 0] {
+        editor::page_counts::take();
         go_to(&mut vault, &format!("cell{row:03}"));
         let line = table_row(&mut vault, row);
         assert_in_view(&mut vault, line, &format!("row {row}"));
+        let counts = editor::page_counts::take()[&vault.editor.entity_id()];
+        assert_eq!(counts.late_moves, 0, "row {row}, {counts:?}");
     }
     go_to(&mut vault, "first");
     let header = vault.cx.debug_bounds("mdlp-cell-h-0");

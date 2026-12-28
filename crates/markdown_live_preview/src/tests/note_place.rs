@@ -129,9 +129,12 @@ async fn test_a_note_opens_in_the_middle_of_a_callout(cx: &mut TestAppContext) {
     );
     vault.write("Note.md", &changed).await;
     settle(&mut vault);
+    editor::page_counts::take();
     open_file(&mut vault, "Note.md").await;
     assert_eq!(first_visible(&mut vault), first);
     assert_at(&mut vault, &first, y);
+    let counts = editor::page_counts::take()[&vault.editor.entity_id()];
+    assert_eq!(counts.late_moves, 0, "{counts:?}");
 
     // The page is the student's again.
     let note = active(&mut vault);
@@ -394,7 +397,225 @@ async fn test_a_note_opens_in_its_place_below_a_bar_that_comes(cx: &mut TestAppC
     }
 }
 
-/// A picture above the text can take longer to load than everything else on the page.
+/// A click on a title takes over from whatever brought the reader there.
+/// The line below the hint must be free to leave the page when it opens.
+#[gpui::test]
+async fn the_hint_i_open_takes_over_from_the_line_below_it(cx: &mut TestAppContext) {
+    use super::reading_hits::go_to;
+    let hint = format!("> [!note]- Hint\n{}\n", "> A paragraph.\n>\n".repeat(12));
+    let note = long_note().replace("para040 ", &format!("{hint}para040 "));
+    // The title should also be in view with the section near the top.
+    let linked = note.replace("para040 ", "## Goal\n\npara040 ");
+    let inner = "> > [!note]- Hint\n> > one\n> >\n> > two\n> >\n> > three\n>\n";
+    let boxed = callout("Long box", 0..80).replace("> line056 ", &format!("{inner}> line056 "));
+    let nested = format!("{}{boxed}\n{}", long_note(), long_note());
+
+    for (row, source) in [
+        ("find", &note),
+        ("result", &linked),
+        ("link", &linked),
+        ("writing", &note),
+        ("nested", &nested),
+    ] {
+        let mut cx = cx.clone();
+        let other = ("Other.md", "[[Note#Goal]]\n");
+        let mut vault = open(&mut cx, &[("Note.md", source), other]).await;
+        match row {
+            "writing" => {
+                let at = note[..note.find("para044").unwrap()].matches('\n').count();
+                show(&mut vault, "para036", 60.);
+                put_cursor(&mut vault, at as u32);
+                switch(&mut vault);
+                switch(&mut vault);
+            }
+            "result" | "link" => {
+                close(&mut vault).await;
+                open_file(&mut vault, "Other.md").await;
+                switch(&mut vault);
+                if row == "link" {
+                    let from = active(&mut vault).downgrade();
+                    vault
+                        .cx
+                        .update(|window, cx| open_wikilink(&from, "Note#Goal", window, cx));
+                } else {
+                    open_result(&mut vault, "Note.md", "para042").await;
+                }
+            }
+            _ => {
+                switch(&mut vault);
+                go_to(
+                    &mut vault,
+                    if row == "nested" {
+                        "line057"
+                    } else {
+                        "para040"
+                    },
+                );
+            }
+        }
+        settle(&mut vault);
+        let title = "mdlp-callout-title-Hint";
+        let box_height = |vault: &mut Vault| {
+            vault
+                .cx
+                .debug_bounds("mdlp-callout-Hint")
+                .expect(row)
+                .size
+                .height
+        };
+        let folded = box_height(&mut vault);
+        let before = vault.cx.debug_bounds(title).expect(row).center().y;
+        for action in ["open", "close"] {
+            let at = vault.cx.debug_bounds(title).expect(row);
+            let click = gpui::point(at.left() + px(40.), at.center().y);
+            vault.cx.simulate_click(click, gpui::Modifiers::none());
+            frames(&mut vault);
+            assert_eq!(
+                box_height(&mut vault) > folded,
+                action == "open",
+                "{row} {action}"
+            );
+            let after = vault.cx.debug_bounds(title).expect(row).center().y;
+            assert!(
+                (before - after).abs() <= px(1.),
+                "{row} {action}: {before:?} to {after:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_words_in_a_box_after_a_page_turn_survive_a_change_of_width(cx: &mut TestAppContext) {
+    let words = "and more words that require another row only in the narrower window";
+    let boxed = callout("Long box", 0..60).replace("of the *box*", words);
+    let note = format!(
+        "{}{boxed}\n{}",
+        long_note(),
+        long_note().replace("para", "tail")
+    );
+    for reading in [false, true] {
+        let mut cx = cx.clone();
+        let mut vault = open(&mut cx, &[("Note.md", &note)]).await;
+        if reading {
+            switch(&mut vault);
+        }
+        show(&mut vault, "line030", 90.);
+        vault
+            .cx
+            .dispatch_action(editor::actions::MovePageDown::default());
+        settle(&mut vault);
+        let first = first_visible(&mut vault);
+        assert!(
+            first.starts_with("line") && first.as_str() > "line030",
+            "{first}"
+        );
+        let y = y_of(&mut vault, &first);
+        for width in [520., 800.] {
+            vault.cx.simulate_resize(gpui::size(px(width), px(600.)));
+            settle(&mut vault);
+            assert_at(&mut vault, &first, y);
+        }
+    }
+}
+
+#[gpui::test]
+async fn writing_again_in_a_wrapped_box_keeps_the_line_being_read(cx: &mut TestAppContext) {
+    let words = "and more words that make it a line that needs two rows or three of them";
+    let line = format!("line029 {words}");
+    let boxed = callout("Long box", 0..60)
+        .replace("of the *box*", words)
+        .replace(&line, &line.replace("them", "ours"));
+    let paragraphs = long_note().replace("with **bold**", words);
+    let note = format!(
+        "{paragraphs}{boxed}\n{}",
+        paragraphs.replace("para", "tail")
+    );
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    put_cursor(&mut vault, 0);
+    switch(&mut vault);
+    show(&mut vault, "line030", 90.);
+    // The first complete row is the continuation of line029. The gap
+    // before line030 changes with the look. Watch the words being read.
+    let before = y_of(&mut vault, "ours");
+    let edge = top(&mut vault);
+    assert!(y_of(&mut vault, "line029") < edge && before >= edge);
+    switch(&mut vault);
+    assert_at(&mut vault, "ours", before);
+    super::reading_behaviour::assert_cursor_in_view(&mut vault);
+}
+
+#[gpui::test]
+async fn the_match_in_a_box_stays_on_the_way_back_to_a_wide_page(cx: &mut TestAppContext) {
+    let words = "and more words that make it a line that needs two rows or three of them";
+    let boxed = callout("Long box", 0..60).replace("of the *box*", words);
+    let note = format!(
+        "{}{boxed}\n{}",
+        long_note(),
+        long_note().replace("para", "tail")
+    );
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    switch(&mut vault);
+    super::reading_hits::go_to(&mut vault, "line030");
+    settle(&mut vault);
+    let y = y_of(&mut vault, "line030");
+    for width in [520., 460., 800.] {
+        vault.cx.simulate_resize(gpui::size(px(width), px(600.)));
+        settle(&mut vault);
+        assert_at(&mut vault, "line030", y);
+    }
+}
+
+#[gpui::test]
+async fn a_heading_leaves_room_to_read_its_section(cx: &mut TestAppContext) {
+    let note = long_note().replace("para041 ", "## Goal\n\npara041 ");
+    for reading in [false, true] {
+        let mut cx = cx.clone();
+        let mut vault = open(&mut cx, &[("Note.md", &note)]).await;
+        if reading {
+            switch(&mut vault);
+        }
+        for start in [None, Some(69.)] {
+            if let Some(y) = start {
+                show(&mut vault, "## Goal", y);
+            }
+            let y = start.map(|_| y_of(&mut vault, "## Goal"));
+            active(&mut vault).update_in(vault.cx, |editor, window, cx| {
+                crate::links::jump_to_heading(editor, "Goal", true, window, cx);
+            });
+            settle(&mut vault);
+            let now = y_of(&mut vault, "## Goal");
+            assert!(
+                (29. ..150.).contains(&now),
+                "reading {reading}, heading at {now}"
+            );
+            assert!(y_of(&mut vault, "para042") < 600.);
+            if let Some(y) = y {
+                assert_at(&mut vault, "## Goal", y);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn zooming_a_diagram_takes_over_from_a_match_below_it(cx: &mut TestAppContext) {
+    let note = long_note().replace(
+        "para040 ",
+        "```mermaid\nflowchart LR\n  Load --> Stress\n```\n\npara040 ",
+    );
+    let mut vault = open(cx, &[("Note.md", &note)]).await;
+    switch(&mut vault);
+    super::reading_hits::go_to(&mut vault, "para042");
+    let diagram = |vault: &mut Vault| super::book::place_of(vault, "Load --> Stress");
+    let before = diagram(&mut vault);
+    zoom_mermaid(vault.cx, before.center());
+    settle(&mut vault);
+    let after = diagram(&mut vault);
+    assert!(after.size.height > before.size.height);
+    assert_eq!(after.top(), before.top());
+}
+
+/// Leave the screen in the middle of a box. What comes in above the visible text
+/// changes its position inside the box. Even on reopening it must stand still.
 #[gpui::test]
 async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
     let boxed = callout("Long box", 0..60);
@@ -404,14 +625,36 @@ async fn test_what_grows_late_does_not_move_the_text(cx: &mut TestAppContext) {
     put_cursor(&mut vault, 0);
     show(&mut vault, "line030", 90.);
     let first = first_visible(&mut vault);
+    assert!(
+        first.starts_with("line02"),
+        "scrolled to the middle, got {first}"
+    );
     let y = y_of(&mut vault, &first);
-    close(&mut vault).await;
-    open_file(&mut vault, "Note.md").await;
-    active(&mut vault).update_in(vault.cx, |note, window, cx| {
-        note.correct_opened_place(-5., window, cx)
-    });
-    frames(&mut vault);
-    assert_at(&mut vault, &first, y);
+    for reopened in [false, true] {
+        if reopened {
+            close(&mut vault).await;
+            open_file(&mut vault, "Note.md").await;
+        }
+        let editor = active(&mut vault);
+        let (body, at) = vault.cx.update(|_, cx| {
+            let buffer = editor.read(cx).buffer().read(cx).snapshot(cx);
+            let line = buffer.anchor_after(MultiBufferOffset(note.find("line010").unwrap()));
+            crate::page::drawn_in(&editor, line, cx)
+        });
+        assert_ne!(body, editor);
+        vault
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(8));
+        for room in [Some((at, 5.)), None] {
+            editor::page_counts::take();
+            body.update(vault.cx, |body, cx| body.set_opening(room, cx));
+            frames(&mut vault);
+            assert_at(&mut vault, &first, y);
+            let count = editor::page_counts::take()[&editor.entity_id()];
+            assert_eq!(count.late_moves, 0, "reopened {reopened}, {count:?}");
+        }
+    }
 }
 
 /// The formulas are typeset after the note is on the screen, and only then its steps are set.

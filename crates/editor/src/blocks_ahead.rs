@@ -22,8 +22,9 @@ pub type BeforeLayout = fn(&Entity<Editor>, BlockSpace<'_>, &mut Window, &mut Ap
 
 #[derive(Clone, Copy)]
 pub struct BlockSpace<'a> {
-    /// A body grows to fit all its text and therefore has no viewport yet.
-    pub viewport: Option<Pixels>,
+    /// The visible area from the text origin to the scrollbar. A body
+    /// grows to fit all its text and therefore has no viewport yet.
+    pub viewport: Option<Size<Pixels>>,
     pub margins: EditorMargins,
     pub line_height: Pixels,
     pub em_width: Pixels,
@@ -61,12 +62,15 @@ impl BlockSpace<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        let opening = editor.update(cx, |editor, cx| {
+            editor.resolve_opening(self.line_height, cx)
+        });
         let prepare = editor
             .read(cx)
             .addons
             .values()
             .find_map(|addon| addon.before_layout());
-        prepare.is_some_and(|prepare| prepare(editor, self, window, cx))
+        prepare.is_some_and(|prepare| prepare(editor, self, window, cx)) || opening
     }
 
     /// The enclosing block already knows the width of its auto-height editor.
@@ -106,13 +110,13 @@ impl BlockSpace<'_> {
 #[derive(Default)]
 pub(crate) struct BlocksAhead {
     is_measuring: bool,
-    body: Option<WeakEntity<Editor>>,
+    body: Option<(WeakEntity<Editor>, gpui::LayoutId)>,
 }
 
 /// The height in rows and, for a container, the editor that measured its contents.
 pub struct BlockSize {
     pub rows: f64,
-    pub body: Option<WeakEntity<Editor>>,
+    pub body: Option<(WeakEntity<Editor>, Pixels)>,
 }
 
 /// The one sum for a height in rows, whoever adds it up. The screen only has whole pixels, so the
@@ -194,6 +198,11 @@ impl BlockSpace<'_> {
             editor.blocks_ahead.is_measuring = false;
             editor.blocks_ahead.body.take()
         });
+        let body = body.map(|(body, layout)| {
+            let top =
+                window.layout_bounds(layout).top() - window.pixel_snap(window.element_offset().y);
+            (body, top)
+        });
         Some(BlockSize { rows, body })
     }
 }
@@ -245,12 +254,7 @@ impl Editor {
         let anchor = match self.scroll_manager.autoscroll_request {
             Some((Autoscroll::Strategy(_, Some(anchor)), _)) => anchor,
             Some(_) => self.selections.newest_anchor().head(),
-            None => {
-                if let Some(line) = self.scroll_manager.held_line {
-                    return Some(line.scroll_top(map));
-                }
-                self.opened_text()?.text
-            }
+            None => self.scroll_manager.hold.as_ref()?.text,
         };
         anchor
             .is_valid(map.buffer_snapshot())
@@ -258,9 +262,9 @@ impl Editor {
     }
 
     /// The child identifies itself while its containing block is measured.
-    pub fn measuring_body(&mut self, body: WeakEntity<Editor>) {
+    pub fn measuring_body(&mut self, body: WeakEntity<Editor>, layout: gpui::LayoutId) {
         if self.blocks_ahead.is_measuring {
-            self.blocks_ahead.body = Some(body);
+            self.blocks_ahead.body = Some((body, layout));
         }
     }
 

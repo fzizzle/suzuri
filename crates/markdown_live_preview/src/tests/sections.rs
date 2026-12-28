@@ -340,7 +340,7 @@ async fn test_typing_in_an_embedded_section_keeps_its_card(cx: &mut TestAppConte
             .clone()
     });
     cx.cx
-        .update(|_, cx| toggle_callout(&card.downgrade(), &callout, true, cx));
+        .update(|window, cx| toggle_callout(&card.downgrade(), &callout, true, window, cx));
     assert_eq!(callout_body_editors(&card, &mut cx.cx).len(), 1);
 
     let rows = |cx: &mut EditorTestContext| {

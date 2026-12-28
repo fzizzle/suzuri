@@ -92,17 +92,17 @@ pub(crate) fn laid_out() {
     });
 }
 
-/// For as long as `Addon::after_layout` runs.
-pub(crate) struct AfterLayout;
+/// While the overlay or `Addon::after_layout` sees the finished page.
+pub(crate) struct AfterLayout(bool);
 
 pub(crate) fn after_layout() -> AfterLayout {
-    COUNTING.with_borrow_mut(|counting| counting.is_after_layout = true);
-    AfterLayout
+    COUNTING
+        .with_borrow_mut(|counting| AfterLayout(mem::replace(&mut counting.is_after_layout, true)))
 }
 
 impl Drop for AfterLayout {
     fn drop(&mut self) {
-        COUNTING.with_borrow_mut(|counting| counting.is_after_layout = false);
+        COUNTING.with_borrow_mut(|counting| counting.is_after_layout = self.0);
     }
 }
 

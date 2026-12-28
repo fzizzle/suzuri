@@ -54,9 +54,23 @@ invalidates the obvious-looking fix for image-sizing bugs.
 
 ## Moving the page
 
-Only through `reading::arrive`, which runs in each layout of a frame before the frame is shown. What
-`on_next_frame` or `cx.defer` puts right afterwards is seen as a jump. A callout that is out of sight
-still says where it was drawn last, so ask `page::is_drawn` before its place.
+When a line must stay where it is, give the editor its text and window position.
+Use `Editor::hold_measured` for a span that changes size. The closure sees the current
+measurements and returns a target in visual rows. It cannot move the page. Only
+`Editor::apply_hold` scrolls for a hold, after the blocks have reported their heights.
+A scroll or another request replaces the hold. Its owner can release it. A body
+that is out of sight still reports its old bounds. Ask `page::is_drawn` before using them.
+
+### Allowed movement between frames
+
+| What moves | Why | Row |
+| --- | --- | --- |
+| `reading/behaviour.rs` and `reading/edge.rs` | Arrows glide and turning a page takes time. | `test_keys_scroll_the_page`, `test_a_key_that_goes_on_never_turns_back` |
+| `suzuri_line/src/line.rs` | The Line opens, closes and leads to a result in steps. | `test_escape_gives_everything_back` |
+| `reading/chosen_row.rs` | Follow the pointer and fade the mark beside a chosen row. The page stays put. | `test_the_line_comes_softly_or_at_once_with_less_motion` |
+| `suzuri_line/src/reach/draw.rs` | The pieces come to the row while the space bar is held. | `test_a_held_space_shows_each_thing_beside_its_line` |
+| `suzuri_evening` only, until P3b | Good Night chooses its paragraph after the Line closes. `Paper::keep_visible`, `room::make` and `Morning::move_soon` fit the words. Only that crate can ask `open_further_down` to adjust the saved place. | `the_evening_takes_the_row_of_the_page_as_it_is_now`, `the_words_are_in_sight_when_the_note_opens` |
+| `suzuri_line` → `AskMeLater` only, until P3b | The question takes its position from the chosen row and any step beside it on the page with the Line closed. | `ask_me_later_follows_the_chosen_row_when_the_line_closes` |
 
 ## Which file holds what
 
@@ -88,7 +102,7 @@ A folder in `src/` belongs to the file of the same name.
 | `pdf_page.rs`, `diagram_tab.rs`, `frames_page.rs` | Pages of PDF files; a Mermaid diagram in a tab of its own; diagrams with a slider (the width and other words of a line: `frames_page/wish.rs`) |
 | `links.rs`, `missing_links.rs`, `note_files.rs` | Links and what they name; links that lead nowhere; the files a note names |
 | `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
-| `reading.rs` | Reading mode. The page goes to its place through `reading/arrival.rs`, also while writing; `reading/stays.rs` holds a page that begins inside a widget |
+| `reading.rs` | Reading mode. `reading/place.rs` finds the line to keep and resolves the offsets inside a widget before scrolling |
 | `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
 | `awaited.rs` | What a page still waits for, asked by tests only |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |

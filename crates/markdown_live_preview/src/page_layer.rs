@@ -25,13 +25,10 @@ use crate::{
     reading::{self, measures::Measures, page::Look},
     sheet,
 };
-use editor::{
-    Editor, SoftWrap, TextOverlayContext,
-    display_map::{Concealment, ToDisplayPoint as _},
-};
+use editor::{Editor, SoftWrap, TextOverlayContext, display_map::Concealment};
 use gpui::{
     App, Bounds, Context, ElementId, Entity, Focusable as _, Font, Hsla, IntoElement, SharedString,
-    Subscription, WeakEntity, Window, canvas, px, size,
+    Subscription, WeakEntity, Window, canvas, px,
 };
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use strum::{EnumCount as _, IntoEnumIterator as _};
@@ -984,6 +981,61 @@ pub(crate) fn sheet_words(editor: &Editor, window: &Window, cx: &App) -> [String
     ]
 }
 
+fn next_piece(editor: &Entity<Editor>) -> impl Fn(&mut Window, &mut App) + use<> {
+    let note_to_uncover = editor.downgrade();
+    move |window: &mut Window, cx: &mut App| {
+        note_to_uncover
+            .update(cx, |editor, cx| {
+                // The page below does not hear this click, and the next key belongs to it.
+                window.focus(&editor.focus_handle(cx), cx);
+                sheet::uncover_next(editor, window, cx);
+            })
+            .ok();
+    }
+}
+
+fn sheet_hint(editor: &Entity<Editor>, window: &Window, cx: &App) -> gpui::Div {
+    let [more, lift] = sheet_words(editor.read(cx), window, cx);
+    let note = editor.downgrade();
+    h_flex()
+        .pt_1()
+        .flex_wrap()
+        .gap_x_2()
+        .text_sm()
+        .child(hint_words("sheet-next", more, cx, next_piece(editor)))
+        .child(hint_words("sheet-lift", lift, cx, move |window, cx| {
+            note.update(cx, |editor, cx| {
+                sheet::lift_sheet(editor, window, cx);
+            })
+            .ok();
+        }))
+}
+
+/// The instructions wrap under the piece. Count them before choosing its place.
+pub(crate) fn measure_hint(
+    editor: &Entity<Editor>,
+    space: editor::BlockSpace,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(viewport) = space.viewport else {
+        return;
+    };
+    let measured = div()
+        .w(viewport.width)
+        .child(sheet_hint(editor, window, cx))
+        .into_any_element()
+        .layout_as_root(viewport.into(), window, cx)
+        .height;
+    if let Some(hint) = editor
+        .read(cx)
+        .addon::<LivePreviewAddon>()
+        .and_then(|addon| addon.sheet_hint.as_ref())
+    {
+        hint.set(measured);
+    }
+}
+
 fn draw_sheet(
     editor: &Entity<Editor>,
     page: &TextOverlayContext,
@@ -1000,23 +1052,12 @@ fn draw_sheet(
     {
         return None;
     }
-    let foot = page.text_bounds.size.height - addon.covered_foot.get();
     let drawn = note.drawn_text()?;
     let map = drawn.snapshot();
     let end = f64::from(map.max_point().row().0) + 1.;
     let column = text_column(page, editor, window, cx);
     let top = map.visual_viewport_y(end, page.top_row, page.line_height);
-    let note_to_uncover = editor.downgrade();
-    let next = move |window: &mut Window, cx: &mut App| {
-        note_to_uncover
-            .update(cx, |editor, cx| {
-                // The page below does not hear this click, and the next key belongs to it.
-                window.focus(&editor.focus_handle(cx), cx);
-                sheet::uncover_next(editor, window, cx);
-            })
-            .ok();
-    };
-    let click = next.clone();
+    let click = next_piece(editor);
     let surface = div()
         .size_full()
         .overflow_hidden()
@@ -1030,81 +1071,20 @@ fn draw_sheet(
                 .w_full()
                 .on_page_click(move |_, window, cx| click(window, cx)),
         );
-    let Some(hint) = addon.sheet_hint.as_ref() else {
-        return Some(surface.into_any_element());
-    };
-    let has_room = hint.has_room;
-    let cursor = note.selections.newest_anchor().head();
-    let row = f64::from(cursor.to_display_point(map).row().0);
-    let piece_top = map.visual_viewport_y(row, page.top_row, page.line_height);
-
-    let [more, lift] = sheet_words(note, window, cx);
-    let words = |cx: &App| {
-        let note = editor.downgrade();
-        h_flex()
-            .pt_1()
-            .flex_wrap()
-            .gap_x_2()
-            .text_sm()
-            .child(hint_words("sheet-next", more.clone(), cx, next.clone()))
-            .child(hint_words(
-                "sheet-lift",
-                lift.clone(),
-                cx,
-                move |window, cx| {
-                    note.update(cx, |editor, cx| {
-                        sheet::lift_sheet(editor, window, cx);
-                    })
-                    .ok();
-                },
-            ))
-    };
-    let mut missing_lines = None;
-    if !has_room {
-        let width = (page.text_bounds.size.width - page.margin).max(px(0.));
-        let height = div()
-            .w(width)
-            .child(words(cx))
-            .into_any_element()
-            .layout_as_root(size(width, page.text_bounds.size.height).into(), window, cx)
-            .height;
-        let missing = top + height - foot;
-        // Only as far as all of the last piece stays in sight. It may be higher than the page.
-        let is_near = piece_top >= px(0.) && piece_top < foot && missing <= piece_top;
-        if missing > px(0.) && is_near {
-            missing_lines = Some(f64::from(missing / page.line_height));
-        }
-    }
-    let surface = surface
-        .child(
-            words(cx)
-                .absolute()
-                .top(top)
-                .left(page.margin)
-                .right_0()
-                .debug_selector(|| "sheet-hint".into()),
-        )
-        .into_any_element();
-    if let Some(lines) = missing_lines {
-        bring_hint(editor, lines, window, cx);
-    }
-    Some(surface)
-}
-
-/// Moves the page up by so many lines, for the words below the sheet's edge.
-fn bring_hint(editor: &Entity<Editor>, lines: f64, window: &mut Window, cx: &mut App) {
-    editor.update(cx, |editor, cx| {
-        let hint = editor
-            .addon_mut::<LivePreviewAddon>()
-            .and_then(|addon| addon.sheet_hint.as_mut());
-        if let Some(hint) = hint {
-            hint.has_room = true;
-            let map = editor.display_snapshot(cx);
-            let mut position = editor.scroll_position(cx);
-            position.y = map.row_after_visual_offset(position.y, lines);
-            editor.set_scroll_position(position, window, cx);
-        }
-    });
+    Some(
+        surface
+            .when(addon.sheet_hint.is_some(), |surface| {
+                surface.child(
+                    sheet_hint(editor, window, cx)
+                        .absolute()
+                        .top(top)
+                        .left(page.margin)
+                        .right_0()
+                        .debug_selector(|| "sheet-hint".into()),
+                )
+            })
+            .into_any_element(),
+    )
 }
 
 /// The overlay of a note: the question strip, with the layers if there are any.

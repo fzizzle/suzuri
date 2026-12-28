@@ -189,6 +189,45 @@ fn moves_until_rest(frames: &[Drawn]) -> Option<String> {
     })
 }
 
+/// The new last line is the place of this undo. Compare every frame
+/// against where it was before the notice. Spare room costs no movement.
+fn undo_at_end(frames: &[Drawn], notice: Option<Bounds<Pixels>>) -> Option<String> {
+    let first = frames.first()?;
+    let Some(notice) = notice else {
+        return Some("the kept-version notice never appeared".into());
+    };
+    let bottom = first.bounds.bottom();
+    let foot = frames.last()?.bounds.bottom();
+    if (bottom - foot - notice.size.height).abs() >= SAME {
+        return Some(format!(
+            "the foot changed from {bottom:?} to {foot:?} for {notice:?}"
+        ));
+    }
+    let line = |frame: &Drawn| {
+        frame
+            .text
+            .height_of_row(frame.text.snapshot().max_point().row())
+    };
+    let was = line(first);
+    let held = first.looked_at()?;
+    for frame in frames {
+        let least = (frame.bounds.bottom() - was.end).min(px(0.));
+        let by = frame.row_top(held) - first.row_top(held);
+        let now = line(frame);
+        if (by - least).abs() >= SAME
+            || (now.start - was.start - least).abs() >= SAME
+            || now.end > frame.bounds.bottom() + SAME
+            || now.start < frame.bounds.top() - SAME
+        {
+            return Some(format!(
+                "undo moved {by:?} from {was:?} to {now:?} at {:?}, needed {least:?}",
+                frame.bounds
+            ));
+        }
+    }
+    None
+}
+
 /// How many widgets were not yet as high in the first frame as in the last, of the same text.
 fn changed_widgets(frames: &[Drawn]) -> usize {
     let Some((first, last)) = frames.first().zip(frames.last()) else {
@@ -295,7 +334,15 @@ impl World {
         }
         let now = self.now();
         self.watched.keep(now.as_ref());
-        if *stays != Stays::Glides {
+        if *stays == Stays::LastLine {
+            let notice = self.desk.cx.debug_bounds("suzuri-kept");
+            moved.extend(
+                self.watched
+                    .inputs
+                    .iter()
+                    .filter_map(|frames| undo_at_end(frames, notice)),
+            );
+        } else if *stays != Stays::Glides {
             let inputs = &self.watched.inputs;
             moved.extend(inputs.iter().filter_map(|frames| moves_until_rest(frames)));
         }
@@ -322,7 +369,7 @@ impl World {
         let mut has_to_scroll = false;
         if let Some((before, now)) = before.as_ref().zip(now.as_ref()) {
             let lines = match stays {
-                Stays::Nothing | Stays::Glides => Vec::new(),
+                Stays::Nothing | Stays::Glides | Stays::LastLine => Vec::new(),
                 Stays::Held => before.looked_at().into_iter().collect(),
                 Stays::LinesAbove => {
                     let written = before.row_top(before.cursor).min(now.row_top(now.cursor));

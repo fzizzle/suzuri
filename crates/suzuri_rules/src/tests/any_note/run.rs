@@ -175,6 +175,15 @@ impl Drawn {
     /// that moved as a whole is told in words only, so that nothing holds it for known.
     fn moved(&self, next: &Drawn, was_reading: bool) -> Option<(String, Option<Moved>)> {
         if self.bounds != next.bounds {
+            // After a save the strip at the foot can leave and reveal more lines.
+            if self.bounds.origin == next.bounds.origin
+                && self.bounds.size.width == next.bounds.size.width
+                && self.bounds.size.height < next.bounds.size.height
+                && !self.rows.is_empty()
+                && next.rows.starts_with(&self.rows)
+            {
+                return None;
+            }
             let message = format!(
                 "the text area was at {:?}, then at {:?}",
                 self.bounds, next.bounds

@@ -14,7 +14,8 @@ const NOTE: &str = "# Title\n\nsome **bold** text\n\n> [!note] Box\n> with *more
 
 /// Opens another editor in the window of `cx`, as a tab would.
 fn open(cx: &mut EditorTestContext, language: Option<Arc<Language>>, text: &str) -> Entity<Editor> {
-    let editor = cx.update_editor(|_, window, cx| {
+    let editor = cx.update_editor(|first, window, cx| {
+        let project = first.project().cloned();
         let buffer = cx.new(|cx| {
             let mut buffer = Buffer::local(text, cx);
             buffer.set_language_registry(Arc::new(LanguageRegistry::test(
@@ -23,7 +24,7 @@ fn open(cx: &mut EditorTestContext, language: Option<Arc<Language>>, text: &str)
             buffer.set_language(language, cx);
             buffer
         });
-        cx.new(|cx| Editor::for_buffer(buffer, None, window, cx))
+        cx.new(|cx| Editor::for_buffer(buffer, project, window, cx))
     });
     cx.executor().run_until_parked();
     editor
@@ -36,6 +37,29 @@ fn toggle(cx: &mut EditorTestContext) {
 
 fn reads(editor: &Entity<Editor>, cx: &mut EditorTestContext) -> bool {
     editor.read_with(&cx.cx, |editor, _| is_reading(editor))
+}
+
+#[gpui::test]
+async fn test_only_a_note_of_the_project_is_locked_as_a_page(cx: &mut TestAppContext) {
+    let mut cx = markdown_test_context(cx).await;
+    cx.set_state("ˇA note");
+    cx.executor().run_until_parked();
+    toggle(&mut cx);
+    let project = cx.update_editor(|note, _, _| note.project().cloned());
+    let markdown = language::markdown_lang();
+    let rows = [
+        ("a new note with no file", project, true),
+        ("a skill in Settings", None, false),
+    ];
+    for (what, project, is_page) in rows {
+        let editor = cx.update_editor(|_, window, cx| {
+            let text = cx.new(|cx| Buffer::local("Words", cx).with_language(markdown.clone(), cx));
+            cx.new(|cx| Editor::for_buffer(text, project, window, cx))
+        });
+        cx.executor().run_until_parked();
+        let is_locked = editor.read_with(&cx.cx, |editor, cx| editor.read_only(cx));
+        assert_eq!(is_locked, is_page, "{what}");
+    }
 }
 
 #[gpui::test]

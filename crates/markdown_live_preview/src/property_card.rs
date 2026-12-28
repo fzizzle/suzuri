@@ -437,7 +437,13 @@ pub(super) fn start_property_edit(
         editor
     });
     let mut subscriptions = main_editor.update(cx, |editor, cx| {
-        field_source::watch(editor, &property_editor, window, cx)
+        field_source::watch(
+            editor,
+            &property_editor,
+            frontmatter_range.start,
+            window,
+            cx,
+        )
     });
 
     property_editor.update(cx, |editor, _| {
@@ -610,6 +616,9 @@ pub(super) fn render_frontmatter_block(
                 .addon::<LivePreviewAddon>()
                 .and_then(LivePreviewAddon::open_property)
                 .filter(|active| {
+                    !field_source::leaving_new_key(active, block_cx.window, block_cx.app)
+                })
+                .filter(|active| {
                     active.frontmatter_range.start.to_offset(&snapshot)
                         == range.start.to_offset(&snapshot)
                 })
@@ -708,7 +717,7 @@ pub(super) fn render_frontmatter_block(
                 div()
                     .w_full()
                     .px_1()
-                    .child(words(active_editor.into_any_element()))
+                    .child(words(page::placed_field(&editor, active_editor, block_cx)))
                     .into_any_element()
             } else {
                 match &property.value {
@@ -845,7 +854,11 @@ pub(super) fn render_frontmatter_block(
                             .size(IconSize::XSmall)
                             .color(Color::Muted),
                     )
-                    .child(div().w_full().child(active_editor.clone()))
+                    .child(div().w_full().child(page::placed_field(
+                        &editor,
+                        active_editor.clone(),
+                        block_cx,
+                    )))
                     .into_any_element()
             } else {
                 let weak = editor.clone();

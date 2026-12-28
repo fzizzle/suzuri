@@ -292,7 +292,7 @@ pub(super) fn ask_for_frame(editor: &mut Editor, window: &mut Window, cx: &mut C
             if state(editor).is_none() {
                 return;
             }
-            let is_on_its_way = journey::advance(editor, window, cx);
+            let is_on_its_way = journey::advance(editor, cx);
             let is_shining = light::shine(editor, cx);
             let now = cx.background_executor().now();
             if is_on_its_way
@@ -755,6 +755,7 @@ fn mouse_moves(editor: &mut Editor, is_over: bool, window: &mut Window, cx: &mut
 fn follow_size(editor: &mut Editor, size: [Pixels; 3], window: &Window, cx: &mut Context<Editor>) {
     let map = editor.display_snapshot(cx);
     let y = scrolled(editor, cx);
+    let inside = editor.remembers_body_line() || editor.held_by::<super::place::Place>();
     let Some(edge) = state(editor) else {
         return;
     };
@@ -765,7 +766,9 @@ fn follow_size(editor: &mut Editor, size: [Pixels; 3], window: &Window, cx: &mut
             .filter(|spot| (spot.y(&map) - y).abs() < NEAR);
         return;
     }
-    if let Some(spot) = edge.stands_on.take().filter(|_| y > 0.) {
+    // A line inside a box already has a more precise place than the
+    // start of the screen containing the whole box.
+    if let Some(spot) = edge.stands_on.take().filter(|_| y > 0. && !inside) {
         edge.stands_again.get_or_insert((spot.of_line(&map), None));
     }
     // What was covered belongs to the page as it was.

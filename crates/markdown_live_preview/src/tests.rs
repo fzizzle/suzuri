@@ -11503,8 +11503,10 @@ async fn covered_excerpts_disappear_from_open_results(cx: &mut TestAppContext) {
         });
         rod.clone()
     });
+    let project = list.update_editor(|list, _, _| list.project().cloned());
     let mut app = list.cx.cx.clone();
-    let (note, other) = app.add_window_view(|window, cx| Editor::for_buffer(rod, None, window, cx));
+    let (note, other) =
+        app.add_window_view(|window, cx| Editor::for_buffer(rod, project, window, cx));
     other.run_until_parked();
     assert!(list.display_text().contains("walrus"));
     note.update_in(other, |note, window, cx| {
