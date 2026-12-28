@@ -51,12 +51,32 @@ const WARM_CALLOUT_BODIES: usize = 16;
 pub(super) struct CalloutBodyCache {
     drawn: HashMap<gpui::EntityId, std::sync::Weak<CalloutBody>>,
     /// Laid out only to know how high they are. See `heights`.
-    measured: Vec<std::sync::Weak<CalloutBody>>,
+    measured: HashMap<gpui::EntityId, Measurement>,
+    scheduled: bool,
     recent: std::collections::VecDeque<(gpui::EntityId, std::sync::Weak<CalloutBody>)>,
 }
 
+struct Measurement {
+    body: std::sync::Weak<CalloutBody>,
+    needed: bool,
+}
+
 impl CalloutBodyCache {
+    /// A jump can leave all the boxes behind, so the last measured bodies
+    /// need a sweep even when there is no new body to draw.
+    pub(super) fn after_frame(
+        cache: &Arc<parking_lot::Mutex<Self>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !std::mem::replace(&mut cache.lock().scheduled, true) {
+            let cache = cache.clone();
+            window.defer(cx, move |window, cx| cache.lock().finish_frame(window, cx));
+        }
+    }
+
     fn finish_frame(&mut self, window: &Window, cx: &App) {
+        self.scheduled = false;
         self.recent
             .retain(|(id, body)| body.strong_count() > 0 && !self.drawn.contains_key(id));
         while self.recent.len() > WARM_CALLOUT_BODIES {
@@ -73,24 +93,36 @@ impl CalloutBodyCache {
             }
         }
         self.recent.extend(self.drawn.drain());
-        for body in std::mem::take(&mut self.measured) {
-            let Some(body) = body.upgrade() else {
-                continue;
+        self.measured.retain(|id, measurement| {
+            let needed = std::mem::take(&mut measurement.needed);
+            if self.recent.iter().any(|(recent, _)| recent == id) {
+                return false;
+            }
+            let Some(body) = measurement.body.upgrade() else {
+                return false;
             };
             let mut state = body.state.lock();
-            if let Some(editor) = &state.editor
-                && !self.recent.iter().any(|(id, _)| *id == editor.entity_id())
-                && !Self::has_reader_state(editor, window, cx)
-                // Those are measured once more.
+            let Some(editor) = state
+                .editor
+                .as_ref()
+                .filter(|editor| editor.entity_id() == *id)
+            else {
+                return false;
+            };
+            let addon = editor.read(cx).addon::<LivePreviewAddon>();
+            // Live sizes (for example a picture in a table) are measured on
+            // every visit. Keep that editor only while it is being visited.
+            if needed && addon.is_some_and(|addon| addon.heights.has_live_inputs) {
+                return true;
+            }
+            if !Self::has_reader_state(editor, window, cx)
                 && !crate::heights::awaiting_text(editor.read(cx), cx)
-                && !editor
-                    .read(cx)
-                    .addon::<LivePreviewAddon>()
-                    .is_some_and(|addon| awaits_formulas(addon, cx))
+                && !addon.is_some_and(|addon| awaits_formulas(addon, cx))
             {
                 state.editor = None;
             }
-        }
+            false
+        });
     }
 
     // A nested toggle is anchored in a particular read-only buffer. Keep
@@ -594,19 +626,16 @@ impl CalloutBodyEditor {
         });
         let outer_editor = self.body.state.lock().parent.editor.clone();
         {
+            CalloutBodyCache::after_frame(&self.cache, window, cx);
             let mut cache = self.cache.lock();
-            if cache.drawn.is_empty() && cache.measured.is_empty() {
-                // A frame may measure the same block repeatedly. Evict only
-                // after the full set of visible bodies is known.
-                let cache = self.cache.clone();
-                window.defer(cx, move |window, cx| cache.lock().finish_frame(window, cx));
-            }
             let is_only_measured = outer_editor
                 .upgrade()
                 .is_some_and(|outer| outer.read(cx).is_measuring_ahead());
             let body = Arc::downgrade(&self.body);
             if is_only_measured {
-                cache.measured.push(body);
+                cache
+                    .measured
+                    .insert(editor.entity_id(), Measurement { body, needed: true });
             } else {
                 cache.drawn.insert(editor.entity_id(), body);
             }

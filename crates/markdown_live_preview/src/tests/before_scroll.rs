@@ -434,3 +434,44 @@ async fn hiding_bold_and_code_does_not_restart_the_layout(cx: &mut TestAppContex
         assert_eq!((counts.layouts, counts.new_heights), (1, 0));
     });
 }
+
+/// A table picture can change size without changing its Markdown. A box
+/// just outside the window must not be built and parsed again every frame.
+#[gpui::test]
+async fn a_box_measured_nearby_is_reused_until_it_is_far_away(cx: &mut TestAppContext) {
+    let source = format!(
+        "{}\n> [!note] Forces\n> | Load | Sketch |\n> | --- | --- |\n> | 15 | ![](force.svg) |\n\n{}",
+        "Above.\n".repeat(220),
+        "Below.\n".repeat(300)
+    );
+    let svg = super::frames_page::svg(r#"<circle r="30" cx="70" cy="50"/>"#);
+    let mut vault = read(cx, &[("Test.md", &source), ("force.svg", &svg)], "Test.md").await;
+    let note = vault.editor.clone();
+    // Start beyond the largest initial window. Jump near the box without
+    // drawing it, so it is never in the reserve of recently drawn bodies.
+    let scroll = |row, vault: &mut super::note_files::Vault| {
+        note.update_in(vault.cx, |editor, window, cx| {
+            editor.set_scroll_position(gpui::point(0., row), window, cx);
+        });
+        frames(vault);
+    };
+    scroll(180., &mut vault);
+    let during_frame = |window: &mut gpui::Window, cx: &mut App| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let addon = note.read(cx).addon::<LivePreviewAddon>().expect("a note");
+        let body = addon.callout_bodies[0].state.lock().editor.clone()?;
+        assert!(
+            !crate::page::is_drawn(addon, &body),
+            "the box is off screen"
+        );
+        Some(body.entity_id())
+    };
+    let first = vault.cx.update(during_frame).expect("a nearby body");
+    for _ in 0..3 {
+        vault.cx.run_until_parked();
+        assert_eq!(vault.cx.update(during_frame), Some(first));
+    }
+    scroll(450., &mut vault);
+    assert_eq!(vault.cx.update(during_frame), None);
+}

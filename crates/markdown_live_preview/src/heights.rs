@@ -87,7 +87,7 @@ pub(crate) struct Heights {
     /// Formula dimensions ready to publish alongside the measured blocks.
     install: HashMap<CustomBlockId, f64>,
     waiting: Vec<CustomBlockId>,
-    has_live_inputs: bool,
+    pub(super) has_live_inputs: bool,
     /// Set by the loader used for the current intrinsic measurement only.
     resource: std::cell::Cell<Option<Status>>,
     cells: Vec<Subscription>,
@@ -282,6 +282,10 @@ pub(crate) fn before_layout(
     }
     let more = addon.heights.more_widths.is_some();
     let marks = !addon.concealments.is_empty() && (changed || addon.heights.new_marks);
+    if !addon.callout_bodies.is_empty() {
+        let cache = addon.body_cache.clone();
+        crate::CalloutBodyCache::after_frame(&cache, window, cx);
+    }
     editor.update(cx, |editor, cx| {
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             if changed {
