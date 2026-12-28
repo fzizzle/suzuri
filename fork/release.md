@@ -2,6 +2,8 @@
 
 After renaming notes, avoid going back to Preview c. It looks up history and questions by the old name and can attach them to a different note or replace the last text kept there.
 
+For a note opened through a link, versions kept before this app are no longer in its list. Their files are still in the folder of kept versions. Newer ones are kept for the file that the link leads to.
+
 ## Cutting a release
 
 This is how the original Suzuri (harrywang/suzuri) publishes. The apps of this fork are built on
