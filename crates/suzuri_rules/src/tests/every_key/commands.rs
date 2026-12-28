@@ -803,11 +803,9 @@ async fn every_command_acts_in_sight_or_not_at_all_predictions(cx: &mut TestAppC
             });
             send(&mut desk, "editor::ShowEditPrediction");
             let before = desk.see();
-            assert!(
-                desk.editor
-                    .read_with(&desk.cx, |editor, _| editor.has_active_edit_prediction()),
-                "{name}"
-            );
+            let is_there = |editor: &Editor, _: &gpui::App| editor.has_active_edit_prediction();
+            // None is there under a cover.
+            assert_eq!(desk.editor.read_with(&desk.cx, is_there), visible, "{name}");
             send(&mut desk, name);
             let after = desk.see();
             let mut expected = before.text;

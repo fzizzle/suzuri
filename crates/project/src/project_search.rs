@@ -107,8 +107,13 @@ impl LeftOut {
             .is_some_and(|left_out| (left_out.contains)(buffer, cx))
     }
 
+    pub fn count(project: &Entity<Project>, cx: &App) -> usize {
+        cx.try_global::<Self>()
+            .map_or(0, |left_out| (left_out.count)(project, cx))
+    }
+
     pub fn notice(project: &Entity<Project>, cx: &App) -> Option<String> {
-        match (cx.try_global::<Self>()?.count)(project, cx) {
+        match Self::count(project, cx) {
             0 => None,
             1 => Some("1 partly covered note is left out.".into()),
             count => Some(format!("{count} partly covered notes are left out.")),
