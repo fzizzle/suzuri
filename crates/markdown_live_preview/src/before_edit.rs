@@ -596,8 +596,13 @@ fn restore_page_after_command(editor: &mut Editor, cx: &mut Context<Editor>) {
                         editor.set_concealments(owner, concealments, cx);
                     }
                 }
-                put_widgets_back(editor, cx);
-                if still_page::selections_need_a_pass(editor, cx) {
+                // Putting a widget back gives it a new block id. Even a
+                // copy that leaves the selection alone must register its
+                // reading inset and height under that id before drawing.
+                let putting_back = editor
+                    .addon::<LivePreviewAddon>()
+                    .is_some_and(|addon| !addon.source_for_command.taken_off.is_empty());
+                if putting_back || still_page::selections_need_a_pass(editor, cx) {
                     apply_decorations(editor, cx);
                 }
             })

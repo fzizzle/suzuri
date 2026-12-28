@@ -342,6 +342,16 @@ const PARSED_LATE: &[Once] = &[
 /// Found by random runs and not mended yet.
 pub(super) const FOUND: &[Once] = &[
     Once {
+        what: "copying the properties on the stand",
+        seed: 18716,
+        note: PROPERTIES,
+        steps: &[
+            Step::Stand,
+            Step::Drag(959, 992, 655, 160),
+            Step::Key("ctrl-c"),
+        ],
+    },
+    Once {
         what: SEED_9017,
         seed: 9017,
         note: "---\ntitle: never ended\n\n| a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 | 5 | 6 |\n\n![[force.svg|9999]] ![](rod.png){width=0}\n",
