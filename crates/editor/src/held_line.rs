@@ -361,12 +361,13 @@ impl Editor {
         };
         let y = y.min(max_scroll_top);
         self.expect_bounds_change = None;
-        let moved = if (position.y - y).abs() < 1e-3 {
-            WasScrolled(false)
-        } else {
-            position.y = y;
-            self.set_scroll_position_internal(position, true, true, window, cx)
-        };
+        let moved =
+            if position.y == y || (y > 0. && y < max_scroll_top && (position.y - y).abs() < 1e-3) {
+                WasScrolled(false)
+            } else {
+                position.y = y;
+                self.set_scroll_position_internal(position, true, true, window, cx)
+            };
         // This was our own adjustment. A reader scroll through set_anchor ends it.
         self.scroll_manager.hold = Some(hold);
         Some(moved)

@@ -324,7 +324,10 @@ pub(crate) fn show_line(editor: &mut Editor, position: Anchor, cx: &mut Context<
             page.line_height,
             cx,
         );
-        let to = page.fit(span, covered, page_layer::covered_foot(editor));
+        let foot = page_layer::covered_foot(editor);
+        // Keep the text clear of the layer's top rule.
+        let below = if foot > px(0.) { foot + px(1.) } else { foot };
+        let to = page.fit(span, covered, below);
         // A table row includes the padding around its text. If only that
         // padding is clipped, a search hit is already fully in sight.
         if to != page.scrolled && is_reading(editor) {
