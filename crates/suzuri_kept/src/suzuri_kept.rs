@@ -26,7 +26,7 @@ pub use suzuri_note_text::{is_markdown, study_file_for, study_list_beside};
 pub use taking_apart::TakingApart;
 pub use unread::Unread;
 
-use anyhow::{Error, Result, bail};
+use anyhow::{Context as _, Error, Result, bail};
 use chrono::Local;
 use collections::{HashMap, HashSet};
 use fs::Fs;
@@ -62,7 +62,7 @@ pub struct KeptVersions {
 }
 
 type Page = Shared<Task<Option<Home>>>;
-type Move = (Option<EntityId>, PathBuf, PathBuf, u64);
+type Move = (Option<EntityId>, PathBuf, PathBuf, Option<u64>);
 
 struct GlobalKeptVersions(Entity<KeptVersions>);
 
@@ -284,7 +284,7 @@ impl KeptVersions {
             if cx.background_executor().now() >= until {
                 return None;
             }
-            this.follow([(pages.first().copied(), from, name.into(), 0)], cx);
+            this.follow([(pages.first().copied(), from, name.into(), None)], cx);
             Some(pages)
         })
     }
@@ -299,12 +299,13 @@ impl KeptVersions {
                 continue;
             }
             let seen = page.and_then(|id| self.pages.get(&id.as_u64()).cloned());
+            let until = now + REPLACED_WITHIN;
             let report = self
                 .recent
                 .entry(old.clone())
-                .or_insert_with(|| (now + REPLACED_WITHIN, vec![], new.clone()));
+                .or_insert((until, vec![], new.clone()));
             if report.2 != new {
-                *report = (now + REPLACED_WITHIN, vec![], new.clone());
+                *report = (until, vec![], new.clone());
             }
             report.1.extend(page);
             leaving.insert(old.clone(), new.clone());
@@ -350,6 +351,14 @@ impl KeptVersions {
                 .flatten();
             let mut kept = Vec::new();
             let check = async {
+                // Only another process can be moving names without telling us its plan.
+                let lock = store.folder.join(".naming");
+                let local = !store.names.lock().pending.is_empty();
+                if !local && fs.is_file(&lock).await && store.naming.try_lock().is_some() {
+                    fs.try_lock_file(&lock, fs::FileLockKind::Shared)
+                        .await?
+                        .context("Names busy")?;
+                }
                 let homes = store.homes(fs, &note).await?;
                 if new && !fs.is_file(&note).await && store.known(fs, &homes[0]).await {
                     kept = store.fresh(fs, &note).await?;

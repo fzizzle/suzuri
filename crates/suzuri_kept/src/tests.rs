@@ -78,7 +78,7 @@ async fn report(
     new: &Path,
 ) -> anyhow::Result<Vec<KeptEvent>> {
     let page = Task::ready(Some(home.clone())).shared();
-    let moves = vec![(home.name.clone(), new.to_path_buf(), 0, Some(page))];
+    let moves = vec![(home.name.clone(), new.to_path_buf(), None, Some(page))];
     let batch = Arc::new((uuid::Uuid::new_v4(), moves));
     store.names.lock().pending.push_back(batch);
     store.flush_names(fs).await
@@ -1047,7 +1047,7 @@ mod on_disk {
                     (name == last).then_some(id),
                     from.join(name),
                     to.join(name),
-                    0,
+                    Some(0),
                 )
             });
             let start = std::time::Instant::now();

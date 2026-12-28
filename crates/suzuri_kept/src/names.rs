@@ -48,7 +48,7 @@ impl Home {
     }
 }
 
-type Report = (PathBuf, PathBuf, u64, Option<Page>);
+type Report = (PathBuf, PathBuf, Option<u64>, Option<Page>);
 type Batch = (Uuid, Vec<Report>);
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Table {
@@ -235,19 +235,14 @@ impl Store {
     }
 
     async fn inode(&self, fs: &dyn Fs, home: &Home) -> Result<u64> {
-        Ok(self
-            .seen(fs, home, "inode")
-            .await?
-            .and_then(|s| s.parse().ok())
-            .unwrap_or_default())
+        let id = self.seen(fs, home, "inode").await?;
+        Ok(id.and_then(|s| s.parse().ok()).unwrap_or_default())
     }
 
     async fn matches(&self, fs: &dyn Fs, home: &Home, path: &Path) -> Result<bool> {
         let id = self.inode(fs, home).await?;
-        Ok(
-            id != 0 && fs.metadata(path).await?.is_some_and(|m| m.inode == id)
-                || self.same_text(fs, home, path).await?,
-        )
+        let same = id != 0 && fs.metadata(path).await?.is_some_and(|m| m.inode == id);
+        Ok(same || self.same_text(fs, home, path).await?)
     }
 
     async fn same_text(&self, fs: &dyn Fs, home: &Home, path: &Path) -> Result<bool> {
@@ -262,10 +257,8 @@ impl Store {
     async fn disk(&self, fs: &dyn Fs) -> Result<Arc<Table>> {
         let mut stamp = [None; 2];
         for (i, s) in stamp.iter_mut().enumerate() {
-            *s = fs
-                .metadata(&self.copy_path(i as u64))
-                .await?
-                .map(|m| (m.inode, m.mtime, m.len));
+            let meta = fs.metadata(&self.copy_path(i as u64)).await?;
+            *s = meta.map(|m| (m.inode, m.mtime, m.len));
         }
         if let Some((was, table)) = &self.names.lock().cache
             && stamp == *was
@@ -278,10 +271,9 @@ impl Store {
                 continue;
             }
             let bytes = fs.load_bytes(&self.copy_path(i as u64)).await?;
-            let Ok(line) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            if let Some((version, rest)) = line.split_once(' ') {
+            if let Ok(line) = std::str::from_utf8(&bytes)
+                && let Some((version, rest)) = line.split_once(' ')
+            {
                 anyhow::ensure!(
                     version.parse::<u64>().unwrap_or_default() <= 1,
                     "Newer version of the names table"
@@ -407,19 +399,15 @@ impl Store {
                 .await
                 .flatten();
             if seen.as_ref().is_some_and(|p| {
-                p.folder != from.folder || *inode == 0 && p.name == *old && p.number != from.number
+                p.folder != from.folder
+                    || inode.is_none() && p.name == *old && p.number != from.number
             }) || seen.is_none() && !known && !target
             {
                 continue;
             }
-            // Save As and a file put back by sync are reported by the page itself.
-            if *inode == 0 && seen.is_some() {
-                if writing {
-                    self.identify(fs, &from, new).await.ok();
-                }
-            } else {
+            if let Some(inode) = *inode {
                 let current = fs.metadata(new).await?.map_or(0, |m| m.inode);
-                let inode = if *inode != 0 { *inode } else { current };
+                let inode = if inode == 0 { current } else { inode };
                 // Saving through the pending move may have replaced the file already.
                 let id = self.inode(fs, &from).await?;
                 let here = id != 0 && (id == inode || id == current);
@@ -429,6 +417,9 @@ impl Store {
                 {
                     continue;
                 }
+            } else if writing {
+                // Save As and a file put back by sync can both have a new identity.
+                self.identify(fs, &from, new).await.ok();
             }
             moves.push((from.moved(new), target.then_some(to)));
         }

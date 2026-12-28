@@ -320,7 +320,7 @@ async fn rename_all(names: &[(&Path, &Path)], fs: &FakeFs, store: &Store) {
     let mut moves = Vec::new();
     for (old, new) in names {
         let inode = fs.metadata(new).await.unwrap().unwrap().inode;
-        moves.push((old.to_path_buf(), new.to_path_buf(), inode, None));
+        moves.push((old.to_path_buf(), new.to_path_buf(), Some(inode), None));
     }
     let batch = Arc::new((uuid::Uuid::new_v4(), moves));
     store.names.lock().pending.push_back(batch);
@@ -742,7 +742,9 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
         });
         cx.run_until_parked();
         fs.rename(a, b, Default::default()).await.unwrap();
-        cx.update(|cx| KeptVersions::moved([(Some(one.entity_id()), a.into(), b.into(), 0)], cx));
+        cx.update(|cx| {
+            KeptVersions::moved([(Some(one.entity_id()), a.into(), b.into(), None)], cx)
+        });
         cx.run_until_parked();
         let first = one.entity_id().as_u64();
         let second = two.entity_id().as_u64();
@@ -758,7 +760,7 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
         } else {
             fs.rename(b, c, Default::default()).await.unwrap();
             cx.update(|cx| {
-                KeptVersions::moved([(Some(one.entity_id()), b.into(), c.into(), 0)], cx)
+                KeptVersions::moved([(Some(one.entity_id()), b.into(), c.into(), None)], cx)
             });
             drop(
                 keeper
@@ -769,7 +771,7 @@ async fn the_page_that_watches_only_one_file(cx: &mut TestAppContext) {
             fs.insert_file(b, OLD.as_bytes().to_vec()).await;
             cx.executor().advance_clock(Duration::from_secs(5));
             cx.update(|cx| {
-                KeptVersions::moved([(Some(two.entity_id()), a.into(), b.into(), 0)], cx)
+                KeptVersions::moved([(Some(two.entity_id()), a.into(), b.into(), None)], cx)
             });
             assert!(
                 keeper
@@ -902,7 +904,7 @@ async fn a_folder_rename_is_one_step(cx: &mut TestAppContext) {
             }
         });
         KeptVersions::moved(
-            [a, b, Path::new(ASIDE)].map(|old| (None, old.into(), new(old), 0)),
+            [a, b, Path::new(ASIDE)].map(|old| (None, old.into(), new(old), Some(0))),
             cx,
         );
         watching
@@ -942,7 +944,7 @@ async fn a_folder_rename_follows_the_previous_one(cx: &mut TestAppContext) {
         KeptVersions::init(STORE.into(), fs.clone(), cx);
         for (from, to) in [("/notes", "/middle"), ("/middle", "/last")] {
             KeptVersions::moved(
-                [a, b].map(|old| (None, under(from, old), under(to, old), 0)),
+                [a, b].map(|old| (None, under(from, old), under(to, old), Some(0))),
                 cx,
             );
         }
@@ -997,7 +999,7 @@ async fn nobody_comes_between_while_a_folder_is_renamed(cx: &mut TestAppContext)
         });
         let lock = store.naming(fs.as_ref()).await.unwrap();
         let inode = fs.metadata(new).await.unwrap().unwrap().inode;
-        cx.update(|cx| KeptVersions::moved([(None, old.into(), new.into(), inode)], cx));
+        cx.update(|cx| KeptVersions::moved([(None, old.into(), new.into(), Some(inode))], cx));
         if !open {
             let (history, ready, _) = keeper
                 .update(cx, |v, cx| v.for_save(0, new.into(), false, cx))
@@ -1080,7 +1082,7 @@ async fn one_report_twice_or_a_second_move(cx: &mut TestAppContext) {
                 let inode = fs.metadata(b).await.unwrap().unwrap().inode;
                 let report = |cx: &mut TestAppContext, i: usize, inode| {
                     keepers[i].update(cx, |v, cx| {
-                        v.follow([(None, a.into(), b.into(), inode)], cx)
+                        v.follow([(None, a.into(), b.into(), Some(inode))], cx)
                     });
                     cx.run_until_parked();
                 };
@@ -1133,7 +1135,7 @@ async fn a_folder_is_renamed_right_after_a_note_was_opened(cx: &mut TestAppConte
         .await
         .unwrap();
     let id = page.entity_id();
-    cx.update(|cx| KeptVersions::moved([(Some(id), old.into(), new.into(), 0)], cx));
+    cx.update(|cx| KeptVersions::moved([(Some(id), old.into(), new.into(), None)], cx));
     cx.run_until_parked();
     assert_eq!(road.faults(new, &fs).await, Vec::<String>::new());
 }
@@ -1202,13 +1204,13 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                     .await
                     .unwrap();
             }
-            let mut reports = vec![(None, a.to_path_buf(), to.to_path_buf(), inode)];
+            let mut reports = vec![(None, a.to_path_buf(), to.to_path_buf(), Some(inode))];
             if linked {
                 reports.push((
                     None,
                     b.to_path_buf(),
                     other.to_path_buf(),
-                    fs.metadata(other).await.unwrap().unwrap().inode,
+                    Some(fs.metadata(other).await.unwrap().unwrap().inode),
                 ));
             }
             let again = matches!(how, "twice" | "back" | "roundtrip");
@@ -1231,7 +1233,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                             pages.first().map(|p| p.entity_id()),
                             b.into(),
                             end.into(),
-                            inode,
+                            Some(inode),
                         )],
                         cx,
                     )
@@ -1246,7 +1248,7 @@ async fn the_history_follows_the_file(cx: &mut TestAppContext) {
                             pages.first().map(|p| p.entity_id()),
                             a.into(),
                             c.into(),
-                            inode,
+                            Some(inode),
                         )],
                         cx,
                     )
@@ -1387,7 +1389,7 @@ async fn a_full_store_leaves_the_batch_for_the_next_rename(cx: &mut TestAppConte
     });
     fs.rename(a, b, Default::default()).await.unwrap();
     fs.set_full(true);
-    cx.update(|cx| KeptVersions::moved([(None, a.into(), b.into(), 0)], cx));
+    cx.update(|cx| KeptVersions::moved([(None, a.into(), b.into(), Some(0))], cx));
     cx.run_until_parked();
     fs.set_full(false);
     assert_eq!(warnings.get(), 1);
@@ -1407,7 +1409,7 @@ async fn a_full_store_leaves_the_batch_for_the_next_rename(cx: &mut TestAppConte
     saved.mtime.unwrap();
     assert_eq!(fs.load(b).await.unwrap(), typed);
     fs.rename(b, c, Default::default()).await.unwrap();
-    cx.update(|cx| KeptVersions::moved([(None, b.into(), c.into(), 0)], cx));
+    cx.update(|cx| KeptVersions::moved([(None, b.into(), c.into(), Some(0))], cx));
     cx.run_until_parked();
     assert_eq!(warnings.get(), 1);
     assert_eq!(open_at(&fs, ASIDE).await, [road.asked]);
