@@ -329,3 +329,13 @@ fn study_keys_an_explicit_link_can_choose_the_quarto_note() {
         assert_eq!(name_of(name), "Wall", "{name}");
     }
 }
+
+/// A rename asks this: a link that changes must not take an entry's place in another line.
+#[test]
+fn study_places_tell_when_a_change_of_words_moves_an_entry() {
+    let list = r#"{"beside": [{"at": "Use [[New", "book": "Formula Book#Heat"}]}"#;
+    let note = "Use [[Newark]].\n\nUse [[Old]].\n";
+    let renamed = "Use [[Newark]].\n\nUse [[New]].\n";
+    assert_eq!(study_places(note, list), [(0, None)]);
+    assert_eq!(study_places(renamed, list), []);
+}

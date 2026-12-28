@@ -19195,6 +19195,7 @@ name = "suzuri_note_text"
 version = "0.1.0"
 dependencies = [
  "pulldown-cmark 0.13.6",
+ "serde_json",
  "tree-sitter",
  "tree-sitter-md",
  "unicode-normalization",

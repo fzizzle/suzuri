@@ -18,4 +18,5 @@ mod sheet;
 mod typeset;
 mod within;
 
+pub use find::study_places;
 pub(crate) use hold::init;

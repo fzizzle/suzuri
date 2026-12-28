@@ -4,12 +4,14 @@
 //! crate instead of deciding on its own where a block begins or ends.
 
 mod links;
+mod rename;
 
 use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use links::*;
+pub use rename::*;
 
 const QUARTO_EXTENSION: &str = "qmd";
 

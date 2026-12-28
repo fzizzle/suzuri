@@ -98,6 +98,21 @@ struct SheetLink {
     block: Option<usize>,
 }
 
+/// For each entry of a study list that finds its line in `note`: that line, and the line of its
+/// question. A change of a note's words must leave this as it is.
+pub fn study_places(note: &str, list: &str) -> Vec<(usize, Option<usize>)> {
+    let reach = Reach::new("", note.into(), Some(list));
+    reach
+        .beside
+        .iter()
+        .map(|(block, beside)| {
+            let question = beside.question.as_deref();
+            let asked = question.and_then(|words| reach.question_above(words, *block));
+            (*block, asked.map(|question| question.block))
+        })
+        .collect()
+}
+
 impl Reach {
     pub fn new(name: &str, text: Arc<str>, second_file: Option<&str>) -> Self {
         let blocks = Blocks::read(&text);
