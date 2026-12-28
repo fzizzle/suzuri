@@ -2,6 +2,8 @@
 // `page_stays`, which are played by it.
 #[cfg(not(target_os = "macos"))]
 mod any_note;
+#[cfg(not(target_os = "macos"))]
+mod covered;
 mod desk;
 mod every_key;
 mod letting_go;

@@ -945,6 +945,12 @@ impl Background {
             BackgroundTag::Checkerboard => self.solid.is_transparent(),
         }
     }
+
+    /// Whether nothing shows through it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_opaque(&self) -> bool {
+        matches!(self.tag, BackgroundTag::Solid) && self.solid.is_opaque()
+    }
 }
 
 impl From<Hsla> for Background {

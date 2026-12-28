@@ -19306,6 +19306,7 @@ dependencies = [
  "lsp",
  "markdown_export",
  "markdown_live_preview",
+ "markdown_preview",
  "markdown_writing",
  "multi_buffer",
  "project",
