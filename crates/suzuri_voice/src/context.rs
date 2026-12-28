@@ -103,6 +103,8 @@ pub struct Situation {
     pub covered_from: Option<u32>,
     /// Other rows that are kept from the student, in the order of the note.
     pub kept_from_view: Vec<Rows>,
+    /// Rows in closed boxes that the student has folded, in the order of the note.
+    pub folded: Vec<Rows>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,8 +276,17 @@ impl TalkContext {
         let place = |rows: &Rows| lines.describe(rows);
         let kept = &situation.kept_from_view;
         let under_sheet = situation.covered_from.map(|row| row..=u32::MAX);
-        let covered = together(kept.iter().cloned().chain(under_sheet));
-        let covered = covered.iter().filter_map(place).collect::<Vec<_>>();
+        let covered_rows = together(kept.iter().cloned().chain(under_sheet));
+        let covered = covered_rows.iter().filter_map(place).collect::<Vec<_>>();
+        let folded_rows = together(situation.folded.iter().cloned());
+        let folded = together(
+            folded_rows
+                .iter()
+                .flat_map(|rows| without(rows, &covered_rows)),
+        )
+        .iter()
+        .filter_map(place)
+        .collect::<Vec<_>>();
         let selected = selected.filter(|selected| {
             // What is selected would be said, also where the student cannot see it.
             let rows = &selected.rows;
@@ -295,7 +306,11 @@ impl TalkContext {
         });
         let on_screen = situation.on_screen.as_ref().map(|rows| without(rows, kept));
         let on_screen = on_screen.unwrap_or_default();
-        let on_screen = on_screen.iter().filter_map(place).collect::<Vec<_>>();
+        let on_screen = on_screen
+            .iter()
+            .flat_map(|rows| without(rows, &folded_rows))
+            .filter_map(|rows| place(&rows))
+            .collect::<Vec<_>>();
         let screen = [
             (!on_screen.is_empty()).then(|| format!("On screen: {}.", on_screen.join(", "))),
             situation
@@ -305,6 +320,7 @@ impl TalkContext {
                 .map(|place| format!("Beside: {place}.")),
             selected,
             (!covered.is_empty()).then(|| format!("Covered: {}.", covered.join(", "))),
+            (!folded.is_empty()).then(|| format!("Folded: {}.", folded.join(", "))),
         ];
         let screen = screen.into_iter().flatten().collect::<Vec<_>>();
         if !screen.is_empty() {
@@ -830,6 +846,7 @@ mod tests {
                 }),
                 covered_from: Some(140),
                 kept_from_view: Vec::new(),
+                folded: Vec::new(),
             },
             &spoken("Why is that zero?"),
         );
@@ -860,6 +877,72 @@ mod tests {
         assert_eq!(
             ask(&mut context, &text, &situation),
             "[On screen: lines 1 to 4, lines 8 to 9. Covered: lines 5 to 7, lines 10 to 20.]\nWhy?"
+        );
+    }
+
+    #[test]
+    fn folded_lines_are_named_after_covered() {
+        let text = numbered_lines(20, 2);
+        let (mut context, _) = opened(note(&text));
+        let situation = Situation {
+            on_screen: Some(0..=4),
+            kept_from_view: vec![2..=3],
+            folded: vec![4..=5],
+            ..Situation::default()
+        };
+        assert_eq!(
+            ask(&mut context, &text, &situation),
+            "[On screen: lines 1 to 2. Covered: lines 3 to 4. Folded: lines 5 to 6.]\nWhy?"
+        );
+        assert_eq!(ask(&mut context, &text, &Situation::default()), "Why?");
+    }
+
+    #[test]
+    fn a_covered_line_is_never_also_folded() {
+        let text = numbered_lines(20, 2);
+        let (mut context, _) = opened(note(&text));
+        let cases = [
+            (
+                Situation {
+                    kept_from_view: vec![4..=6],
+                    folded: vec![4..=6],
+                    ..Situation::default()
+                },
+                "[Covered: lines 5 to 7.]\nWhy?",
+            ),
+            (
+                Situation {
+                    kept_from_view: vec![5..=6],
+                    folded: vec![4..=6],
+                    ..Situation::default()
+                },
+                "[Covered: lines 6 to 7. Folded: line 5.]\nWhy?",
+            ),
+            (
+                Situation {
+                    covered_from: Some(5),
+                    folded: vec![4..=6],
+                    ..Situation::default()
+                },
+                "[Covered: lines 6 to 20. Folded: line 5.]\nWhy?",
+            ),
+        ];
+        for (situation, sent) in cases {
+            assert_eq!(ask(&mut context, &text, &situation), sent);
+        }
+    }
+
+    #[test]
+    fn folded_ranges_that_touch_are_named_as_one() {
+        let text = numbered_lines(20, 2);
+        let (mut context, _) = opened(note(&text));
+        let situation = Situation {
+            folded: vec![3..=4, 5..=6, 9..=10],
+            ..Situation::default()
+        };
+        assert_eq!(
+            ask(&mut context, &text, &situation),
+            "[Folded: lines 4 to 7, lines 10 to 11.]\nWhy?"
         );
     }
 
@@ -895,6 +978,7 @@ mod tests {
             }),
             covered_from: Some(3),
             kept_from_view: Vec::new(),
+            folded: Vec::new(),
         };
         assert_eq!(
             ask(&mut context, "a\n\nb\n", &blank),

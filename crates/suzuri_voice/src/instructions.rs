@@ -1,7 +1,10 @@
+/// Beside the instructions a student may replace one day.
+const FOLDED: &str = "Folded parts\n- \"Folded\": lines inside a closed box that the student does not see now; you have their words. Use them to judge what the student says and to choose a hint, but do not say what stands in them or point to them with @at, unless the student has opened the box or asks outright to be told; you may then suggest opening it. Unlike covered lines, when the student asks outright for a folded answer, you may give it.";
+
 /// Everything Claude is told before a talk. The wording was measured in a trial:
 /// change it only together with what `context` sends and `reply` reads.
 pub fn instructions() -> String {
-    include_str!("instructions.md").trim_end().to_string()
+    format!("{}\n\n{FOLDED}", include_str!("instructions.md").trim_end())
 }
 
 #[cfg(test)]
@@ -21,6 +24,7 @@ mod tests {
             "\"Beside\"",
             "\"Selected\"",
             "\"Covered\"",
+            "\"Folded\"",
             "\"Changed\"",
             "\"New line after\"",
             "\"gone\"",
@@ -37,12 +41,31 @@ mod tests {
     }
 
     #[test]
+    fn the_rule_for_folded_lines_is_always_added() {
+        for words in [
+            "closed box",
+            "judge",
+            "hint",
+            "@at",
+            "asks outright",
+            "may give it",
+        ] {
+            assert!(FOLDED.contains(words), "{words}: {FOLDED}");
+        }
+        assert!(instructions().ends_with(FOLDED));
+        assert!(!include_str!("instructions.md").contains("Folded"));
+    }
+
+    #[test]
     fn every_example_in_the_prompt_is_read_cleanly() {
         let instructions = instructions();
         let (_, examples) = instructions
             .split_once("Examples of whole replies")
             .and_then(|(_, examples)| examples.split_once("\n\n"))
             .expect("the examples come last");
+        let examples = examples
+            .split_once(&format!("\n\n{FOLDED}"))
+            .map_or(examples, |(examples, _)| examples);
         let mut count = 0;
         for example in examples.split("\n\n") {
             let mut reply = Reply::new();

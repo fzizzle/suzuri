@@ -48,6 +48,17 @@ pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Edi
     let covers = Covers::of(editor, cx);
     let text = editor.buffer().read(cx).snapshot(cx).text();
     let changes = covers.changes(&text);
+    let row_at = |at: usize| text[..at].matches('\n').count() as u32;
+    let folded = markdown_live_preview::folded_on_page(editor, cx)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|range| {
+            let first = row_at(range.start);
+            let last = row_at(range.end)
+                .saturating_sub(u32::from(text.as_bytes()[..range.end].ends_with(b"\n")));
+            (first <= last).then_some(first..=last)
+        })
+        .collect();
     NoteView {
         text: covers.with_changes(&text, &changes),
         situation: Situation {
@@ -57,6 +68,7 @@ pub fn note_view(editor: &mut Editor, beside: Option<Rows>, cx: &mut Context<Edi
                 .filter(|selection| !covers.touch(&selection.rows)),
             covered_from: covers.from,
             kept_from_view: covers.rows,
+            folded,
         },
     }
 }
@@ -508,6 +520,24 @@ mod tests {
                 .update(self.cx, |note, cx| note_view(note, None, cx))
         }
 
+        fn ask(&mut self, context: &mut TalkContext) -> String {
+            let view = self.view();
+            asked(context, &view)
+        }
+
+        fn set_text(&mut self, text: &str) {
+            self.note
+                .update_in(self.cx, |note, window, cx| note.set_text(text, window, cx));
+            self.draw();
+        }
+
+        fn click(&mut self, selector: &'static str) {
+            let bounds = self.cx.debug_bounds(selector).expect("it is drawn");
+            self.cx
+                .simulate_click(bounds.center(), gpui::Modifiers::none());
+            self.draw();
+        }
+
         fn resize(&mut self, height: f32) {
             self.cx.simulate_resize(size(px(800.), px(height)));
             self.draw();
@@ -577,6 +607,25 @@ mod tests {
                 name.to_string_lossy().into_owned()
             })
             .collect()
+    }
+
+    fn asked(context: &mut TalkContext, view: &NoteView) -> String {
+        let question = Question {
+            text: "Why?".into(),
+            typed: false,
+            replaces: false,
+            heard: None,
+        };
+        context
+            .question(&view.text, &view.situation, &question)
+            .parts
+            .into_iter()
+            .filter_map(|part| match part {
+                MessagePart::Text(text) => Some(text),
+                MessagePart::Picture(_) => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[gpui::test]
@@ -1273,5 +1322,108 @@ mod tests {
                 .iter()
                 .all(|note| !note.text.contains("Secret"))
         );
+    }
+
+    #[gpui::test]
+    async fn a_folded_box_in_an_open_or_folded_box_is_named_once(cx: &mut TestAppContext) {
+        let mut vault = Vault::open(
+            cx,
+            &[(
+                "Beam.md",
+                b"> [!note] Open\n> > [!tip]- Inner\n> > Hidden.\n\nBelow.\n",
+            )],
+            "Beam.md",
+        )
+        .await;
+        let cases = [
+            (
+                "> [!note] Open\n> > [!tip]- Inner\n> > Hidden.\n\nBelow.\n",
+                "[On screen: lines 1 to 2, line 5. Folded: line 3.]\nWhy?",
+            ),
+            (
+                "> [!note]- Outer\n> > [!tip]- Inner\n> > Hidden.\n\nBelow.\n",
+                "[On screen: line 1, line 5. Folded: lines 2 to 3.]\nWhy?",
+            ),
+        ];
+        for (note, expected) in cases {
+            vault.set_text(note);
+            vault.select((4, 0), (4, 0));
+            let (mut context, _) = TalkContext::open(vault.gather().await, None);
+            assert_eq!(vault.ask(&mut context), expected, "{note}");
+        }
+    }
+
+    #[gpui::test]
+    async fn opening_and_folding_a_box_changes_the_next_question(cx: &mut TestAppContext) {
+        let note = "> [!note]- Hint\n> The answer.\n\nBelow.\n";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        vault.select((3, 0), (3, 0));
+        let (mut context, _) = TalkContext::open(vault.gather().await, None);
+        assert_eq!(
+            vault.ask(&mut context),
+            "[On screen: line 1, line 4. Folded: line 2.]\nWhy?"
+        );
+        context.arrived();
+        vault.click("mdlp-callout-title-Hint");
+        assert_eq!(vault.ask(&mut context), "[On screen: lines 1 to 4.]\nWhy?");
+        context.arrived();
+        vault.click("mdlp-callout-title-Hint");
+        assert_eq!(
+            vault.ask(&mut context),
+            "[On screen: line 1, line 4. Folded: line 2.]\nWhy?"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_box_shown_as_source_by_the_caret_is_not_folded(cx: &mut TestAppContext) {
+        let note = "> [!note]- Hint\n> The answer.\n\nBelow.";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        vault.select((3, 0), (3, 0));
+        let (mut context, _) = TalkContext::open(vault.gather().await, None);
+        let cases = [
+            ((0, 2), "[On screen: lines 1 to 4.]\nWhy?"),
+            ((3, 0), "[On screen: line 1, line 4. Folded: line 2.]\nWhy?"),
+        ];
+        for (caret, expected) in cases {
+            vault.select(caret, caret);
+            assert_eq!(vault.ask(&mut context), expected, "{caret:?}");
+        }
+    }
+
+    #[gpui::test]
+    async fn source_view_and_an_undrawn_page_name_no_folded_lines(cx: &mut TestAppContext) {
+        let note = "> [!note]- Hint\n> The answer.\n\nBelow.\n";
+        let mut vault = Vault::open(cx, &[("Beam.md", note.as_bytes())], "Beam.md").await;
+        vault.select((3, 0), (3, 0));
+        let (mut context, _) = TalkContext::open(vault.gather().await, None);
+        assert!(vault.ask(&mut context).contains("Folded: line 2."));
+        context.arrived();
+        vault.press("markdown::ToggleLivePreview");
+        let source = vault.ask(&mut context);
+        assert!(!source.contains("Folded"), "{source}");
+        assert!(source.contains("[On screen: lines 1 to 4.]"), "{source}");
+
+        let project = vault
+            .workspace
+            .read_with(vault.cx, |workspace, _| workspace.project().clone());
+        let undrawn = vault.cx.update(|window, cx| {
+            let buffer = project.update(cx, |project, cx| {
+                project.create_local_buffer(note, None, false, cx)
+            });
+            cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx))
+        });
+        let view = vault
+            .cx
+            .update(|_, cx| undrawn.update(cx, |note, cx| note_view(note, None, cx)));
+        let (mut context, _) = TalkContext::open(
+            NoteSource {
+                title: "Beam".into(),
+                text: note.into(),
+                ..NoteSource::default()
+            },
+            None,
+        );
+        let sent = asked(&mut context, &view);
+        assert!(!sent.contains("Folded"), "{sent}");
     }
 }
