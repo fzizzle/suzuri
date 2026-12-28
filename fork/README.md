@@ -78,6 +78,7 @@ code; `SUZURI` marks our changes in Zed's files. When you have understood it, ad
 - grammars: Less than in a note
 - grammars: No LaTeX colors between the dollars of a note
 - language: The test of bracket colors waits for its parser
+- language: A table row with nothing in it does not end the tree of a note
 - language: What is taken back while a note is being saved stays taken back
 - languages: Built-in markdown-oxide language server
 - markdown: Optional plain block quote geometry
