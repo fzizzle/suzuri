@@ -2,7 +2,7 @@
 //! the first thing that is wrong: where the text that a person looks at stood in every frame until
 //! the page came to rest, where it stood before the step, and what the frames took.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use editor::{Bias, DisplayPoint, display_map::ToDisplayPoint as _, page_counts};
 use gpui::{Bounds, Pixels, px, size};
@@ -19,6 +19,7 @@ const SAME: Pixels = px(1.);
 #[derive(Default)]
 pub(super) struct Watched {
     is_on: bool,
+    switching_views: bool,
     /// For each input of this step, each frame after it. A step such as leaving has a few inputs.
     inputs: Vec<Vec<Drawn>>,
     before: Option<Drawn>,
@@ -204,6 +205,25 @@ fn changed_widgets(frames: &[Drawn]) -> usize {
     changed.iter().filter(is_in_both).count()
 }
 
+/// The first and last frames alone miss a block that takes two heights in turn.
+fn resized_twice(frames: &[Drawn]) -> Option<usize> {
+    let mut heights = BTreeMap::new();
+    for frame in frames {
+        for widget in &frame.widgets {
+            let at = (frame.editor, frame.edits, widget.start);
+            let (last, changed) = heights.entry(at).or_insert((widget, false));
+            if !last.is_as_high_as(widget) {
+                if *changed {
+                    return Some(widget.start);
+                }
+                *last = widget;
+                *changed = true;
+            }
+        }
+    }
+    None
+}
+
 impl World {
     /// Before the step.
     pub(super) fn watch(&mut self, run: &Run, step: usize) {
@@ -221,6 +241,7 @@ impl World {
         let seen = std::mem::take(&mut self.watched.seen);
         self.watched = Watched {
             is_on: true,
+            switching_views: run.steps[step] == Step::Reading,
             long_before: self.watched.before.take(),
             before,
             part_before,
@@ -228,6 +249,16 @@ impl World {
             ..Watched::default()
         };
         page_counts::take();
+    }
+
+    /// Include intermediate draws while waiting for the new view to settle.
+    pub(super) fn wait_frame(&mut self) -> usize {
+        let asked = self.desk.frame();
+        if self.watched.switching_views {
+            let frame = self.now();
+            self.watched.keep(frame.as_ref());
+        }
+        asked
     }
 
     /// After the step, with nothing on its way any more.
@@ -254,7 +285,7 @@ impl World {
             moved.clear();
         }
         let mut frames = self.watched.asked_frames;
-        while self.desk.frame() > 0 {
+        while self.wait_frame() > 0 {
             frames += 1;
             if frames > RESTLESS {
                 moved.push("the page does not come to rest".into());
@@ -267,6 +298,22 @@ impl World {
         if *stays != Stays::Glides {
             let inputs = &self.watched.inputs;
             moved.extend(inputs.iter().filter_map(|frames| moves_until_rest(frames)));
+        }
+        if self.watched.switching_views
+            && let Some(byte) = self
+                .watched
+                .inputs
+                .iter()
+                .find_map(|input| resized_twice(input))
+        {
+            return Err(Find {
+                kind: Kind::Jump,
+                step,
+                message: format!(
+                    "the widget at byte {byte} changed height twice while switching views"
+                ),
+                moved: None,
+            });
         }
         let before = match stays {
             Stays::LinesOfTheStepBefore => &self.watched.long_before,

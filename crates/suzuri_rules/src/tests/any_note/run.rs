@@ -809,10 +809,10 @@ impl World {
     fn wait(&mut self) {
         for time in [PATIENCE, AFTER_FIVE] {
             self.desk.cx.executor().advance_clock(time);
-            self.desk.frame();
+            self.wait_frame();
         }
         for _ in 0..40 {
-            let asked = self.desk.frame();
+            let asked = self.wait_frame();
             self.watched.on_frame(asked, Duration::ZERO);
             if asked == 0 {
                 break;

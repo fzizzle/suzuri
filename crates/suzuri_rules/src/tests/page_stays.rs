@@ -286,6 +286,13 @@ fn check(row: &Row) -> Vec<String> {
                 row.what, seen.new_heights
             ));
         }
+        // Count only frames the view asks for, excluding the test's own draws.
+        if step == Step::Reading && seen.asked_frames > 8 {
+            wrong.push(format!(
+                "{}, step {index}: switching views needed {} frames",
+                row.what, seen.asked_frames
+            ));
+        }
         if seen.layouts_at_rest != 1 {
             let count = seen.layouts_at_rest;
             wrong.push(format!(
