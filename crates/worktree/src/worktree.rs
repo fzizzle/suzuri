@@ -5019,9 +5019,14 @@ impl BackgroundScanner {
                 }
             })
             .map(|path| SanitizedPath::new_arc(&path))
-            // SUZURI: A lone file in the trash is deleted.
-            .filter(|new_path| !(self.is_single_file && is_in_trash(new_path.as_path())))
             .filter(|new_path| new_path != root_path);
+        // SUZURI: begin. A lone file in a bin is deleted.
+        let is_deleted = match new_path.as_ref().filter(|_| self.is_single_file) {
+            Some(path) => is_in_bin(self.fs.as_ref(), path.as_path()).await,
+            None => false,
+        };
+        let new_path = new_path.filter(|_| !is_deleted);
+        // SUZURI: end
 
         if let Some(new_path) = new_path {
             log::info!(
@@ -6747,12 +6752,36 @@ fn merge_event_roots(changed_paths: &[Arc<RelPath>], event_roots: &[EventRoot]) 
     merged_event_roots
 }
 
-// SUZURI
-fn is_in_trash(path: &Path) -> bool {
-    path.iter().any(|name| {
-        let name = name.to_string_lossy();
-        matches!(&*name, "Trash" | ".Trash" | "$Recycle.Bin") || name.starts_with(".Trash-")
-    })
+// SUZURI: Only the bins of the system count. A note that is renamed in a folder of the student's own
+// called Trash goes on being written there.
+async fn is_in_bin(fs: &dyn Fs, path: &Path) -> bool {
+    let home = paths::home_dir();
+    let of_home = if cfg!(target_os = "macos") {
+        home.join(".Trash")
+    } else {
+        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        let data = data.filter(|data| data.is_absolute());
+        let data = data.unwrap_or_else(|| home.join(".local/share"));
+        data.join("Trash/files")
+    };
+    if path.starts_with(fs.canonicalize(&of_home).await.unwrap_or(of_home)) {
+        return true;
+    }
+    let names = path
+        .iter()
+        .map(|name| name.to_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    let is_user = |name: &str| name.parse::<u32>().is_ok();
+    match names[..] {
+        ["/", "Volumes", _, ".Trashes", user, ..] => is_user(user),
+        [_, "\\", bin, ..] if bin.eq_ignore_ascii_case("$Recycle.Bin") => true,
+        // They lie at the root of a volume, which can be anywhere.
+        _ => names.windows(3).any(|names| match *names {
+            [".Trash", user, "files"] => is_user(user),
+            [bin, "files", _] => bin.strip_prefix(".Trash-").is_some_and(is_user),
+            _ => false,
+        }),
+    }
 }
 
 fn build_diff(

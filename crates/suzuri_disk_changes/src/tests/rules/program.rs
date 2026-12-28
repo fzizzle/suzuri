@@ -435,7 +435,11 @@ impl App {
                 }
                 Change::Rename(old, new) => {
                     let (old, new) = (folder.join(old), folder.join(new));
-                    self.fs.rename(&old, &new, Default::default()).await
+                    let options = project::RenameOptions {
+                        create_parents: true,
+                        ..Default::default()
+                    };
+                    self.fs.rename(&old, &new, options).await
                 }
             }
         });

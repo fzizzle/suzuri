@@ -155,6 +155,57 @@ fn a_file_deleted_elsewhere_is_told_of(cx: &mut TestAppContext) {
     check(WINDOWS.map(|(window, start, saves)| (window.into(), deleted(start, saves, cx))));
 }
 
+/// Only a bin of the system is one. A folder of that name can be the student's own.
+#[gpui::test]
+fn a_folder_called_trash_is_a_folder(cx: &mut TestAppContext) {
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let data = data.unwrap_or_else(|| util::paths::home_dir().join(".local/share"));
+    let bin_of_home = if cfg!(target_os = "macos") {
+        util::paths::home_dir().join(".Trash")
+    } else {
+        data.join("Trash/files")
+    };
+    check(
+        [
+            ("Trash", false),
+            (".Trash", false),
+            (".Trash-work/files", false),
+            ("$Recycle.Bin", false),
+            (".Trashes/501", false),
+            (bin_of_home.to_str().expect("a plain name"), true),
+            ("/media/stick/.Trash-1000/files", true),
+            ("/media/stick/.Trash/1000/files", true),
+            ("/Volumes/Stick/.Trashes/501", true),
+        ]
+        .map(|(folder, is_bin)| {
+            let row = || {
+                let mut app = note_in(Start::File, after_a_delay(), cx);
+                let [name, new] = ["note.md", "new.md"].map(|name| format!("{folder}/{name}"));
+                app.other_program(Change::Rename("note.md", &name));
+                app.wait(SEEN);
+                if is_bin {
+                    ensure!(app.shows("deleted-elsewhere"), "it does not say so");
+                    type_and_save(&mut app, LATER, false)?;
+                    let file = app.file(&name);
+                    ensure!(file == NOTE, "the file in the bin has {file:?}");
+                    return Ok(());
+                }
+                app.other_program(Change::Rename(&name, &new));
+                app.wait(SEEN);
+                let text = type_and_save(&mut app, LATER, false)?;
+                let file = app.file(&new);
+                ensure!(file == text, "{new} has {file:?}, not {text:?}");
+                ensure!(
+                    !app.shows("deleted-elsewhere"),
+                    "it says that it is deleted"
+                );
+                Ok(())
+            };
+            (folder.to_string(), row())
+        }),
+    );
+}
+
 /// The same with real files, whose handles and events a fake disk has only in part.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[gpui::test]
