@@ -90,6 +90,17 @@ impl Editor {
     /// one that is written, or the one in the middle of the page, which it also is when the cursor
     /// is out of sight. It is over as soon as anything scrolls.
     pub fn hold_line(&mut self, is_written: bool, cx: &mut Context<Self>) {
+        // A tool that opened room in the page already holds the line it
+        // belongs to. Incoming text must not replace it with a hidden cursor.
+        if let Some((line, _)) = self.opening(cx)
+            && self
+                .scroll_manager
+                .hold
+                .as_ref()
+                .is_some_and(|hold| hold.text == line && matches!(hold.goal, Goal::Measured(..)))
+        {
+            return;
+        }
         let Some(drawn) = self.last_position_map.clone() else {
             return;
         };
@@ -298,9 +309,12 @@ impl Editor {
                 }
             }
             ref goal => {
-                let top = self
-                    .text_span(text, inside, map, line_height, window, cx)
-                    .start;
+                let top = if matches!(goal, Goal::Incoming(_)) {
+                    text_top(text, map)
+                } else {
+                    self.text_span(text, inside, map, line_height, window, cx)
+                        .start
+                };
                 let below = match *goal {
                     Goal::Measured(..) => unreachable!(),
                     Goal::Incoming(lines) | Goal::Opened { lines, .. } => lines,
