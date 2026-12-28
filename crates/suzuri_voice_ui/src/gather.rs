@@ -257,12 +257,7 @@ async fn read_notes(
         let Some(real_path) = fs.canonicalize(&path).await.log_err() else {
             continue;
         };
-        // Compare as NoteKey does, but read the exact name we resolved.
-        let key = if !case_sensitive && let Some(name) = real_path.to_str() {
-            PathBuf::from(name.to_lowercase())
-        } else {
-            real_path.clone()
-        };
+        let key = NoteKey::path_key(real_path.clone(), case_sensitive);
         if !seen.insert(key.clone()) || is_drawing(&path) {
             continue;
         }

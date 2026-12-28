@@ -380,9 +380,35 @@ impl TalkView {
     }
 
     /// What has been begun in the field since comes first.
-    pub(crate) fn keep_unanswered(&mut self, note: NoteKey, question: String, cx: &App) {
+    fn keep_unanswered(&mut self, note: NoteKey, question: String, cx: &App) {
         if self.drafts.of(&note, cx).is_empty() {
             self.drafts.set(note, question, cx);
+        }
+    }
+
+    /// Ending the talk has already given back what was typed. A spoken
+    /// continuation comes after it, just as it does after a waiting draft.
+    pub(crate) fn return_question(
+        &mut self,
+        note: NoteKey,
+        words: &str,
+        typed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.empty_strip(cx);
+        let draft = self.drafts.of(&note, cx);
+        let more = if typed {
+            words.strip_prefix(draft).unwrap_or(words).trim_start()
+        } else {
+            words
+        };
+        if !more.is_empty() {
+            let text = if draft.is_empty() {
+                more.to_owned()
+            } else {
+                format!("{draft}\n{more}")
+            };
+            self.drafts.set(note, text, cx);
         }
     }
 
