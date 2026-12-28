@@ -432,12 +432,22 @@ impl Editor {
     }
 
     /// The path under which words are kept. They were left on purpose, so they are kept too where
-    /// notes open at their top.
+    /// notes open at their top. It is the file that supplied the text, so a link and the file it
+    /// leads to share one place.
     fn path_of_marks(&self, cx: &App) -> Option<String> {
         let buffer = self.buffer.read(cx).as_singleton()?;
-        let file = buffer.read(cx).file()?.as_local()?;
         // A lossy copy of a path that is not UTF-8 would name another file.
-        file.abs_path(cx).to_str().map(str::to_owned)
+        buffer.read(cx).file_read(cx)?.to_str().map(str::to_owned)
+    }
+
+    /// What was stored before that, under the path the note was opened by, stays readable.
+    fn stored_place(&self, cx: &App) -> Option<NotePlace> {
+        let path = self.path_of_marks(cx)?;
+        store::place_of_note(&path, cx).or_else(|| {
+            let buffer = self.buffer.read(cx).as_singleton()?;
+            let opened_by = buffer.read(cx).file()?.as_local()?.abs_path(cx);
+            store::place_of_note(opened_by.to_str().filter(|by| *by != path)?, cx)
+        })
     }
 
     /// Opens a note where it was left, whichever way it is opened. What leads to a place of its
@@ -452,7 +462,7 @@ impl Editor {
             return;
         };
         let staged = store::staged_marks(&path, cx).cloned();
-        if let Some(mut place) = store::place_of_note(&path, cx) {
+        if let Some(mut place) = self.stored_place(cx) {
             if let Some(staged) = staged {
                 place.marks = staged;
             }
@@ -655,7 +665,7 @@ impl Editor {
         let known = self.place.known.as_ref().map(|place| &place.marks);
         let stored = self.path_of_marks(cx).and_then(|path| {
             let staged = store::staged_marks(&path, cx).cloned();
-            staged.or_else(|| Some(store::place_of_note(&path, cx)?.marks))
+            staged.or_else(|| Some(self.stored_place(cx)?.marks))
         });
         match stored {
             Some(marks) if self.note_path(cx).is_some() => Some(marks),
