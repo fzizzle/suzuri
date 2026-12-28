@@ -121,6 +121,19 @@ fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
     let mut rows = Vec::new();
     let old = "Book/Part/note.md";
     let closed = "Book/Part/closed.md";
+    let start = |saves| {
+        let notes = json!({
+            "Book": {"Part": {"note.md": NOTE, "closed.md": "Closed."}},
+            "Other": {}
+        });
+        let mut app = App::new(notes, saves, cx);
+        app.keep_older(old, "Before.");
+        app.keep_older(closed, "Earlier.");
+        app.start(Start::Folder);
+        app.open(old);
+        app.wait(SETTLED);
+        app
+    };
     for (from, to, new) in [
         (old, "Book/Part/new.md", "Book/Part/new.md"),
         (old, "Book/Part/Note.md", "Book/Part/Note.md"),
@@ -137,16 +150,7 @@ fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
                 } else {
                     after_a_delay()
                 };
-                let notes = json!({
-                    "Book": {"Part": {"note.md": NOTE, "closed.md": "Closed."}},
-                    "Other": {}
-                });
-                let mut app = App::new(notes, saves, cx);
-                app.keep_older(old, "Before.");
-                app.keep_older(closed, "Earlier.");
-                app.start(Start::Folder);
-                app.open(old);
-                app.wait(SETTLED);
+                let mut app = start(saves);
                 app.type_text(MINE);
                 // Autosave falls halfway between the two reports of the move.
                 if news == "apart" {
@@ -192,6 +196,27 @@ fn a_new_name_here_is_followed(cx: &mut TestAppContext) {
             rows.push((format!("{from} to {to}, news {news}"), row()));
         }
     }
+    let undo = || -> Result<()> {
+        let mut app = start(after_a_delay());
+        app.rename_here("Book", "Tome")?;
+        app.wait(Duration::from_secs(1));
+        app.rename_here("Tome", "Book")?;
+        app.wait(SEEN);
+        let versions = app.put_aside(closed);
+        ensure!(
+            versions == [(false, Some(suzuri_kept::Why::GaveWay), "Earlier.".into())],
+            "the closed note has {versions:?}"
+        );
+        ensure!(
+            app.kept("Tome/Part/closed.md").is_empty(),
+            "versions left behind"
+        );
+        Ok(())
+    };
+    rows.push((
+        "folder renamed and taken back after a second".into(),
+        undo(),
+    ));
     check(rows);
 }
 
