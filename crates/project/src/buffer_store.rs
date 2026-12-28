@@ -86,7 +86,7 @@ struct LocalBufferStore {
     _subscription: Subscription,
 }
 
-// SUZURI: The two names of a move can arrive in consecutive reports.
+// SUZURI: The old name of a move can go in one report, and the new one come in a later one.
 type RemovedNotes = HashMap<ProjectEntryId, (Arc<RelPath>, std::path::PathBuf)>;
 
 enum OpenBuffer {
@@ -633,7 +633,6 @@ impl LocalBufferStore {
                 .entry_for_path(path)
                 .is_some_and(|e| e.is_file() && !moved.contains_key(&e.id))
         };
-        let last = std::mem::take(gone);
         let moves = changes.iter().filter_map(|(path, id, how)| {
             let removed =
                 *how == PathChange::Removed && moved.contains_key(id) && !replacement(path);
@@ -648,6 +647,7 @@ impl LocalBufferStore {
                 }
                 return None;
             };
+            let was = gone.remove(id);
             if !entry.is_file() || entry.canonical_path.is_some() {
                 return None;
             }
@@ -662,11 +662,11 @@ impl LocalBufferStore {
                     before()
                 }
                 PathChange::Added | PathChange::AddedOrUpdated | PathChange::Loaded => {
-                    let (old, file) = last.get(id)?;
-                    if snapshot.entry_for_path(old).is_some() {
+                    let (old, file) = was?;
+                    if snapshot.entry_for_path(&old).is_some() {
                         return None;
                     }
-                    file.clone()
+                    file
                 }
                 _ => return None,
             };

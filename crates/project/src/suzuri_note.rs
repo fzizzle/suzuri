@@ -364,8 +364,8 @@ mod tests {
 
     /// At whatever step of the save another program renames its folder, the page goes along, and
     /// nothing of it comes back as a version. In the named tries it goes along before the save has
-    /// ended, which must not give it its old name back.
-    #[gpui::test(iterations = 200, seeds(401, 451, 652, 1194, 2091))]
+    /// ended, which must not give it its old name back, or the new name comes in three reports.
+    #[gpui::test(iterations = 200, seeds(401, 451, 652, 1194, 2091, 275, 343, 365))]
     async fn save_while_the_folder_is_renamed(cx: &mut gpui::TestAppContext, mut rng: StdRng) {
         let fs = FakeFs::new(cx.executor());
         let root = Path::new(path!("/notes"));
@@ -411,6 +411,94 @@ mod tests {
         assert!(!fs.is_dir(&old).await, "{row}");
         let kept = store.versions(fs.as_ref(), &note).await.unwrap();
         assert!(kept.is_empty(), "{row}: {} versions", kept.len());
+    }
+
+    /// The new name of a renamed folder can come one report before what is in it. The page goes along
+    /// all the same, with its history, but not to another note that has the name by then.
+    #[gpui::test]
+    async fn save_after_a_rename_in_three_reports(cx: &mut gpui::TestAppContext) {
+        use suzuri_kept::Why;
+        use util::rel_path::rel_path;
+
+        let mut faults = Vec::new();
+        for (is_another, is_typed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let fs = FakeFs::new(cx.executor());
+            let root = Path::new(path!("/notes"));
+            let notes = serde_json::json!({"week 1": {"A.md": "Before."}, "B.md": "Another."});
+            fs.insert_tree(root, notes).await;
+            let store = cx.update(|cx| {
+                let settings = SettingsStore::test(cx);
+                cx.set_global(settings);
+                KeptVersions::init(path!("/kept").into(), fs.clone(), cx);
+                KeptVersions::store(cx).unwrap().0
+            });
+            let (old, new) = (root.join("week 1/A.md"), root.join("week 2/A.md"));
+            let older = store.keep(fs.as_ref(), &old, b"Older.", None, Why::GaveWay);
+            older.await.unwrap();
+            let project = crate::Project::test(fs.clone(), [root], cx).await;
+            let page = project
+                .update(cx, |p, cx| p.open_local_buffer(&old, cx))
+                .await
+                .unwrap();
+            cx.run_until_parked();
+
+            if is_typed {
+                page.update(cx, |page, cx| page.set_text("Now.", cx));
+            }
+            fs.pause_events();
+            fs.rename(
+                &root.join("week 1"),
+                &root.join("week 2"),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+            if is_another {
+                fs.rename(&new, &root.join("C.md"), Default::default())
+                    .await
+                    .unwrap();
+                fs.rename(&root.join("B.md"), &new, Default::default())
+                    .await
+                    .unwrap();
+            }
+            let tree = project.read_with(cx, |p, cx| p.worktrees(cx).next().unwrap());
+            for name in ["week 1/A.md", "week 2"] {
+                let mut seen = tree.read_with(cx, |tree, _| {
+                    let name = rel_path(name).into();
+                    let tree = tree.as_local().unwrap();
+                    tree.refresh_entries_for_paths(vec![name])
+                });
+                futures::StreamExt::next(&mut seen).await;
+                cx.run_until_parked();
+                let has =
+                    |name| tree.read_with(cx, |t, _| t.entry_for_path(rel_path(name)).is_some());
+                assert!(
+                    !has("week 1/A.md") && !has("week 2/A.md"),
+                    "a report too early"
+                );
+            }
+            fs.unpause_events_and_flush();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+            cx.run_until_parked();
+
+            page.update(cx, |page, cx| page.set_text("Later.", cx));
+            let saved = project.update(cx, |p, cx| p.save_buffer(page, cx)).await;
+            let text = fs.load(&new).await.unwrap();
+            let versions = store.versions(fs.as_ref(), &new).await.unwrap();
+            let is_right = if is_another {
+                (&*text, versions.len()) == ("Another.", 0)
+            } else {
+                saved.is_ok() && (&*text, versions.len()) == ("Later.", 1)
+            };
+            if !is_right {
+                let versions = versions.len();
+                faults.push(format!(
+                    "another {is_another}, typed {is_typed}: {saved:?}, {text:?}, {versions} versions"
+                ));
+            }
+        }
+        assert!(faults.is_empty(), "{faults:#?}");
     }
 
     #[gpui::test]
