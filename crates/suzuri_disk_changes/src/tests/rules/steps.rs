@@ -69,6 +69,8 @@ pub(super) enum Step {
     Start(Start),
     /// From the next start on no drafts are kept.
     NoDrafts,
+    /// From the next start on the program is set to open with an empty page.
+    EmptyStart,
     Open(&'static str),
     NewWindow(&'static str),
     Window(usize),
@@ -156,6 +158,8 @@ pub(super) enum Step {
     OnPageOrTold(&'static str),
     /// These words stand once on the page in front.
     Once(&'static str),
+    /// What the program's words call Undo on the page in front.
+    UndoIsCalled(&'static str),
     /// A line says that a version is kept, for this reason.
     TellsOf(Why),
     /// Some kept version of the note has these words.
@@ -338,6 +342,7 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
     match step {
         Start(start) => app.start(start),
         NoDrafts => app.keep_no_drafts(),
+        EmptyStart => app.restore_at_start(workspace::RestoreOnStartupBehavior::EmptyTab),
         Open(name) => app.open(name),
         NewWindow(name) => {
             let before = app.window_count();
@@ -533,6 +538,13 @@ pub(super) fn take(app: &mut App, look: &mut Look, step: Step) -> Result<()> {
         Once(words) => {
             let times = app.page().matches(words).count();
             ensure!(times == 1, "{words:?} stands {times} times on the page");
+        }
+        UndoIsCalled(wanted) => {
+            let called = app.undo_is_called();
+            ensure!(
+                called == wanted,
+                "Undo is called {called:?}, not {wanted:?}"
+            );
         }
         TellsOf(why) => {
             let told = app.kept_lines();

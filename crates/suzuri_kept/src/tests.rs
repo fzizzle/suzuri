@@ -136,6 +136,18 @@ async fn what_no_page_has_seen_is_kept(cx: &mut TestAppContext) {
             assert_eq!(store.all_untold(fs.as_ref()).await.unwrap(), []);
         }
     }
+
+    // A second page that has not heard of what the first one saved.
+    let (fs, store) = (disk(cx, OLD).await, Store::new(STORE.into()));
+    let executor = cx.executor();
+    let first = new_text(OURS, Some(OLD));
+    done(save(fs.as_ref(), &executor, &store, NOTE.as_ref(), first).await).unwrap();
+    let second = NewText {
+        page: 2,
+        ..new_text(THEIRS, Some(OLD))
+    };
+    let saved = done(save(fs.as_ref(), &executor, &store, NOTE.as_ref(), second).await);
+    assert_eq!(text_of(&fs, &saved.unwrap().kept.unwrap().path), OURS);
 }
 
 /// An old copy has nothing that is new, and neither has one of which the page has everything.

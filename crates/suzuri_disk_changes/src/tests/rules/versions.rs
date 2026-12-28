@@ -1934,6 +1934,24 @@ mod a_link_to_a_note {
                 NothingPutAside("here/note.md"),
             ],
         );
+        table.row(
+            "a link takes the place of the note, unheard of, before Save".into(),
+            json!({ N: NOTE, NEW: THIRD_NOTE }),
+            Saves::ByHand,
+            &[
+                Start(Start::Folder),
+                Open(N),
+                Top("Alpha:"),
+                HoldNews(true),
+                Deletes(N),
+                Links(N, NEW),
+                Press(keys::SAVE),
+                Wait(AT_REST),
+                Front(MINE),
+                File(NEW, THIRD_NOTE),
+                File(N, THIRD_NOTE),
+            ],
+        );
         table.done();
     }
 

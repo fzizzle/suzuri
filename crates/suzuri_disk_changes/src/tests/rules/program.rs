@@ -1274,6 +1274,13 @@ impl App {
         self.settle();
     }
 
+    pub(super) fn undo_is_called(&mut self) -> &'static str {
+        self.front().update(|window, cx| {
+            let page = workspace_of(window, cx).read(cx).active_item(cx);
+            undo_name(page.expect("a page is in front").as_ref(), cx)
+        })
+    }
+
     /// The paragraphs of this note that are noted as changed twice.
     pub(super) fn noted_questions(&mut self, name: &str) -> Vec<String> {
         let store = self.front().update(|_, cx| KeptVersions::store(cx));
