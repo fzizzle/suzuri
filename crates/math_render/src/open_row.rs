@@ -71,7 +71,8 @@ pub enum RowKind {
 
 /// A formula whose rows can be opened one at a time.
 #[derive(Clone, Debug, PartialEq)]
-pub struct OpenRows {
+pub struct OpenRows<'a> {
+    environment: Option<&'a str>,
     pub kind: RowKind,
     pub rows: Vec<WrittenRow>,
 }
@@ -79,6 +80,8 @@ pub struct OpenRows {
 /// Where a row is written.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WrittenRow {
+    /// The separator between the two cells of an aligned row.
+    alignment: Option<usize>,
     /// All between the row breaks around it, with the space there.
     pub cell: Range<usize>,
     /// What is written in it. Empty, at the end of the cell's first line, for a
@@ -91,7 +94,7 @@ pub struct WrittenRow {
 /// The rows of a formula, or `None` when it is not one that can be opened row by
 /// row: the text must be one environment of such rows and nothing else, or a
 /// single row. Whether every sign of a row is known, only [`draw_row`] tells.
-pub fn rows_to_open(source: &str) -> Option<OpenRows> {
+pub fn rows_to_open(source: &str) -> Option<OpenRows<'_>> {
     let Some((environment, rows)) = rows_of_whole(source) else {
         let is_one_row = Tokens::new(source).all(|(_, token)| match token {
             Token::Begin(_) | Token::End | Token::NextRow | Token::NextCell | Token::Comment => {
@@ -101,8 +104,9 @@ pub fn rows_to_open(source: &str) -> Option<OpenRows> {
             Token::Open | Token::Close | Token::Other => true,
         });
         return (is_one_row && !source.trim().is_empty()).then(|| OpenRows {
+            environment: None,
             kind: RowKind::Single,
-            rows: vec![written_row(source, 0..source.len(), source.len())],
+            rows: vec![written_row(source, 0..source.len(), source.len(), None)],
         });
     };
     let kind = match environment {
@@ -130,15 +134,22 @@ pub fn rows_to_open(source: &str) -> Option<OpenRows> {
             .peek()
             .and_then(|next| next.first())
             .map_or(cell.end, |next| next.start);
-        written.push(written_row(source, cell, next));
+        let alignment = (cells.len() == 2).then(|| cells[0].end);
+        written.push(written_row(source, cell, next, alignment));
     }
     Some(OpenRows {
+        environment: Some(environment),
         kind,
         rows: written,
     })
 }
 
-fn written_row(source: &str, cell: Range<usize>, next: usize) -> WrittenRow {
+fn written_row(
+    source: &str,
+    cell: Range<usize>,
+    next: usize,
+    alignment: Option<usize>,
+) -> WrittenRow {
     let written = &source[cell.clone()];
     let start = cell.start + written.len() - written.trim_start().len();
     let text = if start == cell.end {
@@ -149,10 +160,146 @@ fn written_row(source: &str, cell: Range<usize>, next: usize) -> WrittenRow {
         start..start + written.trim().len()
     };
     WrittenRow {
+        alignment,
         text,
         line_break: cell.end..next,
         cell,
     }
+}
+
+/// Enter in an open row. The edit is relative to the source between the
+/// delimiters. The signs and the selection after them are in `insert`.
+pub enum RowEdit<'a> {
+    Newline,
+    Carry {
+        replace: Range<usize>,
+        insert: String,
+        signs: Range<usize>,
+        end: usize,
+        environment: &'a str,
+    },
+}
+
+/// A row kept on screen while a command is being typed can span several
+/// actual rows. Only the current source can say which one to carry.
+pub fn next_open_row<'a>(source: &'a str, cursor: usize, prefix: &str) -> Option<RowEdit<'a>> {
+    let (before, after) = source.split_at_checked(cursor)?;
+    if before.ends_with('\\') && after.starts_with('\\') {
+        return None;
+    }
+    let Some(OpenRows {
+        kind,
+        rows,
+        environment,
+    }) = rows_to_open(source)
+    else {
+        return Tokens::new(source)
+            .any(|(_, token)| matches!(token, Token::Begin(_) | Token::End | Token::Comment))
+            .then_some(RowEdit::Newline);
+    };
+    // Just behind the break at the end of a line still means this row.
+    let at_line_end = after
+        .lines()
+        .next()
+        .is_none_or(|line| line.trim().is_empty());
+    let (index, row) = rows.iter().enumerate().find(|(_, row)| {
+        (row.cell.start..=row.cell.end).contains(&cursor)
+            || at_line_end
+                && !row.line_break.is_empty()
+                && before
+                    .get(row.line_break.end..)
+                    .is_some_and(|rest| rest.trim_matches([' ', '\t']).is_empty())
+    })?;
+    let text = &source[row.text.clone()];
+    if text.is_empty() {
+        return None;
+    }
+    // Carrying a multiline quote would erase the marks blanked out in the source.
+    if text.contains('\n') && !prefix.trim().is_empty() {
+        return Some(RowEdit::Newline);
+    }
+    let mut drawing = draw_row(text, kind, None, None, &MathTheme::default())?;
+    let at = cursor.saturating_sub(row.text.start).min(text.len());
+    if drawing.outside_of_words(at) != at {
+        return None;
+    }
+    if !drawing.group_delimiters() {
+        return Some(RowEdit::Newline);
+    }
+    if !drawing.is_certain || drawing.group_at(at).is_some() {
+        return None;
+    }
+    let relation = drawing.relation().map(|(sign, _)| sign);
+    let alignment = row.alignment.map(|offset| offset - row.text.start);
+    let aligned = kind != RowKind::Gathered;
+    let (signs, rest) = match relation.as_ref() {
+        Some(sign) if alignment.is_none_or(|at| at <= sign.start) => {
+            let start = alignment.unwrap_or(sign.start);
+            let extra = if aligned && alignment.is_none() {
+                "&"
+            } else {
+                ""
+            };
+            let rest = text[sign.end..].trim_start();
+            (
+                format!("{extra}{}", &text[start..text.len() - rest.len()]),
+                rest,
+            )
+        }
+        _ => {
+            let rest = alignment.map_or(text, |at| text[at + 1..].trim_start());
+            (if aligned { "&= " } else { "= " }.to_string(), rest)
+        }
+    };
+    let mut insert = String::new();
+    let replace = if kind == RowKind::Single {
+        let mut first = text.to_string();
+        if let Some(sign) = relation {
+            first.insert(sign.start, '&');
+        }
+        insert = format!("\\begin{{aligned}}\n{prefix}{first} \\\\");
+        row.text.clone()
+    } else if row.line_break.is_empty() {
+        insert.push_str(r" \\");
+        row.text.end..row.text.end
+    } else {
+        row.line_break.end..row.line_break.end
+    };
+    insert.push('\n');
+    insert.push_str(prefix);
+    let start = insert.len();
+    insert.push_str(&signs);
+    let signs = start..insert.len();
+    insert.push_str(rest);
+    let end = insert.len();
+    if kind == RowKind::Single {
+        insert.push_str(&format!("\n{prefix}\\end{{aligned}}"));
+    } else if rows
+        .get(index + 1)
+        .is_some_and(|next| !next.text.is_empty())
+    {
+        insert.push_str(r" \\");
+    }
+    // A drawing can fill in missing arguments. The actual edit must parse
+    // without any of that help.
+    let mut proposed = source.to_string();
+    let body = if prefix.trim().is_empty() {
+        Cow::Borrowed(insert.as_str())
+    } else {
+        Cow::Owned(insert.replace(&format!("\n{prefix}"), "\n"))
+    };
+    proposed.replace_range(replace.clone(), &body);
+    let read = crate::literal_text::read(&proposed).ok()?;
+    if !read.unknown.is_empty() {
+        return None;
+    }
+    Some(RowEdit::Carry {
+        replace,
+        insert,
+        signs,
+        end,
+        environment: environment.unwrap_or("aligned"),
+    })
 }
 
 /// Where a cursor is drawn: how far from the left of the picture, and from where
@@ -599,6 +746,45 @@ impl DrawnRow {
             })
             .min_by_key(|sign| sign.source.start)
             .map(|sign| (sign.source.clone(), sign.left as f32))
+    }
+
+    /// TeX groups arguments but leaves ordinary brackets as individual signs.
+    /// For Enter the cursor and the relation must both be outside those pairs.
+    fn group_delimiters(&mut self) -> bool {
+        let mut open = Vec::new();
+        let mut words = words(&self.text);
+        while let Some(word) = words.next() {
+            if self.group_at(word.start).is_some() {
+                continue;
+            }
+            let sign = &self.text[word.clone()];
+            let end = match sign {
+                r"\left" | r"\right" => words.next().map_or(word.end, |word| word.end),
+                _ => word.end,
+            };
+            match sign {
+                "(" => open.push((")", word.start)),
+                "[" => open.push(("]", word.start)),
+                r"\{" => open.push((r"\}", word.start)),
+                r"\left" => open.push((r"\right", word.start)),
+                ")" | "]" | r"\}" | r"\right" => {
+                    let Some((expected, start)) = open.pop() else {
+                        return false;
+                    };
+                    if sign != expected {
+                        return false;
+                    }
+                    self.groups.push(Group {
+                        inner: start + 1..end,
+                        outer: start..end,
+                        is_braced: false,
+                        is_argument: false,
+                    });
+                }
+                _ => {}
+            }
+        }
+        open.is_empty()
     }
 
     /// In the middle of a command the cursor is drawn behind what is before it.

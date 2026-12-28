@@ -232,11 +232,16 @@ async fn the_words_of_a_field_are_never_lost_in_a_new_property_name(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn tab_in_properties_keeps_the_visit_as_one_undo_step(cx: &mut TestAppContext) {
+async fn tab_in_properties_keeps_letters_typed_together_as_one_step(cx: &mut TestAppContext) {
     init(false, cx);
     let mut faults = vec![];
     let note = "---\nfirst: one\nready: true\nlast: two\n---\n# Start\n";
     let mut desk = open_note(note, cx, Desk::settle).await;
+    desk.editor.update(&mut desk.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.set_group_interval(Duration::from_secs(5), cx)
+        });
+    });
     for (field, key, from, to) in [
         ("mdlp-property-field-0", "tab", "one", Some("two")),
         ("mdlp-property-field-2", "shift-tab", "two", Some("one")),

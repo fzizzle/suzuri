@@ -46,7 +46,7 @@ use crate::{
     question_strip, still_page,
 };
 
-pub(crate) use keys::{register, type_in_row};
+pub(crate) use keys::{after_closers, register, type_in_row};
 pub(crate) use picture::draw;
 
 /// How long after it was closed a formula is asked again whether it can be forgotten.
@@ -122,8 +122,6 @@ struct OpenFormula {
     /// The selection in the text of that row.
     tail: usize,
     head: usize,
-    /// A `\` typed in front of a command reads as a row break, and the cursor stands inside it.
-    cursor_splits_row_break: bool,
     carried: Option<Carried>,
     /// What the row closed without being asked, since it was opened.
     written: Vec<WrittenPair>,
@@ -316,7 +314,7 @@ impl OpenFormula {
             return None;
         };
 
-        let OpenRows { kind, mut rows } = rows_to_open(&written)?;
+        let OpenRows { kind, mut rows, .. } = rows_to_open(&written)?;
         if rows.len() > 1 && rows.last().is_some_and(|row| row.text.is_empty()) {
             rows.pop();
             // The engine leaves it out as well, with what would be before it.
@@ -366,7 +364,6 @@ impl OpenFormula {
             open,
             tail: 0,
             head: 0,
-            cursor_splits_row_break: false,
             carried: None,
             written: Vec::new(),
             closed_at: None,
@@ -395,17 +392,13 @@ impl OpenFormula {
 
         let previously_open = self.rows.get(self.open).map(|row| row.text_start);
         let has_selection = |range: &Range<usize>| range.start <= first && last <= range.end;
-        self.cursor_splits_row_break = false;
         let read = match rows_to_open(&source) {
-            Some(OpenRows { kind, rows }) => {
+            Some(OpenRows { kind, rows, .. }) => {
                 match rows.iter().position(|row| has_selection(&row.cell)) {
                     Some(open) => Some((kind, rows, open)),
                     // A `\` typed in front of a command makes a row break of the two, with the
                     // cursor inside.
-                    None if rows.iter().any(|row| has_selection(&row.line_break)) => {
-                        self.cursor_splits_row_break = true;
-                        None
-                    }
+                    None if rows.iter().any(|row| has_selection(&row.line_break)) => None,
                     // Before the rows or behind them, as after a whole derivation was put into a
                     // formula of one row: what was the open row is no row of this.
                     None => return false,
@@ -434,7 +427,7 @@ impl OpenFormula {
                 return false;
             };
             let cell = row.cell.start.to_offset(snapshot).0..row.cell.end.to_offset(snapshot).0;
-            if selected.start() < cell.start || cell.end < selected.end() {
+            if selected.start() < cell.start || cell.end + row.line_break.len() < selected.end() {
                 return false;
             }
             let text = &source[cell.start - start..cell.end - start];
@@ -939,6 +932,8 @@ fn find(
     let mut formula = OpenFormula::read(&place, &source, snapshot, cx, |rows, _, start| {
         rows.iter().position(|row| {
             start + row.text.start <= selected.start() && selected.end() <= start + row.text.end
+                || start + row.line_break.start < selected.start()
+                    && selected.end() < start + row.line_break.end
         })
     })?;
     formula.follow(selected, snapshot, now).then_some(formula)
