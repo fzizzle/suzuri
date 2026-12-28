@@ -245,14 +245,14 @@ pub fn evening_line_at(editor: &Entity<Editor>, at: Anchor, cx: &App) -> Option<
         return None;
     }
     let offset = at.to_offset(&page.snapshot).0;
-    let thing = if page.block_around(&(offset..offset)).is_some() {
-        page.containing(offset..offset)?
+    let row = at.to_point(&page.snapshot).row;
+    let edge = |column| text::Point::new(row, column).to_offset(&page.snapshot).0;
+    let row = edge(0)..edge(page.snapshot.line_len(MultiBufferRow(row)));
+    let is_empty = page.source(row.clone()).trim().is_empty();
+    let thing = if is_empty && page.block_around(&(offset..offset)).is_none() {
+        page.thing(row, ThingKind::Text)
     } else {
-        let row = at.to_point(&page.snapshot).row;
-        let edge = |column| text::Point::new(row, column).to_offset(&page.snapshot).0;
-        let start = edge(0);
-        let end = edge(page.snapshot.line_len(MultiBufferRow(row)));
-        page.thing(start..end, ThingKind::Text)
+        page.containing(offset..offset)?
     };
     Some(page.paragraph(thing, offset, None))
 }

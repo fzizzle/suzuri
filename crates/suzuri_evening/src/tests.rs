@@ -1162,6 +1162,7 @@ async fn study_keys_work_in_quarto_notes(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_words_stand_after_the_whole_of_a_list_item(cx: &mut TestAppContext) {
     let item = "Measure each of the intervals twice and compare the readings. ".repeat(5);
+    let item = format!("{item}Keep them\n  in the table.");
     let note = format!("# Intervals\n\nTwo checks.\n\n- {item}\n- Write the sum.\n");
     let (desk, cx) = Desk::with_note(&note, cx).await;
     desk.note.update(cx, |note, _| note.set_soft_wrap());
