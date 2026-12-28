@@ -32,13 +32,8 @@ struct StillMoves {
     why: &'static str,
 }
 
-const PROPERTIES_SCROLL: &str = "P3: the page scrolls 38 pixels with the cursor already in sight";
 const NEW_PICTURE: &str = "a picture nobody has seen has no height before it is read";
 const LATE_BOX: &str = "P4: the height of a box is known only once its text is parsed";
-const COVERED: &str = "P3: F7 closes what is open at the cursor, and the line of the cursor moves";
-/// Behind what is left the cursor gets three lines of air to the edge of the window.
-const AIR: &str = "P3: the page scrolls 69 pixels more than the 262 that show the line";
-
 const STILL_MOVES: &[StillMoves] = &[
     StillMoves {
         row: ": a picture that arrives late",
@@ -46,45 +41,10 @@ const STILL_MOVES: &[StillMoves] = &[
         why: NEW_PICTURE,
     },
     StillMoves {
-        row: "properties.md: writing",
-        steps: &[0],
-        why: PROPERTIES_SCROLL,
-    },
-    StillMoves {
-        row: "properties.md: a value",
-        steps: &[4],
-        why: PROPERTIES_SCROLL,
-    },
-    StillMoves {
-        row: "properties.md: a value given up",
-        steps: &[4],
-        why: PROPERTIES_SCROLL,
-    },
-    StillMoves {
-        row: "tables.md: a cell",
-        steps: &[4],
-        why: AIR,
-    },
-    StillMoves {
-        row: "tables.md: a cell given up",
-        steps: &[4],
-        why: AIR,
-    },
-    StillMoves {
-        row: "pictures.md, further down: writing",
-        steps: &[7],
-        why: COVERED,
-    },
-    StillMoves {
         row: "pictures.md, further down: writing",
         steps: &[5],
         why: "meant: right under a table a letter gets a paragraph of its own, an empty line on \
               either side",
-    },
-    StillMoves {
-        row: "long.md: a row of a formula",
-        steps: &[4],
-        why: "P3: the page scrolls 17.5 pixels, and the line was in sight",
     },
     StillMoves {
         row: "windows.md: a cell given up",
@@ -112,12 +72,6 @@ const STILL_MOVES: &[StillMoves] = &[
         why: LATE_BOX,
     },
     StillMoves {
-        row: once::SEED_18826,
-        steps: &[2],
-        why: "P3: search takes focus before the first frame, then the new property field closes \
-              and its row appears 23 pixels high",
-    },
-    StillMoves {
         row: once::SEED_9072,
         steps: &[3],
         why: "P4: the size of a drawing is forgotten when the note is opened again",
@@ -126,16 +80,6 @@ const STILL_MOVES: &[StillMoves] = &[
         row: once::SEED_9096,
         steps: &[0],
         why: "P4: the size of a drawing is not known before it is read",
-    },
-    StillMoves {
-        row: "the scroll to what another program wrote, while the note is read",
-        steps: &[2],
-        why: "P3: the opening for the line of Ctrl+P shrinks by 44 pixels after four frames",
-    },
-    StillMoves {
-        row: "the scroll to what undo gave back",
-        steps: &[1],
-        why: "P3: the page has 23 pixels less at its foot by then, so `bring_into_sight` scrolls again",
     },
 ];
 
@@ -280,6 +224,12 @@ fn check(row: &Row) -> Vec<String> {
     for (index, seen) in played.seen.iter().enumerate() {
         let step = run.steps[index];
         say_counts(row, index, step, seen);
+        if seen.counts.late_moves > 0 {
+            wrong.push(format!(
+                "{}, step {index}: {} late moves",
+                row.what, seen.counts.late_moves
+            ));
+        }
         if seen.new_heights != 0 {
             wrong.push(format!(
                 "{}, step {index}: {} widget heights changed in layout",

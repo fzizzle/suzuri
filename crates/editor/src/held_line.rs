@@ -124,8 +124,6 @@ impl Editor {
 
     /// Keeps the text at `y` in the window, clear of the bars above the editor.
     pub fn scroll_text_to_window_y(&mut self, text: Anchor, y: Pixels, cx: &mut Context<Self>) {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::page_counts::asked_to_scroll(cx.entity_id());
         self.hold(text, Goal::Window(y), cx);
     }
 
@@ -169,8 +167,6 @@ impl Editor {
         cx: &mut Context<Self>,
         measure: impl Fn(&Editor, &MeasuredPage, &mut Context<Self>) -> Option<f64> + 'static,
     ) {
-        #[cfg(any(test, feature = "test-support"))]
-        crate::page_counts::asked_to_scroll(cx.entity_id());
         self.hold(
             text,
             Goal::Measured(TypeId::of::<T>(), Box::new(measure)),
@@ -185,6 +181,8 @@ impl Editor {
     }
 
     fn hold(&mut self, text: Anchor, goal: Goal, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::page_counts::asked_to_scroll(cx.entity_id());
         self.scroll_manager.autoscroll_request = None;
         self.scroll_manager.hold = Some(Hold { text, goal });
         cx.notify();

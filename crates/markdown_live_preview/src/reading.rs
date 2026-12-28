@@ -4,7 +4,6 @@
 //! brings up to date in each `recompute`, so that asking [`is_reading`] needs neither the window
 //! nor another entity. The body of a callout is told by the note it is drawn in.
 
-mod arrival;
 mod behaviour;
 pub(crate) mod book;
 pub(crate) mod callout;
@@ -44,8 +43,6 @@ use crate::{
 use settings::Settings as _;
 use workspace::Workspace;
 
-pub(crate) use arrival::after_layout;
-pub use arrival::arrive;
 pub use behaviour::selected_on_page;
 pub(crate) use behaviour::{
     body_selected, go_back_by, has_selected_text, is_selecting, leave_widget, press_widget,
@@ -65,6 +62,7 @@ pub(crate) use journey::covers_lines;
 pub(crate) use journey::turned_page;
 pub use journey::{is_page_on_its_way, uncover};
 pub(crate) use links::{jump_to, link_at, link_in_text, link_text};
+pub(crate) use place::remember_top;
 pub use place::{WayBack, show_text};
 pub(crate) use place::{
     first_text_on_screen, hold_page, line_height, measured_text, screen_y, scroll_by, show_line,
@@ -183,7 +181,6 @@ pub(crate) struct NoteReading {
     glide: Option<behaviour::Glide>,
     /// Counts what moved the page, so that none of it goes on once something else does.
     movements: usize,
-    arrival: Option<arrival::Arrival>,
     matches: search::Matches,
     page: page::PageState,
     pub(crate) book: book::Book,
@@ -282,7 +279,7 @@ pub(crate) fn register(
     editor: &mut Editor,
     window: &mut Window,
     cx: &mut Context<Editor>,
-) -> [Subscription; 7] {
+) -> [Subscription; 6] {
     let this = cx.entity();
     let weak_editor = cx.weak_entity();
     let clicked_editor = cx.weak_entity();
@@ -317,11 +314,6 @@ pub(crate) fn register(
             search::follow(editor, window, cx)
         }),
         edge::listen_to_scrolling(editor, cx),
-        cx.subscribe(&this, |editor, _, event: &editor::EditorEvent, cx| {
-            if matches!(event, editor::EditorEvent::ScrollPositionChanged { .. }) {
-                arrival::page_scrolled(editor, cx);
-            }
-        }),
         // While writing, the size is asked for wherever something is drawn.
         theme_settings::observe_buffer_font_size_adjustment(cx, |editor, cx| {
             column::refresh(editor, cx);

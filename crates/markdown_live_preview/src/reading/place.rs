@@ -674,7 +674,7 @@ pub(super) fn position_in(
 
 /// Record what can be seen now for later changes to the height of the box.
 /// No layout or movement is requested here.
-pub(super) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut App) -> Option<()> {
+pub(crate) fn remember_top(editor: &Entity<Editor>, window: &Window, cx: &mut App) -> Option<()> {
     let note = editor.read(cx);
     if note.has_scroll_goal() {
         return None;

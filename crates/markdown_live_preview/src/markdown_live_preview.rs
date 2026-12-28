@@ -1069,9 +1069,9 @@ impl Addon for LivePreviewAddon {
 
     fn after_layout(&self) -> Option<editor::AfterLayout> {
         // The body of a callout is laid out with its note.
-        self.callout
-            .is_none()
-            .then_some(reading::after_layout as editor::AfterLayout)
+        self.callout.is_none().then_some(|editor, window, cx| {
+            reading::remember_top(editor, window, cx);
+        })
     }
 
     fn measured_text(
