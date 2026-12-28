@@ -53,7 +53,10 @@ impl Promises {
     }
 
     fn check(&mut self, input: Option<&Input>, outputs: &[Output], talk: &Talk, now: Instant) {
-        let lines: Vec<_> = outputs.iter().map(line).collect();
+        let lines: Vec<_> = outputs
+            .iter()
+            .map(|output| line(output, &talk.not_sent))
+            .collect();
         let story = format!("{:#?} gave {lines:?}", self.inputs);
         assert!(outputs.is_empty() || !self.ended, "after the end: {story}");
         for output in outputs {
@@ -259,7 +262,10 @@ impl Script {
                 _ => {}
             }
         }
-        outputs.iter().map(line).collect()
+        outputs
+            .iter()
+            .map(|output| line(output, &self.talk.not_sent))
+            .collect()
     }
 
     fn hear(&mut self, text: &str) -> Vec<String> {
@@ -352,7 +358,7 @@ fn went_on(text: &str) -> Input {
     }
 }
 
-fn line(output: &Output) -> String {
+fn line(output: &Output, not_sent: &[String]) -> String {
     let one = |sentence: &Sentence| sentence.spoken();
     let all = |sentences: &[Sentence]| {
         let spoken: Vec<_> = sentences.iter().map(one).collect();
@@ -408,8 +414,8 @@ fn line(output: &Output) -> String {
         }
         Output::End(ending) => {
             let mut line = format!("end: {:?}, {}", ending.reason, ending.questions);
-            if !ending.not_sent.is_empty() {
-                let said = ending.not_sent.join(" ");
+            if !not_sent.is_empty() {
+                let said = not_sent.join(" ");
                 line.push_str(&format!(" (not sent: {said})"));
             }
             line

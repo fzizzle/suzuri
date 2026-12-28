@@ -216,7 +216,13 @@ fn leaving_in_the_middle_of_a_word() {
         script.on(Input::NoteLeft),
         ["microphone false", "show nothing"]
     );
-    assert_eq!(script.on(heard("is it cubed")), NOTHING);
+    assert_eq!(
+        script.on(Input::InterruptedWords {
+            text: "is it cubed".into(),
+            goes_on: false
+        }),
+        NOTHING
+    );
     assert_eq!(script.on(Input::SpeechStarted), NOTHING);
     assert_eq!(script.on(Input::NoteBack), ["microphone true"]);
     assert_eq!(script.talk.not_sent.join(" "), "why is it cubed");

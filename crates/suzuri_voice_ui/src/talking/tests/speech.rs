@@ -501,6 +501,17 @@ impl Desk<'_> {
         program.expect("a speech program runs").end();
     }
 
+    fn end_paused_program(&mut self) {
+        self.end_program();
+        self.until("the paused program ends", |desk| {
+            let driver = desk.driver();
+            driver.read_with(desk.cx, |driver, _| {
+                let running = driver.running.as_ref().expect("a talk is on");
+                !running.speech.has_program()
+            })
+        });
+    }
+
     /// The server and the devices are on threads of their own, so this waits for
     /// what they do and not for a time.
     #[track_caller]
@@ -911,14 +922,7 @@ async fn test_a_new_speech_program_hears_the_language_that_was_heard(cx: &mut Te
 
     desk.ask_for(UserRequest::Pause);
     desk.until("the devices are closed", |desk| desk.devices().are_closed());
-    desk.end_program();
-    desk.until("it has ended", |desk| {
-        let driver = desk.driver();
-        driver.read_with(desk.cx, |driver, _| {
-            let running = driver.running.as_ref().expect("a talk is on");
-            !running.speech.has_program()
-        })
-    });
+    desk.end_paused_program();
     desk.ask_for(UserRequest::Resume);
     desk.until("another one runs", |desk| desk.programs() == 2);
     let start = desk.outside.borrow().speech.programs[1].start.clone();
@@ -1664,7 +1668,12 @@ async fn only_the_sound_before_the_tool_opens_can_become_words(cx: &mut TestAppC
 
 #[gpui::test]
 async fn ending_before_recognition_says_what_could_not_be_heard(cx: &mut TestAppContext) {
-    for (spoke, back) in [(true, false), (true, true), (false, true)] {
+    for (spoke, back, lost) in [
+        (true, false, false),
+        (true, true, false),
+        (false, true, false),
+        (true, true, true),
+    ] {
         let mut desk = Desk::aloud(cx).await;
         desk.outside.borrow_mut().speech.program = ProgramKind::NeverAnswers;
         desk.start_aloud();
@@ -1674,8 +1683,18 @@ async fn ending_before_recognition_says_what_could_not_be_heard(cx: &mut TestApp
             });
         }
         super::place::stand(&mut desk, true);
+        if lost {
+            desk.outside.borrow_mut().speech.program = ProgramKind::Works;
+            desk.end_paused_program();
+        }
         if back {
             super::place::stand(&mut desk, false);
+        }
+        if lost {
+            desk.until("another program starts", |desk| {
+                desk.programs() == 2 && desk.devices().are_open()
+            });
+            desk.ask_aloud();
         }
         desk.ask_for(UserRequest::End);
         if !back {
@@ -1685,10 +1704,10 @@ async fn ending_before_recognition_says_what_could_not_be_heard(cx: &mut TestApp
         let notice = desk.notice().expect("a closing notice");
         assert_eq!(
             notice.contains("The last sentence was not understood."),
-            spoke,
+            spoke && !lost,
             "{notice}"
         );
-        assert_eq!(desk.questions(), 0);
+        assert_eq!(desk.questions(), usize::from(lost));
         desk.everything_ends();
         desk.cx.update(|window, _| window.remove_window());
     }
@@ -2005,12 +2024,13 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         Longer,
         EndKey,
         EndVoice,
-        Late,
         Command,
         Copy,
         Dismiss,
         Asked,
         Other,
+        OtherNote,
+        RefusedOnOtherNote,
     }
 
     let mut wrong = Vec::new();
@@ -2035,12 +2055,13 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
         Longer,
         EndKey,
         EndVoice,
-        Late,
         Command,
         Copy,
         Dismiss,
         Asked,
         Other,
+        OtherNote,
+        RefusedOnOtherNote,
     ] {
         let mut desk = Desk::aloud(cx).await;
         let call = desk.have_calls();
@@ -2061,16 +2082,11 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
             }
         }
         let question = "Why is this?";
-        if case == Late {
-            lock(&desk.outside.borrow().speech.understanding).text = Some(question);
-            desk.speak_a_sentence();
+        desk.half(if case == Command {
+            "Stop listening."
         } else {
-            desk.half(if case == Command {
-                "Stop listening."
-            } else {
-                question
-            });
-        }
+            question
+        });
         let asked = desk.questions();
         if case == EndKey {
             desk.ask_for(UserRequest::End);
@@ -2078,9 +2094,6 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
             stand(&mut desk, true);
             assert!(desk.cx.debug_bounds("unsent-text").is_none());
             match case {
-                Late => desk.until("the last clip is understood", |desk| {
-                    desk.detail().is_some()
-                }),
                 EndAway => desk.ask_for(UserRequest::End),
                 Timeout => desk.wait(601),
                 AnswerWhileAway => desk.answer("Into the air.\n"),
@@ -2139,6 +2152,30 @@ async fn what_remains_of_an_interrupted_question(cx: &mut TestAppContext) {
             Dismiss => desk.escape(),
             Asked => desk.write(question),
             Other => desk.write("What is its area?"),
+            OtherNote | RefusedOnOtherNote => {
+                let refused = case == RefusedOnOtherNote;
+                desk.ask_for(UserRequest::End);
+                desk.note = desk.desk.open("Other.md", desk.cx).await;
+                if refused {
+                    desk.cx.dispatch_action(suzuri_evening::GoodNight);
+                    draw(desk.cx);
+                    desk.start(StartedBy::Voice);
+                    desk.wait_a_moment();
+                    assert_eq!(
+                        desk.notice().as_deref(),
+                        Some("No help under the Good Night sheet.")
+                    );
+                    desk.cx.dispatch_action(suzuri_evening::GoodNight);
+                    desk.wait_a_moment();
+                } else {
+                    desk.start_aloud();
+                }
+                assert!(desk.cx.debug_bounds("unsent-text").is_none(), "{case:?}");
+                desk.note = desk.desk.open("Cooling.md", desk.cx).await;
+                desk.wait_a_moment();
+                assert!(desk.cx.debug_bounds("unsent-text").is_some(), "{case:?}");
+                desk.start_aloud();
+            }
             _ => {}
         }
         desk.wait(9);

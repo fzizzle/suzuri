@@ -98,12 +98,16 @@ pub(crate) fn intercept(keystroke: &Keystroke, window: &mut Window, cx: &mut App
     let Some(view) = talk_view(cx) else {
         return;
     };
-    if view.read(cx).chosen_action(window).is_none()
-        || keystroke.is_modifier_key()
-        || keystroke.key == "f6"
-    {
+    if keystroke.is_modifier_key() || keystroke.key == "f6" {
         return;
     }
+    let Some(view) = std::iter::once(&view)
+        .chain(&view.read(cx).waiting)
+        .find(|view| view.read(cx).chosen_action(window).is_some())
+        .cloned()
+    else {
+        return;
+    };
     cx.stop_propagation();
     let modifiers = &keystroke.modifiers;
     if modifiers.number_of_modifiers() > u8::from(modifiers.shift) {

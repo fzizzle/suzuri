@@ -486,7 +486,6 @@ mod tests {
             reason: EndReason::Asked,
             questions,
             lasted: Duration::from_secs(seconds),
-            not_sent: Vec::new(),
             still_recognising: false,
         })
     }
@@ -791,7 +790,6 @@ mod tests {
             reason: EndReason::ClaudeStopped,
             questions: 1,
             lasted: Duration::from_secs(60),
-            not_sent: Vec::new(),
             still_recognising: false,
         };
         for (condition, sentence) in [
@@ -875,7 +873,6 @@ mod tests {
             reason: EndReason::ClaudeStopped,
             questions: 6,
             lasted: Duration::from_secs(300),
-            not_sent: Vec::new(),
             still_recognising: false,
         };
         let stopped = notice(&Condition::Ended(ending), &CLAUDE);
@@ -895,7 +892,6 @@ mod tests {
             reason: EndReason::ClaudeUnusable,
             questions: 0,
             lasted: Duration::from_secs(2),
-            not_sent: Vec::new(),
             still_recognising: false,
         };
         let ended = notice(&Condition::Ended(ending), &CLAUDE);

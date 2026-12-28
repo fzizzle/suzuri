@@ -5,11 +5,11 @@ use std::{ops::Range, rc::Rc, time::Duration};
 
 use editor::{Editor, EditorEvent, TextOverlayContext};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, Context, DispatchPhase, Entity, EntityId,
-    EventEmitter, Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _, IntoElement as _,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window, canvas, div, point, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, DispatchPhase, Entity,
+    EntityId, EventEmitter, Focusable as _, HitboxBehavior, Hsla, InteractiveElement as _,
+    IntoElement as _, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    WeakEntity, Window, canvas, div, point, px, size,
 };
 use markdown_live_preview::{
     LayerElements, LayerOwner, PageLayer, Thing, ThingKind, bounds_of, chosen_row,
@@ -107,7 +107,7 @@ pub enum StartedBy {
     Writing,
 }
 
-/// One for the whole app, as there is one talk at a time.
+/// One talk at a time. Earlier notes can still have their own unsent words.
 #[derive(Default)]
 pub struct TalkView {
     note: Option<WeakEntity<Editor>>,
@@ -129,6 +129,7 @@ pub struct TalkView {
     pub(crate) words: Option<WordStrip>,
     pub(crate) notice: Option<NoticeStrip>,
     pub(crate) unsent: Option<NoticeStrip>,
+    pub(crate) waiting: Vec<Entity<TalkView>>,
     /// The last written answer, and how far it is scrolled. It is read on from there
     /// when something else has stood in its place.
     last_answer: Option<(Words, ScrollHandle)>,
@@ -196,6 +197,18 @@ impl TalkView {
     /// Draws on this note from now on, and on no other.
     pub fn attach(&mut self, note: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         self.detach(cx);
+        let same = |own| is_same_note(&own, note, cx);
+        if let Some(i) = self
+            .waiting
+            .iter()
+            .position(|v| v.read(cx).note().is_some_and(same))
+        {
+            self.unsent = self.waiting.swap_remove(i).update(cx, |view, cx| {
+                let words = view.unsent.take();
+                view.detach(cx);
+                words
+            });
+        }
         self.note = Some(note.downgrade());
         self.window = Some(window.window_handle());
         self.note_events = Some(cx.subscribe(note, Self::note_event));
@@ -212,7 +225,7 @@ impl TalkView {
         let Some(note) = self.note.take() else {
             return;
         };
-        self.window = None;
+        let window = self.window.take();
         self.note_events = None;
         self.next_part = None;
         self.keys = StripKeys::default();
@@ -220,7 +233,22 @@ impl TalkView {
         self.scroll_settles = None;
         self.subject = Subject::default();
         self.line.forget_page();
+        let unsent = self.unsent.take();
+        self.waiting.retain(|v| v.read(cx).unsent.is_some());
         if let Some(note) = note.upgrade() {
+            if unsent.is_some() {
+                let until_closed = cx.observe_release(&note, |view, _, cx| {
+                    view.waiting.retain(|v| v.read(cx).note().is_some());
+                });
+                self.waiting.push(cx.new(|cx| Self {
+                    note: Some(note.downgrade()),
+                    window,
+                    unsent,
+                    note_events: Some(until_closed),
+                    next_part: Some(strip_keys::register(&note, cx)),
+                    ..Self::default()
+                }));
+            }
             self.hang_layer(&note, false, cx);
             if self.is_written_on(&note) {
                 self.hang_layer(&note, true, cx);
@@ -230,9 +258,13 @@ impl TalkView {
     }
 
     fn hang_layer(&self, note: &Entity<Editor>, is_needed: bool, cx: &mut Context<Self>) {
-        let layer = is_needed.then(|| {
+        let waiting = || self.waiting.iter().find(|v| v.read(cx).is_drawn_on(note));
+        let view = is_needed
+            .then(|| cx.weak_entity())
+            .or_else(|| waiting().map(Entity::downgrade));
+        let layer = view.map(|view| {
             Rc::new(TalkLayer {
-                view: cx.weak_entity(),
+                view,
                 note: note.entity_id(),
             }) as Rc<dyn PageLayer>
         });

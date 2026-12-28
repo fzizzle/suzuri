@@ -133,9 +133,12 @@ fn follow_settings(cx: &mut App) {
         return;
     };
     let is_enabled = is_enabled(cx);
-    let note = view.read(cx).note();
-    if !is_enabled || note.is_some_and(|note| is_kept_from_ai(&note, cx)) {
-        view.update(cx, |view, cx| view.close(cx));
+    let waiting = view.read(cx).waiting.clone();
+    for view in std::iter::once(view).chain(waiting) {
+        let note = view.read(cx).note();
+        if !is_enabled || note.is_some_and(|note| is_kept_from_ai(&note, cx)) {
+            view.update(cx, |view, cx| view.close(cx));
+        }
     }
     if cx.global::<Voice>().is_enabled == Some(is_enabled) {
         return;

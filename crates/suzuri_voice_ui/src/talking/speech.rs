@@ -435,15 +435,11 @@ impl Talking {
         if before_ready {
             self.speech_has_stopped(cx);
             self.look_for_damaged_files(cx);
-        } else if !is_first {
+        } else if !is_first || (speech.sound.is_some() && !self.start_speech_program(cx)) {
             self.speech_has_stopped(cx);
-        } else if speech.sound.is_some() {
-            // Without a microphone it can wait for the next one.
-            if self.start_speech_program(cx) {
-                self.handle(Input::SpeechProgramRestarted, cx);
-            } else {
-                self.speech_has_stopped(cx);
-            }
+        } else {
+            // With the microphone closed, the next program starts when it opens.
+            self.handle(Input::SpeechProgramLost, cx);
         }
     }
 

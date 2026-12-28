@@ -904,7 +904,6 @@ async fn test_every_output_is_carried_out(cx: &mut TestAppContext) {
             reason: EndReason::Asked,
             questions: 1,
             lasted: Duration::from_secs(60),
-            not_sent: Vec::new(),
             still_recognising: false,
         }),
     ];

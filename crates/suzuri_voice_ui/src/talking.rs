@@ -268,12 +268,8 @@ impl Talking {
 
         self.handle(Input::End, cx);
         self.view.update(cx, |view, cx| {
-            let unsent = view
-                .unsent
-                .take()
-                .filter(|_| view.note().as_ref() == Some(note));
+            view.detach(cx);
             view.close(cx);
-            view.unsent = unsent;
         });
         self.want(note, by, questions, cx);
     }
@@ -751,13 +747,14 @@ impl Talking {
     }
 
     fn end(&mut self, ending: Ending, cx: &mut Context<Self>) {
-        let Some(running) = self.running.take() else {
+        let Some(mut running) = self.running.take() else {
             return;
         };
         let model = running.model.clone();
+        let not_sent = std::mem::take(&mut running.talk.not_sent);
         drop(running);
         self.view.update(cx, |view, cx| {
-            view.show_unsent(&ending.not_sent, cx);
+            view.show_unsent(&not_sent, cx);
             view.set_level(0., cx);
             view.set_look(None, cx);
             view.set_speaking(false, cx);

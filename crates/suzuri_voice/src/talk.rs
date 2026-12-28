@@ -89,7 +89,7 @@ pub enum Input {
     MicrophoneBack,
     /// After `Trouble::NoSpeaker` or `Trouble::NoVoice`.
     LoudspeakerBack,
-    SpeechProgramRestarted,
+    SpeechProgramLost,
     /// Speech can be used from now on, in a talk that began without it.
     SpeechReady,
     Typed(String),
@@ -224,8 +224,6 @@ pub struct Ending {
     /// Without those of the earlier talk.
     pub questions: usize,
     pub lasted: Duration,
-    /// Words the student has yet to ask or put away.
-    pub not_sent: Vec<String>,
     pub still_recognising: bool,
 }
 
@@ -612,10 +610,10 @@ impl Talk {
                     self.take_off(trouble.notice(), outputs);
                 }
             }
-            Input::SpeechProgramRestarted => {
-                if self.speech {
+            Input::SpeechProgramLost => {
+                self.interrupted.clear();
+                if self.microphone {
                     self.clips.clear();
-                    self.interrupted.clear();
                     self.stop_sound(outputs);
                     outputs.push(Output::Listen(self.language));
                     self.decide(now, outputs);
@@ -787,7 +785,6 @@ impl Talk {
             reason,
             questions: self.turns.len() - self.earlier_turns,
             lasted: now.duration_since(self.started),
-            not_sent: mem::take(&mut self.not_sent),
             still_recognising: self.is_hearing()
                 || self.interrupted.iter().any(|pause| pause.pending > 0),
         }));
@@ -1026,9 +1023,6 @@ impl Talk {
         now: Instant,
         outputs: &mut Vec<Output>,
     ) {
-        if self.away_since.is_some() {
-            return self.keep_late(text, goes_on);
-        }
         let Some(clip) = self.clips.pop_front() else {
             return;
         };
