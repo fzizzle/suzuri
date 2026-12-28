@@ -15,13 +15,18 @@ doctest = false
 # Only tests. They put the whole app together, as no crate of the app does.
 [dev-dependencies]
 assets.workspace = true
+buffer_diff = { workspace = true, features = ["test-support"] }
+citations.workspace = true
 command_palette_hooks.workspace = true
 db = { workspace = true, features = ["test-support"] }
+edit_prediction_types.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
+icons.workspace = true
 grammars.workspace = true
 language = { workspace = true, features = ["test-support"] }
+lsp = { workspace = true, features = ["test-support"] }
 markdown_export.workspace = true
 markdown_live_preview = { workspace = true, features = ["test-support"] }
 markdown_writing.workspace = true

@@ -1,7 +1,13 @@
 //! Where the next key acts. An open field is separate: if its last write was
 //! refused it can still be waiting while the reader types in the note.
 
-use editor::Editor;
+use editor::{
+    Editor,
+    actions::{
+        ApplyAllDiffHunks, ConfirmCodeAction, ConfirmRename, Format, Newline, OrganizeImports,
+        Paste, Redo, Undo,
+    },
+};
 use gpui::{Action, App, AppContext as _, Context, Subscription, WeakEntity, Window};
 use multi_buffer::{Anchor, ToPoint as _};
 use std::ops::Range;
@@ -49,34 +55,28 @@ pub(super) fn in_note(editor: &Editor) -> bool {
     matches!(at(editor), Note)
 }
 
-// These commands have their own destination. Completions, by contrast,
-// insert at the cursor. A file restore is different from restoring a hunk.
-const ACTS_WITHOUT_THE_CURSOR: &[&str] = &[
-    "editor::Undo",
-    "editor::Redo",
-    "git::RestoreFile",
-    "editor::ApplyAllDiffHunks",
-    "editor::Format",
-    "editor::OrganizeImports",
-    "editor::ConfirmCodeAction",
-    "editor::ConfirmRename",
-];
-
 pub(super) fn refuses_command(
     editor: &Editor,
     command: &dyn Action,
     window: &Window,
     cx: &App,
 ) -> bool {
-    if ACTS_WITHOUT_THE_CURSOR.contains(&command.name()) {
+    let command = command.as_any();
+    if command.is::<Undo>()
+        || command.is::<Redo>()
+        || command.is::<git::RestoreFile>()
+        || command.is::<ApplyAllDiffHunks>()
+        || command.is::<Format>()
+        || command.is::<OrganizeImports>()
+        || command.is::<ConfirmCodeAction>()
+        || command.is::<ConfirmRename>()
+    {
         return false;
     }
     // Only Paste and Enter make a paragraph at the end of a drawing.
     !in_note(editor)
         || editor.a_field_has_the_keys(window, cx)
-        || at_end(editor)
-            && !command.as_any().is::<editor::actions::Paste>()
-            && !command.as_any().is::<editor::actions::Newline>()
+        || at_end(editor) && !command.is::<Paste>() && !command.is::<Newline>()
 }
 
 /// Our listeners run before the built-in ones. A table gets first use of

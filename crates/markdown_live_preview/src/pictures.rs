@@ -113,14 +113,17 @@ pub(super) fn image_width_range(image_markdown: &str) -> Option<Range<usize>> {
 }
 
 /// Selects a picture that was pressed. The cursor goes after it on its line, or what is typed next
-/// would go to where the cursor was before. A callout's body shows a copy, which has none.
+/// would go to where the cursor was before. A callout's body hands it on to the note.
 fn select_image(
     editor: &mut Editor,
     range: Range<Anchor>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) {
-    if refusal(editor, Asks::Control, cx).is_none() {
+    let is_body = editor
+        .addon::<LivePreviewAddon>()
+        .is_some_and(|addon| addon.callout.is_some());
+    if is_body || refusal(editor, Asks::Control, cx).is_none() {
         refocus_main_editor(editor, window, cx);
         let place = range.end.to_offset(&editor.buffer().read(cx).snapshot(cx));
         let effects = editor::SelectionEffects::no_scroll();
@@ -493,6 +496,46 @@ pub(super) fn render_image_block(
                 });
         }
 
+        let content = content
+            // The editor's own right-click menu acts on the markdown buffer,
+            // so its "Reveal in Finder" would open the note's folder, not the
+            // image's. Stopping propagation here keeps that menu from
+            // deploying and replaces it with one that targets the image file.
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                menu_editor
+                    .update(cx, |editor, cx| {
+                        if note_menu::is_in_selection(editor, menu_range.start, cx) {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if note_menu::close_field(editor, window, cx).is_none() {
+                            return;
+                        }
+                        if let Some(addon) = editor
+                            .addon_mut::<LivePreviewAddon>()
+                            .filter(|addon| !addon.reading.on)
+                        {
+                            addon.selected_image = Some(menu_range.clone());
+                        }
+                        let menu = image_context_menu(
+                            cx.weak_entity(),
+                            editor.focus_handle(cx),
+                            note_menu::WaysOn::new(editor, cx),
+                            menu_range.clone(),
+                            image_path.clone(),
+                            editor.project().cloned(),
+                            window,
+                            cx,
+                        );
+                        if !reading::is_reading(editor) {
+                            note_menu::go_on_escape(editor, &menu, menu_range.end, None, cx);
+                        }
+                        editor.deploy_mouse_context_menu(event.position, menu, window, cx);
+                        cx.notify();
+                    })
+                    .log_err();
+            });
+
         // The bordered container has to hug the image: as a plain child it would
         // stretch to its own `max_w` cap, leaving the selection border, the
         // `</>` button and the resize handle floating out to the right of any
@@ -513,38 +556,6 @@ pub(super) fn render_image_block(
                         reading::press_widget(&read_editor, window, cx);
                     },
                 )
-            })
-            // The editor's own right-click menu acts on the markdown buffer,
-            // so its "Reveal in Finder" would open the note's folder, not the
-            // image's. Stopping propagation here keeps that menu from
-            // deploying and replaces it with one that targets the image file.
-            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                cx.stop_propagation();
-                menu_editor
-                    .update(cx, |editor, cx| {
-                        if note_menu::close_field(editor, window, cx).is_none() {
-                            return;
-                        }
-                        if let Some(addon) = editor
-                            .addon_mut::<LivePreviewAddon>()
-                            .filter(|addon| !addon.reading.on)
-                        {
-                            addon.selected_image = Some(menu_range.clone());
-                        }
-                        let menu = image_context_menu(
-                            cx.weak_entity(),
-                            editor.focus_handle(cx),
-                            note_menu::WaysOn::new(editor, cx),
-                            menu_range.clone(),
-                            image_path.clone(),
-                            editor.project().cloned(),
-                            window,
-                            cx,
-                        );
-                        editor.deploy_mouse_context_menu(event.position, menu, window, cx);
-                        cx.notify();
-                    })
-                    .log_err();
             })
             .on_drag_move::<ImageResizeDrag>(move |event, _window, cx| {
                 let drag = event.drag(cx);
