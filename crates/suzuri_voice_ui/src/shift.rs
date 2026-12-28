@@ -300,10 +300,16 @@ mod tests {
     enum Step {
         Tap,
         Wait(u64),
-        Hold(Modifiers),
+        /// Shift goes down, and up again.
+        Down,
+        Up,
+        /// Control goes down while Shift is held.
+        ControlDown,
         Key(&'static str),
-        Click(Modifiers),
-        Scroll(Modifiers),
+        Click,
+        ShiftClick,
+        Scroll,
+        ShiftScroll,
         NothingAskedYet,
     }
 
@@ -316,72 +322,61 @@ mod tests {
         let capitals = |cx: &mut VisualTestContext| {
             note.read_with(cx, |note, cx| note.text(cx).matches('A').count())
         };
-        let (shift, bare) = (Modifiers::shift(), Modifiers::none());
-        let (down, up, capital) = (Hold(shift), Hold(bare), Key("shift-a"));
-        let arrow = Key("shift-right");
-        let control = Hold(Modifiers::control_shift());
+        let (capital, arrow) = (Key("shift-a"), Key("shift-right"));
         // The rule, what the hand does, and whether that asks for a talk.
         let rows: &[(&str, &[Step], bool)] = &[
             ("taps far apart are no pair", &[Tap, Wait(410), Tap], false),
             (
                 "a capital is no first tap",
-                &[down, capital, up, Tap],
+                &[Down, capital, Up, Tap],
                 false,
             ),
             (
                 "a capital parts two taps",
-                &[Tap, down, capital, up, Tap],
+                &[Tap, Down, capital, Up, Tap],
                 false,
             ),
             (
                 "two capitals are no pair",
-                &[down, capital, up, down, capital, up],
+                &[Down, capital, Up, Down, capital, Up],
                 false,
             ),
             (
                 "a Shift that typed and clicked leaves the next taps alone",
-                &[down, capital, Click(shift), up, Tap, Wait(100), Tap],
+                &[Down, capital, ShiftClick, Up, Tap, Wait(100), Tap],
                 true,
             ),
             (
                 "a Shift held for a click is no first tap",
-                &[down, Click(shift), up, Tap, NothingAskedYet, Wait(100), Tap],
+                &[Down, ShiftClick, Up, Tap, NothingAskedYet, Wait(100), Tap],
                 true,
             ),
             (
                 "a Shift held for a scroll is no first tap",
-                &[
-                    down,
-                    Scroll(shift),
-                    up,
-                    Tap,
-                    NothingAskedYet,
-                    Wait(100),
-                    Tap,
-                ],
+                &[Down, ShiftScroll, Up, Tap, NothingAskedYet, Wait(100), Tap],
                 true,
             ),
             (
                 "a Shift held for a click is no second tap",
-                &[Tap, down, Click(shift), up],
+                &[Tap, Down, ShiftClick, Up],
                 false,
             ),
             (
                 "a Shift held for a scroll is no second tap",
-                &[Tap, down, Scroll(shift), up],
+                &[Tap, Down, ShiftScroll, Up],
                 false,
             ),
-            ("a click parts two taps", &[Tap, Click(bare), Tap], false),
-            ("a scroll parts two taps", &[Tap, Scroll(bare), Tap], false),
+            ("a click parts two taps", &[Tap, Click, Tap], false),
+            ("a scroll parts two taps", &[Tap, Scroll, Tap], false),
             ("an arrow parts two taps", &[Tap, Key("right"), Tap], false),
             (
                 "selecting is no tap",
-                &[down, arrow, up, down, arrow, up, NothingAskedYet, Tap],
+                &[Down, arrow, Up, Down, arrow, Up, NothingAskedYet, Tap],
                 false,
             ),
             (
                 "another modifier parts two taps",
-                &[Tap, down, control, down, up, Tap],
+                &[Tap, Down, ControlDown, Down, Up, Tap],
                 false,
             ),
         ];
@@ -392,10 +387,14 @@ mod tests {
                 match step {
                     Tap => tap(cx),
                     Wait(millis) => wait(Duration::from_millis(millis), cx),
-                    Hold(modifiers) => cx.simulate_modifiers_change(modifiers),
+                    Down => cx.simulate_modifiers_change(Modifiers::shift()),
+                    Up => cx.simulate_modifiers_change(Modifiers::none()),
+                    ControlDown => cx.simulate_modifiers_change(Modifiers::control_shift()),
                     Key(key) => cx.simulate_keystrokes(key),
-                    Click(modifiers) => cx.simulate_click(place, modifiers),
-                    Scroll(modifiers) => scroll(place, modifiers, cx),
+                    Click => cx.simulate_click(place, Modifiers::none()),
+                    ShiftClick => cx.simulate_click(place, Modifiers::shift()),
+                    Scroll => scroll(place, Modifiers::none(), cx),
+                    ShiftScroll => scroll(place, Modifiers::shift(), cx),
                     NothingAskedYet => assert_eq!(desk.requests(), [], "{rule}: {steps:?}"),
                 }
             }
