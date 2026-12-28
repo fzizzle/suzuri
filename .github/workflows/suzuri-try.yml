@@ -3,7 +3,7 @@
 #   gh workflow run suzuri-try.yml -R fzizzle/suzuri -f ref=BRANCH -f crates="suzuri_rules" \
 #     -f filter="test(any_note)" -f env="ANY_NOTE_RUNS=100 ANY_NOTE_SEED=5000"
 name: Suzuri, try
-run-name: ${{ github.event_name == 'schedule' && 'Warm the Ubuntu package cache' || format('Try {0} on {1}', inputs.crates, inputs.ref) }}
+run-name: ${{ github.event_name == 'schedule' && 'Warm the Ubuntu package cache' || format('Try {0} on {1}{2}', inputs.crates, inputs.ref, inputs.parts != '1' && format(' ({0} parts)', inputs.parts) || '') }}
 on:
   schedule:
     - cron: '17 6 * * *'
@@ -15,6 +15,11 @@ on:
       crates:
         description: Crates, with spaces between
         required: true
+      parts:
+        description: Number of test partitions
+        type: choice
+        options: ['1', '2', '3']
+        default: '1'
       filter:
         description: Which tests, as nextest wants it, for instance test(any_note)
         default: all()
@@ -23,6 +28,9 @@ on:
         default: ''
 permissions:
   contents: read
+concurrency:
+  group: ${{ (inputs.parts == '2' || inputs.parts == '3') && 'suzuri-try-partitioned' || format('suzuri-try-{0}', github.run_id) }}
+  queue: max
 env:
   CC: clang
   CXX: clang++
@@ -39,6 +47,11 @@ jobs:
   tests:
     if: github.repository == 'fzizzle/suzuri' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-22.04
+    name: ${{ inputs.parts == '1' && 'tests' || format('tests ({0}/{1})', matrix.part, inputs.parts) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.parts == '3' && '[1,2,3]' || inputs.parts == '2' && '[1,2]' || '[1]') }}
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
@@ -74,8 +87,12 @@ jobs:
           CRATES: ${{ inputs.crates }}
           FILTER: ${{ inputs.filter }}
           SETTINGS: ${{ inputs.env }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ inputs.parts }}
         run: |
           packages=()
           for crate in $CRATES; do packages+=(-p "$crate"); done
           for setting in $SETTINGS; do export "${setting?}"; done
-          cargo nextest run --locked "${packages[@]}" --profile github --no-fail-fast -E "$FILTER"
+          partition=()
+          [[ "$PARTS" == 1 ]] || partition=(--partition "count:$PART/$PARTS")
+          cargo nextest run --locked "${packages[@]}" --profile github --no-fail-fast "${partition[@]}" -E "$FILTER"
