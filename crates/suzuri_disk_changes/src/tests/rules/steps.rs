@@ -34,7 +34,10 @@ pub(super) mod keys {
     pub const UNDO: &str = "secondary-z";
     pub const REDO: &str = "secondary-shift-z";
     /// The last kept version.
-    pub const LAST: &str = "secondary-alt-v";
+    #[cfg(not(target_os = "macos"))]
+    pub const LAST: &str = "ctrl-k ctrl-v";
+    #[cfg(target_os = "macos")]
+    pub const LAST: &str = "cmd-alt-v";
     #[cfg(not(target_os = "macos"))]
     pub const TOP: &str = "ctrl-home";
     #[cfg(target_os = "macos")]
