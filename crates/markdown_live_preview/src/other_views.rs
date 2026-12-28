@@ -43,7 +43,7 @@ struct Cover {
 /// closed note is found again by its file.
 #[derive(Clone, PartialEq)]
 pub struct NoteKey {
-    /// None for an editor that shows several files, which is no note.
+    /// A note read through a link is identified by its captured file.
     text: Option<WeakEntity<Buffer>>,
     /// The last one that was known. None as long as the note was never saved.
     file: Option<PathBuf>,
@@ -55,16 +55,21 @@ impl NoteKey {
     }
 
     fn of_text(text: Option<Entity<Buffer>>, cx: &App) -> Self {
+        let buffer = text.as_ref().map(|text| text.read(cx));
+        let target = buffer.and_then(|buffer| buffer.read_link_target.as_deref());
         Self {
-            file: text.as_ref().and_then(|text| file_of(text, cx)),
-            text: text.map(|text| text.downgrade()),
+            file: buffer.and_then(|buffer| file_of(buffer, target, cx)),
+            text: text
+                .as_ref()
+                .filter(|_| target.is_none())
+                .map(Entity::downgrade),
         }
     }
 
-    /// The file with any link followed, under the name that it has by now if the note is open.
+    /// A link identifies the file that supplied the text when this key was made.
     pub fn file(&self, cx: &App) -> Option<PathBuf> {
         match self.text.as_ref().and_then(WeakEntity::upgrade) {
-            Some(text) => file_of(&text, cx),
+            Some(text) => file_of(text.read(cx), None, cx),
             None => self.file.clone(),
         }
     }
@@ -77,10 +82,11 @@ impl NoteKey {
     }
 }
 
-fn file_of(text: &Entity<Buffer>, cx: &App) -> Option<PathBuf> {
-    let file = File::from_dyn(text.read(cx).file()).filter(|file| file.is_local)?;
+fn file_of(buffer: &Buffer, target: Option<&Path>, cx: &App) -> Option<PathBuf> {
+    let file = File::from_dyn(buffer.file()).filter(|file| file.is_local)?;
     let tree = file.worktree.read(cx);
-    Some(file_behind(tree, &file.path, tree.absolutize(&file.path)))
+    let path = target.map_or_else(|| tree.absolutize(&file.path), Path::to_owned);
+    Some(fold_case(tree, path))
 }
 
 /// A preview or a quoted passage can include anything in the note, even a hidden answer. A preview
@@ -341,6 +347,10 @@ fn file_behind(tree: &Worktree, relative: &RelPath, path: PathBuf) -> PathBuf {
             Some(target.components().chain(rest).collect())
         })
         .unwrap_or(path);
+    fold_case(tree, known)
+}
+
+fn fold_case(tree: &Worktree, known: PathBuf) -> PathBuf {
     if tree
         .as_local()
         .is_some_and(|tree| !tree.fs_is_case_sensitive())

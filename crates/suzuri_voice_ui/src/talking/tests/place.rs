@@ -1600,3 +1600,204 @@ async fn good_night_closes_the_microphone(cx: &mut TestAppContext) {
     }));
     assert!(desk.devices().are_closed());
 }
+
+mod review53 {
+    use super::*;
+    use markdown_live_preview::{LayerOwner, has_page_layer};
+    use pretty_assertions::assert_eq;
+    use std::path::Path;
+
+    #[gpui::test]
+    async fn link_retargeted(cx: &mut TestAppContext) {
+        let mut desk = Desk::first(cx).await;
+        let first = desk.note.clone();
+        desk.open_link().await;
+        let linked = desk.note.clone();
+        desk.keep_draft("Questions on cooling");
+        assert_eq!(desk.draft(), "Questions on cooling");
+        let fs = desk.desk.file_system.clone();
+        let link = path!("/notes/Twin.md");
+        fs.remove_file(link.as_ref(), Default::default())
+            .await
+            .unwrap();
+        desk.wait(3);
+        fs.insert_symlink(link, path!("/notes/Other.md").into())
+            .await;
+        desk.wait(3);
+        let other = desk.desk.open("Other.md", desk.cx).await;
+        desk.note = other.clone();
+        let under_other = desk.draft();
+        assert!(
+            under_other.is_empty(),
+            "Other got the draft {under_other:?}"
+        );
+        desk.note = first;
+        assert_eq!(desk.draft(), "Questions on cooling");
+
+        let text = linked.read_with(desk.cx, |editor, cx| {
+            editor.buffer().read(cx).as_singleton().unwrap()
+        });
+        text.update(desk.cx, |text, cx| text.reload(cx))
+            .await
+            .expect("the link is read again");
+        desk.note = linked;
+        assert!(desk.draft().is_empty());
+        desk.keep_draft("Questions on the other note");
+        desk.note = other;
+        assert_eq!(desk.draft(), "Questions on the other note");
+    }
+
+    #[cfg(unix)]
+    fn tree() -> TempDir {
+        use std::{fs, os::unix::fs::symlink};
+        let temp = std::env::var_os("RUNNER_TEMP")
+            .or_else(|| std::env::var_os("TMPDIR"))
+            .expect("test area");
+        let tree = tempfile::tempdir_in(temp).unwrap();
+        let dir = tree.path();
+        fs::create_dir(dir.join("notes")).unwrap();
+        fs::create_dir(dir.join("side")).unwrap();
+        let path = dir.join("notes/Rod.md");
+        fs::write(&path, NOTE).unwrap();
+        fs::write(dir.join("notes/Other.md"), "It rains.\n").unwrap();
+        symlink("Rod.md", dir.join("notes/Here.md")).unwrap();
+        symlink("../notes/Here.md", dir.join("side/Again.md")).unwrap();
+        symlink("notes", dir.join("linked")).unwrap();
+        tree
+    }
+
+    #[cfg(unix)]
+    async fn real_project(desk: &mut Desk<'_>, root: &Path) {
+        let project = Project::test(
+            project::RealFs::new(None, desk.cx.executor()),
+            [root],
+            desk.cx,
+        )
+        .await;
+        project.read_with(desk.cx, |project, _| {
+            project.languages().add(language::markdown_lang())
+        });
+        let projects = desk.projects();
+        let workspace = projects.update_in(desk.cx, |projects, window, cx| {
+            projects.test_add_workspace(project, window, cx)
+        });
+        desk.show_project(&workspace);
+        desk.desk.workspace = workspace;
+    }
+
+    #[cfg(unix)]
+    async fn privacy(cx: &mut TestAppContext, folder: &str, link: &str) {
+        use std::os::unix::fs::MetadataExt as _;
+        cx.executor().allow_parking();
+        let tree = tree();
+        let root = tree.path();
+        let mut desk = Desk::new(cx).await;
+        real_project(&mut desk, &root.join("notes")).await;
+        let path = root.join("notes/Rod.md");
+        desk.note = desk.desk.open(path.to_str().unwrap(), desk.cx).await;
+        desk.keep_draft("The bend");
+        let other = root.join(link);
+        let meta = |p: &Path| {
+            let m = std::fs::metadata(p).unwrap();
+            (m.dev(), m.ino())
+        };
+        assert_eq!(meta(&path), meta(&other));
+        let fs = project::RealFs::new(None, desk.cx.executor());
+        let (second, mut there) =
+            window_on_the_note(&mut desk, fs, &other, &root.join(folder)).await;
+        let draft = desk
+            .desk
+            .view
+            .read_with(&there, |view, cx| view.draft(&second, cx));
+        there.dispatch_action(suzuri_evening::GoodNight);
+        draw(&mut there);
+        assert!(second.read_with(&there, |note, _| has_page_layer(note, LayerOwner::Evening)));
+        let denied = desk
+            .cx
+            .read(|cx| crate::covers::no_help(&desk.note, cx).is_some());
+        desk.write("Why?");
+        desk.wait(2);
+        assert_eq!(
+            (draft.as_str(), denied, desk.questions()),
+            ("The bend", true, 0)
+        );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn disk_folder(cx: &mut TestAppContext) {
+        privacy(cx, "linked", "linked/Rod.md").await;
+    }
+    #[cfg(unix)]
+    #[gpui::test]
+    async fn disk_alone(cx: &mut TestAppContext) {
+        privacy(cx, "side/Again.md", "side/Again.md").await;
+    }
+    async fn window_on_the_note(
+        desk: &mut Desk<'_>,
+        fs: Arc<dyn fs::Fs>,
+        path: &Path,
+        root: &Path,
+    ) -> (Entity<Editor>, VisualTestContext) {
+        let project = Project::test(fs, [root], desk.cx).await;
+        project.read_with(desk.cx, |project, _| {
+            project.languages().add(language::markdown_lang())
+        });
+        let window = desk
+            .cx
+            .add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let mut there = VisualTestContext::from_window(window.into(), &desk.cx.cx);
+        let workspace = window
+            .read_with(&there, |root, _| root.workspace().clone())
+            .expect("the window is there");
+        let opened = workspace.update_in(&mut there, |workspace, window, cx| {
+            workspace.open_abs_path(path.into(), workspace::OpenOptions::default(), window, cx)
+        });
+        let note = opened.await.expect("it opens").downcast::<Editor>();
+        draw(&mut there);
+        (note.expect("in an editor"), there)
+    }
+
+    async fn check_night(
+        cx: &mut TestAppContext,
+        path: &str,
+        root: &str,
+        link: &str,
+        target: &str,
+    ) {
+        let mut desk = Desk::new(cx).await;
+        desk.desk
+            .file_system
+            .insert_symlink(link, target.into())
+            .await;
+        desk.wait(2);
+        let fs = desk.desk.file_system.clone();
+        let (other, mut there) =
+            window_on_the_note(&mut desk, fs, path.as_ref(), root.as_ref()).await;
+        there.dispatch_action(suzuri_evening::GoodNight);
+        draw(&mut there);
+        assert!(other.read_with(&there, |note, _| has_page_layer(note, LayerOwner::Evening)));
+        desk.write("Why?");
+        assert_eq!(desk.sessions(), 0);
+        assert_eq!(
+            desk.notice().as_deref(),
+            Some("No help under the Good Night sheet.")
+        );
+    }
+    #[gpui::test]
+    async fn night_linked_file(cx: &mut TestAppContext) {
+        let file = path!("/notes/ByLink.md");
+        check_night(cx, file, file, file, path!("/notes/Cooling.md")).await;
+    }
+    #[gpui::test]
+    async fn night_linked_folder(cx: &mut TestAppContext) {
+        check_night(
+            cx,
+            path!("/link/Cooling.md"),
+            path!("/link"),
+            path!("/link"),
+            path!("/notes"),
+        )
+        .await;
+    }
+}

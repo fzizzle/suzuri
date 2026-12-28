@@ -118,6 +118,7 @@ pub enum CreatedEntry {
 #[derive(Debug)]
 pub struct LoadedFile {
     pub file: Arc<File>,
+    pub read_link_target: Option<PathBuf>, // SUZURI
     pub text: Rope,
     pub line_ending: LineEnding,
     pub encoding: &'static Encoding,
@@ -1775,8 +1776,15 @@ impl LocalWorktree {
             {
                 anyhow::bail!("File is too large to load");
             }
+            // SUZURI: begin. Read the file whose identity the buffer will hold.
+            let read_link_target = match &metadata {
+                Some(_) => read_link_target(fs.as_ref(), &abs_path).await?,
+                None => None,
+            };
+            let read_path = read_link_target.as_deref().unwrap_or(&abs_path);
             let (text, line_ending, encoding, has_bom) =
-                decode_file_text_to_rope(fs.as_ref(), &abs_path).await?;
+                decode_file_text_to_rope(fs.as_ref(), read_path).await?;
+            // SUZURI: end
             let is_writable = metadata.is_some_and(|metadata| metadata.is_writable);
 
             let worktree = this.upgrade().context("worktree was dropped")?;
@@ -1808,6 +1816,7 @@ impl LocalWorktree {
 
             Ok(LoadedFile {
                 file,
+                read_link_target, // SUZURI
                 text,
                 line_ending,
                 encoding,
@@ -4091,6 +4100,27 @@ impl language::LocalFile for File {
         let fs = worktree.fs.clone();
         cx.background_spawn(async move { fs.load_bytes(&abs_path).await })
     }
+
+    // SUZURI: begin. Load from the same path we return with the bytes.
+    fn load_bytes_with_link_target(&self, cx: &App) -> Task<Result<(Vec<u8>, Option<PathBuf>)>> {
+        let worktree = self.worktree.read(cx).as_local().unwrap();
+        let abs_path = worktree.absolutize(&self.path);
+        let fs = worktree.fs.clone();
+        cx.background_spawn(async move {
+            let target = read_link_target(fs.as_ref(), &abs_path).await?;
+            let bytes = fs
+                .load_bytes(target.as_deref().unwrap_or(&abs_path))
+                .await?;
+            Ok((bytes, target))
+        })
+    }
+    // SUZURI: end
+}
+
+// SUZURI: The path kept for the text is the path the read itself uses.
+async fn read_link_target(fs: &dyn Fs, path: &Path) -> Result<Option<PathBuf>> {
+    let target = fs.canonicalize(path).await?;
+    Ok((target.as_path() != path).then_some(target))
 }
 
 impl File {
