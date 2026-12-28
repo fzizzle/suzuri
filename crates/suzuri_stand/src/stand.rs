@@ -1176,12 +1176,9 @@ impl PageLayer for StandLayer {
         {
             return LayerElements::default();
         }
-        LayerElements {
-            over_page: self
-                .0
-                .update(cx, |stand, cx| stand.draw(page, editor, window, cx)),
-            foot: None,
-        }
+        self.0
+            .update(cx, |stand, cx| stand.draw(page, editor, window, cx))
+            .unwrap_or_default()
     }
 
     fn row_line(&self, _cx: &App) -> RowLine {

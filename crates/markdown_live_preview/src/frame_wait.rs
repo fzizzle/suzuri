@@ -11,11 +11,33 @@ pub(crate) const PER_FRAME: Duration = Duration::from_millis(10);
 
 /// How long the text in a new box is waited for. That goes by the real clock, and a test may not
 /// turn out otherwise on a busy computer.
-pub(crate) const FOR_A_BOX: Duration = if cfg!(any(test, feature = "test-support")) {
+const FOR_A_BOX: Duration = if cfg!(any(test, feature = "test-support")) {
     Duration::from_secs(10)
 } else {
     PER_FRAME
 };
+
+/// `None` for not at all.
+pub(crate) fn for_a_box(_cx: &App) -> Option<Duration> {
+    #[cfg(any(test, feature = "test-support"))]
+    if _cx.has_global::<BoxesComeLate>() {
+        return None;
+    }
+    Some(FOR_A_BOX)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+struct BoxesComeLate;
+
+#[cfg(any(test, feature = "test-support"))]
+impl Global for BoxesComeLate {}
+
+/// From now on the text in a new box is read only after the frame that has it, as on a busy
+/// computer.
+#[cfg(any(test, feature = "test-support"))]
+pub fn have_boxes_come_late(cx: &mut App) {
+    cx.set_global(BoxesComeLate);
+}
 
 /// How long this frame has waited so far.
 #[derive(Default)]

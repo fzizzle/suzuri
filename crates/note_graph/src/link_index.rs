@@ -26,7 +26,7 @@ pub enum LinkReference {
 pub fn extract_links(text: &str) -> Vec<LinkReference> {
     let mut links = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-    for line in strip_frontmatter(text).lines() {
+    for line in suzuri_note_text::without_properties(text).lines() {
         let trimmed = line.trim_start();
         let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'));
         let run = marker.map_or(0, |marker| {
@@ -51,23 +51,6 @@ pub fn extract_links(text: &str) -> Vec<LinkReference> {
         markdown_links_in(&line, &mut links);
     }
     links
-}
-
-fn strip_frontmatter(text: &str) -> &str {
-    let Some(rest) = text
-        .strip_prefix("---\n")
-        .or_else(|| text.strip_prefix("---\r\n"))
-    else {
-        return text;
-    };
-    let mut offset = 0;
-    for line in rest.split_inclusive('\n') {
-        offset += line.len();
-        if matches!(line.trim_end(), "---" | "...") {
-            return &rest[offset..];
-        }
-    }
-    text
 }
 
 /// The line with the contents of its code spans replaced by spaces.

@@ -499,6 +499,7 @@ pub(crate) struct NoteStudy {
     /// Where the last frame has something that reaches into the margin, or has a place for it. What
     /// other layers have there keeps clear of that.
     beside: Vec<Bounds<Pixels>>,
+    card_at_foot: bool,
     _subscriptions: Vec<Subscription>,
     /// What was last drawn, and what has been thrown away.
     #[cfg(test)]
@@ -1078,6 +1079,16 @@ impl PageLayer for StudyLayer {
             .unwrap_or_default()
     }
 
+    fn holds_foot(&self, cx: &App) -> bool {
+        self.0
+            .read_with(cx, |note, _| note.card_at_foot)
+            .unwrap_or(false)
+    }
+
+    fn put_aside(&self, _: &mut Window, cx: &mut App) {
+        self.0.update(cx, |note, cx| note.close_all(cx)).ok();
+    }
+
     fn dismiss(&self, window: &mut Window, cx: &mut App) -> bool {
         self.0
             .update(cx, |note, cx| {
@@ -1154,6 +1165,7 @@ impl NoteStudy {
             painted: HashSet::new(),
             window: None,
             beside: Vec::new(),
+            card_at_foot: false,
             _subscriptions: subscriptions,
             #[cfg(test)]
             drawn: Vec::new(),
@@ -1943,6 +1955,7 @@ impl NoteStudy {
         cx: &mut Context<Self>,
     ) -> LayerElements {
         self.beside.clear();
+        self.card_at_foot = false;
         #[cfg(test)]
         {
             self.drawn.clear();

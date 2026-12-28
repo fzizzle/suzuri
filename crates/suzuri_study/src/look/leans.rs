@@ -832,6 +832,7 @@ impl NoteStudy {
                 let thing = leaning.things[leaning.at + index];
                 quoted.push((bounds, study.leans[thing].from.clone()));
                 self.beside.push(laid.bounds);
+                self.card_at_foot |= laid.side == Where::Foot;
             }
         }
 

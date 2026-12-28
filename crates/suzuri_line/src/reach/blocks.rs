@@ -318,9 +318,10 @@ struct Line<'a> {
 }
 
 fn cut(note: &str) -> Vec<Block> {
+    let body_start = suzuri_note_text::properties(note).map_or(0, |range| range.end);
     let mut lines = Vec::new();
-    let mut start = 0;
-    for line in note.split_inclusive('\n') {
+    let mut start = body_start;
+    for line in note[body_start..].split_inclusive('\n') {
         let text = line.trim_end();
         let (depth, inner) = unquoted(text);
         let inner = inner.trim();
@@ -334,13 +335,6 @@ fn cut(note: &str) -> Vec<Block> {
     }
     let mut blocks: Vec<Block> = Vec::new();
     let mut lines = lines.as_slice();
-    if lines.first().is_some_and(|line| line.text == "---") {
-        let end = lines
-            .iter()
-            .skip(1)
-            .position(|line| matches!(line.text, "---" | "..."));
-        lines = end.and_then(|end| lines.get(end + 2..)).unwrap_or_default();
-    }
     while let Some(first) = lines.first() {
         let mut count = 1;
         let mut push = |kind, lines: &[Line], text: String| {

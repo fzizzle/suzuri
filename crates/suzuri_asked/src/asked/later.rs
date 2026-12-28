@@ -36,10 +36,13 @@ impl Later {
 impl NoteAsked {
     /// Something else has the keys now. A click beside the question gives it up.
     pub(super) fn lose_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let is_beside = self
-            .editor
-            .upgrade()
-            .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
+        // Removing the foot can return focus to the editor before put_off runs.
+        // That is not a click beside the question.
+        let is_beside = self.editor.upgrade().is_some_and(|editor| {
+            editor.focus_handle(cx).is_focused(window)
+                && markdown_live_preview::layer_at_foot(editor.read(cx))
+                    .is_none_or(|owner| owner == LayerOwner::Asked)
+        });
         // A press on the page takes the keys, and says nothing yet: letting go decides.
         if is_beside && self.press.is_some() {
             return;
@@ -58,7 +61,8 @@ impl NoteAsked {
     }
 
     fn set_aside(&mut self, cx: &mut Context<Self>) {
-        let is_waiting = |question: &mut Question| question.stage == Stage::Waiting;
+        let is_waiting =
+            |question: &mut Question| question.stage == Stage::Waiting || question.is_typed();
         if let Some(question) = self.question.take_if(is_waiting) {
             self.later = Some(Later {
                 question,
@@ -106,10 +110,10 @@ impl NoteAsked {
     }
 
     fn come_back_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_in_note = self
-            .editor
-            .upgrade()
-            .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
+        let is_in_note = self.editor.upgrade().is_some_and(|editor| {
+            editor.focus_handle(cx).is_focused(window)
+                && markdown_live_preview::layer_at_foot(editor.read(cx)).is_none()
+        });
         if self.question.is_some() || !is_in_note || self.is_kept_from_view(cx) {
             return;
         }

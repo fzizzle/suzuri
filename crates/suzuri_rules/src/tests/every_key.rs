@@ -540,76 +540,6 @@ async fn the_note_has_its_keys_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn tab_after_the_last_cell_and_undo_return_to_the_table(cx: &mut TestAppContext) {
-    init(false, cx);
-    let note = "Force $F = 6$ here.\n\n| x | y |\n| --- | --- |\n| 7 | 8 |\n\nEnd\n";
-    let mut desk = open(note, cx).await;
-    let six = note.find('6').expect("value");
-    desk.select(&[six..six]);
-    desk.click("mdlp-cell-0-0");
-    desk.one_key("tab");
-    assert_eq!(desk.look().field.expect("second cell").0, "8");
-    desk.one_key("a");
-    desk.one_key("tab");
-    assert_eq!(desk.look().field.expect("first new cell").0, "");
-    desk.one_key("ctrl-z");
-    let after = desk.look();
-    assert_eq!(after.text, note.replace(" 8 |", " 8a |"));
-    assert_eq!(after.field.expect("previous cell").0, "8a");
-
-    desk.one_key("tab");
-    desk.pause(150);
-    desk.one_key("9");
-    desk.one_key("tab");
-    desk.pause(150);
-    desk.one_key("1");
-    desk.one_key("0");
-    desk.one_key("enter");
-    desk.pause(150);
-    desk.one_key("z");
-    assert_eq!(
-        desk.look().text,
-        note.replace(" 8 |\n\n", " 8a |\n| 9 | 10 |\n\nz\n\n")
-    );
-}
-
-#[gpui::test]
-async fn shift_tab_goes_back_through_a_table(cx: &mut TestAppContext) {
-    init(false, cx);
-    let mut desk = open(FIELDS, cx).await;
-    desk.click("mdlp-cell-0-0");
-    let text = |desk: &mut Desk| desk.look().field.map(|(text, _)| text);
-    let mut seen = vec![text(&mut desk)];
-    for key in ["tab", "shift-tab", "shift-tab", "shift-tab", "shift-tab"] {
-        desk.one_key(key);
-        seen.push(text(&mut desk));
-    }
-    let seen = seen.iter().map(Option::as_deref).collect::<Vec<_>>();
-    let cells = [
-        Some("1"),
-        Some("2"),
-        Some("1"),
-        Some("b"),
-        Some("a"),
-        Some("a"),
-    ];
-    assert_eq!(seen, cells);
-    assert_eq!(desk.look().text, FIELDS);
-}
-
-#[gpui::test]
-async fn tab_goes_past_a_place_without_a_cell(cx: &mut TestAppContext) {
-    init(false, cx);
-    let note = "| a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 |\n\nAfter it.\n";
-    let mut desk = open(note, cx).await;
-    desk.click("mdlp-cell-0-0");
-    for (key, cell) in [("tab", "2"), ("shift-tab", "1")] {
-        desk.one_key(key);
-        assert_eq!(desk.look().field.unwrap().0, cell);
-    }
-}
-
-#[gpui::test]
 async fn undo_in_a_field_keeps_what_the_note_has(cx: &mut TestAppContext) {
     init(false, cx);
     for (enter, is) in [
@@ -646,6 +576,7 @@ async fn undo_in_a_question_keeps_what_was_asked(cx: &mut TestAppContext) {
     assert_eq!(desk.look().field.unwrap().0, "why");
 }
 
+mod commands;
 mod controls;
 mod field_table;
 mod fields;

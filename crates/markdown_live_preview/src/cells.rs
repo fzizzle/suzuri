@@ -4,7 +4,6 @@ use crate::{
     LivePreviewAddon,
     aim::PressedSign,
     beside,
-    block_edge::takes_no_writing,
     callout_block::{callout_parent, refocus_main_editor},
     cell_bars, cell_steps, copied_cells,
     field_source::{self, Asks},
@@ -23,8 +22,8 @@ use crate::{
 use collections::HashSet;
 use editor::{Editor, EditorEvent};
 use gpui::{
-    Action, App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Subscription,
-    WeakEntity, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, FontWeight, Subscription, WeakEntity,
+    Window,
 };
 use language::language_settings::SoftWrap;
 use math_render::MathStyle;
@@ -83,8 +82,6 @@ pub(super) struct ActiveTableCell {
     pub(super) editor: Entity<Editor>,
     pub(super) source: field_source::FieldSource,
     pub(super) checked_at: usize,
-    /// The last step when the cell opened or its own editor took a step in the note.
-    pub(super) opened_after: Option<text::TransactionId>,
     /// The step that added this cell with Tab, and the cell the key was pressed in.
     pub(super) came_from: Option<(text::TransactionId, Range<Anchor>)>,
     _subscriptions: Vec<Subscription>,
@@ -122,7 +119,7 @@ pub(super) fn start_cell_edit(
         });
         return;
     }
-    if !field_source::begin(&main_editor, cx) {
+    if !field_source::begin(&main_editor, cell_range.start, cx) {
         return;
     }
 
@@ -265,7 +262,7 @@ pub(super) fn start_cell_edit(
 
     cell_editor.update(cx, |editor, cx| {
         subscriptions.extend(table_arrows::register(&weak_editor, editor, cx));
-        subscriptions.extend(cell_steps::register(&weak_editor, editor, cx));
+        subscriptions.extend(cell_steps::register(&weak_editor, editor));
         let weak = weak_editor.clone();
         subscriptions.push(editor.register_action::<editor::actions::Newline>(
             move |_, window, cx| {
@@ -321,20 +318,15 @@ pub(super) fn start_cell_edit(
     window.focus(&focus_handle, cx);
 
     main_editor.update(cx, |editor, cx| {
-        let opened_after = editor.buffer().update(cx, |buffer, cx| {
-            // What is written elsewhere from now on is a step of its own.
-            buffer.finalize_last_transaction(cx);
-            buffer.last_transaction_id(cx)
-        });
+        let source = field_source::FieldSource::new(&snapshot, start..end);
         keys::set(editor, KeysAt::Field, cx);
         if let Some(addon) = editor.addon_mut::<LivePreviewAddon>() {
             addon.open = Some(field_source::OpenField::Cell(ActiveTableCell {
                 bars,
                 cell_range,
-                source: field_source::FieldSource::new(&snapshot, start..end),
+                source,
                 editor: cell_editor,
                 checked_at: snapshot.edit_count(),
-                opened_after,
                 came_from: None,
                 _subscriptions: subscriptions,
             }));
@@ -543,9 +535,6 @@ pub(super) fn cut_selected_in_table(
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
-    if takes_no_writing(weak_editor, cx) {
-        return copy_selected_in_table(weak_editor, cx);
-    }
     let cut_cells =
         copy_selected_table_cells(weak_editor, cx) && clear_selected_table_cells(weak_editor, cx);
     cut_cells
@@ -609,7 +598,15 @@ fn empty_cells(
     cx: &mut App,
 ) -> Option<Result<text::TransactionId, field_source::Refusal>> {
     weak_editor.upgrade()?.update(cx, |editor, cx| {
-        let (grid_rows, columns, structure) = selected_cells_in_table(editor, cx)?;
+        let Some((grid_rows, columns, structure)) = selected_cells_in_table(editor, cx) else {
+            // Reading can have taken the selection since a letter was typed.
+            if asks == Asks::Field
+                && let Some(reason) = field_source::refusal(editor, asks, cx)
+            {
+                field_source::explain(editor, reason, cx);
+            }
+            return None;
+        };
         let snapshot = editor.buffer().read(cx).snapshot(cx);
         let edits = grid_rows
             .flat_map(|grid_row| columns.clone().map(move |column| (grid_row, column)))
@@ -692,6 +689,14 @@ pub(super) fn type_over_selected_cells(
     if keys::in_note(editor) {
         return false;
     }
+    if matches!(keys::at(editor), KeysAt::Nowhere) && text.is_some_and(|text| !text.is_empty()) {
+        field_source::say(
+            editor,
+            Some("Click where you want to type.".into()),
+            false,
+            cx,
+        );
+    }
     let first = selected_cells_in_table(editor, cx).and_then(|(rows, columns, structure)| {
         structure
             .cell_at((*rows.start(), *columns.start()))
@@ -709,22 +714,6 @@ pub(super) fn type_over_selected_cells(
         });
     }
     true
-}
-
-/// For a key that would change the text at the cursor, which is not at the selected cells.
-pub(super) fn ignore_with_selected_cells<A: Action>(
-    editor: &mut Editor,
-    cx: &mut Context<Editor>,
-) -> Subscription {
-    let weak_editor = cx.weak_entity();
-    editor.register_action::<A>(move |_, _, cx| {
-        let is_ignored = weak_editor
-            .read_with(cx, |editor, _| !keys::in_note(editor))
-            .unwrap_or(false);
-        if !is_ignored {
-            cx.propagate();
-        }
-    })
 }
 
 /// Copies the row/column currently selected via its handle. Returns false when

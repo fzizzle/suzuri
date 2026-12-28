@@ -2023,15 +2023,12 @@ impl Extraction<'_> {
     fn scan_quarto_callouts(&mut self) {
         let source = self.text;
         let lines: Vec<&str> = source.split('\n').collect();
-        let mut first_row = 0;
-        if lines.first().map(|line| line.trim_end()) == Some("---")
-            && let Some(end) = lines
-                .iter()
-                .skip(1)
-                .position(|line| matches!(line.trim_end(), "---" | "..."))
-        {
-            first_row = end + 2;
-        }
+        let first_row = suzuri_note_text::properties(source).map_or(0, |range| {
+            source[..range.end]
+                .bytes()
+                .filter(|&byte| byte == b'\n')
+                .count()
+        });
         let mut code_fence: Option<(char, usize)> = None;
         let mut open_divs: Vec<(usize, Option<QuartoCallout>)> = Vec::new();
         for (row, line) in lines.iter().enumerate().skip(first_row) {

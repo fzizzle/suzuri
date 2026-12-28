@@ -2477,7 +2477,7 @@ impl PageLayer for AskedLayer {
         }
     }
 
-    fn close_question(&self, window: &mut Window, cx: &mut App) {
+    fn put_aside(&self, window: &mut Window, cx: &mut App) {
         self.note
             .update(cx, |note, cx| {
                 note.put_off(window, cx);

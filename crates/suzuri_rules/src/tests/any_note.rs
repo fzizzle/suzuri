@@ -8,10 +8,10 @@
 //! A run is told by its seed alone: the seed chooses the note and the steps. A run that finds
 //! something is shortened to the fewest steps and lines that still show it, ready for `known.rs`;
 //! `ANY_NOTE_SHORTEN` is the number of seconds that may take, and 0 leaves it.
+//! The rows of `page_stays.rs` are played here too, and asked more.
 
 mod known;
-mod mended;
-mod notes;
+pub(super) mod notes;
 mod run;
 
 use std::{
@@ -20,13 +20,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use editor::page_counts::PageCounts;
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng, seq::SliceRandom as _};
 
 use super::every_key::{KEYS, LINE_KEYS};
 
 const STEPS: usize = 40;
 /// A step that takes longer than this is a hang.
-const STUCK: Duration = Duration::from_secs(45);
+pub(super) const STUCK: Duration = Duration::from_secs(45);
 /// What shortening one find may take, in seconds.
 const SHORTENING: u64 = 150;
 
@@ -58,6 +59,12 @@ pub(super) enum Step {
     Line,
     /// Escape a few times, and out of reading.
     Leave,
+    /// Clicks what is drawn under this name, at its left. This one and those below are only for
+    /// the table of `page_stays.rs`; no random run takes them.
+    Place(&'static str),
+    /// The window becomes narrower.
+    Narrower,
+    Paste(&'static str),
 }
 
 impl Step {
@@ -80,6 +87,9 @@ impl Step {
             Step::Stand => "stand",
             Step::Line => "line",
             Step::Leave => "leave",
+            Step::Place(_) => "place",
+            Step::Narrower => "narrower",
+            Step::Paste(_) => "paste",
         }
     }
 }
@@ -130,7 +140,7 @@ pub(super) struct Moved {
 /// How often each step was taken and each thing asked, so that none is silently never done.
 pub(super) type Tally = BTreeMap<&'static str, usize>;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Run {
     pub seed: u64,
     pub note: String,
@@ -140,15 +150,78 @@ pub(super) struct Run {
     /// A move of the page that is known does not end the run. Only so in a long run: the seeds of a
     /// push meet none, so that a push sees any move at all.
     pub goes_past_known: bool,
+    /// For a row of `page_stays.rs`: what each step leaves where it was. Such a run is watched more
+    /// closely and goes on past any move.
+    pub watched: Option<Vec<Stays>>,
+    /// The note and what is in a box are parsed only after the frame that follows a change, as on a
+    /// busy computer.
+    pub parses_late: bool,
+}
+
+/// What stands where it stood before the step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Stays {
+    /// The page is another one now, so only its own frames are compared.
+    Nothing,
+    /// The page goes somewhere for all to see, as it does for the line of Ctrl+P. It has to come to
+    /// rest, and the step after it says where.
+    Glides,
+    /// The line that is written, or else the first one on the screen.
+    Held,
+    /// Each line that was on the screen before the step before this one.
+    LinesOfTheStepBefore,
+    /// Each line above the one that is written, which itself takes another form.
+    LinesAbove,
+    /// Each line, and what is drawn under this name.
+    LinesAnd(&'static str),
+    /// The same, but it may go sideways, as a table that is left does.
+    LinesAndHeightOf(&'static str),
+}
+
+/// What one step of a watched run showed.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Seen {
+    /// In words. Empty for a page that stayed.
+    pub moved: Vec<String>,
+    /// Of the note's editor.
+    pub counts: PageCounts,
+    /// Of the widgets in the note and in all the boxes in it.
+    pub new_heights: usize,
+    /// Widgets that were not as high in the first frame after an input as in the last, in pixels.
+    /// Most of them round to as many rows as before.
+    pub changed_widgets: usize,
+    /// What the first frame after an input still waited for.
+    pub awaited: Vec<&'static str>,
+    /// How many frames were asked for after the first one, until none was.
+    pub asked_frames: usize,
+    /// For one more frame, with nothing left to do.
+    pub layouts_at_rest: usize,
+    /// How long it took to draw the first frame and that last one.
+    pub first_frame: Duration,
+    pub at_rest: Duration,
+}
+
+#[derive(Default)]
+pub(super) struct Played {
+    pub find: Option<Find>,
+    pub tally: Tally,
+    /// Of a watched run, for each step that was taken.
+    pub seen: Vec<Seen>,
+    /// The note at the end.
+    pub text: String,
 }
 
 enum Said {
     Step(usize),
-    Done(Option<Find>, Tally),
+    Done(Played),
 }
 
 /// On a thread of its own, so that a crash ends only this run and a hang can be told.
-fn play(run: &Run, stuck: Duration) -> (Option<Find>, Tally) {
+pub(super) fn play(run: &Run, stuck: Duration) -> Played {
+    let found = |find| Played {
+        find: Some(find),
+        ..Played::default()
+    };
     let (said, heard) = mpsc::channel();
     let thread = std::thread::Builder::new()
         .name(format!("seed-{}", run.seed))
@@ -162,13 +235,13 @@ fn play(run: &Run, stuck: Duration) -> (Option<Find>, Tally) {
     loop {
         match heard.recv_timeout(stuck) {
             Ok(Said::Step(step)) => at = step,
-            Ok(Said::Done(find, tally)) => {
+            Ok(Said::Done(mut played)) => {
                 // The window is taken down after this. A crash there is one too.
                 let ended = thread.join();
-                return (
-                    find.or_else(|| ended.err().map(|why| crash(at, why))),
-                    tally,
-                );
+                played.find = played
+                    .find
+                    .or_else(|| ended.err().map(|why| crash(at, why)));
+                return played;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let why = thread
@@ -176,7 +249,7 @@ fn play(run: &Run, stuck: Duration) -> (Option<Find>, Tally) {
                     .err()
                     .map(|why| crash(at, why))
                     .expect("a run that ends says so");
-                return (Some(why), Tally::new());
+                return found(why);
             }
             // The thread cannot be stopped. It goes when the test does.
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -187,7 +260,7 @@ fn play(run: &Run, stuck: Duration) -> (Option<Find>, Tally) {
                     message,
                     moved: None,
                 };
-                return (Some(find), Tally::new());
+                return found(find);
             }
         }
     }
@@ -208,7 +281,7 @@ fn crash(step: usize, why: Box<dyn std::any::Any + Send>) -> Find {
 }
 
 /// What the run of this seed is.
-fn run_of(seed: u64) -> Run {
+pub(super) fn run_of(seed: u64) -> Run {
     let rng = &mut StdRng::seed_from_u64(seed);
     let note = notes::of(seed, rng);
     let only_types = seed % 5 == 4;
@@ -223,6 +296,7 @@ fn run_of(seed: u64) -> Run {
         steps,
         only_types,
         goes_past_known: number("ANY_NOTE_RUNS").is_some(),
+        ..Run::default()
     }
 }
 
@@ -396,7 +470,7 @@ fn shorten(run: &Run, find: &Find) -> Run {
     let stuck = Duration::from_secs(if find.kind == Kind::Hang { 15 } else { 45 });
     let still = |run: &Run| {
         play(run, stuck)
-            .0
+            .find
             .is_some_and(|other| is_same(find, &other))
     };
     let mut run = run.clone();
@@ -449,7 +523,9 @@ fn check_seeds(seeds: impl Iterator<Item = u64>) {
         let beginning = run.note.chars().take(1500).collect::<String>();
         eprintln!("seed {seed} note: {beginning:?}");
         let started = Instant::now();
-        let (find, done) = play(&run, STUCK);
+        let Played {
+            find, tally: done, ..
+        } = play(&run, STUCK);
         for (name, count) in done {
             *tally.entry(name).or_default() += count;
         }
@@ -513,10 +589,5 @@ mod any_note_and_any_key {
     #[test]
     fn what_is_known_is_still_so() {
         super::known::check();
-    }
-
-    #[test]
-    fn what_moved_the_page_once_leaves_it_alone() {
-        super::mended::check();
     }
 }

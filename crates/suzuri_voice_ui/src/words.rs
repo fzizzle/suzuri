@@ -271,20 +271,7 @@ impl WordStrip {
         let Some((_, Layout { sentence: rows, .. })) = &self.layout else {
             return false;
         };
-        // The last row is hardly to be read while there is more below.
-        let page = (rows.shown - rows.line).max(rows.line);
-        let down = match key {
-            "down" => rows.line,
-            "up" => -rows.line,
-            "pagedown" => page,
-            "pageup" => -page,
-            _ => return false,
-        };
-        let offset = self.scroll.offset();
-        let least = (rows.shown - rows.whole).min(px(0.));
-        let y = (offset.y - down).clamp(least, px(0.));
-        self.scroll.set_offset(point(offset.x, y));
-        true
+        scroll_by_key(&self.scroll, key, rows.line)
     }
 
     /// The text with formulas in it, and the formulas on lines of their own.
@@ -644,6 +631,24 @@ impl WordStrip {
     }
 }
 
+pub(crate) fn scroll_by_key(scroll: &ScrollHandle, key: &str, line: Pixels) -> bool {
+    // The last row of a written answer fades out.
+    let page = (scroll.bounds().size.height - line).max(line);
+    let offset = scroll.offset();
+    let least = -scroll.max_offset().y;
+    let y = match key {
+        "down" => offset.y - line,
+        "up" => offset.y + line,
+        "pagedown" => offset.y - page,
+        "pageup" => offset.y + page,
+        "home" => px(0.),
+        "end" => least,
+        _ => return false,
+    };
+    scroll.set_offset(point(offset.x, y.clamp(least, px(0.))));
+    true
+}
+
 /// How much of the page is hidden by a strip with content of this height. The row
 /// right above it is hardly to be read.
 fn hidden_by(content: Pixels) -> Pixels {
@@ -732,6 +737,7 @@ pub(crate) fn background(cx: &App) -> Hsla {
 
 /// A notice with what drawing it needs.
 pub(crate) struct NoticeStrip {
+    pub(crate) scroll: Option<ScrollHandle>,
     pub(crate) notice: StripNotice,
     pub(crate) fade: Fade,
 }
@@ -755,7 +761,12 @@ impl NoticeStrip {
     ) -> (AnyElement, Pixels) {
         let column = text_column(page, note, window, cx);
         let content = |window: &Window, cx: &App| {
-            let most_height = page.text_bounds.size.height - ABOVE_CONTENT - BELOW_CONTENT - RULE;
+            let height = page.text_bounds.size.height;
+            let most_height = if self.scroll.is_some() {
+                height / 2. - hidden_by(px(0.))
+            } else {
+                height - ABOVE_CONTENT - BELOW_CONTENT - RULE
+            };
             let content = self.content(column.width, keys, view, window, cx);
             content.max_h(most_height.max(px(0.))).into_any_element()
         };
@@ -797,6 +808,39 @@ impl NoticeStrip {
         let colors = cx.theme().colors();
         let detail = self.notice.detail.clone();
         let has_keyboard = keys.chosen(window).is_some();
+        let sentence = div()
+            .text_size(font_size * SENTENCE_SIZE)
+            .line_height(font_size * SENTENCE_LINE)
+            .text_color(colors.text)
+            .child(self.notice.sentence.clone());
+        if let Some(scroll) = &self.scroll {
+            let focus = keys.focused(window);
+            return v_flex()
+                .w(width)
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .justify_between()
+                        .child(sentence)
+                        .child(draw_action(NoticeAction::Copy, focus, view, window, cx)),
+                )
+                .child(
+                    div()
+                        .id("unsent")
+                        .mt(ABOVE_ACTIONS)
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .debug_selector(|| "unsent-text".into())
+                                .text_size(font_size * SAID_SIZE)
+                                .line_height(font_size * SAID_LINE)
+                                .text_color(colors.text_muted)
+                                .children(detail),
+                        ),
+                );
+        }
         // Beside a size there is room for the one thing to do.
         let has_own_row = self.notice.progress.is_none();
         let below = (detail.is_some() || !self.notice.actions.is_empty()).then(|| {
@@ -830,13 +874,7 @@ impl NoticeStrip {
             .ml(-AROUND_CHOSEN)
             .pl(AROUND_CHOSEN)
             .overflow_hidden()
-            .child(
-                div()
-                    .text_size(font_size * SENTENCE_SIZE)
-                    .line_height(font_size * SENTENCE_LINE)
-                    .text_color(colors.text)
-                    .child(self.notice.sentence.clone()),
-            )
+            .child(sentence)
             .children(below)
     }
 }
@@ -1651,7 +1689,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_the_words_stand_on_the_question_asked_again(cx: &mut TestAppContext) {
+    async fn test_the_words_replace_the_question_asked_again(cx: &mut TestAppContext) {
         const ASKED: &str = "mdlp-question-strip";
         let (desk, cx) = TestDesk::new(cx).await;
         ask_about("The plate cools.", "Asked.md", cx).await;
@@ -1660,8 +1698,10 @@ mod tests {
         desk.start(&note, cx);
         show(words("Why?", "Because it bends."), &desk, cx);
         wait(160, cx);
+        assert!(cx.debug_bounds(ASKED).is_none());
+        assert_eq!(bounds(STRIP, cx).bottom(), before.bottom());
+        desk.update_view(cx, |view, _, cx| view.detach(cx));
         assert_eq!(bounds(ASKED, cx), before);
-        assert_eq!(bounds(STRIP, cx).bottom(), before.top());
     }
 
     #[gpui::test]
@@ -1914,12 +1954,51 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn the_unsent_words_can_be_read_and_copied(cx: &mut TestAppContext) {
+        let (desk, note, cx) = talk(cx).await;
+        cx.update(|_, cx| {
+            cx.bind_keys([gpui::KeyBinding::new("f6", workspace::FocusNextPart, None)])
+        });
+        let text = long_sentence().repeat(6);
+        tell(
+            Condition::Ended(Ending {
+                reason: EndReason::Asked,
+                questions: 0,
+                lasted: Duration::ZERO,
+                not_sent: Some(text.clone()),
+            }),
+            &desk,
+            cx,
+        );
+        wait(10_000, cx);
+        let page = note.read_with(cx, |note, _| note.drawn_text().expect("drawn").bounds());
+        let strip = bounds(NOTICE, cx);
+        assert!(
+            strip.size.height <= page.size.height / 2. + px(1.),
+            "{strip:?} {page:?}"
+        );
+        let top = bounds("unsent-text", cx).top();
+        wheel(strip.center(), px(-60.), cx);
+        assert_eq!(bounds("unsent-text", cx).top(), top - px(60.));
+        cx.simulate_keystrokes("f6 pagedown");
+        draw(cx);
+        assert!(bounds("unsent-text", cx).top() < top - px(60.));
+        cx.simulate_keystrokes("end");
+        draw(cx);
+        assert!(bounds("unsent-text", cx).bottom() <= strip.bottom());
+        assert_eq!(note.update(cx, |note, cx| note.scroll_position(cx)).y, 0.);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.read(|cx| cx.read_from_clipboard()?.text()), Some(text));
+    }
+
+    #[gpui::test]
     async fn test_the_end_sentence_leaves_after_eight_seconds(cx: &mut TestAppContext) {
         let (desk, _, cx) = talk(cx).await;
         let ending = Ending {
             reason: EndReason::Asked,
             questions: 6,
             lasted: Duration::from_secs(300),
+            not_sent: None,
         };
         tell(Condition::Ended(ending), &desk, cx);
         assert_eq!(

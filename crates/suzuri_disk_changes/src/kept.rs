@@ -214,6 +214,11 @@ impl Lines {
     }
 }
 
+/// Nothing can be lost of a page with nothing on it, from which nothing was taken either.
+fn has_nothing(buffer: &Buffer) -> bool {
+    buffer.is_empty() && buffer.deleted_text().is_empty()
+}
+
 impl Keeper {
     #[cfg(test)]
     pub(super) fn kept_lines(&self) -> Vec<Kept> {
@@ -388,7 +393,8 @@ impl Keeper {
             return false;
         };
         let buffer = buffer.read(cx);
-        !note.is_deleted_here
+        !has_nothing(buffer)
+            && !note.is_deleted_here
             && note.path.as_deref().is_some_and(suzuri_kept::is_note)
             && buffer.file().is_some_and(|file| match file.disk_state() {
                 DiskState::Deleted => true,
@@ -417,7 +423,9 @@ impl Keeper {
         let Some((path, (store, fs))) = note
             .path
             .clone()
-            .filter(|path| !note.is_deleted_here && suzuri_kept::is_note(path))
+            .filter(|path| {
+                !note.is_deleted_here && !has_nothing(buffer.read(cx)) && suzuri_kept::is_note(path)
+            })
             .zip(KeptVersions::store(cx))
         else {
             return;

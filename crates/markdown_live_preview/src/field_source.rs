@@ -1,4 +1,4 @@
-//! A field has its own cursor and undo history. Its letters must also reach the
+//! A field has its own cursor. Its letters and their undo steps must reach the
 //! note before the next key, which might close the tab without a focus change.
 
 mod unwritten;
@@ -42,9 +42,7 @@ pub(super) fn refusal(editor: &Editor, asks: Asks, cx: &App) -> Option<Refusal> 
         return Some(Refusal::Locked);
     };
     // Exams and paper covers follow the note. A reader's sheet belongs to this view alone.
-    if crate::page_layer::is_partly_off_page(editor)
-        || (asks == Asks::Field && addon.sheet.is_some())
-    {
+    if crate::page_layer::is_partly_off_page(editor) {
         return Some(Refusal::Covered);
     }
     // Reading itself makes the editor read-only. A task may still be ticked
@@ -96,7 +94,7 @@ pub(super) enum OpenField {
 }
 
 impl OpenField {
-    fn source_mut(&mut self) -> &mut FieldSource {
+    pub(super) fn source_mut(&mut self) -> &mut FieldSource {
         match self {
             Self::Cell(cell) => &mut cell.source,
             Self::Property(property) => &mut property.source,
@@ -131,7 +129,7 @@ fn open_mut(editor: &mut Editor) -> Option<&mut OpenField> {
     editor.addon_mut::<LivePreviewAddon>()?.open.as_mut()
 }
 
-fn current(editor: &Editor) -> Option<&Entity<Editor>> {
+pub(super) fn current(editor: &Editor) -> Option<&Entity<Editor>> {
     match editor.addon::<LivePreviewAddon>()?.open.as_ref()? {
         OpenField::Cell(cell) => Some(&cell.editor),
         OpenField::Property(property) => Some(&property.editor),
@@ -190,6 +188,7 @@ pub(super) fn leave(editor: &mut Editor, how: Exit, cx: &mut Context<Editor>) ->
         }
         say(editor, None, true, cx);
     }
+    editor.finalize_last_transaction(cx);
     if cancel {
         source.restore(editor, cx);
     }
@@ -208,20 +207,38 @@ pub(super) enum Written {
     Step(text::TransactionId),
 }
 
-fn say(editor: &Editor, words: Option<String>, stays: bool, cx: &mut Context<Editor>) {
+pub(super) fn explain_read_only(editor: &mut Editor, _: &mut Window, cx: &mut Context<Editor>) {
+    if let Some(reason) = refusal(editor, Asks::Control, cx) {
+        explain(editor, reason, cx);
+    }
+}
+
+pub(super) fn explain(editor: &Editor, why: Refusal, cx: &mut Context<Editor>) {
+    let words = match why {
+        Refusal::Locked => "This note is locked.",
+        Refusal::Covered => "Not while part of the note is covered.",
+        Refusal::Changed => "The note has changed.",
+    };
+    say(editor, Some(words.into()), false, cx);
+}
+
+pub(super) fn say(editor: &Editor, words: Option<String>, stays: bool, cx: &mut Context<Editor>) {
     let Some(workspace) = editor.workspace() else {
         return;
     };
     cx.defer(move |cx| {
         workspace.update(cx, |workspace, cx| {
-            // The duplicate-name timer dismisses by id, even after the toast
-            // has been replaced. It must never dismiss a later warning.
-            let duplicate = NotificationId::Named("existing-property".into());
+            // A drag can meet the same refusal many times. Its timer must
+            // never dismiss a later warning about words still in a field.
+            let brief = NotificationId::Named("refused-edit".into());
             let id = if stays {
-                workspace.dismiss_toast(&duplicate, cx);
+                workspace.dismiss_toast(&brief, cx);
                 NotificationId::Named("unwritten-field".into())
             } else {
-                duplicate
+                if workspace.has_notification(&brief) {
+                    return;
+                }
+                brief
             };
             if let Some(words) = words {
                 let toast = Toast::new(id, words);
@@ -236,6 +253,11 @@ fn say(editor: &Editor, words: Option<String>, stays: bool, cx: &mut Context<Edi
 fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refusal> {
     let buffer = editor.buffer().clone();
     let blocked = refusal(editor, Asks::Field, cx);
+    let field = current(editor).ok_or(Refusal::Changed)?.clone();
+    // Only uninterrupted typing here can join the preceding step.
+    if !crate::cell_steps::continues(editor, field.entity_id(), cx) {
+        editor.finalize_last_transaction(cx);
+    }
     let open = open_mut(editor).ok_or(Refusal::Changed)?;
     let before = open.source_mut().pending.as_ref().map(|held| held.reason);
     let result = match open {
@@ -265,7 +287,9 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refus
                 say(editor, None, true, cx);
             }
             if let Ok(Written::Step(step)) = result {
-                crate::cell_steps::remember(editor, Some(step), cx);
+                crate::sheet::wrote_here(editor);
+                forget_written(&field, cx);
+                crate::cell_steps::remember(editor, step, Some(field.entity_id()), cx);
                 cx.notify();
             }
         }
@@ -275,8 +299,13 @@ fn write(editor: &mut Editor, cx: &mut Context<Editor>) -> Result<Written, Refus
 }
 
 /// A click in another field must also finish the previous one.
-pub(super) fn begin(note: &Entity<Editor>, cx: &mut App) -> bool {
+pub(super) fn begin(note: &Entity<Editor>, at: Anchor, cx: &mut App) -> bool {
     note.update(cx, |editor, cx| {
+        if crate::sheet::covered_from(editor, cx)
+            .is_some_and(|from| at.to_point(&editor.buffer().read(cx).snapshot(cx)) >= from)
+        {
+            return false;
+        }
         refusal(editor, Asks::Field, cx).is_none() && leave(editor, Exit::Move, cx).is_some()
     })
 }
@@ -394,14 +423,14 @@ fn save_by_hand(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(addon) = editor.addon_mut::<LivePreviewAddon>() else {
         return;
     };
-    let (source, span, field) = match &mut addon.open {
+    let (source, span) = match &mut addon.open {
         Some(OpenField::Cell(cell)) => {
             // An empty first cell may have acquired a leading table separator.
-            (&mut cell.source, cell.cell_range.clone(), &cell.editor)
+            (&mut cell.source, cell.cell_range.clone())
         }
         Some(OpenField::Property(property)) => {
             let span = property.source.span.clone();
-            (&mut property.source, span, &property.editor)
+            (&mut property.source, span)
         }
         None => return,
     };
@@ -409,7 +438,7 @@ fn save_by_hand(editor: &mut Editor, cx: &mut Context<Editor>) {
         &snapshot,
         span.start.to_offset(&snapshot)..span.end.to_offset(&snapshot),
     );
-    field.update(cx, |field, cx| field.finalize_last_transaction(cx));
+    editor.finalize_last_transaction(cx);
 }
 
 fn on_save<A: gpui::Action>(
@@ -429,13 +458,45 @@ fn on_save<A: gpui::Action>(
 /// Both kinds of field have the same lifetime. A blur of the previous field
 /// may arrive after Tab has opened the next one.
 pub(super) fn watch(
-    editor: &Editor,
+    editor: &mut Editor,
     field: &Entity<Editor>,
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> Vec<Subscription> {
+    let opening = field.downgrade();
+    crate::reading::arrive(editor, window, cx, move |note, window, cx| {
+        let Some(field) = current(note.read(cx)).filter(|field| field.downgrade() == opening)
+        else {
+            return;
+        };
+        let Some((page, bounds)) =
+            crate::page_in_sight(note, cx).zip(field.read(cx).last_bounds().copied())
+        else {
+            return;
+        };
+        let distance =
+            (bounds.top() - page.top()).min((bounds.bottom() - page.bottom()).max(gpui::px(0.)));
+        if distance.abs() > gpui::px(0.5) {
+            note.update(cx, |editor, cx| {
+                crate::reading::scroll_by(editor, distance, window, cx)
+            });
+        }
+    });
     let mut watching = unwritten::watch(editor, window, cx);
+    let mut composing = false;
     watching.extend([
+        // An input method may commit by clearing the mark without editing
+        // the field again. This notifies the view but sends no BufferEdited.
+        cx.observe(field, move |editor, field, cx| {
+            let marked = field
+                .read(cx)
+                .text_highlights(HighlightKey::InputComposition, cx)
+                .is_some();
+            if composing && !marked && current(editor) == Some(&field) {
+                write(editor, cx).ok();
+            }
+            composing = marked;
+        }),
         on_save(field, |action: &Save| action.save_intent, cx),
         on_save(field, |action: &SaveAll| action.save_intent, cx),
         on_save(field, |_: &SaveWithoutFormat| None, cx),
@@ -498,7 +559,6 @@ pub(super) struct FieldSource {
     span: Range<Anchor>,
     pub(super) text: String,
     pub(super) original: String,
-    transactions: Vec<text::TransactionId>,
 }
 
 impl FieldSource {
@@ -508,7 +568,6 @@ impl FieldSource {
             span: snapshot.anchor_before(span.start)..snapshot.anchor_after(span.end),
             original: text.clone(),
             text,
-            transactions: Vec::new(),
             pending: None,
         }
     }
@@ -558,41 +617,15 @@ impl FieldSource {
             held.changed(snapshot, span.start.0..span.end.0, replacement, cx);
             return Err(reason);
         }
-        if replacement == self.original {
-            // Undo inside the field has already taken its letters back. Remove
-            // their mirror too, so another Undo can reach the preceding step.
-            buffer.update(cx, |buffer, cx| {
-                for transaction in self.transactions.drain(..).rev() {
-                    buffer.undo_transaction(transaction, cx);
-                }
-            });
-            self.text = replacement;
-            return Ok(Written::Already);
-        }
-        buffer
+        let step = buffer
             .update(cx, |buffer, cx| {
-                // Keep one undo step per visit. Never group across another view's edit.
-                let previous = buffer.last_transaction_id(cx);
-                buffer.finalize_last_transaction(cx);
+                buffer.start_transaction(cx);
                 buffer.edit([(span, replacement.clone())], None, cx);
-                if buffer.last_transaction_id(cx) == previous {
-                    return None;
-                }
-                if let Some(last) = previous
-                    && self.transactions.last() == Some(&last)
-                {
-                    buffer.group_until_transaction(last, cx);
-                }
-                buffer.finalize_last_transaction(cx);
-                if let Some(last) = buffer.last_transaction_id(cx)
-                    && self.transactions.last() != Some(&last)
-                {
-                    self.transactions.push(last);
-                }
-                self.text = replacement;
-                self.transactions.last().copied().map(Written::Step)
+                buffer.end_transaction(cx)
             })
-            .ok_or(Refusal::Changed)
+            .ok_or(Refusal::Changed)?;
+        self.text = replacement;
+        Ok(Written::Step(step))
     }
 
     /// Escape is a new edit. Undoing the visit here would put the words
@@ -685,9 +718,7 @@ fn refresh_cell(
         return Some(());
     }
     cell.source = FieldSource::new(snapshot, start..end);
-    let raw = cell.source.text.trim();
-    refill(&cell.editor, &raw.replace(r"\|", "|"), window, cx);
-    cell.bars = cell_bars::OriginalBars::new(raw, cell.editor.read(cx), cx);
+    refill_cell(cell, false, window, cx);
     cx.notify();
     Some(())
 }
@@ -717,13 +748,10 @@ fn refresh_property(
             PropertyEditTarget::NewKey => Some(()),
         };
     }
-    let (span, words) = match &property.target {
+    let span = match &property.target {
         PropertyEditTarget::Value { key } => {
-            let (span, raw) = resolve_property_value_span(snapshot, range, key)?;
-            (
-                MultiBufferOffset(span.start)..MultiBufferOffset(span.end),
-                raw.trim().to_owned(),
-            )
+            let (span, _) = resolve_property_value_span(snapshot, range, key)?;
+            MultiBufferOffset(span.start)..MultiBufferOffset(span.end)
         }
         PropertyEditTarget::NewKey => {
             let end = Point::new(range.end.to_point(snapshot).row, 0).to_offset(snapshot);
@@ -739,43 +767,96 @@ fn refresh_property(
                 return None;
             }
             let line: String = snapshot.text_for_range(start..end).collect();
-            let key = new_key(&line)?;
-            (
-                start..end,
-                serde_json::from_str::<String>(key).unwrap_or_else(|_| key.to_owned()),
-            )
+            new_key(&line)?;
+            start..end
         }
     };
     if property.source.pending.is_some() {
         return Some(());
     }
     property.source = FieldSource::new(snapshot, span);
-    refill(&property.editor, &words, window, cx);
+    refill_property(property, false, window, cx);
     cx.notify();
     Some(())
 }
 
-fn refill(field: &Entity<Editor>, words: &str, window: &mut Window, cx: &mut Context<Editor>) {
+fn refill(
+    field: &Entity<Editor>,
+    words: &str,
+    own_step: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    forget_written(field, cx);
     field.update(cx, |field, cx| {
         let snapshot = field.buffer().read(cx).snapshot(cx);
         let head = field.selections.newest_anchor().head().to_offset(&snapshot);
-        let prefix: String = snapshot
-            .text_for_range(MultiBufferOffset(0)..head)
-            .collect();
-        let at = if words.starts_with(&prefix) {
+        let before = snapshot.text();
+        let at = if own_step {
+            crate::cell_steps::changed_text(&before, words).map_or(head, |range| range.end)
+        } else if words.starts_with(&before[..head.0]) {
             head
         } else {
             MultiBufferOffset(words.len())
         };
         fill_field(field, words, window, cx);
-        // Only the field's private history. The note keeps both writers' edits.
-        field.buffer().update(cx, |buffer, cx| {
-            while let Some(last) = buffer.last_transaction_id(cx) {
-                buffer.forget_transaction(last, cx);
-            }
-        });
         field.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges([at..at]);
         });
     });
+}
+
+/// Only unwritten words (for instance after a refused write) need local Undo.
+fn forget_written(field: &Entity<Editor>, cx: &mut App) {
+    field.read(cx).buffer().clone().update(cx, |buffer, cx| {
+        while let Some(last) = buffer.last_transaction_id(cx) {
+            buffer.forget_transaction(last, cx);
+        }
+    });
+}
+
+/// Undo and Redo during this visit keep its cursor and its starting point for Escape.
+pub(super) fn show_step(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let Some(open) = open_mut(editor) else { return };
+    let source = open.source_mut();
+    let span = source.offsets(&snapshot);
+    source.text = snapshot.text_for_range(span.clone()).collect();
+    match open {
+        OpenField::Cell(cell) => {
+            let start = span.start + usize::from(cell.source.text.starts_with('|'));
+            cell.cell_range = snapshot.anchor_before(start)..snapshot.anchor_after(span.end);
+            cell.checked_at = snapshot.edit_count();
+            refill_cell(cell, true, window, cx);
+        }
+        OpenField::Property(property) => refill_property(property, true, window, cx),
+    }
+}
+
+fn refill_cell(
+    cell: &mut ActiveTableCell,
+    own_step: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let raw = cell.source.text.trim_start_matches('|').trim();
+    refill(&cell.editor, &raw.replace(r"\|", "|"), own_step, window, cx);
+    cell.bars = cell_bars::OriginalBars::new(raw, cell.editor.read(cx), cx);
+}
+
+fn refill_property(
+    property: &ActivePropertyEdit,
+    own_step: bool,
+    window: &mut Window,
+    cx: &mut Context<Editor>,
+) {
+    let text = &property.source.text;
+    let words = match property.target {
+        PropertyEditTarget::Value { .. } => text.trim().to_owned(),
+        PropertyEditTarget::NewKey => {
+            let key = new_key(text).unwrap_or_default();
+            serde_json::from_str::<String>(key).unwrap_or_else(|_| key.to_owned())
+        }
+    };
+    refill(&property.editor, &words, own_step, window, cx);
 }

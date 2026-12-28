@@ -1948,7 +1948,7 @@ impl Pane {
             if self
                 .items
                 .get(index)
-                .is_some_and(|item| item.is_dirty(cx) || self.deleted_elsewhere(item.as_ref(), cx))
+                .is_some_and(|item| self.would_be_lost(item.as_ref(), cx))
             {
                 continue;
             }
@@ -1968,6 +1968,12 @@ impl Pane {
             .iter()
             .rev()
             .for_each(|&index| self._remove_item(index, false, false, None, window, cx));
+    }
+
+    // SUZURI: The one answer to whether closing this would lose something: unsaved words, or the
+    // only copy of a note that was deleted elsewhere. The tab, the pane and the window ask it.
+    pub(crate) fn would_be_lost(&self, item: &dyn ItemHandle, cx: &App) -> bool {
+        item.is_dirty(cx) || self.deleted_elsewhere(item, cx)
     }
 
     // SUZURI: The last tab may have the only copy of a clean note.
@@ -2010,12 +2016,15 @@ impl Pane {
     ) -> String {
         let mut file_names = BTreeSet::default();
         for item in items {
+            let is_one_text = item.buffer_kind(cx) == ItemBufferKind::Singleton;
             item.for_each_project_item(cx, &mut |_, project_item| {
-                if !project_item.is_dirty() {
+                // SUZURI: A deleted note is asked about also without a change in it.
+                if !is_one_text && !project_item.is_dirty() {
                     return;
                 }
                 let filename = project_item
                     .project_path(cx)
+                    .map(|path| path_in_question(item.as_ref(), path, cx)) // SUZURI
                     .and_then(|path| path.path.file_name().map(ToOwned::to_owned));
                 file_names.insert(filename.unwrap_or("untitled".to_string()));
             });
@@ -2632,6 +2641,7 @@ impl Pane {
                         if pane.save_modals_spawned.insert(item_id) {
                             pane.activate_item(item_ix, true, true, window, cx);
                             let path = item.project_path(cx);
+                            let path = path.map(|path| path_in_question(item, path, cx)); // SUZURI
                             let prompt = if path.is_none()
                                 && item.suggested_filename(cx).ends_with(".md")
                             {
@@ -5406,6 +5416,24 @@ impl NavHistoryState {
         });
     }
 }
+
+// SUZURI: begin. What a question calls the file of an item. A note alone in its window has an
+// empty path inside that window, and its name is only on its buffer.
+fn path_in_question(item: &dyn ItemHandle, path: ProjectPath, cx: &App) -> ProjectPath {
+    if path.path.is_empty()
+        && let Some(buffer) = item.read_only_toggle_buffer(cx)
+        && let Some(file) = buffer.read(cx).file()
+        && let Ok(name) = util::rel_path::RelPath::from_unix_str(file.file_name(cx))
+    {
+        let path_of_name = name.into();
+        return ProjectPath {
+            path: path_of_name,
+            ..path
+        };
+    }
+    path
+}
+// SUZURI: end
 
 fn dirty_message_for(buffer_path: Option<ProjectPath>, path_style: PathStyle) -> String {
     let path = buffer_path.as_ref().and_then(|p| {

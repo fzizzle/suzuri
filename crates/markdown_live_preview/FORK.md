@@ -48,6 +48,12 @@ drawing. Vim selects in the source, and what it chose there stays exactly that w
 returns, also in a macro, after `g v` or a search, and for `.` (`SourceForCommand::is_choice`). Only
 `j` or `k` onto a drawing of more than one line, and a selection of lines, take all of it.
 
+**Commands and the cursor.** Before an editing command uncovers the note, and again
+when the command reaches it, `Editor::refuses_command` asks the addons. The live preview
+answers in `keys.rs`. Its listeners for a table act on the selection there before trying
+the ordinary cursor. Typed text still goes through `Addon::typed_text`. Vim is off by
+default. Its own registrations in `Vim::action` bypass the command check.
+
 **Do not resize your own `BlockStyle::Flex` blocks from a render closure.** The editor
 measures and resizes them during prepaint; doing it yourself fights the editor. This
 invalidates the obvious-looking fix for image-sizing bugs.
@@ -68,7 +74,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `markdown_live_preview.rs` | The state `LivePreviewAddon`, what is registered (`attach_live_preview`), the order of a new reading (`recompute`), what a press on a drawn block does, `is_note_extension` |
 | `extraction.rs`, `markers.rs` | Reads a note and says what is drawn, also whether it is Quarto's; the markers and their kinds that this produces |
 | `empty_rows.rs`, `quiet_letter.rs` | A table row with nothing in it, at which the grammar gives up; letters after which the note is not read anew at once |
-| `blocks.rs` | Which blocks are drawn and when one is drawn anew (`apply_decorations`, `clear_decorations`), the rows and places of the selections |
+| `blocks.rs` | What a widget is made from (`BlockInputs`), which are drawn and when one is made anew: when one of those has changed (`apply_decorations`, `clear_decorations`); the rows and places of the selections |
 | `column.rs`, `note_style.rs`, `highlights.rs`, `level_text.rs` | The column of a note; settings and fonts; colours and sizes of letters; text beside formulas on one baseline |
 | `folds.rs`, `list_hang.rs`, `line_break.rs`, `spaces.rs`, `comments.rs` | What stands in place of marks; the wrapped rows of a list item; `<br>`; signs without a picture of their own; text hidden between `%%` |
 | `deleting.rs`, `block_edge.rs` | What Backspace and Delete may not cut away beside something drawn; arrows, Backspace and Delete at the edge of a drawn block. For Backspace and Delete the selected cells of `cells.rs` come first, then `deleting.rs`, then `block_edge.rs` |
@@ -77,7 +83,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `table_block.rs`, `tables.rs`, `table_scroll.rs`, `cell_text.rs` | A table as drawn, with what is dragged in it; the text of a table; its sideways scrolling; the text of a cell around its formulas |
 | `keys.rs` | Who has the keys, and where the first letter makes room after a drawing |
 | `cells.rs`, `table_arrows.rs`, `copied_cells.rs`, `cell_bars.rs` | Writing in a table and selecting in it, also changing its rows and columns; arrows at the edge of a cell; cells through the clipboard; bars `\|` in a cell |
-| `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open cell |
+| `field_source.rs`, `cell_steps.rs` | An open cell or property writes to the note, and leaving it; Undo and Redo in an open field |
 | `property_card.rs` | The properties of a note: reading, drawing, changing |
 | `formulas.rs`, `display_lines.rs`, `formula_ink.rs`, `formula_text.rs` | Formulas: set, kept, drawn as blocks, the room their lines take; which `$$` belong together; the colour a formula is painted in; words and formulas for a layer |
 | `math_rows.rs`, `heights.rs`, `equation_numbers.rs`, `number_check.rs` | The height of a row with formulas; how high formulas and widgets are before they are drawn; numbers of formulas; the line under numbers that disagree |
@@ -90,6 +96,7 @@ the tests has a row. Who changes a thing stands apart from who reads or draws it
 | `embeds.rs`, `sections.rs`, `references.rs` | Notes inside a note; a note's own section inside it; quoted sources |
 | `reading.rs` | Reading mode. The page goes to its place through `reading/arrival.rs`, also while writing; `reading/stays.rs` holds a page that begins inside a widget |
 | `frame_wait.rs` | How long a frame waits for text and formulas that are new on it |
+| `awaited.rs` | What a page still waits for, asked by tests only |
 | `page.rs`, `page_layer.rs`, `found_piece.rs` | What a note is made of and where it is on screen; how other crates draw over a note; a piece of a note drawn on another page |
 | `sheet.rs`, `other_views.rs` | The sheet over what is below the cursor; which covers the views of a note share, and the pictures a second view takes over |
 | `question_strip.rs`, `ask_again.rs` | The question kept at the top; a question asked again a week later |
@@ -105,6 +112,8 @@ reader writes elsewhere.
 | A motion, even at an edge, or a press in the text | The note. A late report of the cursor already seen by `set` changes nothing |
 | Reading ends | The note |
 | A field gets focus | The field |
+| Tab after a new property name | Its value, as with Enter |
+| Tab in a property value or Shift+Tab in a property | The next or previous editable value, or nobody at the edge of the card |
 | A field gives up focus without a new choice in the note | Beside the table or card, if writing is allowed |
 | Cells are selected or pasted, or a grip is chosen | The rectangle, row or column |
 | A row or column is added | Its first cell |
@@ -145,8 +154,9 @@ the next start, and writing the words or giving them up clears it.
 
 `field_source::refusal` checks whether a field or control can write now. A lock, an exam or a
 paper cover prevents both. On a page being read only a task can be ticked. A reader's sheet
-keeps fields closed in its own view. Controls use `cell_steps::change_note`, which checks again
-when the change is made, leaves the current field and records one undo step. Growing a table
+keeps fields below its edge closed. A successful edit above the edge lifts the sheet in the
+writing column. Other columns keep their sheets. Controls use `cell_steps::change_note`, which
+checks again when the change is made, leaves the current field and records one undo step. Growing a table
 and pasting into it share that step, as do the movements of a picture's resize handle.
 
 Escape restores the words from when the field opened or from the last manual save in that field.
@@ -155,8 +165,11 @@ When Escape changes the note, it makes one edit of its own, so Undo brings the w
 
 Use `begin` to open another field and `retire` to return to the note. `put_beside` finds a place
 beside the table or properties and keeps the page still for a command. Undo and a new paragraph
-use `put_cursor` to bring their destination into view. Once a cell's own undo history runs out,
-`cell_steps` can undo a note step only if this view owns the whole step.
+use `put_cursor` to bring their destination into view.
+The note groups uninterrupted typing into one step, in prose and in fields alike. Undo and Redo
+in a cell, property value or new property name follow the note's history. `cell_steps` checks
+that this view owns the whole step. Only words that have yet to reach the note use local Undo.
+`undo_takes_back_my_last_step_and_only_that` checks the whole text after Undo and Redo.
 
 ## Tests
 
@@ -223,17 +236,17 @@ Files: `crates/markdown_live_preview/src/page_layer.rs` (`hide_on_page`, `OffPag
 
 Text from elsewhere uncovers nothing: when a file is read again, or another version is joined into the page, the reader's sheet stays at the same line (also one that is aside or remembered), and the covers of a paper and of an exam stay; where the text around a boundary was rewritten more is covered, not less. What the reader changes lifts the sheet as before. A text that is empty leaves the sheet as it was laid and remembered, all covered until text is there again (`test_a_note_emptied_for_a_moment_keeps_the_sheet`). The cursor is put back before the edit is heard of, and is no jump of the reader's until the sheet has been carried over (`is_behind`, `test_a_sheet_stays_when_the_note_is_emptied_and_written_again`). A reload is told by the buffer being as saved, a joining has to say so (`came_from_elsewhere`), which new code that writes other text into an open note does too. An exam finds its question again by what it asks itself, without its number and without what is given above it, and keeps all of the note covered while the questions cannot be told apart (`test_a_list_keeps_the_question_that_is_asked`, suzuri_clock). The stand is put away by any change. `test_text_from_elsewhere_leaves_the_sheet` and `a_sheet_stays_over_what_it_covers` fail if a merge drops it
 
-Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `boundary_in`), `crates/suzuri_disk_changes/src/suzuri_disk_changes.rs` (`put_on_page`), `crates/suzuri_paper/src/cover.rs` (`cover_anew`), `crates/suzuri_clock/src/exam.rs`
+Files: `crates/markdown_live_preview/src/sheet.rs` (`is_text_from_elsewhere`, `boundary_in`), `crates/suzuri_disk_changes/src/put_together.rs` (`put_on_page`), `crates/suzuri_paper/src/cover.rs` (`cover_anew`), `crates/suzuri_clock/src/exam.rs`
 
 ## What the voice mode asks live preview
 
-What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). That crate goes through the layer because the editor has room for one overlay, and Escape has to reach the topmost thing first
+What the voice mode asks live preview: which paragraph, formula, row of a derivation or picture is where on the page (`page.rs`), where the sheet begins, which file a link leads to, and room for another crate to draw over a note (`page_layer.rs`). The last tool opened has the foot of the page and hears Escape first. A question asked again and a notice about two versions wait their turn. A name or an offer goes away. A draft comes back with its words and a talk resumes only when it can be seen. The table in `only_one_thing_at_the_foot_and_one_escape` checks both orders of each pair. The voice tests also check the microphone while the window loses and regains focus.
 
 Files: `crates/markdown_live_preview/src/page.rs`, `page_layer.rs`, `formula_text.rs`, `sheet.rs` (`covered_from`), `note_files.rs` (`find_linked_file`), `question_strip.rs` (hands its strip to the layer), `markdown_live_preview.rs` (exports, fields of the addon), `formulas.rs`, `pictures.rs`, `pdf_page.rs`, `frames_page/block.rs`, `open_row/picture.rs` (`page::placed_ink` around drawn blocks), `table_block.rs` (`page::placed_ink_within`)
 
 ## The open row: a formula on lines of its own is edited where it is drawn
 
-The open row: a formula on lines of its own is edited where it is drawn. The row with the cursor stays drawn, with its source in small letters under it and one cursor through both; every key is an ordinary edit of the note. Up and Down go from row to row, Tab and Shift+Tab to the end of the next row or the one before (and out of the formula at its ends; they write nothing), Enter carries the row down into a new one, Esc closes. A row that Enter made and nobody wrote in is taken out again, but only when what Enter wrote stands there to the letter, so that no text of a person or of another program goes with it. What cannot be mapped for certain (matrices, `cases`, macros with arguments, `split`, `\tag`, nested environments, several cursors, Vim and Helix) opens as source, as before. `markdown_live_preview.open_row` turns it off. A closing sign that the row writes itself, the `{}{}` behind `\frac` and the `\right)` behind `\left(`, does not stand there twice when the person types it too, as long as the formula stays open: theirs takes its place. No `\right)` is written where one still stands for that `\left`, as after its bracket alone was deleted. A typed `}` or `\right…` steps over the very same one of another's only where the row has nothing left open without it, so that a missing closing sign is always written; before a sign that begins with a `\`, such as `\right\}`, nothing of another's gives way, because it is not known at its first key (`standing_closer`). The editor steps over only the brackets it closed itself and knows them by the selection they were typed with, so the row moves that selection and never makes a new one. A row stays open while it is written, also where it does not read as one for a moment: with a brace that is still open, or with a `\` typed in front of a command, which reads as a row break until the next sign; Enter there only starts a line. A derivation put alone into a formula of one row closes the row.
+The open row: a formula on lines of its own is edited where it is drawn. The row with the cursor stays drawn, with its source in small letters under it and one cursor through both; every key is an ordinary edit of the note. Up and Down go from row to row, Tab and Shift+Tab to the end of the next row or the one before (and out of the formula at its ends; they write nothing), Enter offers a next row, Esc closes. Enter asks `math_render::next_open_row` about the formula as written. It leaves the note alone inside a command or group, where the formula no longer reads as rows (including a matrix or `cases`), or if the result would not draw. It reuses a final row break in a derivation and carries a bracketed expression whole. A row that Enter made and nobody wrote in is taken out again, but only when what Enter wrote stands there to the letter, so that no text of a person or of another program goes with it. What cannot be mapped for certain (matrices, `cases`, macros with arguments, `split`, `\tag`, nested environments, several cursors, Vim and Helix) opens as source, as before. `markdown_live_preview.open_row` turns it off. A closing sign that the row writes itself, the `{}{}` behind `\frac` and the `\right)` behind `\left(`, does not stand there twice when the person types it too, as long as the formula stays open: theirs takes its place. No `\right)` is written where one still stands for that `\left`, as after its bracket alone was deleted. A typed `}` or `\right…` steps over the very same one of another's only where the row has nothing left open without it, so that a missing closing sign is always written; before a sign that begins with a `\`, such as `\right\}`, nothing of another's gives way, because it is not known at its first key (`standing_closer`). The editor steps over only the brackets it closed itself and knows them by the selection they were typed with, so the row moves that selection and never makes a new one. A row stays open while it is written, also where it does not read as one for a moment: with a brace that is still open, or with a `\` typed in front of a command, which reads as a row break until the next sign. Enter leaves the two backslashes together. The cursor and the relation must both lie outside groups and paired brackets for Enter to carry a row. An unmatched bracket, an environment the row cannot open, a comment or a quoted row on several lines gets an ordinary newline. In source and in an open row, Enter steps past closing signs the editor or row supplied at the very end. Undo returns to the cursor before them. A derivation put alone into a formula of one row closes the row.
 
 To the editor a drawn block is one place, at its top, so the hook `Addon::cursor_in_block` says where the cursor in it is: scrolling, the window of an input method and the list of completions follow it, and the list goes below the row as long as a short one has room. A merge must keep the hook and its three uses, or the page no longer follows the cursor through a long derivation and the list covers the formula; and `open_row::refresh` has to run before a pass places the blocks. The tests in `tests/open_row.rs` fail if a merge drops any of it, above all `test_only_what_enter_wrote_is_taken_back`, `test_the_text_is_that_of_an_ordinary_editor`, `test_the_page_follows_the_cursor_through_a_long_derivation` and `test_completions_are_shown_below_the_open_row`. Pictures of it: the example `open_row` of `markdown_live_preview`, with a folder to put them in
 

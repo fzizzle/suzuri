@@ -1,0 +1,444 @@
+//! The shortest runs that once moved the page while nobody did, or drew it without end. Each is named
+//! after what came a frame late. The number is the seed of the random run that found it.
+
+use super::{Row, Stays, Step};
+use crate::tests::any_note::run_of;
+
+pub(super) struct Once {
+    what: &'static str,
+    seed: u64,
+    note: &'static str,
+    steps: &'static [Step],
+}
+
+const CALLOUTS: &str = include_str!("../../../notes/everyday/callouts.md");
+const LONG_NOTE: &str = include_str!("../../../notes/everyday/long.md");
+const ONE_LINE: &str = include_str!("../../../notes/everyday/one-line.md");
+const PROPERTIES: &str = include_str!("../../../notes/everyday/properties.md");
+const TABLES: &str = include_str!("../../../notes/everyday/tables.md");
+
+pub(super) const SHORT: &[Once] = &[
+    Once {
+        what: "the scroll of a page that begins to be read",
+        seed: 65,
+        note: "---\na: 1\na: 2\n---\na &= b \\\\\n&= c\n\\end{aligned}\n$$x$$ behind $y\n\
+               Foot[^1] and[^none].\n\n[^1]: The foot with $x$.\n\
+               [[nowhere]] [[a|b]] [text]( ![[ ]] [[\n| --- | --- |\n| \\| | $$ |\n",
+        steps: &[Step::Scroll(-11), Step::Reading],
+    },
+    Once {
+        what: "the scroll of a note of one line, by a key while it is read",
+        seed: 362198,
+        note: "",
+        steps: &[
+            Step::Letter('h'),
+            Step::Line,
+            Step::Stand,
+            Step::Letter('d'),
+        ],
+    },
+    Once {
+        what: "a new formula in boxes in one another",
+        seed: 1078,
+        note: "# Callouts and quotes\n\n> A quote.\n> Its second line.\n\n> [!note] A callout\n\
+               > With text and $a + b$.\n>\n> > >   - an item below it\n> > > $$\n> > > E = m c^2\n\
+               > > > $$\n",
+        steps: &[
+            Step::WindowClick(79, 370),
+            Step::Letter('v'),
+            Step::Key("ctrl-home"),
+        ],
+    },
+    Once {
+        what: "the scroll to what another program wrote, while the note is read",
+        seed: 362050,
+        note: "tags: [ends]\r\n---\r\n",
+        steps: &[Step::Line, Step::Stand, Step::Outside(1, true)],
+    },
+    Once {
+        what: "the text of a widget that is new on the page",
+        seed: 362015,
+        note: "title: Every form of a property\n---\n",
+        steps: &[Step::Line, Step::Reading],
+    },
+    Once {
+        what: "the drawings of a note in a second column",
+        seed: 362025,
+        note: "![[force.svg]]\n",
+        steps: &[Step::Column(0)],
+    },
+    Once {
+        what: "the heights of widgets as reading ends",
+        seed: 202,
+        note: "# Pictures and drawings\nA picture:\n\n![A rod](rod.png)\n\nThe same, narrower:\n\n\
+               ![[rod.png|120]]\n\nA drawing:\n\n![[force.svg]]\n\nA diagram:\n\n```mermaid\n\
+               flowchart LR\n  Stress --> Strain\n```\n\nA picture in a table and one in a callout:\n\n\
+               | Figure | What it shows |\n| --- | --- |\n",
+        steps: &[
+            Step::Cover,
+            Step::Cover,
+            Step::Click(693, 973),
+            Step::Letter('}'),
+            Step::Key("alt-up"),
+            Step::WindowClick(609, 966),
+            Step::Letter('r'),
+            Step::Reading,
+            Step::Letter('='),
+            Step::Key("ctrl-i"),
+            Step::Key("ctrl-home"),
+            Step::Click(188, 392),
+            Step::Leave,
+        ],
+    },
+];
+
+pub(super) const WITH_TABLES: &[Once] = &[
+    Once {
+        what: "the heights of an embedded note, after a key that goes far",
+        seed: 1143,
+        note: "---\n![[tables#Tables]]\n\n---\n>   > [!note] in it\n",
+        steps: &[
+            Step::Drag(601, 330, 1, 35),
+            Step::Letter('{'),
+            Step::Leave,
+            Step::Reading,
+            Step::Key("end"),
+        ],
+    },
+    Once {
+        what: "the scroll to the line that F7 covers",
+        seed: 362291,
+        note: TABLES,
+        steps: &[Step::Drag(53, 878, 797, 456), Step::Cover],
+    },
+    Once {
+        what: "the scroll of a second column",
+        seed: 362027,
+        note: TABLES,
+        steps: &[
+            Step::WindowClick(163, 856),
+            Step::Scroll(-10),
+            Step::Leave,
+            Step::Cover,
+            Step::Click(437, 790),
+            Step::Stand,
+            Step::Key("alt-down"),
+            Step::Letter('s'),
+            Step::Drag(137, 137, 485, 868),
+            Step::Column(1),
+        ],
+    },
+    Once {
+        what: "the tables of an embedded note above what is seen of it",
+        seed: 362163,
+        note: "Words in a line.\n![[tables#Tables]]\n::: {.callout-note}\nQuarto\n\n",
+        steps: &[Step::Key("ctrl-end"), Step::Column(1)],
+    },
+];
+
+/// The line of Ctrl+P stands over a page that begins to be read.
+pub(super) const UNDER_THE_LINE: &[Once] = &[
+    Once {
+        what: "under the line, a note of one letter",
+        seed: 1,
+        note: "",
+        steps: &[Step::Letter('u'), Step::Line, Step::Reading],
+    },
+    Once {
+        what: "under the line, one row",
+        seed: 5022,
+        note: "| here |\n",
+        steps: &[Step::Line, Step::Reading],
+    },
+    Once {
+        what: "under the line, a row with Windows line ends",
+        seed: 5058,
+        note: "| 1 | 2 |\r\n",
+        steps: &[Step::Line, Step::Reading],
+    },
+    Once {
+        what: "under the line, callouts",
+        seed: 5093,
+        note: CALLOUTS,
+        steps: &[Step::Line, Step::Reading],
+    },
+    Once {
+        what: "under the line, an exam that ends",
+        seed: 5085,
+        note: ONE_LINE,
+        steps: &[Step::Line, Step::Exam, Step::Reading],
+    },
+    Once {
+        what: "under the line, after an exam",
+        seed: 5098,
+        note: "  two lines.\nfolded: >\n  Two lines that become\n",
+        steps: &[Step::Exam, Step::Line, Step::Reading],
+    },
+    Once {
+        what: "under the line, after much else",
+        seed: 5071,
+        note: CALLOUTS,
+        steps: &[
+            Step::Letter('('),
+            Step::Save,
+            Step::Outside(0, false),
+            Step::Leave,
+            Step::Drag(69, 772, 314, 274),
+            Step::Outside(2, true),
+            Step::Key("alt-down"),
+            Step::Click(158, 861),
+            Step::Leave,
+            Step::Scroll(1),
+            Step::Key("ctrl-y"),
+            Step::Leave,
+            Step::Column(0),
+            Step::Letter('b'),
+            Step::Key("ctrl-end"),
+            Step::Undo,
+            Step::Line,
+            Step::Exam,
+            Step::Letter(' '),
+            Step::Undo,
+            Step::Save,
+            Step::Key("delete"),
+            Step::Outside(2, true),
+            Step::Reading,
+        ],
+    },
+];
+
+const PICTURES_AND_EMBED: &str = "A diagram:\n\n```mermaid\nflowchart LR\n  Load --> Stress\n  \
+    Stress --> Strain\n```\n\nA picture in a table and one in a callout:\n\n| ![](rod.png) | a rod |\n\n\
+    > [!example] A drawing in a box\n> ![[force.svg]]\n\nOne that is not there:\n\n\
+    ![gone](not-there.png)\n\nAn embed of another note:\n\n![[callouts]]\n\nAfter the embed.\n";
+
+pub(super) const DRAWN_LATE: &[Once] = &[
+    Once {
+        what: "the text at the top, as a callout that was out of sight said where it once was",
+        seed: 5020,
+        note: PICTURES_AND_EMBED,
+        steps: &[Step::Key("ctrl-end"), Step::Stand],
+    },
+    Once {
+        what: "the place of a match that a search found",
+        seed: 5031,
+        note: "# Pictures and drawings\n\nA picture:\n\n![A rod](rod.png)\nA drawing:\n\n\
+               ![[force.svg]]\n\nA diagram:\n\n```mermaid\nflowchart LR\n  Load --> Stress\n  \
+               Stress --> Strain\n```\n\nA picture in a table and one in a callout:\n\n\
+               | Figure | What it shows |\n| --- | --- |\n| ![](rod.png) | a rod |\n\n\
+               > [!example] A drawing in a box\n> ![[force.svg]]\n",
+        steps: &[
+            Step::Click(885, 786),
+            Step::Exam,
+            Step::Key("ctrl-f"),
+            Step::Letter('['),
+        ],
+    },
+    Once {
+        what: "a diagram that was drawn before, as its lines are chosen",
+        seed: 5042,
+        note: "\n![A rod](rod.png)\n\nThe same, narrower:\n\n![[rod.png|120]]\n\nA drawing:\n\n\
+               ![[force.svg]]\n\nA diagram:\n\n```mermaid\nflowchart LR\n  Load --> Stress\n  \
+               Stress --> Strain\n```\n\n",
+        steps: &[
+            Step::Click(775, 905),
+            Step::Key("tab"),
+            Step::Drag(273, 271, 680, 59),
+        ],
+    },
+    Once {
+        what: "a diagram that was drawn before, in a widget made anew",
+        seed: 5075,
+        note: "A diagram:\n\n```mermaid\nflowchart LR\n```\n\n",
+        steps: &[Step::Cover, Step::Reading, Step::Column(0), Step::Leave],
+    },
+];
+
+pub(super) const AFTER_MUCH_ELSE: &[Once] = &[
+    Once {
+        what: "the height of a quote in a quote in a quote, twelve deep",
+        seed: 5048,
+        note: "---\ntitle: never ended\n\n>>>>>>>>>>>> very deep\n\n\
+               ![a picture](does-not-exist.png) ![[gone.svg|900]]\n\n\
+               | a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 | 5 | 6 |\n\n# A title\n\n***\n___\n\n\
+               ````\n\n- one\n  - > [!warning]-\n    > | a |\n    > | - |\n    > | 1 |\n\n\
+               A price of 5 $ and of 7 $.\n\n![[note]]\n\n$$\na &= b\n",
+        steps: &[
+            Step::Undo,
+            Step::Click(610, 146),
+            Step::Leave,
+            Step::Letter('u'),
+            Step::Outside(1, false),
+            Step::Column(0),
+            Step::Key("alt-down"),
+            Step::Key("ctrl-z"),
+            Step::Leave,
+            Step::Reading,
+        ],
+    },
+    Once {
+        what: "the end of the drawing, as a formula with an open row had two heights in turn",
+        seed: 5062,
+        note: LONG_NOTE,
+        steps: &[
+            Step::Click(811, 851),
+            Step::Reading,
+            Step::Scroll(-3),
+            Step::Key("home"),
+            Step::Letter('}'),
+            Step::Save,
+            Step::Key("ctrl-v"),
+            Step::Line,
+            Step::Leave,
+        ],
+    },
+    Once {
+        what: "the parse of what another program wrote",
+        seed: 5063,
+        note: ONE_LINE,
+        steps: &[Step::Stand, Step::Outside(1, true)],
+    },
+];
+
+/// What is known only after the first frame, or draws the note again until it is.
+pub(super) const LATE: &[Once] = &[Once {
+    what: "the foot of an exam, which is drawn again until its height stays",
+    seed: 0,
+    note: LONG_NOTE,
+    steps: &[Step::Exam, Step::Key("pagedown"), Step::Key("escape")],
+}];
+
+/// The text of the note or of a box is parsed only after the first frame.
+const PARSED_LATE: &[Once] = &[
+    Once {
+        what: LATE_PARSE,
+        seed: 0,
+        note: "Above.\n\n$$\na\n$$\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nBelow.\n",
+        steps: &[
+            Step::Outside(1, false),
+            Step::Paste("\n$$\nE = m c^2\n$$\n"),
+        ],
+    },
+    Once {
+        what: "the parse of a callout on a busy computer",
+        seed: 0,
+        note: "> [!note] Box\n> # One\n>\n> # Two\n>\n> # Three\n>\n> Its end.\n\nBelow.\n",
+        steps: &[Step::Key("ctrl-end"), Step::Column(0)],
+    },
+    Once {
+        what: "the parse of a quote on a busy computer",
+        seed: 0,
+        note: "> # One\n>\n> # Two\n>\n> # Three\n>\n> Its end.\n\nBelow.\n",
+        steps: &[Step::Key("ctrl-end"), Step::Column(0)],
+    },
+    Once {
+        what: "the parse of an embedded note on a busy computer",
+        seed: 0,
+        note: "![[tables#Tables]]\n\nBelow.\n",
+        steps: &[Step::Key("ctrl-end"), Step::Column(0)],
+    },
+];
+
+/// Found by random runs and not mended yet.
+pub(super) const FOUND: &[Once] = &[
+    Once {
+        what: SEED_9017,
+        seed: 9017,
+        note: "---\ntitle: never ended\n\n| a | b |\n| --- | --- |\n| 1 |\n| 2 | 3 | 4 | 5 | 6 |\n\n![[force.svg|9999]] ![](rod.png){width=0}\n",
+        steps: &[Step::Scroll(-8), Step::Column(1)],
+    },
+    Once {
+        what: SEED_9058,
+        seed: 9058,
+        note: PROPERTIES,
+        steps: &[Step::Exam, Step::Key("down"), Step::Outside(1, false)],
+    },
+    Once {
+        what: SEED_9072,
+        seed: 9072,
+        note: "a\\\nb  \nc\n%% never closed\n$\nΩ é ü 語中文 😀👨\u{200d}👩\u{200d}👧\u{200d}👦 é\u{302} \u{202e}backwards\u{202c} a\u{a0}b \u{200b}\n![[deep.svg]]\n- [ ] \n- [x]\n1. \n2)\n    indented\n\ttab\nA price of 5 $ and of 7 $.\n- [ ] \n- [x]\n1. \n2)\n~~~\ntildes\n~~~\n>>>>>>>>>>>> very deep\n# A title\nA price of 5 $ and of 7 $.",
+        steps: &[Step::Cover, Step::Reopen(false), Step::Exam, Step::Leave],
+    },
+    Once {
+        what: SEED_9096,
+        seed: 9096,
+        note: "$$\n\\end{aligned}\n$$ {#eq-a}\n![[deep.svg]]\n",
+        steps: &[Step::Letter('u')],
+    },
+];
+
+pub(super) const SEED_9017: &str = "a table in a column that has become narrower";
+pub(super) const SEED_9058: &str = "the rules above what another program wrote";
+pub(super) const SEED_9072: &str = "a drawing that was seen before, in a note opened again";
+pub(super) const SEED_9096: &str = "a drawing that is new under a letter";
+pub(super) const LATE_PARSE: &str = "the parse of a note on a busy computer";
+
+fn watched(steps: impl Iterator<Item = Step>) -> Vec<(Step, Stays)> {
+    // The arrow is pressed in these runs only while the note is read, where it scrolls.
+    let watched = steps.map(|step| match step {
+        Step::Line | Step::Key("down") => (step, Stays::Glides),
+        _ => (step, Stays::Nothing),
+    });
+    watched.collect()
+}
+
+pub(super) fn rows(list: &[Once]) -> Vec<Row> {
+    let row = |once: &Once| Row {
+        what: once.what.into(),
+        seed: once.seed,
+        note: once.note.into(),
+        steps: watched(once.steps.iter().copied()),
+        parses_late: false,
+        writes: "",
+    };
+    list.iter().map(row).collect()
+}
+
+pub(super) fn rows_parsed_late() -> Vec<Row> {
+    let mut rows = rows(PARSED_LATE);
+    rows.iter_mut().for_each(|row| row.parses_late = true);
+    rows
+}
+
+/// Its note is one long line, thousands of letters.
+pub(super) fn undone_after_another_program() -> Row {
+    Row {
+        what: "the scroll to what undo gave back".into(),
+        seed: 296,
+        note: "a long line with $x$ and more, ".repeat(200) + "\n![](gone.png)\n",
+        steps: vec![
+            (Step::Outside(0, false), Stays::Nothing),
+            (Step::Undo, Stays::Nothing),
+        ],
+        parses_late: false,
+        writes: "",
+    }
+}
+
+/// It once took minutes until the stand had read it.
+pub(super) fn stand_over_a_long_sentence() -> Row {
+    Row {
+        what: "the stand over a sentence with hundreds of formulas".into(),
+        seed: 18873,
+        note: "What is it?\n\n### Step 1: So\n\nFirst.\n\n### Answer\n\n".to_owned()
+            + &"a long line with $x$ and more, ".repeat(645)
+            + "\n",
+        steps: watched([Step::Stand].into_iter()),
+        parses_late: false,
+        writes: "",
+    }
+}
+
+/// This one was never made shorter.
+pub(super) fn in_a_random_run() -> Row {
+    let run = run_of(5053);
+    let steps = run.steps.into_iter().take(28);
+    Row {
+        what: "a diagram that was drawn before, in a long run".into(),
+        seed: run.seed,
+        note: run.note,
+        steps: watched(steps),
+        parses_late: false,
+        writes: "",
+    }
+}

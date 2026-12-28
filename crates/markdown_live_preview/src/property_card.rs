@@ -219,6 +219,15 @@ fn unquote(value: &str) -> &str {
     value
 }
 
+fn card_source(snapshot: &MultiBufferSnapshot, range: &Range<Anchor>) -> Option<(usize, String)> {
+    let start = range.start.to_offset(snapshot);
+    let end = range.end.to_offset(snapshot);
+    if start > end || end > snapshot.len() {
+        return None;
+    }
+    Some((start.0, snapshot.text_for_range(start..end).collect()))
+}
+
 /// Re-resolves a scalar property's value span from live text (spans captured
 /// at render time go stale whenever an edit lands before the widget
 /// refreshes). Returns the absolute byte range starting right after the
@@ -228,14 +237,7 @@ pub(super) fn resolve_property_value_span(
     frontmatter_range: &Range<Anchor>,
     key: &str,
 ) -> Option<(Range<usize>, String)> {
-    let start = frontmatter_range.start.to_offset(snapshot).0;
-    let end = frontmatter_range.end.to_offset(snapshot).0;
-    if start > end || end > snapshot.len().0 {
-        return None;
-    }
-    let source: String = snapshot
-        .text_for_range(MultiBufferOffset(start)..MultiBufferOffset(end))
-        .collect();
+    let (start, source) = card_source(snapshot, frontmatter_range)?;
     let property = parse_frontmatter_properties(&source)
         .into_iter()
         .find(|property| property.key == key)?;
@@ -276,6 +278,48 @@ fn set_property_value(
         .log_err();
 }
 
+fn is_checkbox(text: &str) -> bool {
+    matches!(text, "true" | "false")
+}
+
+pub(super) fn value_at(
+    snapshot: &MultiBufferSnapshot,
+    range: &Range<Anchor>,
+    at: MultiBufferOffset,
+) -> Option<String> {
+    let (start, source) = card_source(snapshot, range)?;
+    let at = at.0.checked_sub(start)?;
+    parse_frontmatter_properties(&source)
+        .into_iter()
+        .find(|property| {
+            matches!(&property.value, FrontmatterValue::Scalar(text) if !is_checkbox(text))
+                && property.value_span.start <= at
+                && at <= property.value_span.end
+        })
+        .map(|property| property.key)
+}
+
+/// Compare with the start of the field in the current text. A new name
+/// starts before its own value, so Backtab skips that whole line.
+fn adjacent_value(
+    snapshot: &MultiBufferSnapshot,
+    range: &Range<Anchor>,
+    at: Anchor,
+    backwards: bool,
+) -> Option<String> {
+    let (start, source) = card_source(snapshot, range)?;
+    let at = at.to_offset(snapshot).0.checked_sub(start)?;
+    let mut fields = parse_frontmatter_properties(&source).into_iter().filter(
+        |property| matches!(&property.value, FrontmatterValue::Scalar(text) if !is_checkbox(text)),
+    );
+    let next = if backwards {
+        fields.rfind(|property| property.value_span.start < at)
+    } else {
+        fields.find(|property| property.value_span.start > at)
+    };
+    next.map(|property| property.key)
+}
+
 /// The field and its source must start with the same words.
 pub(super) fn start_property_edit(
     weak_editor: WeakEntity<Editor>,
@@ -284,9 +328,11 @@ pub(super) fn start_property_edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // A reload can put the edge of a sheet inside the card. The
+    // whole card stays hidden until its last line is uncovered.
     let Some(main_editor) = weak_editor
         .upgrade()
-        .filter(|note| field_source::begin(note, cx))
+        .filter(|note| field_source::begin(note, frontmatter_range.end, cx))
     else {
         return;
     };
@@ -321,7 +367,8 @@ pub(super) fn start_property_edit(
         field_source::watch(editor, &property_editor, window, cx)
     });
 
-    property_editor.update(cx, |editor, _| {
+    property_editor.update(cx, |editor, cx| {
+        subscriptions.extend(cell_steps::register(&weak_editor, editor));
         let weak = weak_editor.clone();
         let range = frontmatter_range.clone();
         let finish = move |how, window: &mut Window, cx: &mut App| {
@@ -330,9 +377,33 @@ pub(super) fn start_property_edit(
             })
             .ok()?
         };
+        let note = weak_editor.clone();
+        let card = range.clone();
+        let tab = move |backwards: bool, window: &mut Window, cx: &mut App| {
+            let key = note.update(cx, |editor, cx| {
+                let how = if backwards {
+                    field_source::Exit::Move
+                } else {
+                    field_source::Exit::Submit
+                };
+                let left = field_source::leave(editor, how, cx)?;
+                if !backwards && left.key.is_some() {
+                    return left.key;
+                }
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                let key = adjacent_value(&snapshot, &card, left.at?, backwards);
+                if key.is_none() {
+                    // Leave the keys at Nowhere, even beside an empty line below the card.
+                    crate::callout_block::refocus_main_editor(editor, window, cx);
+                }
+                key
+            });
+            if let Ok(Some(key)) = key {
+                start_property_edit(note.clone(), card.clone(), Some(key), window, cx);
+            }
+        };
+        let back = tab.clone();
         let enter = finish.clone();
-        let back = finish.clone();
-        let cancel = finish.clone();
         subscriptions.extend([
             editor.register_action(move |_: &editor::actions::Newline, window, cx| {
                 if let Some(key) =
@@ -342,21 +413,14 @@ pub(super) fn start_property_edit(
                 }
             }),
             editor.register_action(move |_: &editor::actions::Tab, window, cx| {
-                finish(field_source::Exit::Submit, window, cx);
+                tab(false, window, cx);
             }),
             editor.register_action(move |_: &editor::actions::Backtab, window, cx| {
-                back(field_source::Exit::Move, window, cx);
+                back(true, window, cx);
             }),
             editor.register_action(move |_: &editor::actions::Cancel, window, cx| {
-                cancel(field_source::Exit::Cancel, window, cx);
+                finish(field_source::Exit::Cancel, window, cx);
             }),
-            // A field of one line hands these on, and they would change the note at a cursor that
-            // nobody sees.
-            editor.register_action(|_: &editor::actions::Indent, _, _| {}),
-            editor.register_action(|_: &editor::actions::Outdent, _, _| {}),
-            editor.register_action(|_: &editor::actions::AutoIndent, _, _| {}),
-            editor.register_action(|_: &editor::actions::MoveLineUp, _, _| {}),
-            editor.register_action(|_: &editor::actions::MoveLineDown, _, _| {}),
         ]);
     });
 
@@ -581,7 +645,7 @@ pub(super) fn render_frontmatter_block(
                             }
                         })
                         .into_any_element(),
-                    FrontmatterValue::Scalar(text) if text == "true" || text == "false" => {
+                    FrontmatterValue::Scalar(text) if is_checkbox(text) => {
                         let checked = text == "true";
                         let weak = editor.clone();
                         let toggle_range = range.clone();

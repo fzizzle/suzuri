@@ -295,20 +295,7 @@ pub(super) fn heading_title(line: &str) -> Option<(usize, &str)> {
 
 /// An embed shows a note's text, without the properties at its top.
 pub(super) fn without_properties(text: &str) -> &str {
-    for fence in ["---", "+++"] {
-        let mut lines = text.split_inclusive('\n');
-        if lines.next().is_none_or(|line| line.trim_end() != fence) {
-            continue;
-        }
-        let mut end = text.len() - lines.clone().map(str::len).sum::<usize>();
-        for line in lines {
-            end += line.len();
-            if line.trim_end() == fence {
-                return text.get(end..).unwrap_or_default();
-            }
-        }
-    }
-    text
+    suzuri_note_text::without_properties(text)
 }
 
 /// The part of a note an embed's `#section` names, ready to be drawn as a note

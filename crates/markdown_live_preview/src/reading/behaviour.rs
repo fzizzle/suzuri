@@ -96,10 +96,10 @@ pub(crate) fn register(
 
     // These would change the note, or move a cursor that nobody sees and the page after it.
     subscriptions.extend([
-        on_page::<keys::Paste>(editor, cx, |_, _, _| {}),
-        on_page::<keys::Cut>(editor, cx, |_, _, _| {}),
-        on_page::<keys::Backspace>(editor, cx, |_, _, _| {}),
-        on_page::<keys::Delete>(editor, cx, |_, _, _| {}),
+        on_page::<keys::Paste>(editor, cx, crate::field_source::explain_read_only),
+        on_page::<keys::Cut>(editor, cx, crate::field_source::explain_read_only),
+        on_page::<keys::Backspace>(editor, cx, crate::field_source::explain_read_only),
+        on_page::<keys::Delete>(editor, cx, crate::field_source::explain_read_only),
         on_page::<keys::MoveLeft>(editor, cx, |editor, window, cx| {
             pdf_page::turn_page_in_sight(editor, false, window, cx)
         }),

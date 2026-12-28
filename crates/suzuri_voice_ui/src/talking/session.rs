@@ -31,7 +31,6 @@ pub(super) struct Session {
     waiting: Option<(TurnId, Question)>,
     /// What the partner was asked, until something comes of it or it is given up.
     on_its_way: Option<Question>,
-    was_asked: bool,
     /// The newest turn, until something of its answer has come.
     unanswered: Option<TurnId>,
     /// Reads the note.
@@ -159,7 +158,7 @@ impl Talking {
         }));
     }
 
-    pub(super) fn ask(&mut self, turn: TurnId, mut question: Question, cx: &mut Context<Self>) {
+    pub(super) fn ask(&mut self, turn: TurnId, question: Question, cx: &mut Context<Self>) {
         if self.ends_without_help(cx) {
             return;
         }
@@ -174,8 +173,6 @@ impl Talking {
         let Some(note) = running.note.upgrade() else {
             return;
         };
-        // The one it replaces may never have got as far as this session.
-        question.replaces &= session.was_asked;
         let this = self.view.update(cx, |view, cx| {
             let this = view.this(cx);
             // The answer is about this until it names a place of its own. That of
@@ -191,7 +188,7 @@ impl Talking {
         let message = context.question(&now.text, &now.situation, &question);
         partner.ask(turn, message);
         session.on_its_way = Some(question);
-        session.was_asked = true;
+        running.talk.sent(turn);
         session.unanswered = Some(turn);
     }
 

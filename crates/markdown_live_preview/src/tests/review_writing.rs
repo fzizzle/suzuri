@@ -1,7 +1,7 @@
 //! Edits in the drawing and the exact bytes that reach the file.
 use super::beside::{drag, drawn, set_note, type_text};
 use super::column::{bounds, draw, open};
-use super::deleting::saved;
+use super::deleting::save_and_read;
 use super::note_files::Vault;
 use super::note_menu::place_of;
 use super::*;
@@ -114,7 +114,7 @@ async fn tab_with_no_edit_preserves_every_bar(cx: &mut TestAppContext) {
             let field = cell(&mut vault);
             key(&mut vault, leave);
             assert_eq!(text(&mut vault), source, "field {field:?}");
-            assert_eq!(saved(&mut vault).await, source, "field {field:?}");
+            assert_eq!(save_and_read(&mut vault).await, source, "field {field:?}");
         }
     }
 }
@@ -133,7 +133,7 @@ async fn typing_one_letter_keeps_the_other_signs_of_a_cell(cx: &mut TestAppConte
             key(&mut vault, "z");
             key(&mut vault, "enter");
             expected.push('z');
-            let got = saved(&mut vault).await;
+            let got = save_and_read(&mut vault).await;
             if got != table(&expected) {
                 wrong.push(format!(
                     "{value:?} pass {pass} field {field:?} got {:?}",
@@ -141,9 +141,9 @@ async fn typing_one_letter_keeps_the_other_signs_of_a_cell(cx: &mut TestAppConte
                 ));
             }
             key(&mut vault, "undo");
-            assert_eq!(saved(&mut vault).await, previous, "undo {value}");
+            assert_eq!(save_and_read(&mut vault).await, previous, "undo {value}");
             key(&mut vault, "redo");
-            assert_eq!(saved(&mut vault).await, got, "redo {value}");
+            assert_eq!(save_and_read(&mut vault).await, got, "redo {value}");
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -174,7 +174,7 @@ async fn dragging_a_selection_moves_all_of_the_table_and_undo_selects_it_again(
         )
     );
     key(&mut vault, "undo");
-    assert_eq!(saved(&mut vault).await, source);
+    assert_eq!(save_and_read(&mut vault).await, source);
     assert_eq!(cursors(&mut vault), [start..end]);
 }
 
@@ -236,7 +236,7 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
             let mut expected = source.clone();
             expected.replace_range(shown.clone(), replacement);
             key(&mut vault, action);
-            let got = saved(&mut vault).await;
+            let got = save_and_read(&mut vault).await;
             if got != expected
                 || (action == "cut" && clipboard(&mut vault) != source[shown.clone()])
             {
@@ -247,7 +247,7 @@ async fn copy_and_replacement_use_the_visible_selection(cx: &mut TestAppContext)
             }
             if got != source {
                 key(&mut vault, "undo");
-                assert_eq!(saved(&mut vault).await, source, "undo {action}");
+                assert_eq!(save_and_read(&mut vault).await, source, "undo {action}");
                 assert_eq!(
                     cursors(&mut vault),
                     std::slice::from_ref(&shown),
@@ -329,7 +329,7 @@ async fn backspace_reaches_nested_ends_and_can_cross_the_line(cx: &mut TestAppCo
                 break;
             }
         }
-        let got = saved(&mut vault).await;
+        let got = save_and_read(&mut vault).await;
         if !reached || !got.ends_with(" tail\n") {
             wrong.push(format!("{mark} reached {reached}, left {got:?}"));
         }
@@ -344,7 +344,11 @@ async fn a_second_cursor_can_erase_a_plain_letter(cx: &mut TestAppContext) {
     select(&mut vault, &[5..5, 13..13]);
     key(&mut vault, "back");
     let places = cursors(&mut vault);
-    assert_eq!(saved(&mut vault).await, "A $x$ and AB.\n", "{places:?}");
+    assert_eq!(
+        save_and_read(&mut vault).await,
+        "A $x$ and AB.\n",
+        "{places:?}"
+    );
 }
 
 #[gpui::test]
@@ -358,7 +362,7 @@ async fn two_links_leave_their_automatic_brackets(cx: &mut TestAppContext) {
     key(&mut vault, "enter");
     key(&mut vault, "Q");
     assert_eq!(
-        saved(&mut vault).await,
+        save_and_read(&mut vault).await,
         "![[a.svg]]\nQ\n\n![[a.svg]]\nQ\n\nEnd\n"
     );
 }
@@ -475,7 +479,7 @@ async fn random_edits_leave_the_rest_alone_and_undo_byte_for_byte(cx: &mut TestA
         }
         let trace = format!("{case} {source:?} {places:?} {steps:?}");
         assert_eq!(
-            &saved(&mut vault).await,
+            &save_and_read(&mut vault).await,
             history.last().expect("after"),
             "save {trace}"
         );
@@ -483,13 +487,13 @@ async fn random_edits_leave_the_rest_alone_and_undo_byte_for_byte(cx: &mut TestA
             key(&mut vault, "undo");
             assert_eq!(&text(&mut vault), before, "undo {trace}");
         }
-        assert_eq!(saved(&mut vault).await, source, "restored {trace}");
+        assert_eq!(save_and_read(&mut vault).await, source, "restored {trace}");
         for after in history.iter().skip(1) {
             key(&mut vault, "redo");
             assert_eq!(&text(&mut vault), after, "redo {trace}");
         }
         assert_eq!(
-            &saved(&mut vault).await,
+            &save_and_read(&mut vault).await,
             history.last().expect("after"),
             "again {trace}"
         );
@@ -518,7 +522,7 @@ async fn word_deletion_across_spaces_never_leaves_a_lone_delimiter(cx: &mut Test
                     &mut vault,
                     if forward { "ctrl-delete" } else { "ctrl-back" },
                 );
-                let got = saved(&mut vault).await;
+                let got = save_and_read(&mut vault).await;
                 if !got.contains(mark) && got.contains(&mark[0..1]) {
                     wrong.push(format!("{source:?} forward {forward} left {got:?}"));
                 }
@@ -549,9 +553,9 @@ async fn several_cursors_reach_the_inside_of_each_formula(cx: &mut TestAppContex
             _ => "b",
         };
         let expected = source.replace(body, &format!("{body}Z"));
-        assert_eq!(saved(&mut vault).await, expected);
+        assert_eq!(save_and_read(&mut vault).await, expected);
         key(&mut vault, "undo");
-        assert_eq!(saved(&mut vault).await, source);
+        assert_eq!(save_and_read(&mut vault).await, source);
     }
 }
 
@@ -576,7 +580,7 @@ async fn enter_after_a_non_link_and_a_multibyte_letter(cx: &mut TestAppContext) 
         } else {
             format!("{typed}\nZ{end}\n")
         };
-        assert_eq!(saved(&mut vault).await, expected);
+        assert_eq!(save_and_read(&mut vault).await, expected);
     }
 }
 
@@ -584,14 +588,22 @@ async fn enter_after_a_non_link_and_a_multibyte_letter(cx: &mut TestAppContext) 
 async fn only_new_norms_are_spelled_out(cx: &mut TestAppContext) {
     let source = table(r"  $\\|x\\|$ and $||b||$   ");
     let mut vault = open(cx, &source).await;
+    // The test buffer normally separates every keystroke. Type both norms in one step.
+    vault.editor.update(vault.cx, |editor, cx| {
+        editor.buffer().update(cx, |buffer, cx| {
+            buffer.set_group_interval(std::time::Duration::from_secs(5), cx)
+        });
+    });
     cell(&mut vault);
     key(&mut vault, "end");
     key(&mut vault, r" $||a||$ and $\|b\|$");
     key(&mut vault, "enter");
     let expected = table(r"  $\\|x\\|$ and $||b||$ $\Vert a\Vert$ and $\Vert b\Vert$   ");
-    assert_eq!(saved(&mut vault).await, expected);
+    assert_eq!(save_and_read(&mut vault).await, expected);
     key(&mut vault, "undo");
-    assert_eq!(saved(&mut vault).await, source);
+    assert_eq!(save_and_read(&mut vault).await, source);
+    key(&mut vault, "redo");
+    assert_eq!(save_and_read(&mut vault).await, expected);
 }
 
 #[gpui::test]
@@ -604,7 +616,7 @@ async fn enter_leaves_only_the_link_among_two_automatic_pairs(cx: &mut TestAppCo
     assert_eq!(text(&mut vault), "[a](x)\nB(x)\n");
     key(&mut vault, "enter");
     key(&mut vault, "Q");
-    assert_eq!(saved(&mut vault).await, "[a](x)\nQ\nB(x\nQ)\n");
+    assert_eq!(save_and_read(&mut vault).await, "[a](x)\nQ\nB(x\nQ)\n");
 }
 
 #[gpui::test]
@@ -614,10 +626,10 @@ async fn a_selection_and_a_formula_can_share_a_delete(cx: &mut TestAppContext) {
     for (action, place, inside) in [("delete", 2, 3), ("ctrl-delete", 2, 3), ("ctrl-back", 5, 4)] {
         select(&mut vault, &[place..place, 10..13]);
         key(&mut vault, action);
-        assert_eq!(saved(&mut vault).await, "A $x$ and .\n");
+        assert_eq!(save_and_read(&mut vault).await, "A $x$ and .\n");
         assert_eq!(cursors(&mut vault), [inside..inside, 10..10]);
         key(&mut vault, "undo");
-        assert_eq!(saved(&mut vault).await, source);
+        assert_eq!(save_and_read(&mut vault).await, source);
         assert_eq!(cursors(&mut vault), [place..place, 10..13]);
     }
 }

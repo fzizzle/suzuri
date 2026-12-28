@@ -10,7 +10,7 @@ macro_rules! everyday {
 }
 
 /// In the order of the tests; after them come three kinds of made notes.
-const EVERYDAY: [(&str, &str); 8] = [
+pub(in crate::tests) const EVERYDAY: [(&str, &str); 8] = [
     ("callouts.md", everyday!("callouts.md")),
     ("empty.md", everyday!("empty.md")),
     ("long.md", everyday!("long.md")),
@@ -23,6 +23,8 @@ const EVERYDAY: [(&str, &str); 8] = [
 
 /// How many kinds of notes there are; a seed chooses its kind by the rest after this.
 pub(super) const KINDS: u64 = EVERYDAY.len() as u64 + 3;
+
+pub(super) const ROD: &[u8] = include_bytes!("../../../notes/everyday/rod.png");
 
 /// The files that lie beside the note, in every run.
 pub(super) fn beside() -> Vec<(&'static str, Vec<u8>)> {
@@ -38,10 +40,7 @@ pub(super) fn beside() -> Vec<(&'static str, Vec<u8>)> {
 /// The files that are drawn from the disk itself.
 pub(super) fn pictures() -> Vec<(&'static str, Vec<u8>)> {
     vec![
-        (
-            "rod.png",
-            include_bytes!("../../../notes/everyday/rod.png").to_vec(),
-        ),
+        ("rod.png", ROD.to_vec()),
         ("force.svg", everyday!("force.svg").as_bytes().to_vec()),
         ("deep.svg", deep_drawing().into_bytes()),
     ]

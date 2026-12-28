@@ -11,8 +11,8 @@ use gpui::{
     point, prelude::FluentBuilder as _, px, relative, size,
 };
 use markdown_live_preview::{
-    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, chosen_row, drawn_beside,
-    foot_below_line, formulas_on_page, line_cut_at, on_a_click, text_column, text_font,
+    FormulaText, LayerElements, LayerOwner, TextColumn, bounds_of, chosen_row, foot_below_line,
+    formulas_on_page, line_cut_at, margin_below, on_a_click, text_column, text_font,
 };
 use theme::ActiveTheme as _;
 
@@ -267,10 +267,8 @@ impl NoteAsked {
             .as_ref()
             .filter(|_| !is_away)
             .or(self.going.as_ref().map(|(question, _)| question));
-        // Study has things in the same margin, and nothing is written over them. It has drawn
-        // this frame already.
         let margin = room.left() + beside..room.left() + beside + width;
-        let mut taken = drawn_beside(editor.read(cx), LayerOwner::Study, cx)
+        let mut taken = margin_below(editor.read(cx), LayerOwner::Asked, cx)
             .into_iter()
             .filter(|thing| thing.left() < margin.end && margin.start < thing.right())
             .map(|thing| thing.top() - room.top() - px(8.)..thing.bottom() - room.top() + px(8.))

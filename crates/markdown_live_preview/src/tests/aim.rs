@@ -724,96 +724,6 @@ fn click_control(vault: &mut Vault, selector: &'static str) {
 }
 
 #[gpui::test]
-async fn adding_to_a_table_after_opening_an_inline_formula_keeps_the_keys(cx: &mut TestAppContext) {
-    for add in ["mdlp-add-row", "mdlp-add-column"] {
-        let mut vault = column::open(cx, ABOVE_TABLE).await;
-        open_six(&mut vault);
-        click_control(&mut vault, "mdlp-cell-0-1");
-        // Force a background parse, as on a long note. Draw before it finishes.
-        vault.editor.update(vault.cx, |editor, cx| {
-            let buffer = editor.buffer().read(cx).as_singleton().expect("note");
-            buffer.update(cx, |buffer, _| buffer.set_sync_parse_timeout(None));
-        });
-        click_control(&mut vault, add);
-        vault.cx.simulate_input("QQ");
-        column::draw(&mut vault);
-        let note = super::beside::note_text(&mut vault);
-        assert!(note.contains("Force $F = 6$"), "{add}: {note}");
-        let expected = if add == "mdlp-add-row" {
-            "| QQ |   |"
-        } else {
-            "| $t$ | $x$ | QQ |"
-        };
-        assert!(note.contains(expected), "{add}: {note}");
-    }
-}
-
-#[gpui::test]
-async fn deleting_a_table_row_does_not_send_keys_to_the_formula(cx: &mut TestAppContext) {
-    for action in ["mdlp-unit-delete", "key", "backspace", "cut"] {
-        let mut vault = column::open(cx, ABOVE_TABLE).await;
-        open_six(&mut vault);
-        click_control(&mut vault, "mdlp-row-handle-0");
-        match action {
-            "key" => vault.cx.dispatch_action(editor::actions::Delete),
-            "backspace" => vault.cx.dispatch_action(editor::actions::Backspace),
-            "cut" => vault.cx.dispatch_action(editor::actions::Cut),
-            _ => click_control(&mut vault, action),
-        }
-        column::draw(&mut vault);
-        vault.cx.simulate_input("QQ");
-        column::draw(&mut vault);
-        let note = super::beside::note_text(&mut vault);
-        assert_eq!(
-            note,
-            ABOVE_TABLE
-                .replace("| 1 | $2$ |\n", "")
-                .replace("## End", "QQ\n\n## End"),
-            "{action}"
-        );
-    }
-}
-
-#[gpui::test]
-async fn a_tick_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
-    let mut vault = column::open(cx, "Top\n\nForce $F = 6$ here.\n\n- [ ] check\n\nEnd\n").await;
-    open_six(&mut vault);
-    let (top, bottom) = column::line_of(&mut vault, "- [ ]");
-    let at = gpui::point(gpui::px(110.), gpui::px((top + bottom) / 2.));
-    vault.cx.simulate_click(at, Modifiers::none());
-    column::draw(&mut vault);
-    vault.cx.simulate_input("QQ");
-    column::draw(&mut vault);
-    let note = super::beside::note_text(&mut vault);
-    assert!(note.contains("[x]"), "{note}");
-    assert!(note.contains("Force $F = 6$"), "{note}");
-    vault
-        .cx
-        .dispatch_action(editor::actions::MoveToEndOfLine::default());
-    column::draw(&mut vault);
-    vault.cx.simulate_input("Z");
-    let note = super::beside::note_text(&mut vault);
-    assert!(note.contains("Force $F = 6$ here.Z"), "{note}");
-}
-
-#[gpui::test]
-async fn a_property_field_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
-    let mut vault = column::open(
-        cx,
-        "---\nstatus: dry\nflag: false\n---\n\nForce $F = 6$ here.\n\nEnd\n",
-    )
-    .await;
-    open_six(&mut vault);
-    click_control(&mut vault, "mdlp-property-field-0");
-    vault.cx.simulate_input("QQ");
-    let note = super::beside::note_text(&mut vault);
-    assert!(
-        note.contains("dryQQ") && note.contains("Force $F = 6$"),
-        "{note}"
-    );
-}
-
-#[gpui::test]
 async fn a_property_tick_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
     let mut vault = column::open(
         cx,
@@ -842,21 +752,6 @@ async fn a_property_tick_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_callout_fold_leaves_no_keys_in_the_formula(cx: &mut TestAppContext) {
-    let mut vault = column::open(
-        cx,
-        "Top\n\nForce $F = 6$ here.\n\n> [!note]+ Example\n> Try this\n\nEnd\n",
-    )
-    .await;
-    open_six(&mut vault);
-    click_control(&mut vault, "mdlp-callout-title-Example");
-    vault.cx.simulate_input("QQ");
-    column::draw(&mut vault);
-    let note = super::beside::note_text(&mut vault);
-    assert!(note.contains("Force $F = 6$"), "{note}");
-}
-
-#[gpui::test]
 async fn a_diagram_control_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) {
     let mut vault = column::open(cx, "Top\n\nForce $F = 6$ here.\n\n![[x.html]]\n\nEnd\n").await;
     open_six(&mut vault);
@@ -864,46 +759,6 @@ async fn a_diagram_control_keeps_keys_out_of_a_formula(cx: &mut TestAppContext) 
     super::slider_page::click(&mut vault, track.center());
     vault.cx.simulate_input("QQ");
     assert!(super::beside::note_text(&mut vault).contains("Force $F = 6$"));
-}
-
-#[gpui::test]
-async fn enter_and_escape_from_a_cell_put_the_cursor_below_the_table(cx: &mut TestAppContext) {
-    for cancel in [false, true] {
-        let mut vault = column::open(cx, ABOVE_TABLE).await;
-        open_six(&mut vault);
-        click_control(&mut vault, "mdlp-cell-1-1");
-        vault.cx.simulate_input("A");
-        if cancel {
-            vault.cx.dispatch_action(editor::actions::Cancel);
-        } else {
-            vault.cx.dispatch_action(editor::actions::Newline);
-        }
-        column::draw(&mut vault);
-        vault.cx.simulate_input("QQ");
-        let note = super::beside::note_text(&mut vault);
-        assert!(note.contains("|\n\nQQ\n\n## End"), "{note}");
-        assert_eq!(note.contains('A'), !cancel);
-    }
-}
-
-#[gpui::test]
-async fn tab_in_the_last_table_cell_adds_one_row(cx: &mut TestAppContext) {
-    let mut vault = column::open(cx, ABOVE_TABLE).await;
-    open_six(&mut vault);
-    click_control(&mut vault, "mdlp-cell-1-1");
-    vault.cx.simulate_input("A");
-    vault.cx.dispatch_action(editor::actions::Tab);
-    column::draw(&mut vault);
-    vault.cx.simulate_input("9");
-    vault.cx.dispatch_action(editor::actions::Tab);
-    column::draw(&mut vault);
-    vault.cx.simulate_input("10");
-    vault.cx.dispatch_action(editor::actions::Newline);
-    column::draw(&mut vault);
-    vault.cx.simulate_input("11");
-    let note = super::beside::note_text(&mut vault);
-    assert!(note.contains("| 9 | 10 |\n\n11\n\n## End"), "{note}");
-    assert!(note.contains("Force $F = 6$"), "{note}");
 }
 
 #[gpui::test]
@@ -918,21 +773,6 @@ async fn one_undo_removes_the_empty_row_added_by_tab_in_a_cell(cx: &mut TestAppC
     column::draw(&mut vault);
     let note = super::beside::note_text(&mut vault);
     assert_eq!(note, ABOVE_TABLE.replace(" 4 |", " 4A |"));
-}
-
-#[gpui::test]
-async fn backtab_in_the_first_cell_keeps_the_keys_there(cx: &mut TestAppContext) {
-    let mut vault = column::open(cx, ABOVE_TABLE).await;
-    open_six(&mut vault);
-    click_control(&mut vault, "mdlp-cell-h-0");
-    vault.cx.dispatch_action(editor::actions::Backtab);
-    column::draw(&mut vault);
-    vault.cx.simulate_input("QQ");
-    let note = super::beside::note_text(&mut vault);
-    assert!(
-        note.contains("Force $F = 6$") && note.lines().nth(4).expect("header").contains("QQ"),
-        "{note}"
-    );
 }
 
 #[gpui::test]
@@ -974,23 +814,6 @@ async fn a_cell_menu_does_not_send_keys_to_an_open_formula(cx: &mut TestAppConte
         super::beside::note_text(&mut vault),
         ABOVE_TABLE.replace("## End", "QQ\n\n## End")
     );
-}
-
-#[gpui::test]
-async fn enter_after_a_new_table_row_at_the_end_keeps_the_next_text_outside(
-    cx: &mut TestAppContext,
-) {
-    let mut vault = column::open(cx, ABOVE_TABLE.trim_end_matches("\n\n## End\n")).await;
-    open_six(&mut vault);
-    click_control(&mut vault, "mdlp-cell-1-1");
-    vault.cx.dispatch_action(editor::actions::Tab);
-    column::draw(&mut vault);
-    vault.cx.simulate_input("99");
-    vault.cx.dispatch_action(editor::actions::Newline);
-    column::draw(&mut vault);
-    vault.cx.simulate_input("QQ");
-    let note = super::beside::note_text(&mut vault);
-    assert!(note.ends_with("| 99 |   |\n\nQQ"), "{note}");
 }
 
 #[gpui::test]

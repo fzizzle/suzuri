@@ -317,8 +317,7 @@ pub(crate) fn show_asked_again(
 /// The strip, by the edge of the text it stands at.
 pub(crate) enum DrawnStrip {
     Top(AnyElement),
-    /// With its height.
-    Foot(AnyElement, Pixels),
+    Foot(AnyElement),
 }
 
 fn render(
@@ -382,11 +381,7 @@ fn render(
         // A note opens at its top with the cursor there, so at the foot this
         // one is clear of both.
         Strip::AskedAgain { .. } => {
-            // Measured on another one, since this one is laid out where it is put.
-            let height = draw(&words, column, border, |_, _, _| {}, context, window, cx)
-                .layout_as_root(context.text_bounds.size.into(), window, cx)
-                .height;
-            return Some(DrawnStrip::Foot(element, height));
+            return Some(DrawnStrip::Foot(element));
         }
         Strip::PinnedQuestion(question) => question,
     };
