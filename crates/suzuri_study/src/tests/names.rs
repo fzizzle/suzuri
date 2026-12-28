@@ -198,6 +198,28 @@ impl Desk<'_> {
             }
         }
     }
+    /// Every name of a formula that is looked at is on the page: whole in the window, off the
+    /// formula and off the other names, with hairlines that touch no sign and no other line.
+    fn assert_every_name_is_whole(
+        &mut self,
+        formula: usize,
+        count: usize,
+        said: &str,
+    ) -> Vec<Bounds<Pixels>> {
+        let names = self.named_at();
+        assert_eq!(names.len(), count, "{said}: every name comes: {names:?}");
+        above(&names, self.formula(formula));
+        let window = self.cx.update(|window, _| window.viewport_size());
+        for name in &names {
+            let is_in = name.left() >= px(0.)
+                && name.top() >= px(0.)
+                && name.right() <= window.width
+                && name.bottom() <= window.height;
+            assert!(is_in, "{said}: {name:?} is cut by the window, {window:?}");
+        }
+        self.assert_lines_are_clear(formula, said);
+        names
+    }
 }
 
 /// Which of the names stand over a formula. All stand clear of it and of each other.
@@ -1356,15 +1378,7 @@ async fn shortening_the_window_while_space_is_down_keeps_names_in_sight(cx: &mut
     desk.cx.simulate_resize(size(px(700.), foot));
     desk.wait(300);
     assert_eq!(desk.names().map(|(at, ..)| at), Some(1));
-    let names = desk.named_at();
-    assert_eq!(names.len(), 3);
-    assert!(
-        names
-            .iter()
-            .all(|name| name.top() >= px(0.) && name.bottom() <= foot),
-        "{foot:?}: {names:?}"
-    );
-    desk.assert_lines_are_clear(1, "after resizing");
+    desk.assert_every_name_is_whole(1, 3, "after the window is made shorter");
     desk.look_away();
 }
 
@@ -1470,10 +1484,8 @@ async fn a_wide_name_at_the_top_has_room_for_its_words(cx: &mut TestAppContext) 
     desk.cx.simulate_resize(size(px(700.), px(900.)));
     desk.wait(300);
     desk.look_at(0);
-    let labels = desk.named_at();
-    assert_eq!(labels.len(), 2);
-    assert!(labels[1].size.height > px(40.), "{labels:?}");
-    assert!(labels[1].bottom() < px(900.));
+    let labels = desk.assert_every_name_is_whole(0, 2, "a wide name");
+    assert!(labels[1].size.height > px(40.), "it wraps: {labels:?}");
     desk.look_away();
 }
 
@@ -1488,11 +1500,10 @@ async fn a_short_line_above_the_formula_never_drops_the_only_words(cx: &mut Test
     desk.cx.simulate_resize(size(px(700.), px(900.)));
     desk.wait(300);
     desk.look_at(0);
-    let labels = desk.named_at();
-    assert_eq!(labels.len(), 2);
+    let labels = desk.assert_every_name_is_whole(0, 2, "a name with a second line only");
     assert!(
         labels[1].size.height > px(12.) && labels[1].size.width > px(20.),
-        "{labels:?}"
+        "its words are there: {labels:?}"
     );
     desk.look_away();
 }
@@ -1517,17 +1528,7 @@ async fn many_names_use_both_sides_when_neither_alone_is_deep_enough(cx: &mut Te
         desk.cx.simulate_resize(size(px(width), foot));
         desk.wait(300);
         desk.look_at(0);
-        let labels = desk.named_at();
-        assert_eq!(labels.len(), 12);
-        above(&labels, formula);
-        for name in &labels {
-            assert!(
-                name.top() >= px(0.) && name.bottom() <= foot,
-                "{width} {formula:?} {foot:?}: {name:?}"
-            );
-            assert!(name.left() >= px(0.) && name.right() <= px(width));
-        }
-        desk.assert_lines_are_clear(0, "many names");
+        desk.assert_every_name_is_whole(0, 12, &format!("many names, {width}"));
         desk.look_away();
     }
 }
@@ -1560,10 +1561,7 @@ Done.
         desk.wait(300);
         for formula in 0..2 {
             desk.look_at(formula);
-            let labels = desk.named_at();
-            assert_eq!(labels.len(), 4, "{width} {formula}");
-            above(&labels, desk.formula(formula));
-            desk.assert_lines_are_clear(formula, &format!("{width} {formula}"));
+            desk.assert_every_name_is_whole(formula, 4, &format!("{width}, formula {formula}"));
             desk.look_away();
         }
     }
