@@ -241,6 +241,18 @@ impl RenderImage {
         Self::from_frames(std::iter::repeat_n(frame, frame_count))
     }
 
+    // SUZURI: For the lamp, which gives drawings other colors.
+    /// The first frame of this image with other pixels, in BGRA like its own. It is shown
+    /// as large as this one. `None` if they are not as many.
+    pub fn with_pixels(&self, pixels: Vec<u8>) -> Option<Self> {
+        let size = self.size(0);
+        let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+        let frame = ImageFrame::from_bgra(width, height, pixels, Duration::ZERO).ok()?;
+        let mut image = Self::from_frames([frame]);
+        image.scale_factor = self.scale_factor;
+        Some(image)
+    }
+
     /// Convert this image into a byte slice.
     pub fn as_bytes(&self, frame_index: usize) -> Option<&[u8]> {
         self.data.get(frame_index).map(ImageFrame::as_bytes)
@@ -302,6 +314,16 @@ mod tests {
         for (width, height, len) in [(0, 1, 0), (1, 1, 3), (1, 1, 5), (u32::MAX, u32::MAX, 4)] {
             assert!(ImageFrame::from_bgra(width, height, vec![0; len], Duration::ZERO).is_err());
         }
+    }
+
+    #[test]
+    fn test_an_image_with_other_pixels_is_shown_as_large() {
+        let mut image = RenderImage::for_test(1, 4, 2);
+        image.scale_factor = 2.;
+        let other = image.with_pixels(vec![7; 4 * 2 * 4]).expect("as many");
+        assert_eq!(other.render_size(0), image.render_size(0));
+        assert_ne!(other.id, image.id);
+        assert!(image.with_pixels(vec![7; 4]).is_none());
     }
 
     #[test]

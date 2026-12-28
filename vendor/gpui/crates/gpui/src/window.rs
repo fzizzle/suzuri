@@ -813,11 +813,13 @@ pub(crate) struct Frame {
     input_handlers: Vec<Option<PlatformInputHandler>>,
     tooltip_requests: Vec<Option<TooltipRequest>>,
     cursor_styles: Vec<CursorStyleRequest>,
-    painted_images: Vec<ImageTileKey>,
+    pub(crate) painted_images: Vec<ImageTileKey>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(test, feature = "test-support"))]
     debug_bounds_records: Vec<(String, Bounds<Pixels>)>,
+    #[cfg(any(test, feature = "test-support"))]
+    painted_text: Vec<(usize, Bounds<Pixels>, SharedString)>,
     #[cfg(any(feature = "inspector", debug_assertions))]
     next_inspector_instance_ids: FxHashMap<Rc<crate::InspectorElementPath>, usize>,
     #[cfg(any(feature = "inspector", debug_assertions))]
@@ -936,6 +938,8 @@ impl Frame {
             debug_bounds: FxHashMap::default(),
             #[cfg(any(test, feature = "test-support"))]
             debug_bounds_records: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            painted_text: Vec::new(),
 
             #[cfg(any(feature = "inspector", debug_assertions))]
             next_inspector_instance_ids: FxHashMap::default(),
@@ -969,6 +973,7 @@ impl Frame {
         {
             self.debug_bounds.clear();
             self.debug_bounds_records.clear();
+            self.painted_text.clear();
         }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1097,7 +1102,7 @@ const MAX_INACTIVE_IMAGE_ATLAS_BYTES: usize = 64 * 1024 * 1024;
 
 /// Identifies an image tile in [`WindowImageAtlasCache`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum ImageTileKey {
+pub(crate) enum ImageTileKey {
     Frame(RenderImageParams),
 }
 
@@ -1437,6 +1442,11 @@ pub struct Window {
     is_minimizable: bool,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     image_atlas_cache: WindowImageAtlasCache,
+    /// The pictures of [`Window::paint_svg`] that [`Window::drop_svgs`] is still
+    /// to throw away because a frame shows them, each with its place in the atlas.
+    dropped_svgs: FxHashMap<RenderSvgParams, AtlasTile>,
+    // SUZURI: What it shows has to stay in the atlas, see `reap_dropped_svgs`.
+    pub(crate) last_held_page: crate::scene::LastHeldPage,
     last_atlas_scale_factor: f32,
     text_system: Rc<WindowTextSystem>,
     glyph_cache: WindowGlyphCache,
@@ -1503,6 +1513,8 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
+    repeating_key: bool,                 // SUZURI: Only during dispatch.
+    focus_at_key_press: Option<FocusId>, // SUZURI: See `dispatch_key_event`.
     touch_gestures: TouchGestureRecognizer,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
@@ -2662,6 +2674,8 @@ impl Window {
             is_minimizable,
             sprite_atlas,
             image_atlas_cache: WindowImageAtlasCache::new(MAX_INACTIVE_IMAGE_ATLAS_BYTES),
+            dropped_svgs: FxHashMap::default(),
+            last_held_page: Default::default(),
             last_atlas_scale_factor: scale_factor,
             text_system,
             glyph_cache: WindowGlyphCache::new(),
@@ -2713,6 +2727,8 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::with_clock(handle.window_id(), clock)?,
             last_input_modality: InputModality::Mouse,
+            repeating_key: false,     // SUZURI
+            focus_at_key_press: None, // SUZURI
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -3390,10 +3406,32 @@ impl Window {
         self.rendered_frame.scene.quads.clone()
     }
 
+    /// Returns the bounds of the paths in the most recently rendered frame's scene, such as those
+    /// of a selection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_path_bounds(&self) -> Vec<Bounds<ScaledPixels>> {
+        let paths = self.rendered_frame.scene.paths.iter();
+        paths.map(|path| path.bounds()).collect()
+    }
+
+    /// Returns whether a path of the most recently rendered frame's scene, such as a selection, is
+    /// filled at `place`. The path may not cross itself.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn is_inside_a_painted_path(&self, place: Point<ScaledPixels>) -> bool {
+        let paths = &self.rendered_frame.scene.paths;
+        paths.iter().any(|path| path.is_filled_at(place))
+    }
+
     /// Returns the underlines in the most recently rendered frame's scene.
     #[cfg(any(test, feature = "test-support"))]
     pub fn painted_underlines(&self) -> Vec<Underline> {
         self.rendered_frame.scene.underlines.clone()
+    }
+
+    /// Returns the glyphs and SVGs of one color in the most recently rendered frame's scene.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_monochrome_sprites(&self) -> Vec<MonochromeSprite> {
+        self.rendered_frame.scene.monochrome_sprites.clone()
     }
 
     /// Requests a new size for the window's content area without requesting a
@@ -4120,6 +4158,7 @@ impl Window {
                     AtlasKey::Svg(_) => true,
                     AtlasKey::Image(_) => false,
                 });
+                self.dropped_svgs.clear();
                 self.sprite_atlas.take_glyphs_invalidated();
                 self.glyph_cache.clear();
                 self.last_atlas_scale_factor = scale_factor;
@@ -4209,6 +4248,7 @@ impl Window {
             self.sprite_atlas.as_ref(),
             &self.rendered_frame.painted_images,
         );
+        self.reap_dropped_svgs();
         let focus_before_listeners =
             self.dispatch_focus_events(previous_focus_path, previous_window_active, cx);
 
@@ -4985,6 +5025,32 @@ impl Window {
     pub(crate) fn element_opacity(&self) -> f32 {
         self.invalidator.debug_assert_paint_or_prepaint();
         self.element_opacity
+    }
+
+    /// The lines of text that the last frame painted, for a test to read: where each was seen,
+    /// its words, and whether opaque ink was laid over all of it afterwards. A view that is cached
+    /// paints nothing anew, so call [`Window::refresh`] before that frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painted_text(&self) -> Vec<(Bounds<Pixels>, SharedString, bool)> {
+        let frame = &self.rendered_frame;
+        let painted = frame.painted_text.iter().map(|(after, seen, text)| {
+            let is_inked = frame
+                .scene
+                .is_inked(*after, seen.scale(self.scale_factor()));
+            (*seen, text.clone(), is_inked)
+        });
+        painted.collect()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn record_painted_text(&mut self, area: Bounds<Pixels>, text: &SharedString) {
+        let seen = self.content_mask().bounds.intersect(&area);
+        if seen.size.width > px(0.) && seen.size.height > px(0.) {
+            let after = self.next_frame.scene.len();
+            self.next_frame
+                .painted_text
+                .push((after, seen, text.clone()));
+        }
     }
 
     /// Obtain the current content mask. This method should only be called during element drawing.
@@ -5795,6 +5861,10 @@ impl Window {
             path: content.atlas_path(&params.path),
             size: params.size,
         };
+        // Painted again while it waited to be thrown away: it stays.
+        if !self.dropped_svgs.is_empty() {
+            self.dropped_svgs.remove(&key);
+        }
         let Some(tile) = self.sprite_atlas.get_or_insert_with(key.into(), &mut || {
             let Some((size, bytes)) = cx.svg_renderer.render_alpha_mask(&params, content)? else {
                 return Ok(None);
@@ -5991,6 +6061,78 @@ impl Window {
             &self.rendered_frame.painted_images,
             &self.next_frame.painted_images,
         );
+    }
+
+    /// Throws away the pictures that [`Self::paint_svg`] made of these paths, in
+    /// every size. Without this they stay until the scale of the screen changes.
+    ///
+    /// A picture that is on the screen, or in the frame being drawn, is kept until
+    /// a frame goes without it. One that is painted again before then stays.
+    pub fn drop_svgs(&mut self, paths: &[SharedString]) {
+        // The atlas keeps a picture under a name that also says where it came from.
+        let paths = paths
+            .iter()
+            .flat_map(|path| {
+                [SvgContent::Embedded, SvgContent::Bytes(&[])].map(|c| c.atlas_path(path))
+            })
+            .collect::<FxHashSet<_>>();
+        let mut held = Vec::new();
+        // The atlas has no other way to tell what it holds. Nothing is removed here.
+        self.sprite_atlas.remove_where(&mut |key| {
+            if let AtlasKey::Svg(params) = key
+                && paths.contains(&params.path)
+            {
+                held.push(params.clone());
+            }
+            false
+        });
+        for params in held {
+            // The atlas holds the picture, so this only looks up its place.
+            let tile = self
+                .sprite_atlas
+                .get_or_insert_with(params.clone().into(), &mut || Ok(None));
+            if let Some(Some(tile)) = tile.log_err() {
+                self.dropped_svgs.insert(params, tile);
+            }
+        }
+        self.reap_dropped_svgs();
+    }
+
+    /// How many pictures of SVGs are held, for a test that old ones are thrown away.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn svgs_held(&self) -> usize {
+        let mut held = 0;
+        self.sprite_atlas.remove_where(&mut |key| {
+            held += usize::from(matches!(key, AtlasKey::Svg(_)));
+            false
+        });
+        held
+    }
+
+    /// Removes the dropped pictures that neither the last frame, nor the one being
+    /// drawn, nor a held page shows. A view that is reused copies its sprites from
+    /// the last frame, so the two scenes say all there is to know of the page itself.
+    fn reap_dropped_svgs(&mut self) {
+        if self.dropped_svgs.is_empty() {
+            return;
+        }
+        let held = self.last_held_page.monochrome_tiles();
+        let shown = self
+            .rendered_frame
+            .scene
+            .monochrome_tiles()
+            .chain(self.next_frame.scene.monochrome_tiles())
+            .chain(&held)
+            .map(|tile| (tile.texture_id, tile.tile_id.0))
+            .collect::<FxHashSet<_>>();
+        let sprite_atlas = &self.sprite_atlas;
+        self.dropped_svgs.retain(|params, tile| {
+            let is_shown = shown.contains(&(tile.texture_id, tile.tile_id.0));
+            if !is_shown {
+                sprite_atlas.remove(&AtlasKey::Svg(params.clone()));
+            }
+            is_shown
+        });
     }
 
     #[cfg(test)]
@@ -6716,7 +6858,12 @@ impl Window {
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
+            let previous = self.repeating_key;
+            self.repeating_key = any_key_event
+                .downcast_ref::<KeyDownEvent>()
+                .is_some_and(|event| event.is_held);
             self.dispatch_key_event(any_key_event, cx);
+            self.repeating_key = previous;
         } else if let Some(touch_event) = event.touch_event() {
             self.dispatch_touch_event(touch_event, cx);
         }
@@ -6983,9 +7130,32 @@ impl Window {
         }
     }
 
+    /// Whether the current key event is a repeat of a held key.
+    pub fn is_key_repeat(&self) -> bool {
+        self.repeating_key
+    }
+
+    // SUZURI: An input method writes text without a key event. A modifier that was held for that
+    // is no tap by itself, or two capitals would count as Shift twice, which starts a talk.
+    // Without text it only takes a mark away, which can come with Shift alone.
+    pub(crate) fn saw_text_input(&mut self, text: &str) {
+        self.pending_modifier.saw_other_input |= !text.is_empty();
+    }
+
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
         if self.invalidator.is_dirty() {
             self.draw(cx).clear(cx);
+        }
+
+        // SUZURI: Enter often opens what it is pressed on. Held down, its repeats would
+        // go on in there and put line breaks into a note that was only searched for.
+        if let Some(key_down) = event.downcast_ref::<KeyDownEvent>() {
+            if !key_down.is_held {
+                self.focus_at_key_press = self.focus;
+            } else if key_down.keystroke.key == "enter" && self.focus != self.focus_at_key_press {
+                cx.stop_propagation();
+                return;
+            }
         }
 
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
@@ -8737,16 +8907,16 @@ mod tests {
 
     use crate::executor::TaskExt as _;
     use crate::{
-        AnyWindowHandle, AppContext as _, AtlasKey, BackGestureEvent, BackGesturePhase, Bounds,
-        ContentMask, Context, Corners, CursorStyle, DevicePixels, DispatchPhase, DragMoveEvent,
-        Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
-        FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _, IntoElement,
-        KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-        MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput, Point, Render,
-        RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions, ScaledPixels,
-        SharedString, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState,
-        TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
-        WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
+        AnyWindowHandle, App, AppContext as _, AtlasKey, BackGestureEvent, BackGesturePhase,
+        Bounds, ContentMask, Context, Corners, CursorStyle, DevicePixels, DispatchPhase,
+        DragMoveEvent, Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths,
+        FileDropEvent, FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _,
+        IntoElement, KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent,
+        MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput,
+        Point, Render, RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions,
+        ScaledPixels, SharedString, StatefulInteractiveElement as _, Styled, TestAppContext,
+        ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle,
+        Window, WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
         prelude::FluentBuilder as _, px, size,
     };
 
@@ -12708,6 +12878,255 @@ mod tests {
                 )
             })
         }
+    }
+
+    const TEST_PICTURE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+        <rect width="8" height="8"/>
+    </svg>"#;
+
+    fn paint_test_picture(
+        path: SharedString,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window
+            .paint_svg(
+                bounds,
+                path,
+                Some(TEST_PICTURE),
+                Default::default(),
+                crate::black(),
+                cx,
+            )
+            .expect("paint the picture");
+    }
+
+    /// An element for each picture, as wide as it says.
+    fn test_pictures(pictures: &[(SharedString, f32)]) -> impl Iterator<Item = impl IntoElement> {
+        pictures.iter().cloned().map(|(path, width)| {
+            crate::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| paint_test_picture(path, bounds, window, cx),
+            )
+            .size(px(width))
+        })
+    }
+
+    struct SvgTestView {
+        pictures: Vec<(SharedString, f32)>,
+        cached_child: Option<Entity<CachedSvgChild>>,
+    }
+
+    impl Render for SvgTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size(px(64.))
+                .children(test_pictures(&self.pictures))
+                .when_some(self.cached_child.clone(), |element, child| {
+                    element.child(child.cached(crate::StyleRefinement::default().size(px(32.))))
+                })
+        }
+    }
+
+    struct CachedSvgChild {
+        pictures: Vec<(SharedString, f32)>,
+        render_count: Rc<Cell<usize>>,
+    }
+
+    impl Render for CachedSvgChild {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.render_count.set(self.render_count.get() + 1);
+            div().size(px(32.)).children(test_pictures(&self.pictures))
+        }
+    }
+
+    fn svg_test_view<'a>(
+        pictures: &[(&str, f32)],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<SvgTestView>, &'a mut crate::VisualTestContext) {
+        let pictures = pictures
+            .iter()
+            .map(|(path, width)| (SharedString::from(path.to_string()), *width))
+            .collect();
+        let (view, cx) = cx.add_window_view(|_, _| SvgTestView {
+            pictures,
+            cached_child: None,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (view, cx)
+    }
+
+    fn show_pictures(
+        view: &Entity<SvgTestView>,
+        pictures: &[(&str, f32)],
+        cx: &mut crate::VisualTestContext,
+    ) {
+        view.update(cx, |view, cx| {
+            view.pictures = pictures
+                .iter()
+                .map(|(path, width)| (SharedString::from(path.to_string()), *width))
+                .collect();
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    fn drop_pictures(paths: &[&str], cx: &mut crate::VisualTestContext) {
+        let paths = paths
+            .iter()
+            .map(|path| SharedString::from(path.to_string()))
+            .collect::<Vec<_>>();
+        cx.update(|window, _| window.drop_svgs(&paths));
+    }
+
+    /// How many pictures of paths that start like this the atlas holds.
+    fn pictures_held(start: &str, cx: &mut crate::VisualTestContext) -> usize {
+        cx.update(|window, _| {
+            let mut held = 0;
+            window.sprite_atlas.remove_where(&mut |key| {
+                if let AtlasKey::Svg(params) = key
+                    && params.path.starts_with(start)
+                {
+                    held += 1;
+                }
+                false
+            });
+            held
+        })
+    }
+
+    #[gpui::test]
+    fn test_dropped_svg_stays_while_a_page_that_shows_it_is_held(cx: &mut TestAppContext) {
+        let (view, cx) = svg_test_view(&[], cx);
+        let held = Rc::new(RefCell::new(None));
+        cx.draw(Default::default(), size(px(32.), px(32.)), |_, _| {
+            let held = held.clone();
+            let hold = move |_, _, window: &mut Window, _: &mut App| {
+                held.replace(Some(window.hold_page()));
+            };
+            div()
+                .children(test_pictures(&[("a".into(), 8.)]))
+                .child(canvas(|_, _, _| {}, hold))
+        });
+        show_pictures(&view, &[], cx);
+        drop_pictures(&["a"], cx);
+        show_pictures(&view, &[], cx);
+        assert_eq!(pictures_held("a", cx), 1);
+
+        held.take();
+        show_pictures(&view, &[], cx);
+        assert_eq!(pictures_held("a", cx), 0);
+    }
+
+    #[gpui::test]
+    fn test_dropped_svg_goes_after_the_frame_that_no_longer_shows_it(cx: &mut TestAppContext) {
+        let (view, cx) = svg_test_view(&[("a", 8.), ("b", 8.), ("c", 8.)], cx);
+        drop_pictures(&["a", "never painted"], cx);
+        assert_eq!(pictures_held("a", cx), 1, "it is on the screen");
+
+        show_pictures(&view, &[("c", 8.)], cx);
+        assert_eq!(pictures_held("a", cx), 0);
+        assert_eq!(pictures_held("b", cx), 1, "nobody asked for it to go");
+
+        drop_pictures(&["b"], cx);
+        assert_eq!(pictures_held("b", cx), 0, "nothing shows it");
+        assert_eq!(pictures_held("c", cx), 1);
+    }
+
+    #[gpui::test]
+    fn test_dropped_svg_is_kept_while_a_cached_view_shows_it(cx: &mut TestAppContext) {
+        let renders = Rc::new(Cell::new(0usize));
+        let (view, cx) = svg_test_view(&[], cx);
+        view.update(cx, |view, cx| {
+            view.cached_child = Some(cx.new(|_| CachedSvgChild {
+                pictures: vec![("a".into(), 8.)],
+                render_count: renders.clone(),
+            }));
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(renders.get(), 1);
+
+        drop_pictures(&["a"], cx);
+        for _ in 0..3 {
+            show_pictures(&view, &[], cx);
+            assert_eq!(renders.get(), 1, "the child is reused and paints nothing");
+            assert_eq!(pictures_held("a", cx), 1);
+        }
+
+        view.update(cx, |view, cx| {
+            view.cached_child = None;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(pictures_held("a", cx), 0);
+    }
+
+    #[gpui::test]
+    fn test_dropped_svg_that_is_painted_again_stays(cx: &mut TestAppContext) {
+        let (view, cx) = svg_test_view(&[("a", 8.)], cx);
+        drop_pictures(&["a"], cx);
+        show_pictures(&view, &[("a", 8.)], cx);
+        show_pictures(&view, &[], cx);
+        assert_eq!(pictures_held("a", cx), 1);
+    }
+
+    #[gpui::test]
+    fn test_dropped_svg_goes_in_every_size(cx: &mut TestAppContext) {
+        let (view, cx) = svg_test_view(&[("a", 8.), ("a", 16.), ("b", 8.)], cx);
+        assert_eq!(pictures_held("a", cx), 2);
+
+        show_pictures(&view, &[("a", 8.), ("b", 8.)], cx);
+        drop_pictures(&["a"], cx);
+        assert_eq!(pictures_held("a", cx), 1, "one size is still on the screen");
+
+        show_pictures(&view, &[("b", 8.)], cx);
+        assert_eq!(pictures_held("a", cx), 0);
+        assert_eq!(pictures_held("b", cx), 1);
+    }
+
+    #[gpui::test]
+    fn test_svg_dropped_while_its_frame_is_drawn_is_kept(cx: &mut TestAppContext) {
+        struct DropsWhatItPaints;
+
+        impl Render for DropsWhatItPaints {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                crate::canvas(
+                    |_, _, _| {},
+                    |bounds, _, window, cx| {
+                        window.paint_layer(|window| {
+                            paint_test_picture("a".into(), bounds, window, cx);
+                            window.drop_svgs(&["a".into()]);
+                        });
+                    },
+                )
+                .size(px(8.))
+            }
+        }
+
+        let (_view, cx) = cx.add_window_view(|_, _| DropsWhatItPaints);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(pictures_held("a", cx), 1);
+    }
+
+    #[gpui::test]
+    fn test_dropping_svgs_leaves_no_pictures_behind(cx: &mut TestAppContext) {
+        let (view, cx) = svg_test_view(&[], cx);
+        let mut after_ten = 0;
+        for round in 0..200 {
+            let path = format!("round {round}");
+            if round > 0 {
+                drop_pictures(&[&format!("round {}", round - 1)], cx);
+            }
+            show_pictures(&view, &[(&path, 8.), (&path, 16.)], cx);
+            if round == 9 {
+                after_ten = pictures_held("round", cx);
+            }
+        }
+        assert_eq!(after_ten, 2);
+        assert_eq!(pictures_held("round", cx), after_ten);
+        assert!(cx.update(|window, _| window.dropped_svgs.is_empty()));
     }
 
     fn make_test_render_image(frame_count: usize, width: u32, height: u32) -> Arc<RenderImage> {

@@ -16,6 +16,11 @@ use std::{
     collections::VecDeque, fmt::Debug, iter::Peekable, ops::Range, rc::Rc, slice, time::Duration,
 };
 
+// SUZURI: Two themes on one page, for the horizon of the lamp.
+mod held_page;
+pub(crate) use held_page::LastHeldPage;
+pub use held_page::{Dusk, HeldPage};
+
 #[expect(missing_docs)]
 pub type DrawOrder = u32;
 
@@ -159,6 +164,49 @@ impl Scene {
 
     pub fn len(&self) -> usize {
         self.paint_operations.len()
+    }
+
+    /// Whether an opaque quad painted from `after` on lies over all of `area`, with its ground or
+    /// with its frame: a dark round a hole is painted as one wide frame.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_inked(&self, after: usize, area: Bounds<ScaledPixels>) -> bool {
+        self.paint_operations[after..].iter().any(|operation| {
+            let PaintOperation::Primitive(Primitive::Quad(quad)) = operation else {
+                return false;
+            };
+            let sides = &quad.border_widths;
+            let hole = Bounds::from_corners(
+                quad.bounds.origin
+                    + Point {
+                        x: sides.left,
+                        y: sides.top,
+                    },
+                quad.bounds.bottom_right()
+                    - Point {
+                        x: sides.right,
+                        y: sides.bottom,
+                    },
+            );
+            let is_ground = quad.background.as_solid().is_some_and(|it| it.is_opaque());
+            quad.bounds
+                .intersect(&quad.content_mask.bounds)
+                .intersect(&area)
+                == area
+                && (is_ground || quad.border_color.is_opaque() && !hole.intersects(&area))
+        })
+    }
+
+    /// The atlas tiles of the one-colour sprites in the scene, those of a layer
+    /// that is still open included.
+    pub(crate) fn monochrome_tiles(&self) -> impl Iterator<Item = &AtlasTile> {
+        self.paint_operations
+            .iter()
+            .filter_map(|operation| match operation {
+                PaintOperation::Primitive(Primitive::MonochromeSprite(sprite)) => {
+                    Some(&sprite.tile)
+                }
+                _ => None,
+            })
     }
 
     pub fn push_layer(&mut self) {
@@ -1299,6 +1347,29 @@ impl PaintedPath {
 
     pub fn tile_count(&self) -> usize {
         self.tiles.tiles().len()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn bounds(&self) -> Bounds<ScaledPixels> {
+        self.bounds
+    }
+
+    /// Counts the edges to the left of `place`. A curve counts as the straight line between its ends.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn is_filled_at(&self, place: Point<ScaledPixels>) -> bool {
+        let mut edges: Vec<&PathCurve> = Vec::new();
+        for curve in self.tiles.curves() {
+            let (top, bottom) = (curve.p0.y.min(curve.p1.y), curve.p0.y.max(curve.p1.y));
+            // Each tile lists the curves near it, so one can be here more than once.
+            if !(top..bottom).contains(&place.y.0) || edges.contains(&curve) {
+                continue;
+            }
+            let share = (place.y.0 - curve.p0.y) / (curve.p1.y - curve.p0.y);
+            if curve.p0.x + (curve.p1.x - curve.p0.x) * share < place.x.0 {
+                edges.push(curve);
+            }
+        }
+        edges.len() % 2 == 1
     }
 
     pub fn append_to(
