@@ -1027,6 +1027,9 @@ pub trait Addon: 'static {
         None
     }
 
+    // SUZURI: A gap below a line changes the size of an editor inside a block.
+    fn opening_changed(&self) {}
+
     // SUZURI: Once the text has a width, before even the scroll limits are known.
     fn before_layout(&self) -> Option<BeforeLayout> {
         None

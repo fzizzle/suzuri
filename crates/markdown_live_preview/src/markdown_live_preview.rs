@@ -1066,6 +1066,10 @@ impl Addon for LivePreviewAddon {
             .then_some(reading::first_text_on_screen as editor::FirstTextOnScreen)
     }
 
+    fn opening_changed(&self) {
+        heights::opening_changed(self);
+    }
+
     fn before_layout(&self) -> Option<editor::BeforeLayout> {
         self.markers
             .as_ref()

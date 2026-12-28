@@ -227,6 +227,10 @@ pub(crate) fn awaiting_text(editor: &Editor, cx: &App) -> bool {
         })
 }
 
+pub(crate) fn opening_changed(addon: &LivePreviewAddon) {
+    addon.heights.version.changed();
+}
+
 /// A reparse can change a text line inside a box without replacing any widget.
 pub(crate) fn reparsed(editor: &Editor) {
     if let Some(addon) = editor.addon::<LivePreviewAddon>() {
