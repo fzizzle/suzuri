@@ -990,6 +990,11 @@ async fn the_note_has_its_keys_after_the_command_palette(cx: &mut TestAppContext
         desk.wait(Duration::from_secs(1));
         assert!(desk.scrolled() > before, "Space turns the page");
     };
+    let to_start = if cfg!(target_os = "macos") {
+        "cmd-up"
+    } else {
+        "ctrl-home"
+    };
     let palette = |desk: &mut Desk, typed: &str| {
         desk.cx
             .dispatch_action(zed_actions::command_palette::Toggle);
@@ -1012,7 +1017,7 @@ async fn the_note_has_its_keys_after_the_command_palette(cx: &mut TestAppContext
     turns(&mut desk);
 
     // What is chosen there is done.
-    desk.keys("ctrl-home");
+    desk.keys(to_start);
     answer(&mut desk);
     let covered = |desk: &mut Desk| {
         let note = desk.note.clone();
@@ -1026,7 +1031,7 @@ async fn the_note_has_its_keys_after_the_command_palette(cx: &mut TestAppContext
     desk.keys("escape");
 
     // Another window and back.
-    desk.keys("ctrl-home");
+    desk.keys(to_start);
     answer(&mut desk);
     desk.cx.deactivate_window();
     desk.draw();

@@ -825,6 +825,8 @@ async fn press_by_each_drawing(holder: Holder, cx: &mut TestAppContext) {
                     drag(&mut vault, from, to);
                 }
                 Press::MiddleOn | Press::MiddleBeside => {
+                    // Only these have a primary selection for the middle button to paste.
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                     vault.cx.update(|_, cx| {
                         cx.write_to_primary(ClipboardItem::new_string("word".into()))
                     });
