@@ -385,6 +385,7 @@ const WORDINGS: &[&str] = &[
     // What the note keeps folded does not, but only a hint or an answer is kept.
     "Compute the force.\n\n‹> [!hint|wide]-\n> Take the sum.\n\nIt is 3 N.›",
     "Compute the force.\n\n‹> [!tip]- Hint\n> Take the sum.\n\nIt is 3 N.›",
+    "Compute the force.\n\n‹> [!tip]- What holds the bar?\n> The bolt.›\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
     "Compute the force.\n\n‹> [!tip]- Hint\n> Take the sum.›\n\nTake $g = 9.81$.\n\n‹It is 3 N.›",
     "Compute the force.\n\n> [!note]-\n> Take $g = 9.81$.\n\n‹It is 3 N.›",
     "Compute the force.\n\n> [!note]- Units\n> Take metres.\n\n‹> [!answer]-\n> It is 3 N.›",

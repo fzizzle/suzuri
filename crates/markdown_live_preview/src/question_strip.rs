@@ -1263,11 +1263,12 @@ pub fn holds_answer(kind: &str, title: &str) -> bool {
     is_of_kind(kind, &["solution", "answer", "success", "check", "done"]) || names_solution(title)
 }
 
-/// The same for a hint.
+/// The same for a hint. A title that asks something is one too: the box holds what it asks for.
 pub(crate) fn holds_hint(kind: &str, title: &str) -> bool {
+    let asks = title.trim_end_matches(['*', '_', ' ']).ends_with('?');
     let title = fold(title);
     let mut words = title.split(|character: char| !character.is_alphanumeric());
-    is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
+    asks || is_of_kind(kind, &["hint"]) || words.any(|word| matches!(word, "hint" | "hints"))
 }
 
 /// The kind can have more behind it, as in `hint|wide`.

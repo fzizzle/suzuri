@@ -2276,7 +2276,7 @@ async fn first_save_with_the_same_name_in_two_panes(cx: &mut TestAppContext) {
 
 /// The boxes of a formula book, a word in each, and whether the line may find it before anybody has
 /// opened or closed one.
-const BOXES: [(&str, &str, bool); 21] = [
+const BOXES: [(&str, &str, bool); 24] = [
     (
         "> [!hint]- Check the units\n> Zirconium has $q = 4207$.",
         "zirconium",
@@ -2323,6 +2323,9 @@ const BOXES: [(&str, &str, bool); 21] = [
     ("> [!note]- Solution\n> Astatine.", "astatine", false),
     ("> [!tip]- Hint\n> Polonium.", "polonium", false),
     ("> [!hint|wide]- Look\n> Rhenium.", "rhenium", false),
+    ("> [!tip]- What floats?\n> Krypton.", "krypton", false),
+    ("> [!info]- **Why** *so*?\n> Xenon.", "xenon", false),
+    ("> [!info]- Given values\n> Yttrium.", "yttrium", true),
     // More of them than the line has rows.
     ("SCANDIUM", "scandium", true),
     ("Radium stands in no box.", "radium", true),
