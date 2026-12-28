@@ -1,5 +1,4 @@
-//! A press on the title of a callout puts the cursor at the same place in the line that the title
-//! is written in. The editor by itself only finds the start of the callout, before its `>`.
+//! Where a press on the title of a callout is in the line that the title is written in.
 
 use std::{
     cell::{Cell, RefCell},
@@ -7,14 +6,13 @@ use std::{
     rc::Rc,
 };
 
-use editor::Editor;
+use editor::{Editor, display_map::BlockId};
 use gpui::{
-    App, Bounds, MouseButton, MouseDownEvent, Pixels, Point, SharedString, TextLayout, WeakEntity,
-    Window, px,
+    App, Bounds, IntoElement, Pixels, Point, SharedString, Styled as _, TextLayout, WeakEntity,
+    Window, canvas, px,
 };
-use multi_buffer::{Anchor, ToOffset as _};
 
-use crate::aim::shows_source;
+use crate::beside::find_widget;
 
 /// The pieces of a title as they are drawn in this frame, in the order of the text.
 #[derive(Clone, Default)]
@@ -23,7 +21,6 @@ pub(crate) struct DrawnTitle(Rc<RefCell<Vec<DrawnPiece>>>);
 struct DrawnPiece {
     /// What is shown, and of a formula its source.
     text: SharedString,
-    is_link: bool,
     place: PiecePlace,
 }
 
@@ -42,66 +39,48 @@ enum Beside {
 }
 
 impl DrawnTitle {
-    pub(crate) fn add_text(&self, text: SharedString, layout: TextLayout, is_link: bool) {
+    pub(crate) fn add_text(&self, text: SharedString, layout: TextLayout) {
         self.0.borrow_mut().push(DrawnPiece {
             text,
-            is_link,
             place: PiecePlace::Text(layout),
         });
     }
 
     /// Returns where the bounds of the drawing are to be put.
-    pub(crate) fn add_formula(
-        &self,
-        source: SharedString,
-        is_link: bool,
-    ) -> Rc<Cell<Option<Bounds<Pixels>>>> {
+    pub(crate) fn add_formula(&self, source: SharedString) -> Rc<Cell<Option<Bounds<Pixels>>>> {
         let bounds = Rc::<Cell<_>>::default();
         self.0.borrow_mut().push(DrawnPiece {
             text: source,
-            is_link,
             place: PiecePlace::Formula(bounds.clone()),
         });
         bounds
     }
 
-    /// Aims a press on the title, or beside it, for the editor that draws the callout in `range`.
-    /// The press itself is left to the editor.
-    pub(crate) fn aim(
-        &self,
-        editor: &WeakEntity<Editor>,
-        range: &Range<Anchor>,
-        event: &MouseDownEvent,
-        window: &Window,
-        cx: &mut App,
-    ) {
-        if !shows_source(editor, event, window, cx) {
-            return;
-        }
-        // Its menu has the lines for a link and those for the text.
-        let opens_links = event.button != MouseButton::Right;
-        let Some(beside) = self.beside(event.position, opens_links) else {
-            return;
+    /// Without a size. Leaves this title with its callout when the letters get their places.
+    pub(crate) fn kept_by(self, editor: &WeakEntity<Editor>, callout: BlockId) -> impl IntoElement {
+        let editor = editor.clone();
+        let keep = move |_, _: &mut Window, cx: &mut App| {
+            if let BlockId::Custom(callout) = callout
+                && let Some(editor) = editor.upgrade()
+                && let Some(callout) = find_widget(editor.read(cx), callout)
+            {
+                callout.title.replace(self);
+            }
         };
-        let shown: String = self.0.borrow().iter().map(|piece| &*piece.text).collect();
-        editor
-            .update(cx, |editor, cx| {
-                let snapshot = editor.buffer().read(cx).snapshot(cx);
-                let callout: String = snapshot.text_for_range(range.clone()).collect();
-                if let Some(place) = place_in_callout(&callout, &shown, beside) {
-                    let place = range.start.to_offset(&snapshot) + place;
-                    editor.aim_press(event.position, snapshot.anchor_before(place));
-                }
-            })
-            // The editor was closed.
-            .ok();
+        canvas(keep, |_, _, _, _| {}).absolute()
     }
 
-    /// `None` on a link that opens instead.
-    fn beside(&self, position: Point<Pixels>, opens_links: bool) -> Option<Beside> {
+    /// Where in the text of the callout a press on its title belongs, or one beside it.
+    pub(crate) fn place_at(&self, position: Point<Pixels>, callout: &str) -> Option<usize> {
+        let beside = self.beside(position)?;
+        let shown: String = self.0.borrow().iter().map(|piece| &*piece.text).collect();
+        place_in_callout(callout, &shown, beside)
+    }
+
+    fn beside(&self, position: Point<Pixels>) -> Option<Beside> {
         let pieces = self.0.borrow();
         let mut end = 0;
-        let (distance, start, piece, bounds) = pieces
+        let (_, start, piece, bounds) = pieces
             .iter()
             .filter_map(|piece| {
                 let start = end;
@@ -113,9 +92,6 @@ impl DrawnTitle {
                 Some((distance, start, piece, bounds))
             })
             .min_by_key(|(distance, ..)| *distance)?;
-        if opens_links && piece.is_link && distance == (px(0.), px(0.)) {
-            return None;
-        }
         Some(match piece.beside(position, bounds) {
             Beside::Before(index) => Beside::Before(start + index),
             Beside::After(index) => Beside::After(start + index),

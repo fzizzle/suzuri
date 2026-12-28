@@ -21,6 +21,7 @@ pub mod security_modal;
 pub mod shared_screen;
 pub use shared_screen::SharedScreen;
 pub mod focus_follows_mouse;
+mod quitting; // SUZURI: One decision for every window.
 mod status_bar;
 pub mod tasks;
 mod texts_then; // SUZURI: Limit a discard to the question.
@@ -3958,6 +3959,29 @@ impl Workspace {
         }
     }
 
+    // SUZURI: Before the first write two windows can have distinct IDs. Saving either
+    // deletes the other's row for the same nonempty paths and connection in save_workspace.
+    fn shares_saved_workspace(&self, other: &Self, cx: &App) -> bool {
+        if self.database_id.is_some() && self.database_id == other.database_id {
+            return true;
+        }
+
+        let key = |workspace: &Self| {
+            let project = workspace.project.read(cx);
+            let remote = project.remote_connection_identity(cx);
+            if remote.is_none() && !project.is_local() {
+                return None;
+            }
+            let container_name = match project.remote_connection_options(cx) {
+                Some(RemoteConnectionOptions::Docker(options)) => Some(&options.name),
+                _ => None,
+            };
+            let paths = PathList::new(&workspace.root_paths(cx));
+            (!paths.is_empty()).then_some((paths, remote, container_name))
+        };
+        key(self).is_some_and(|here| key(other) == Some(here))
+    }
+
     pub fn prepare_to_close(
         &mut self,
         close_intent: CloseIntent,
@@ -4054,23 +4078,45 @@ impl Workspace {
             // if the workspace will be reachable again, either via session
             // restore or by reopening its folder paths. Otherwise prompt, so
             // we don't orphan the buffers.
-            let allow_hot_exit_serialization = close_intent == CloseIntent::Quit
-                || save_last_workspace
-                || this
-                    .read_with(cx, |workspace, cx| {
-                        workspace
-                            .project
-                            .read(cx)
-                            .visible_worktrees(cx)
-                            .next()
-                            .is_some()
-                    })
-                    .unwrap_or(false);
+            // SUZURI: begin. A file opened by itself is not a way back: nobody who opens it
+            // among other files is told. The start brings back every window of the last session
+            // that has unsaved text, see `last_session_workspace_locations`, but only the
+            // project that the window shows gets a page.
+            let allow_hot_exit_serialization = this
+                .update_in(cx, |this, window, cx| {
+                    let has_folder = this.project.read(cx).visible_worktrees(cx).any(|worktree| {
+                        let root = worktree.read(cx).root_entry();
+                        root.is_some_and(|entry| entry.is_dir())
+                    });
+                    let stays = close_intent == CloseIntent::Quit || save_last_workspace;
+                    let is_shown = window
+                        .root::<MultiWorkspace>()
+                        .flatten()
+                        .is_none_or(|shown| *shown.read(cx).workspace() == cx.entity());
+                    let restores = WorkspaceSettings::get(None, cx).restore_on_startup;
+                    let here = window.window_handle();
+                    let has_twin = cx
+                        .windows()
+                        .into_iter()
+                        .filter(|other| *other != here)
+                        .filter_map(|other| other.downcast::<MultiWorkspace>()?.read(cx).ok())
+                        .flat_map(MultiWorkspace::workspaces)
+                        .any(|other| this.shares_saved_workspace(other.read(cx), cx));
+                    !has_twin
+                        && (has_folder
+                            || stays
+                                && is_shown
+                                && restores == RestoreOnStartupBehavior::LastSession)
+                })
+                .unwrap_or(false);
+            // SUZURI: end
             let save_result = this
                 .update_in(cx, |this, window, cx| {
-                    this.save_all_internal(
+                    // SUZURI: Only Quit shares answers across windows.
+                    this.save_all_with_answers(
                         SaveIntent::Close,
                         allow_hot_exit_serialization,
+                        quitting::current(close_intent, cx),
                         window,
                         cx,
                     )
@@ -4183,12 +4229,14 @@ impl Workspace {
         state.task.clone().unwrap()
     }
 
-    // SUZURI: Asks nothing, and does not wait long for a slow disk.
+    // SUZURI: Asks nothing, and does not wait long for a slow disk. What it has not finished then
+    // goes on, and is returned.
     async fn autosave_before_closing(
         dirty_items: &[(Entity<Pane>, Box<dyn ItemHandle>)],
+        first_saves: bool,
         project: &Entity<Project>,
         cx: &mut AsyncWindowContext,
-    ) {
+    ) -> Option<Task<()>> {
         const PATIENCE: Duration = Duration::from_secs(2);
 
         let items = dirty_items
@@ -4200,7 +4248,8 @@ impl Workspace {
             for item in items {
                 let save = cx.update(|window, cx| {
                     // One that is open in two panes was saved with the first.
-                    let is_due = item.should_save_on_close(cx);
+                    let is_off = item.workspace_settings(cx).autosave == AutosaveSetting::Off;
+                    let is_due = item.should_save_on_close(cx) && (first_saves || !is_off);
                     is_due.then(|| Pane::autosave_item(item.as_ref(), project.clone(), window, cx))
                 });
                 if let Some(Some(save)) = save.log_err() {
@@ -4209,61 +4258,76 @@ impl Workspace {
             }
         });
         let patience = cx.background_executor().timer(PATIENCE);
-        // A file that is half written when its task ends would stay that way.
-        if let futures::future::Either::Right((_, saving)) =
-            futures::future::select(saving, patience).await
-        {
-            saving.detach();
+        // A file that is half written when its task ends would stay that way, so the caller awaits
+        // or detaches what is returned.
+        match futures::future::select(saving, patience).await {
+            futures::future::Either::Left(_) => None,
+            futures::future::Either::Right((_, saving)) => Some(saving),
         }
     }
 
     fn save_all_internal(
         &mut self,
-        mut save_intent: SaveIntent,
+        save_intent: SaveIntent,
         allow_hot_exit_serialization: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
-        if self.project.read(cx).is_disconnected(cx) {
+        self.save_all_with_answers(save_intent, allow_hot_exit_serialization, None, window, cx)
+    }
+
+    // SUZURI: Only Quit shares answers with other windows.
+    fn save_all_with_answers(
+        &mut self,
+        mut save_intent: SaveIntent,
+        allow_hot_exit_serialization: bool,
+        quit: Option<Rc<quitting::Quitting>>, // SUZURI
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
+        let disconnected = self.project.read(cx).is_disconnected(cx);
+        if disconnected && quit.is_none() {
             return Task::ready(Ok(true));
         }
-        // SUZURI: begin. Closing also has to see to notes that were deleted elsewhere, each once.
+        // SUZURI: begin. One answer per text, even when it is open in two panes.
         let is_closing = save_intent == SaveIntent::Close;
-        let mut seen = HashSet::default();
-        let mut dirty_items = Vec::new();
-        for pane in &self.panes {
-            for item in pane.read(cx).items() {
-                let is_only_copy = is_closing
-                    && !item.is_dirty(cx)
-                    && pane.read(cx).would_be_lost(item.as_ref(), cx)
-                    && item
-                        .read_only_toggle_buffer(cx)
-                        .is_some_and(|buffer| seen.insert(buffer.entity_id()));
-                if item.is_dirty(cx) || is_only_copy {
-                    item.tab_content_text(0, cx);
-                    dirty_items.push((pane.clone(), item.boxed_clone()));
-                }
-            }
-        }
-        // SUZURI: end
-
+        let mut closing = quit.as_ref().map(|q| q.checked.take()).unwrap_or_default();
+        let dirty_items = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.read(cx).items().map(move |item| (pane, item.as_ref())))
+            .filter_map(|(pane, item)| {
+                let needed = if is_closing {
+                    pane.read(cx).at_risk(item, disconnected, cx) && closing.note(item, cx)
+                } else {
+                    item.is_dirty(cx)
+                };
+                needed.then(|| (pane.clone(), item.boxed_clone()))
+            })
+            .collect::<Vec<_>>();
         let project = self.project.clone();
-        // SUZURI: begin. A second tab can become dirty while the first one is being saved.
-        let mut closing = if is_closing {
-            TextsThen::of(dirty_items.iter().map(|(_, item)| item.as_ref()), cx)
-        } else {
-            TextsThen::default()
-        };
         cx.spawn_in(window, async move |workspace, cx| {
+            let quit = quit.as_deref();
             let mut given_up = None;
             // SUZURI: end
-            let dirty_items = if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
+            let dirty_items = if disconnected && !dirty_items.is_empty() {
+                workspace.update(cx, |_, cx| cx.emit(Event::Activate))?;
+                dirty_items
+            } else if save_intent == SaveIntent::Close && !dirty_items.is_empty() {
                 let mut serialize_tasks = Vec::new();
                 let mut remaining_dirty_items = Vec::new();
+                // SUZURI: What was typed in the last second goes to the file first. Only this app
+                // would know of it otherwise, and nobody is to be asked about it.
+                // With autosave off a new page is not written before a question about it.
+                let first_saves = allow_hot_exit_serialization
+                    && cx.update(|_, cx| {
+                        ProjectSettings::get_global(cx)
+                            .session
+                            .restore_unsaved_buffers
+                    })?;
+                let saving =
+                    Self::autosave_before_closing(&dirty_items, first_saves, &project, cx).await;
                 if allow_hot_exit_serialization {
-                    // SUZURI: What was typed in the last second goes to the file, too. Only this
-                    // app would know of it otherwise. What cannot be saved is kept here as before.
-                    Self::autosave_before_closing(&dirty_items, &project, cx).await;
                     workspace.update(cx, |workspace, cx| {
                         for (pane, item) in dirty_items {
                             if let Some(task) = item
@@ -4287,8 +4351,27 @@ impl Workspace {
                         }
                     }
                 } else {
-                    remaining_dirty_items = dirty_items;
+                    // SUZURI: It may just have been saved.
+                    for (pane, item) in dirty_items {
+                        if cx.update(|_, cx| pane.read(cx).would_be_lost(item.as_ref(), cx))? {
+                            remaining_dirty_items.push((pane, item));
+                        }
+                    }
                 }
+
+                // SUZURI: A write that has begun ends before a question: no answer could stop it.
+                match saving {
+                    Some(saving) if remaining_dirty_items.is_empty() => saving.detach(),
+                    Some(saving) => saving.await,
+                    None => {}
+                }
+                for (_, item) in &remaining_dirty_items {
+                    cx.update(|_, cx| item.look_at_files(None, cx))?.await;
+                }
+                cx.update(|_, cx| {
+                    remaining_dirty_items
+                        .retain(|(pane, item)| pane.read(cx).would_be_lost(item.as_ref(), cx))
+                })?;
 
                 if !remaining_dirty_items.is_empty() {
                     workspace.update(cx, |_, cx| cx.emit(Event::Activate))?;
@@ -4296,19 +4379,18 @@ impl Workspace {
 
                 // SUZURI: A deleted note without changes has its own question, as at its tab.
                 let changed = cx.update(|_, cx| {
-                    let changed = remaining_dirty_items
+                    remaining_dirty_items
                         .iter()
-                        .filter(|(_, item)| item.is_dirty(cx));
-                    changed
-                        .map(|(_, item)| item.boxed_clone())
+                        .map(|(_, item)| item)
+                        .filter(|item| item.is_dirty(cx))
                         .collect::<Vec<_>>()
                 })?;
                 if changed.len() > 1 {
                     // SUZURI: begin. Autosave and serialization may have changed the list.
                     let (answer, asked) = workspace.update_in(cx, |_, window, cx| {
                         cx.emit(Event::Activate);
-                        let asked = TextsThen::of(changed.iter().map(Box::as_ref), cx);
-                        let detail = Pane::file_names_for_prompt(&mut changed.iter(), cx);
+                        let asked = TextsThen::of(changed.iter().copied().map(Box::as_ref), cx);
+                        let detail = Pane::file_names_for_prompt(&mut changed.into_iter(), cx);
                         let answer = window.prompt(
                             PromptLevel::Warning,
                             "Do you want to save all changes in the following files?",
@@ -4324,9 +4406,8 @@ impl Workspace {
                             save_intent = SaveIntent::Skip;
                             given_up = Some(asked);
                         }
+                        _ => return Ok(false),
                         // SUZURI: end
-                        Some(2) => return Ok(false),
-                        _ => {}
                     }
                 }
 
@@ -4359,32 +4440,53 @@ impl Workspace {
                         closing.note(item.as_ref(), cx);
                     })?;
                 }
-                match Pane::save_item(project.clone(), pane, &*item, item_intent, cx).await {
-                    // SUZURI: end
+                let discard = Cell::new(false);
+                let lost_connection = || anyhow!("The connection to the project was lost.");
+                let mut result = if disconnected {
+                    Err(lost_connection())
+                } else {
+                    let defer = quit.map(|_| &discard);
+                    let from = pane.clone();
+                    Pane::save_or_discard(project.clone(), from, &*item, item_intent, defer, cx)
+                        .await
+                };
+                // A disconnect during the question makes an unsaved page look clean.
+                if quit.is_some()
+                    && matches!(result, Ok(true))
+                    && !discard.get()
+                    && project.read_with(cx, |project, cx| {
+                        project.is_disconnected(cx) && pane.read(cx).at_risk(&*item, true, cx)
+                    })
+                {
+                    result = Err(lost_connection());
+                }
+                match result {
+                    Ok(true) if !discard.get() => continue,
                     Ok(true) => {}
                     Ok(false) => return Ok(false),
-                    // SUZURI: begin. The window would stay, and nobody would know why.
                     Err(error) if is_closing => {
                         if !Pane::ask_to_lose(item.as_ref(), &error, cx).await? {
                             return Ok(false);
                         }
-                        cx.update(|_, cx| {
-                            closing.note(item.as_ref(), cx);
-                            item.give_up_unsaved(false, cx)
-                        })?;
                     }
                     Err(error) => return Err(error),
                 }
+                cx.update(|_, cx| {
+                    if let Some(quit) = quit {
+                        if closing.has(&*item, cx) {
+                            quit.discard.borrow_mut().note(&*item, cx);
+                        }
+                    } else {
+                        closing.note(item.as_ref(), cx);
+                        item.give_up_unsaved(false, cx)
+                    }
+                })?;
             }
-            if is_closing {
+            if let Some(quit) = quit {
+                quit.checked.replace(closing);
+            } else if is_closing {
                 return workspace.update(cx, |workspace, cx| {
-                    workspace.items(cx).all(|item| {
-                        let item = item.as_ref();
-                        let is_at_risk = workspace
-                            .pane_for(item)
-                            .is_some_and(|pane| pane.read(cx).would_be_lost(item, cx));
-                        !is_at_risk || closing.has(item, cx)
-                    })
+                    workspace.at_risk(cx).all(|item| closing.has(item, cx))
                 });
             }
             // SUZURI: end
@@ -11179,6 +11281,29 @@ pub async fn last_session_workspace_locations(
         .log_err()
 }
 
+// SUZURI: Unsaved words come back whatever `restore_on_startup` says.
+pub async fn with_unsaved_windows(
+    locations: Option<Vec<SessionWorkspace>>,
+    db: &WorkspaceDb,
+    last_session_id: Option<&str>,
+    fs: &dyn fs::Fs,
+) -> Option<Vec<SessionWorkspace>> {
+    let mut all = locations.unwrap_or_default();
+    if let Some(id) = last_session_id {
+        let last = last_session_workspace_locations(db, id, None, fs).await;
+        for unsaved in last.unwrap_or_default() {
+            let is_there = all
+                .iter()
+                .any(|one| one.workspace_id == unsaved.workspace_id);
+            if !is_there && db.has_unsaved_text(unsaved.workspace_id) {
+                // What is opened last is in front, and this is not to be.
+                all.insert(0, unsaved);
+            }
+        }
+    }
+    Some(all).filter(|all| !all.is_empty())
+}
+
 pub async fn restore_multiworkspace(
     multi_workspace: SerializedMultiWorkspace,
     app_state: Arc<AppState>,
@@ -12823,44 +12948,8 @@ pub async fn prepare_windows_to_quit(
     workspace_windows: &[WindowHandle<MultiWorkspace>],
     cx: &mut AsyncApp,
 ) -> bool {
-    // If the user cancels any save prompt, then keep the app open.
-    let mut prepared_windows = Vec::new();
-    let mut cancelled = false;
-    for window in workspace_windows {
-        match prepare_window_to_close(*window, CloseIntent::Quit, cx).await {
-            Ok(true) => prepared_windows.push(*window),
-            Ok(false) => {
-                cancelled = true;
-                break;
-            }
-            Err(error) => {
-                log::error!(
-                    "failed to prepare window {:?} to close before quitting: {error:#}",
-                    window.window_id()
-                );
-                cancelled = true;
-                break;
-            }
-        }
-    }
-
-    if cancelled {
-        flush_windows_serialization(&prepared_windows, cx).await;
-        for window in prepared_windows {
-            window
-                .update(cx, |_, window, _cx| {
-                    window.remove_window();
-                })
-                .log_err();
-        }
-        return false;
-    }
-
-    // Flush all pending workspace serialization before quitting so that
-    // session_id/window_id are up-to-date in the database.
-    flush_windows_serialization(workspace_windows, cx).await;
-
-    true
+    // SUZURI: Cancel in one window keeps them all.
+    quitting::prepare_windows_to_quit(workspace_windows, cx).await
 }
 
 pub(crate) async fn prepare_window_to_close(
@@ -12880,9 +12969,12 @@ pub(crate) async fn prepare_window_to_close(
         })
         .log_err();
 
-    let Some((originally_active, workspaces)) = active_and_workspaces else {
+    let Some((originally_active, mut workspaces)) = active_and_workspaces else {
         return Ok(true);
     };
+
+    // SUZURI: A question brings its project to the front, so the shown one goes first.
+    workspaces.sort_by_key(|workspace| *workspace != originally_active);
 
     let mut prepared = anyhow::Ok(true);
     for workspace in workspaces {

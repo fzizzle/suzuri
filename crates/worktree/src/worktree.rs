@@ -4844,7 +4844,15 @@ impl BackgroundScanner {
                 _ = root_path_check_timer => {
                     let root_path = self.state.lock().await.snapshot.abs_path.clone();
                     match self.fs.canonicalize(root_path.as_path()).await {
-                        Ok(_) => root_path_missing = false,
+                        // SUZURI: begin. A lone file that was gone can be there again.
+                        Ok(path) => {
+                            root_path_missing = false;
+                            if self.state.lock().await.snapshot.root_entry().is_none() {
+                                let kind = Some(PathEventKind::Created);
+                                self.process_events(vec![PathEvent { path, kind }]).await;
+                            }
+                        }
+                        // SUZURI: end
                         Err(error) => {
                             if !root_path_missing {
                                 root_path_missing = true;
@@ -5012,6 +5020,13 @@ impl BackgroundScanner {
             })
             .map(|path| SanitizedPath::new_arc(&path))
             .filter(|new_path| new_path != root_path);
+        // SUZURI: begin. A lone file in a bin is deleted.
+        let is_deleted = match new_path.as_ref().filter(|_| self.is_single_file) {
+            Some(path) => is_in_bin(self.fs.as_ref(), path.as_path()).await,
+            None => false,
+        };
+        let new_path = new_path.filter(|_| !is_deleted);
+        // SUZURI: end
 
         if let Some(new_path) = new_path {
             log::info!(
@@ -5032,6 +5047,18 @@ impl BackgroundScanner {
                     "single-file worktree root {:?} no longer exists, marking as deleted",
                     root_path.as_path()
                 );
+                // SUZURI: begin. Its page is told, as that of a file in a folder is.
+                let paths = vec![root_path.as_path().to_path_buf()];
+                self.reload_entries_for_paths(
+                    root_path,
+                    root_path,
+                    &[RelPath::empty_arc()],
+                    paths,
+                    None,
+                )
+                .await;
+                self.send_status_update(false, SmallVec::new(), &[]).await;
+                // SUZURI: end
                 self.status_updates_tx
                     .unbounded_send(ScanState::RootDeleted)
                     .ok();
@@ -6014,6 +6041,15 @@ impl BackgroundScanner {
                         .insert_entry(fs_entry.clone(), self.fs.as_ref(), self.watcher.as_ref())
                         .await;
 
+                    // SUZURI: begin. Who saves a file can put a new one in its place. The handle
+                    // and the watch are still on the old one, which is no more.
+                    if path.is_empty() && self.is_single_file {
+                        let handle = self.fs.open_handle(root_abs_path.as_path()).await;
+                        state.snapshot.root_file_handle = handle.log_err();
+                        self.watcher.add(root_abs_path.as_path()).log_err();
+                    }
+                    // SUZURI: end
+
                     if path.is_empty()
                         && let Some((ignores, exclude, repo)) = new_ancestor_repo.take()
                     {
@@ -6714,6 +6750,38 @@ fn merge_event_roots(changed_paths: &[Arc<RelPath>], event_roots: &[EventRoot]) 
     }));
     merged_event_roots.extend(event_roots.cloned());
     merged_event_roots
+}
+
+// SUZURI: Only the bins of the system count. A note that is renamed in a folder of the student's own
+// called Trash goes on being written there.
+async fn is_in_bin(fs: &dyn Fs, path: &Path) -> bool {
+    let home = paths::home_dir();
+    let of_home = if cfg!(target_os = "macos") {
+        home.join(".Trash")
+    } else {
+        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+        let data = data.filter(|data| data.is_absolute());
+        let data = data.unwrap_or_else(|| home.join(".local/share"));
+        data.join("Trash/files")
+    };
+    if path.starts_with(fs.canonicalize(&of_home).await.unwrap_or(of_home)) {
+        return true;
+    }
+    let names = path
+        .iter()
+        .map(|name| name.to_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    let is_user = |name: &str| name.parse::<u32>().is_ok();
+    match names[..] {
+        ["/", "Volumes", _, ".Trashes", user, ..] => is_user(user),
+        [_, "\\", bin, ..] if bin.eq_ignore_ascii_case("$Recycle.Bin") => true,
+        // They lie at the root of a volume, which can be anywhere.
+        _ => names.windows(3).any(|names| match *names {
+            [".Trash", user, "files"] => is_user(user),
+            [bin, "files", _] => bin.strip_prefix(".Trash-").is_some_and(is_user),
+            _ => false,
+        }),
+    }
 }
 
 fn build_diff(
