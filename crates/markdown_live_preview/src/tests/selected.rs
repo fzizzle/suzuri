@@ -214,7 +214,7 @@ fn select(cx: &mut EditorTestContext, selection: Selection) {
     cx.run_until_parked();
 }
 
-fn clipboard(cx: &EditorTestContext) -> Option<String> {
+fn clipboard(cx: &gpui::VisualTestContext) -> Option<String> {
     cx.read_from_clipboard()?.text()
 }
 
@@ -228,41 +228,21 @@ enum Key {
 }
 
 #[gpui::test]
-async fn a_selection_changes_only_itself_with_a_word(cx: &mut TestAppContext) {
-    check(cx, "red", |case| case.word).await;
-}
-
-#[gpui::test]
-async fn a_selection_changes_only_itself_with_copied_cells(cx: &mut TestAppContext) {
-    check(cx, CELLS, |case| case.cells).await;
-}
-
-#[gpui::test]
-async fn a_selection_changes_only_itself_with_a_spreadsheet(cx: &mut TestAppContext) {
-    check(cx, SHEET, |case| case.sheet).await;
-}
-
-#[gpui::test]
-async fn a_selection_changes_only_itself_with_a_web_table(cx: &mut TestAppContext) {
-    check(cx, WEB, |case| case.web).await;
-}
-
-#[gpui::test]
-async fn a_selection_changes_only_itself_with_a_bar(cx: &mut TestAppContext) {
-    check(cx, BAR, |case| case.bar).await;
-}
-
-async fn check(cx: &mut TestAppContext, text: &str, pasted: fn(&Case) -> &'static str) {
+async fn a_selection_changes_only_itself(cx: &mut TestAppContext) {
     let notes = Notes::new(cx);
     let mut wrong = Vec::new();
     for case in CASES {
         let selection = case.selection;
-        for (key, after, copied) in [
-            (Key::Cut, case.erased, case.copied),
-            (Key::Copy, NOTE, case.copied),
-            (Key::Paste, pasted(case), text),
-            (Key::Delete, case.erased, text),
-            (Key::Type, case.typed, text),
+        for (key, text, after, copied) in [
+            (Key::Cut, "red", case.erased, case.copied),
+            (Key::Copy, "red", NOTE, case.copied),
+            (Key::Delete, "red", case.erased, "red"),
+            (Key::Type, "red", case.typed, "red"),
+            (Key::Paste, "red", case.word, "red"),
+            (Key::Paste, CELLS, case.cells, CELLS),
+            (Key::Paste, SHEET, case.sheet, SHEET),
+            (Key::Paste, WEB, case.web, WEB),
+            (Key::Paste, BAR, case.bar, BAR),
         ] {
             let mut cx = notes.open(cx, NOTE).await;
             if text == CELLS {
@@ -292,6 +272,37 @@ async fn check(cx: &mut TestAppContext, text: &str, pasted: fn(&Case) -> &'stati
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui::test]
+async fn a_spreadsheet_needs_a_cell_to_start_in(cx: &mut TestAppContext) {
+    use super::{
+        beside::note_text,
+        column::open,
+        table_keys::{act, click},
+    };
+
+    let mut vault = open(cx, NOTE).await;
+    vault
+        .cx
+        .write_to_clipboard(ClipboardItem::new_string(SHEET.into()));
+    click(&mut vault, "mdlp-column-handle-1");
+    act(&mut vault, Paste);
+    assert_eq!(note_text(&mut vault), NOTE);
+    let notices = vault.workspace.read_with(vault.cx, |workspace, _| {
+        workspace.notification_views().len()
+    });
+
+    click(&mut vault, "mdlp-cell-0-0");
+    act(&mut vault, Paste);
+    assert_eq!(notices, 1);
+    assert_eq!(
+        note_text(&mut vault),
+        "top\n\n| a | b |\n| --- | --- |\n| 5 | 6 |\n| 7 | 8 |\n\nend\n"
+    );
+    assert_eq!(clipboard(vault.cx).as_deref(), Some(SHEET));
+    act(&mut vault, Undo);
+    assert_eq!(note_text(&mut vault), NOTE);
 }
 
 /// A table can grow. The next block can contain bars of its own.

@@ -40,9 +40,16 @@ pub(crate) fn copy(rows: Vec<Vec<String>>, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, copied));
 }
 
-/// The cells on the clipboard. Text with tabs and lines counts as cells only if `takes_text`.
-///
-/// `None` for a single cell too, which is pasted as the words in it.
+// At a text cursor only a rectangle of tabs and lines looks like a spreadsheet.
+fn spreadsheet(text: &str) -> bool {
+    let mut lines = text.lines();
+    let tabs = lines.next().unwrap_or_default().matches('\t').count();
+    tabs > 0
+        && lines.clone().next().is_some()
+        && lines.all(|line| line.matches('\t').count() == tabs)
+}
+
+/// A single cell is pasted as the words in it.
 fn cells_on_clipboard(takes_text: bool, cx: &App) -> Option<Vec<Vec<String>>> {
     let item = cx.read_from_clipboard()?;
     let string = item.entries().iter().find_map(|entry| match entry {
@@ -51,7 +58,7 @@ fn cells_on_clipboard(takes_text: bool, cx: &App) -> Option<Vec<Vec<String>>> {
     })?;
     let cells = match string.metadata_json::<CopiedCells>() {
         Some(copied) => copied.cells_of_a_table,
-        None if takes_text => string
+        None if takes_text || spreadsheet(string.text()) => string
             .text()
             .lines()
             .map(|line| {
@@ -87,6 +94,10 @@ pub(crate) fn paste_over_selected(
     window: &mut Window,
     cx: &mut Context<Editor>,
 ) -> bool {
+    if keys::selected_unit(editor).is_some() {
+        crate::field_source::say(editor, Some("Select cells to paste.".into()), false, cx);
+        return true;
+    }
     let selected = keys::selected_cells(editor).map(|cells| {
         let first = (*cells.grid_rows().start(), *cells.columns().start());
         (cells.table_range.clone(), first)

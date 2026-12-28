@@ -168,9 +168,8 @@ async fn a_copied_row_or_column_is_pasted_as_cells(cx: &mut TestAppContext) {
     assert_eq!(note_text(&mut vault), note);
 }
 
-/// Words with tabs and lines are cells only for cells that are selected.
 #[gpui::test]
-async fn words_with_tabs_are_cells_only_over_selected_cells(cx: &mut TestAppContext) {
+async fn uneven_lines_with_tabs_are_words_inside_a_cell(cx: &mut TestAppContext) {
     let mut vault = open(cx, "").await;
     set_note(&mut vault, NOTE);
     drag_over_cells(&mut vault);
