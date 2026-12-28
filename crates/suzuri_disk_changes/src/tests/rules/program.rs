@@ -986,12 +986,6 @@ fn quitting_that_waits_for_the_main_thread_fails_the_test(cx: &mut TestAppContex
 
 /// What the rows about two windows and restarts do and look at besides.
 impl App {
-    /// Neither saves nor shows anything: how many windows there are, none when it is not running.
-    pub(super) fn window_count(&self) -> usize {
-        let running = self.running.as_ref();
-        running.map_or(0, |running| running.cx.read(windows).len())
-    }
-
     /// Whether a key that would lock the note comes in the same moment as a letter. The lock is
     /// set on the page itself, as no key can be that quick in a test.
     pub(super) fn lock_as_a_letter_comes(&mut self, letter: &str) {
@@ -1016,27 +1010,6 @@ impl App {
         self.front()
             .simulate_click(place.center(), Default::default());
         self.settle();
-    }
-
-    /// The file and the text of every page of every window.
-    pub(super) fn all_pages(&mut self) -> Vec<(String, String)> {
-        let Some(running) = &mut self.running else {
-            return Vec::new();
-        };
-        let mut pages = Vec::new();
-        for window in running.cx.read(windows) {
-            window
-                .update(&mut running.cx, |window, _, cx| {
-                    for workspace in window.workspaces() {
-                        for editor in workspace.read(cx).items_of_type::<Editor>(cx) {
-                            let name = file_name(&editor, cx);
-                            pages.push((name, editor.read(cx).text(cx)));
-                        }
-                    }
-                })
-                .expect("an open window");
-        }
-        pages
     }
 
     /// Whether a window draws something with this selector.
