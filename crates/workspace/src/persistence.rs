@@ -2335,9 +2335,17 @@ impl WorkspaceDb {
         Ok(workspaces)
     }
 
-    // SUZURI: begin. The table is the editor's: a program without it has no such text.
-    fn has_unsaved_text(&self, workspace_id: WorkspaceId) -> bool {
-        self.unsaved_tab(workspace_id).ok().flatten().is_some()
+    // SUZURI: begin. The table is the editor's: a program without it has no such text. A look that
+    // fails counts as a yes.
+    pub(crate) fn has_unsaved_text(&self, workspace_id: WorkspaceId) -> bool {
+        let found = !matches!(self.unsaved_tab(workspace_id), Ok(None));
+        found && !matches!(self.table_named("editors".to_string()), Ok(None))
+    }
+
+    query! {
+        fn table_named(name: String) -> Result<Option<i64>> {
+            SELECT 1 FROM sqlite_master WHERE name = ?
+        }
     }
 
     query! {

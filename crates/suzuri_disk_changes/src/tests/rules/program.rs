@@ -128,10 +128,16 @@ impl App {
 
     /// Chooses the folder of notes for the window in front, as Open Recent does.
     pub(super) fn open_folder_here(&mut self) {
+        self.open_here("");
+    }
+
+    /// The same for a file or a folder of the notes, which gets a project of its own.
+    pub(super) fn open_here(&mut self, name: &str) {
+        let path = Path::new(NOTES).join(name);
         self.front().update(|window, cx| {
             let multi_workspace = window.root::<MultiWorkspace>().flatten().expect("a window");
             multi_workspace.update(cx, |multi_workspace, cx| {
-                let folder = vec![PathBuf::from(NOTES)];
+                let folder = vec![path];
                 multi_workspace
                     .open_project(folder, OpenMode::Activate, window, cx)
                     .detach_and_log_err(cx);
@@ -538,6 +544,18 @@ impl App {
             .expect("the database takes it");
     }
 
+    /// From now on the database cannot say which windows have unsaved text.
+    pub(super) fn break_the_look_for_unsaved_text(&self) {
+        let rename = "ALTER TABLE editors RENAME COLUMN contents TO contents_gone";
+        let done = self
+            .database
+            .write(move |connection| connection.exec(rename)?());
+        self.disk
+            .foreground_executor
+            .block_test(done)
+            .expect("the database takes it");
+    }
+
     /// As on a drive where two files cannot change places, so that a file is written over.
     pub(super) fn cannot_change_places(&self) {
         self.fs.set_cannot_change_places(true);
@@ -763,6 +781,8 @@ async fn restore(
         }
         _ => {}
     }
+    let locations = workspace::with_unsaved_windows(Some(locations), &db, last_session, fs).await;
+    let locations = locations.unwrap_or_default();
     let mut saved = cx.update(|cx| workspace::read_serialized_multi_workspaces(locations, cx));
     if joins {
         // The window that the note goes into is opened last.

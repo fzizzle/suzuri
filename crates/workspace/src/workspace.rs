@@ -4070,8 +4070,21 @@ impl Workspace {
                         .flatten()
                         .is_none_or(|shown| *shown.read(cx).workspace() == cx.entity());
                     let restores = WorkspaceSettings::get(None, cx).restore_on_startup;
-                    has_folder
-                        || stays && is_shown && restores == RestoreOnStartupBehavior::LastSession
+                    // Two windows of one note or folder have one place in the database, and the
+                    // last to write there wins.
+                    let (id, here) = (this.database_id(), window.window_handle());
+                    let has_twin = cx
+                        .windows()
+                        .into_iter()
+                        .filter(|other| *other != here)
+                        .filter_map(|other| other.downcast::<MultiWorkspace>()?.read(cx).ok())
+                        .flat_map(MultiWorkspace::workspaces)
+                        .any(|other| id.is_some() && other.read(cx).database_id() == id);
+                    !has_twin
+                        && (has_folder
+                            || stays
+                                && is_shown
+                                && restores == RestoreOnStartupBehavior::LastSession)
                 })
                 .unwrap_or(false);
             // SUZURI: end
@@ -4192,12 +4205,14 @@ impl Workspace {
         state.task.clone().unwrap()
     }
 
-    // SUZURI: Asks nothing, and does not wait long for a slow disk.
+    // SUZURI: Asks nothing, and does not wait long for a slow disk. What it has not finished then
+    // goes on, and is returned.
     async fn autosave_before_closing(
         dirty_items: &[(Entity<Pane>, Box<dyn ItemHandle>)],
+        first_saves: bool,
         project: &Entity<Project>,
         cx: &mut AsyncWindowContext,
-    ) {
+    ) -> Option<Task<()>> {
         const PATIENCE: Duration = Duration::from_secs(2);
 
         let items = dirty_items
@@ -4209,7 +4224,8 @@ impl Workspace {
             for item in items {
                 let save = cx.update(|window, cx| {
                     // One that is open in two panes was saved with the first.
-                    let is_due = item.should_save_on_close(cx);
+                    let is_off = item.workspace_settings(cx).autosave == AutosaveSetting::Off;
+                    let is_due = item.should_save_on_close(cx) && (first_saves || !is_off);
                     is_due.then(|| Pane::autosave_item(item.as_ref(), project.clone(), window, cx))
                 });
                 if let Some(Some(save)) = save.log_err() {
@@ -4218,11 +4234,11 @@ impl Workspace {
             }
         });
         let patience = cx.background_executor().timer(PATIENCE);
-        // A file that is half written when its task ends would stay that way.
-        if let futures::future::Either::Right((_, saving)) =
-            futures::future::select(saving, patience).await
-        {
-            saving.detach();
+        // A file that is half written when its task ends would stay that way, so the caller awaits
+        // or detaches what is returned.
+        match futures::future::select(saving, patience).await {
+            futures::future::Either::Left(_) => None,
+            futures::future::Either::Right((_, saving)) => Some(saving),
         }
     }
 
@@ -4271,7 +4287,15 @@ impl Workspace {
                 let mut remaining_dirty_items = Vec::new();
                 // SUZURI: What was typed in the last second goes to the file first. Only this app
                 // would know of it otherwise, and nobody is to be asked about it.
-                Self::autosave_before_closing(&dirty_items, &project, cx).await;
+                // With autosave off a new page is not written before a question about it.
+                let first_saves = allow_hot_exit_serialization
+                    && cx.update(|_, cx| {
+                        ProjectSettings::get_global(cx)
+                            .session
+                            .restore_unsaved_buffers
+                    })?;
+                let saving =
+                    Self::autosave_before_closing(&dirty_items, first_saves, &project, cx).await;
                 if allow_hot_exit_serialization {
                     workspace.update(cx, |workspace, cx| {
                         for (pane, item) in dirty_items {
@@ -4303,6 +4327,20 @@ impl Workspace {
                         }
                     }
                 }
+
+                // SUZURI: A write that has begun ends before a question: no answer could stop it.
+                match saving {
+                    Some(saving) if remaining_dirty_items.is_empty() => saving.detach(),
+                    Some(saving) => saving.await,
+                    None => {}
+                }
+                for (_, item) in &remaining_dirty_items {
+                    cx.update(|_, cx| item.look_at_files(None, cx))?.await;
+                }
+                cx.update(|_, cx| {
+                    remaining_dirty_items
+                        .retain(|(pane, item)| pane.read(cx).would_be_lost(item.as_ref(), cx))
+                })?;
 
                 if !remaining_dirty_items.is_empty() {
                     workspace.update(cx, |_, cx| cx.emit(Event::Activate))?;
@@ -11193,6 +11231,29 @@ pub async fn last_session_workspace_locations(
         .log_err()
 }
 
+// SUZURI: Unsaved words come back whatever `restore_on_startup` says.
+pub async fn with_unsaved_windows(
+    locations: Option<Vec<SessionWorkspace>>,
+    db: &WorkspaceDb,
+    last_session_id: Option<&str>,
+    fs: &dyn fs::Fs,
+) -> Option<Vec<SessionWorkspace>> {
+    let mut all = locations.unwrap_or_default();
+    if let Some(id) = last_session_id {
+        let last = last_session_workspace_locations(db, id, None, fs).await;
+        for unsaved in last.unwrap_or_default() {
+            let is_there = all
+                .iter()
+                .any(|one| one.workspace_id == unsaved.workspace_id);
+            if !is_there && db.has_unsaved_text(unsaved.workspace_id) {
+                // What is opened last is in front, and this is not to be.
+                all.insert(0, unsaved);
+            }
+        }
+    }
+    Some(all).filter(|all| !all.is_empty())
+}
+
 pub async fn restore_multiworkspace(
     multi_workspace: SerializedMultiWorkspace,
     app_state: Arc<AppState>,
@@ -12894,9 +12955,12 @@ pub(crate) async fn prepare_window_to_close(
         })
         .log_err();
 
-    let Some((originally_active, workspaces)) = active_and_workspaces else {
+    let Some((originally_active, mut workspaces)) = active_and_workspaces else {
         return Ok(true);
     };
+
+    // SUZURI: A question brings its project to the front, so the shown one goes first.
+    workspaces.sort_by_key(|workspace| *workspace != originally_active);
 
     let mut prepared = anyhow::Ok(true);
     for workspace in workspaces {
