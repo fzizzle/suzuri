@@ -422,14 +422,20 @@ pub(super) fn rows_parsed_late() -> Vec<Row> {
 }
 
 /// Its note is one long line, thousands of letters.
-pub(super) fn undone_after_another_program() -> Row {
+pub(super) fn undone_after_another_program(long: bool) -> Row {
     Row {
-        what: "the scroll to what undo gave back".into(),
+        what: if long {
+            "the scroll to what undo gave back"
+        } else {
+            "undo with room for the notice"
+        }
+        .into(),
         seed: 296,
-        note: "a long line with $x$ and more, ".repeat(200) + "\n![](gone.png)\n",
+        note: "a long line with $x$ and more, ".repeat(if long { 200 } else { 2 })
+            + "\n![](gone.png)\n",
         steps: vec![
             (Step::Outside(0, false), Stays::Nothing),
-            (Step::Undo, Stays::Nothing),
+            (Step::Undo, Stays::LastLine),
         ],
         parses_late: false,
         writes: "",

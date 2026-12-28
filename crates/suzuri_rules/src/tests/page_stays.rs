@@ -427,7 +427,7 @@ mod the_page_stays_where_i_was {
     #[test]
     fn where_it_once_moved() {
         let mut rows = once::rows(once::SHORT);
-        rows.push(once::undone_after_another_program());
+        rows.extend([true, false].map(once::undone_after_another_program));
         rows.push(once::stand_over_a_long_sentence());
         check_all(rows);
     }
