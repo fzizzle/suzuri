@@ -294,7 +294,8 @@ async fn every_command_acts_in_sight_or_not_at_all_completion(cx: &mut TestAppCo
     ] {
         desk.reset_field_note(&note);
         leave_a_selection_behind(&mut desk, &note, at..at);
-        // Of a covered note no words are offered. These are there when the sheet is laid.
+        // Of a covered note no words are offered. These are there when the sheet is laid. That
+        // they stay is a known gap: who closes the list then takes this half out.
         offer_words(&mut desk, name);
         lay_over_end(&desk.editor.clone(), note.find("| x |").unwrap(), &mut desk);
         let before = desk.see();

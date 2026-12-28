@@ -477,7 +477,12 @@ impl TextFinder {
         let covers = cx.observe_global_in::<LeftOut>(window, |this, window, cx| {
             this.picker.update(cx, |picker, cx| {
                 picker.delegate.leave_out_covered(cx);
-                picker.refresh(window, cx);
+                if picker.query(cx).is_empty() {
+                    // The lines came from the page of results. There is nothing to search for.
+                    cx.notify();
+                } else {
+                    picker.refresh(window, cx);
+                }
             });
         });
 
@@ -540,7 +545,7 @@ pub struct SearchMatch {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use gpui::{TestAppContext, VisualTestContext};
     use project::{FakeFs, Project};
@@ -676,6 +681,66 @@ mod tests {
             TextFinder::seed_query(workspace, window, cx)
         });
         assert!(seed_query.is_none());
+    }
+
+    /// SUZURI
+    #[gpui::test]
+    async fn test_a_cover_takes_only_its_own_note_from_taken_over_lines(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        let notes = json!({"one.md": "the almond", "two.md": "the quince"});
+        fs.insert_tree(path!("/dir"), notes).await;
+        let project = Project::test(fs, [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let seed_query = SearchSeed {
+            query: QuerySeed::Query("the".to_string()),
+            options: None,
+        };
+        let open = |_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>| {
+            TextFinder::open(Some(seed_query), window, cx)
+        };
+        workspace.update_in(cx, open).await;
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let picker = workspace.update(cx, |workspace, cx| {
+            let finder = workspace
+                .active_modal::<TextFinder>(cx)
+                .expect("it is open");
+            finder.read(cx).picker.clone()
+        });
+
+        // As the page of results hands them over: lines, but no words in the field.
+        let lines = picker.read_with(cx, |picker, _| picker.delegate.matches.clone());
+        assert_eq!(lines.len(), 2);
+        picker.update_in(cx, |picker, window, cx| picker.set_query("", window, cx));
+        cx.run_until_parked();
+        picker.update(cx, |picker, _| {
+            picker.delegate.matches = lines;
+            picker.delegate.rebuild_entries();
+        });
+
+        cx.update(|_, cx| {
+            cx.set_global(LeftOut {
+                contains: |note, cx| {
+                    let file = note.read(cx).file();
+                    file.is_some_and(|file| file.file_name(cx) == "two.md")
+                },
+                count: |_, _| 1,
+            })
+        });
+        cx.run_until_parked();
+        let left = picker.read_with(cx, |picker, cx| {
+            let lines = picker.delegate.matches.iter();
+            let names = lines.filter_map(|line| line.buffer.read(cx).file());
+            names
+                .map(|file| file.file_name(cx).to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(left, ["one.md"]);
     }
 
     #[gpui::test]
