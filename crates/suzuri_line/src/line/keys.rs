@@ -169,7 +169,7 @@ impl TheLine {
         self.confirm_in(Opens::Beside, window, cx);
     }
 
-    fn confirm_in(&mut self, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_in(&mut self, opens: Opens, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Open) {
             return;
         }
