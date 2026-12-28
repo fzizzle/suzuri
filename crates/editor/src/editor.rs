@@ -1519,6 +1519,7 @@ pub struct Editor {
     in_project_search: bool,
     previous_search_ranges: Option<Arc<[Range<Anchor>]>>,
     breadcrumb_header: Option<String>,
+    given_name: Option<SharedString>, // SUZURI
     focused_block: Option<FocusedBlock>,
     next_scroll_position: NextScrollCursorCenterTopBottom,
     addons: TypeIdHashMap<Box<dyn Addon>>,
@@ -2258,6 +2259,7 @@ impl Editor {
         clone.searchable = self.searchable;
         clone.read_only = self.read_only;
         clone.is_results_list = self.is_results_list; // SUZURI
+        clone.given_name = self.given_name.clone(); // SUZURI
         clone.enable_mouse_wheel_zoom = self.enable_mouse_wheel_zoom;
         clone.enable_lsp_data = self.enable_lsp_data;
         clone.needs_initial_data_update = self.enable_lsp_data;
@@ -2924,6 +2926,7 @@ impl Editor {
             in_project_search: false,
             previous_search_ranges: None,
             breadcrumb_header: None,
+            given_name: None, // SUZURI
             focused_block: None,
             next_scroll_position: NextScrollCursorCenterTopBottom::default(),
             addons: Default::default(),
@@ -3504,8 +3507,8 @@ impl Editor {
 
     pub fn title<'a>(&self, cx: &'a App) -> Cow<'a, str> {
         // SUZURI
-        if let Some(name) = &self.breadcrumb_header {
-            return name.clone().into();
+        if let Some(name) = &self.given_name {
+            return name.to_string().into();
         }
         self.buffer().read(cx).title(cx)
     }
@@ -10097,6 +10100,13 @@ impl Editor {
         self.breadcrumb_header = Some(new_header);
     }
 
+    // SUZURI: A name the tab and the window say in place of the file's.
+    pub fn set_given_name(&mut self, name: String, cx: &mut Context<Self>) {
+        self.given_name = Some(name.into());
+        cx.emit(EditorEvent::TitleChanged);
+        cx.notify();
+    }
+
     pub fn clear_search_within_ranges(&mut self, cx: &mut Context<Self>) {
         self.clear_background_highlights(HighlightKey::SearchWithinRange, cx);
     }
@@ -12309,7 +12319,9 @@ impl Editor {
         let multi_buffer = self.buffer().read(cx);
         // In a multi-buffer layout, we don't want to include the filename in the breadcrumbs
         let mut breadcrumbs = if let Some(buffer) = multi_buffer.as_singleton() {
-            let text = self.breadcrumb_header.clone().unwrap_or_else(|| {
+            let given = self.given_name.as_ref().map(ToString::to_string); // SUZURI
+            let header = given.or_else(|| self.breadcrumb_header.clone());
+            let text = header.unwrap_or_else(|| {
                 buffer
                     .read(cx)
                     .snapshot()

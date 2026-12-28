@@ -7349,12 +7349,9 @@ impl Workspace {
             self.last_window_title_settings = Some((template.to_string(), separator.to_string()));
         }
         let needs = WindowTitleNeeds::from_template(template);
-        let mut context =
-            Self::window_title_context(&project, active_project_path.as_ref(), &needs, cx);
-        // SUZURI
-        if let Some(name) = active_item.and_then(|item| item.given_name(cx)) {
-            context.file_name = Some(name.into());
-        }
+        let given_name = active_item.and_then(|item| item.given_name(cx)); // SUZURI
+        let path = active_project_path.as_ref();
+        let context = Self::window_title_context(&project, path, given_name.as_ref(), &needs, cx);
         let mut title = render_window_title_format(template, separator, &context);
         // Keep the normal title when a custom template resolves entirely to
         // empty or unknown placeholders.
@@ -7368,7 +7365,7 @@ impl Workspace {
         {
             let needs = WindowTitleNeeds::from_template(default_template);
             let context =
-                Self::window_title_context(&project, active_project_path.as_ref(), &needs, cx);
+                Self::window_title_context(&project, path, given_name.as_ref(), &needs, cx);
             title = render_window_title_format(default_template, separator, &context);
         }
 
@@ -7404,6 +7401,7 @@ impl Workspace {
     fn window_title_context(
         project: &Project,
         project_path: Option<&ProjectPath>,
+        given_name: Option<&SharedString>, // SUZURI
         needs: &WindowTitleNeeds,
         cx: &App,
     ) -> WindowTitleContext {
@@ -7465,7 +7463,7 @@ impl Workspace {
 
         WindowTitleContext {
             project_name,
-            file_name,
+            file_name: given_name.map(ToString::to_string).or(file_name), // SUZURI
             file_path,
             relative_path,
             file_stem,

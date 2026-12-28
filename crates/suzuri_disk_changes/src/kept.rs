@@ -705,8 +705,7 @@ impl Keeper {
                         if let Some(when) = kept.when() {
                             let note = kept.note.file_stem().unwrap_or_default().to_string_lossy();
                             let when = when.format("%-d %b %H:%M");
-                            editor.set_breadcrumb_header(format!("{note}, {when}"));
-                            cx.emit(editor::EditorEvent::TitleChanged);
+                            editor.set_given_name(format!("{note}, {when}"), cx);
                         }
                         show_to_be_read(editor, kept.note, page.as_deref(), window, cx)
                     });

@@ -745,7 +745,7 @@ impl Item for Editor {
 
     // SUZURI
     fn given_name(&self, _: &App) -> Option<SharedString> {
-        self.breadcrumb_header.clone().map(Into::into)
+        self.given_name.clone()
     }
 
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
@@ -880,7 +880,7 @@ impl Item for Editor {
                         // SUZURI: A given name is short, and its end is the part one needs.
                         params
                             .max_title_len
-                            .or(self.breadcrumb_header.as_ref().map(String::len))
+                            .or(self.given_name.as_ref().map(|name| name.len()))
                             .unwrap_or(MAX_TAB_TITLE_LEN),
                     )
                 })
@@ -1855,6 +1855,9 @@ impl EventEmitter<SearchEvent> for Editor {}
 impl Editor {
     /// Panes keep increasing `detail` until tabs for files with the same name look different.
     pub fn tab_description(&self, detail: usize, cx: &App) -> Option<SharedString> {
+        if self.given_name.is_some() {
+            return None; // SUZURI: The name is enough, without the folder.
+        }
         let path = path_for_buffer(&self.buffer, detail, false, cx)?;
         let description = path.trim();
         if description.is_empty() {

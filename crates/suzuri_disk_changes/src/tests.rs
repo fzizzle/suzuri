@@ -1711,6 +1711,26 @@ async fn older_version_after_a_change(is_read: bool, cx: &mut TestAppContext) {
         );
     });
     assert_eq!(desk.cx.window_title(), Some(format!("notes — {name}")));
+    // No folder under it, and a second column of it says the same.
+    let second = desk.cx.update(|window, cx| {
+        opened.update(cx, |editor, cx| {
+            assert_eq!(editor.tab_description(1, cx), None);
+            cx.new(|cx| editor.clone(window, cx))
+        })
+    });
+    second.read_with(&desk.cx, |editor, cx| {
+        assert_eq!(editor.tab_content_text(0, cx), name);
+    });
+    // Also where a title of the reader's own comes out empty.
+    desk.cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.workspace.window_title_format = Some("${nothing}".into());
+            })
+        })
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(desk.cx.window_title(), Some(format!("notes — {name}")));
     let formulas = desk.cx.update(|_, cx| {
         let formulas = markdown_live_preview::formulas_on_page(&opened, cx);
         formulas.len()
